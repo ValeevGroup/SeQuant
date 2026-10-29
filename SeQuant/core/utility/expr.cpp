@@ -5,6 +5,7 @@
 #include <SeQuant/core/utility/expr_matcher.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
+#include <SeQuant/core/utility/polynomial_division.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
 #include <range/v3/algorithm/all_of.hpp>
@@ -933,6 +934,32 @@ ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
   return expr;
 }
 
+namespace {
+
+/// Replaces the result's indices with @p externals
+void set_result_indices(ResultExpr &expr, IndexGroups<> externals) {
+  // TODO: Is retaining result symmetry a reasonable thing to do? Generally
+  // speaking, replacements could also change the result symmetry so in
+  // principle we'd need a way to deduce result symmetry.
+  expr = ResultExpr(bra(std::move(externals.bra)),
+                    ket(std::move(externals.ket)),
+                    aux(std::move(externals.aux)), expr.symmetry(),
+                    expr.braket_symmetry(), expr.column_symmetry(),
+                    expr.has_label() ? std::optional<std::wstring>(expr.label())
+                                     : std::nullopt,
+                    std::move(expr.expression()));
+}
+
+/// @returns The matcher that implements @p matching for the atom @p target
+ExprMatcher atom_matcher(const Expr &target, IndexMatching matching) {
+  return ExprMatcher(
+      target, ExprMatcherOptions{.tensor_cmp = matching == IndexMatching::Exact
+                                                   ? TensorComparison::Identity
+                                                   : TensorComparison::Block});
+}
+
+}  // namespace
+
 ResultExpr &replace(ResultExpr &expr, const ExprMatcher &target,
                     const Expr &replacement) {
   const IndexGroups<> externals_before = get_unique_indices(expr.expression());
@@ -949,17 +976,48 @@ ResultExpr &replace(ResultExpr &expr, const ExprMatcher &target,
   if (!std::ranges::equal(externals.bra, externals_before.bra) ||
       !std::ranges::equal(externals.ket, externals_before.ket) ||
       !std::ranges::equal(externals.aux, externals_before.aux)) {
-    // Externals have changed -> update result
-    // TODO: Is retaining result symmetry a reasonable thing to do? Generally
-    // speaking, replacements could also change the result symmetry so in
-    // principle we'd need a way to deduce result symmetry.
-    expr =
-        ResultExpr(bra(std::move(externals.bra)), ket(std::move(externals.ket)),
-                   aux(std::move(externals.aux)), expr.symmetry(),
-                   expr.braket_symmetry(), expr.column_symmetry(),
-                   expr.has_label() ? std::optional<std::wstring>(expr.label())
-                                    : std::nullopt,
-                   std::move(expr.expression()));
+    set_result_indices(expr, std::move(externals));
+  }
+
+  return expr;
+}
+
+ExprPtr &replace(ExprPtr &expr, const ExprPtr &target, const Expr &replacement,
+                 IndexMatching matching) {
+  if (target->is_atom()) {
+    return replace(expr, atom_matcher(*target, matching), replacement);
+  }
+
+  // Composite targets are factored out of the (simplified) expression and
+  // replaced by the replacement
+  expr = factor_out(expr, target, replacement, DivisionMode::Split, matching);
+
+  return expr;
+}
+
+ResultExpr &replace(ResultExpr &expr, const ExprPtr &target,
+                    const Expr &replacement, IndexMatching matching) {
+  if (target->is_atom()) {
+    return replace(expr, atom_matcher(*target, matching), replacement);
+  }
+
+  // Factoring canonicalizes, which may reorder the externals (and move them
+  // between bra and ket), so only a change of the set of externals counts
+  auto as_set = [](const IndexGroups<> &groups) {
+    container::set<Index> result;
+    for (const auto *group : {&groups.bra, &groups.ket, &groups.aux}) {
+      result.insert(group->begin(), group->end());
+    }
+    result.erase(Index{});
+    return result;
+  };
+  const auto externals_before = as_set(get_unique_indices(expr.expression()));
+
+  replace(expr.expression(), target, replacement, matching);
+
+  IndexGroups<> externals = get_unique_indices(expr.expression());
+  if (as_set(externals) != externals_before) {
+    set_result_indices(expr, std::move(externals));
   }
 
   return expr;
