@@ -629,11 +629,9 @@ ExprPtr transform_expr(const Expr &expr,
       } else if (term->is<Variable>() || term->is<Constant>() ||
                  term->is<Power>()) {
         result->append(1, term->clone());
-      } else if (term->is<Sum>() || term->is<Product>()) {
+      } else {
         result->append(1, transform_expr(term, index_replacements),
                        Product::Flatten::No);
-      } else {
-        throw Exception("Invalid Expr type in transform_product");
       }
     }
     result->scale(scaling_factor);
@@ -656,7 +654,22 @@ ExprPtr transform_expr(const Expr &expr,
     }
     return result;
   } else {
-    throw Exception("Invalid Expr type in transform_expr");
+    // Any other expression: transform all tensors contained in it
+    ExprPtr result = expr.clone();
+    if (!result->is_atom()) {
+      result->visit(
+          [&index_replacements](ExprPtr &current) {
+            if (current->is<AbstractTensor>()) {
+              auto &tensor = current->as<AbstractTensor>();
+              transform_indices(tensor, index_replacements);
+            }
+          },
+          /*atoms_only=*/true);
+    }
+    if (scaling_factor != 1) {
+      result = ex<Constant>(scaling_factor) * result;
+    }
+    return result;
   }
 }
 
@@ -941,13 +954,13 @@ void set_result_indices(ResultExpr &expr, IndexGroups<> externals) {
   // TODO: Is retaining result symmetry a reasonable thing to do? Generally
   // speaking, replacements could also change the result symmetry so in
   // principle we'd need a way to deduce result symmetry.
-  expr = ResultExpr(bra(std::move(externals.bra)),
-                    ket(std::move(externals.ket)),
-                    aux(std::move(externals.aux)), expr.symmetry(),
-                    expr.braket_symmetry(), expr.column_symmetry(),
-                    expr.has_label() ? std::optional<std::wstring>(expr.label())
-                                     : std::nullopt,
-                    std::move(expr.expression()));
+  expr =
+      ResultExpr(bra(std::move(externals.bra)), ket(std::move(externals.ket)),
+                 aux(std::move(externals.aux)), expr.symmetry(),
+                 expr.braket_symmetry(), expr.column_symmetry(),
+                 expr.has_label() ? std::optional<std::wstring>(expr.label())
+                                  : std::nullopt,
+                 std::move(expr.expression()));
 }
 
 /// @returns The matcher that implements @p matching for the atom @p target
