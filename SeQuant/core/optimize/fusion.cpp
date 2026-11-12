@@ -302,8 +302,9 @@ ExprPtr fuse_group(Sum::summands_type const& summands,
   taken.insert(outer.begin(), outer.end());
   // fresh indices avoid every index of the group and of the enclosing
   // expression
-  container::set<Index> used = outer;
-  for (auto const& m : group) used.merge(get_used_indices(summands[m.pos]));
+  container::unordered_set<Index> used(outer.begin(), outer.end());
+  for (auto const& m : group)
+    for (auto const& ix : get_used_indices(summands[m.pos])) used.insert(ix);
   IndexFactory fresh([&used](Index const& ix) { return !used.contains(ix); },
                      1);
 
@@ -352,7 +353,7 @@ Sum::summands_type fuse(Sum::summands_type const& summands,
   auto const n = summands.size();
   std::vector<bool> eligible(n);
   std::vector<std::array<FactorKey, 2>> keys(n);
-  container::map<std::wstring, std::size_t> count;
+  container::unordered_map<std::wstring, std::size_t> count;
   for (std::size_t i = 0; i < n; ++i) {
     eligible[i] = is_binary_contraction(*summands[i]);
     if (!eligible[i]) continue;
@@ -363,7 +364,7 @@ Sum::summands_type fuse(Sum::summands_type const& summands,
   }
 
   // each summand joins the group of its side with the most candidates
-  container::map<std::wstring, std::vector<Member>> groups;
+  container::unordered_map<std::wstring, std::vector<Member>> groups;
   std::vector<std::optional<std::wstring>> group_of(n);
   for (std::size_t i = 0; i < n; ++i) {
     if (!eligible[i]) continue;
