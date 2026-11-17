@@ -567,12 +567,6 @@ TEST_CASE("optimize", "[optimize]") {
       simplify(diff);
       REQUIRE(diff->is<Constant>());
       REQUIRE(diff->as<Constant>().is_zero());
-
-      // not combinable with per-summand batch annotations
-      OptimizeOptions with_axes{.fuse = FuseSum::Fuse, .inner_pow = {}};
-      with_axes.term_batch_axes = std::make_shared<std::unordered_map<
-          Expr const*, container::vector<NodeBatchAnnotation>>>();
-      REQUIRE_THROWS_AS(optimize(sum, with_axes), Exception);
     }
 
     SECTION("Parallel optimization of summands matches sequential") {
@@ -3449,6 +3443,91 @@ TEST_CASE("binarize stamps per-node batch modes from optimize()",
   // would have already fired above.
   CHECK(any_annotated);
   CHECK(aux_found);
+}
+
+TEST_CASE("fusion keeps batched summands and their annotations",
+          "[optimize][annotate]") {
+  using namespace sequant;
+  auto reg = std::make_shared<IndexBasisRegistry>(
+      *get_default_context().index_basis_registry());
+  mbpt::add_df_spaces(reg);
+  for (auto&& [k, v] :
+       std::initializer_list<std::pair<std::wstring_view, size_t>>{
+           {L"i", 30}, {L"a", 30}, {L"Κ", 500}})
+    reg->extent(k, v);
+  auto aux = reg->retrieve_space(L"Κ");
+  auto ctx_resetter =
+      set_scoped_default_context(get_default_context_snapshot().set(reg));
+
+  // the first term contracts over Κ, the only batchable index; the other two
+  // share x in their top contraction and have nothing to batch
+  auto const sum = deserialize(
+      L"g{a_1;i_1;Κ_1} g{a_2;i_2;Κ_1} f{i_1;i_3} f{i_2;i_4}"
+      L" + x{a_1,a_2;i_5,i_6} y{i_5,i_6;i_3,i_4}"
+      L" + x{a_1,a_2;i_5,i_6} z{i_5,i_6;i_3,i_4}");
+  REQUIRE(sum->is<Sum>());
+
+  for (auto reorder : {ReorderSum::Reorder, ReorderSum::NoReorder}) {
+    auto axes_map = std::make_shared<std::unordered_map<
+        Expr const*, container::vector<NodeBatchAnnotation>>>();
+    OptimizeOptions opts;
+    opts.objective_function = ObjectiveFunction::DensePeakSizeBatched;
+    opts.reorder = reorder;
+    opts.fuse = FuseSum::Fuse;
+    opts.idx_to_extent = [](Index const& ix) -> std::size_t {
+      return ix.nonnull() ? ix.basis().extent() : std::size_t{1};
+    };
+    opts.batch_policy.is_batchable_contracted_index = [aux](Index const& ix) {
+      return ix.space() == aux;
+    };
+    opts.batch_policy.batch_target_size = [](Index const&) {
+      return std::size_t{20};
+    };
+    opts.batch_policy.peak_threshold = 1.0;  // tiny budget => force batching
+    opts.batch_policy.infeasible_is_error = false;  // may be over budget
+    opts.term_batch_axes = axes_map;
+
+    auto const fused = optimize(sum, opts);
+    REQUIRE(fused->is<Sum>());
+    REQUIRE(fused->as<Sum>().size() == 2);
+    auto diff =
+        ex<Sum>(ExprPtrList{fused->clone(), ex<Constant>(-1) * sum->clone()});
+    expand(diff);
+    simplify(diff);
+    REQUIRE(diff->is<Constant>());
+    REQUIRE(diff->as<Constant>().is_zero());
+
+    // the batched summand is kept, with its annotations under its own pointer;
+    // the fused one has none
+    REQUIRE(axes_map->size() == 1);
+    auto const& batched = *std::ranges::find_if(
+        fused->as<Sum>().summands(),
+        [&](ExprPtr const& s) { return axes_map->contains(s.get()); });
+    BinarizationOptions bopts;
+    bopts.node_batch_axes = axes_map->at(batched.get());
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto const node = binarize(batched, {}, bopts);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    bool aux_found = false;
+    node.visit([&](auto const& n) {
+      for (auto const& entry : n->node_slice_mask())
+        if (entry.first.space() == aux) aux_found = true;
+    });
+    CHECK(aux_found);
+  }
+
+  // a nested Sum would bypass the per-summand keys
+  OptimizeOptions nested;
+  nested.fuse = FuseSum::Fuse;
+  nested.reorder = ReorderSum::NoReorder;
+  nested.term_batch_axes = std::make_shared<std::unordered_map<
+      Expr const*, container::vector<NodeBatchAnnotation>>>();
+  // (the move-only constructor does not flatten the inner Sum)
+  auto const outer = ex<Sum>(
+      Sum::summands_type{sum->clone(), deserialize(L"w{a_1,a_2;i_3,i_4}")},
+      Sum::move_only_tag{});
+  REQUIRE(outer->as<Sum>().summand(0)->is<Sum>());
+  REQUIRE_THROWS_AS(optimize(outer, nested), Exception);
 }
 
 // optimize_impl's NoReorder branch moves new_sum into the final Sum and then

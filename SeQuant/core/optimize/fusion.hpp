@@ -3,6 +3,8 @@
 
 #include <SeQuant/core/expr.hpp>
 
+#include <vector>
+
 namespace sequant::opt {
 
 ///
@@ -78,11 +80,15 @@ class Fusion {
 ///      the summands do not rely on broadcasting: a renamed dummy may take the
 ///      label of a result index that a group's summands do not carry
 /// \param summands the summands of a Sum
+/// \param fixed if not empty, one flag per summand; a flagged summand is kept
+///        as is
 /// \return the summands with each group of two or more fused summands replaced
 ///         by one summand, placed at the position of the group's first member;
-///         a fused summand is a Product of the shared factor and a Sum
+///         a fused summand is a Product of the shared factor and a Sum. A
+///         summand that is not fused is returned as the same object.
 ///
-Sum::summands_type fuse_top_factors(Sum::summands_type const& summands);
+Sum::summands_type fuse_top_factors(Sum::summands_type const& summands,
+                                    std::vector<bool> const& fixed = {});
 
 }  // namespace sequant::opt
 

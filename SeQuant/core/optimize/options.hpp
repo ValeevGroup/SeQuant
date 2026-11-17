@@ -246,8 +246,8 @@ struct OptimizeOptions {
 
   /// Whether to fuse summands that share a factor in their top-level
   /// contraction (see \ref opt::fuse_top_factors). Off by default. Not
-  /// supported with schedule pinning or recording, or with \ref
-  /// term_batch_axes.
+  /// supported with schedule pinning or recording. With \ref term_batch_axes,
+  /// a summand that slices over a batch index is not fused.
   FuseSum fuse = FuseSum::NoFuse;
 
   /// Common-subexpression-elimination options. All disabled by default;
@@ -353,7 +353,10 @@ struct OptimizeOptions {
   /// either batched objective (\c DenseSpaceTimeBatched and \c
   /// DenseTimeSpaceBatched both thread it through as \c out_axes); every
   /// other objective leaves any pre-existing map entry for that summand
-  /// untouched (it is simply never written).
+  /// untouched (it is simply never written). Without fusion the entries of a
+  /// Sum's summands are combined into one entry for the Sum; with \ref fuse
+  /// each unfused summand of the Sum keeps its own entry, and a fused summand
+  /// has none.
   std::shared_ptr<std::unordered_map<sequant::Expr const*,
                                      container::vector<NodeBatchAnnotation>>>
       term_batch_axes = {};

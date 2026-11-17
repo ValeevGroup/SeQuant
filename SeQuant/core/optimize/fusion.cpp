@@ -283,7 +283,8 @@ struct Member {
 };
 
 Sum::summands_type fuse(Sum::summands_type const& summands,
-                        container::set<Index> const& outer);
+                        container::set<Index> const& outer,
+                        std::vector<bool> const& fixed = {});
 
 /// Fuses \p group (two or more members with equal factor keys \p keys).
 /// \p outer holds the indices of the enclosing expression, which renamed
@@ -349,13 +350,16 @@ ExprPtr fuse_group(Sum::summands_type const& summands,
 }
 
 Sum::summands_type fuse(Sum::summands_type const& summands,
-                        container::set<Index> const& outer) {
+                        container::set<Index> const& outer,
+                        std::vector<bool> const& fixed) {
   auto const n = summands.size();
+  SEQUANT_ASSERT(fixed.empty() || fixed.size() == n);
   std::vector<bool> eligible(n);
   std::vector<std::array<FactorKey, 2>> keys(n);
   container::unordered_map<std::wstring, std::size_t> count;
   for (std::size_t i = 0; i < n; ++i) {
-    eligible[i] = is_binary_contraction(*summands[i]);
+    eligible[i] =
+        (fixed.empty() || !fixed[i]) && is_binary_contraction(*summands[i]);
     if (!eligible[i]) continue;
     for (std::size_t side = 0; side < 2; ++side)
       keys[i][side] = factor_key(summands[i], side);
@@ -387,8 +391,9 @@ Sum::summands_type fuse(Sum::summands_type const& summands,
 
 }  // namespace
 
-Sum::summands_type fuse_top_factors(Sum::summands_type const& summands) {
-  return fuse(summands, {});
+Sum::summands_type fuse_top_factors(Sum::summands_type const& summands,
+                                    std::vector<bool> const& fixed) {
+  return fuse(summands, {}, fixed);
 }
 
 }  // namespace sequant::opt

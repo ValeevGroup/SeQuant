@@ -20,6 +20,7 @@
 #include <SeQuant/core/utility/macros.hpp>
 
 #include <range/v3/algorithm/all_of.hpp>
+#include <range/v3/algorithm/any_of.hpp>
 #include <range/v3/iterator/basic_iterator.hpp>
 #include <range/v3/range/access.hpp>
 #include <range/v3/range/conversion.hpp>
@@ -359,11 +360,10 @@ container::vector<FullBinaryNode<EvalExpr>> binarize_summands(Sum const& sum) {
 /// Throws if \p opts asks for fusion together with an option it does not
 /// support.
 void check_fuse_options(OptimizeOptions const& opts) {
-  if (opts.fuse == FuseSum::Fuse &&
-      (opts.pinned || opts.recording || opts.term_batch_axes))
+  if (opts.fuse == FuseSum::Fuse && (opts.pinned || opts.recording))
     throw Exception(
         "optimize: fusing summands is not supported with schedule pinning or "
-        "recording, or with term_batch_axes");
+        "recording");
 }
 
 /// Recursive workhorse. \p parallel_outer controls whether the (single)
@@ -392,6 +392,14 @@ ExprPtr optimize_impl(ExprPtr const& expr, OptimizeOptions const& opts,
           throw Exception(
               "schedule pin: a summand of the root is a Sum; flatten the root "
               "so that every summand is a term");
+    // fusion keys the batch annotations by summand, which a nested Sum's own
+    // annotations would bypass
+    if (opts.fuse == FuseSum::Fuse && opts.term_batch_axes)
+      for (auto const& s : in_sum.summands())
+        if (s->is<Sum>())
+          throw Exception(
+              "optimize: fusing summands with term_batch_axes needs every "
+              "summand of a Sum to be a term; flatten the Sum");
     Sum::summands_type new_smands(in_sum.size());
 
     // Terms no schedule of which fits the peak budget (term, its smallest
@@ -470,11 +478,51 @@ ExprPtr optimize_impl(ExprPtr const& expr, OptimizeOptions const& opts,
 
     // Fusion: reorder the per-term summands first (cheap on single terms; a
     // fused summand nests many terms), then fuse; each fused summand takes
-    // the place of its group's first member.
+    // the place of its group's first member. A summand that slices over a
+    // batch index is not fused, and its batch annotations move to its final
+    // pointer; the fused summands carry none.
     if (opts.fuse == FuseSum::Fuse) {
-      if (reorder) new_sum = opt::reorder(new_sum, binarize_summands(new_sum));
-      return ex<Sum>(opt::fuse_top_factors(new_sum.summands()),
-                     Sum::move_only_tag{});
+      // position in new_sum of each summand to fuse
+      container::vector<std::size_t> position;
+      Sum::summands_type smands;
+      if (reorder) {
+        auto const nodes = binarize_summands(new_sum);
+        // the flattened cluster order is the order reorder emits
+        for (auto const& clstr : opt::clusters(new_sum, nodes))
+          position.insert(position.end(), clstr.begin(), clstr.end());
+        smands = opt::reorder(new_sum, nodes).summands();
+      } else {
+        for (std::size_t i = 0; i < new_sum.size(); ++i) position.push_back(i);
+        smands = new_sum.summands();
+      }
+      SEQUANT_ASSERT(position.size() == smands.size());
+
+      std::vector<bool> batched(smands.size());
+      container::vector<container::vector<NodeBatchAnnotation>> axes(
+          smands.size());
+      if (opts.term_batch_axes)
+        for (std::size_t k = 0; k < smands.size(); ++k) {
+          auto it =
+              opts.term_batch_axes->find(new_sum.summand(position[k]).get());
+          if (it == opts.term_batch_axes->end()) continue;
+          batched[k] = ranges::any_of(it->second, [](auto const& a) {
+            return !a.axes.empty() || !a.opened_here.empty() || a.root_scope ||
+                   a.effective_count != 1 || a.order_aware;
+          });
+          axes[k] = std::move(it->second);
+          opts.term_batch_axes->erase(it);
+        }
+
+      auto fused = opt::fuse_top_factors(smands, batched);
+      if (opts.term_batch_axes) {
+        // an unfused summand is returned as the same object
+        container::unordered_set<Expr const*> kept;
+        for (auto const& e : fused) kept.insert(e.get());
+        for (std::size_t k = 0; k < smands.size(); ++k)
+          if (kept.contains(smands[k].get()))
+            (*opts.term_batch_axes)[smands[k].get()] = std::move(axes[k]);
+      }
+      return ex<Sum>(std::move(fused), Sum::move_only_tag{});
     }
 
     // Re-key the per-summand batch annotations onto the final reassembled Sum.
