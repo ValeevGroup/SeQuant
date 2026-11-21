@@ -14,18 +14,46 @@ namespace sequant::deriv {
 /// Scalars. A scalar `Variable` x is complex: x and its adjoint x^* are
 /// independent.
 ///
-/// For a tensor leaf x, let G be the positional gradient of @p E by x: the
-/// leaves of @p E with x's label and ranks
-/// are read, as they are written, as elements of one unconstrained array,
-/// and G(J) is the derivative by the element at
-/// position J. The operations of x are the permutations its declared symmetry
-/// allows: for Symmetry::Antisymm the permutations of the bra slots times
-/// those of the ket slots, each with its sign; for Symmetry::Nonsymm with
-/// ColumnSymmetry::Symm the permutations of the columns. At a position J of
-/// x's block (the list of the bases of its slots) the result is the sum of G
-/// over the operations g of x that permute interchangeable slots (slots of one
-/// basis and protoindex list): `diff(E, x)(J) = sum_g sign(g) G(g J)`, summed
-/// by one Â or Ŝ factor.
+/// The leaves differentiated by a tensor leaf x. Let G be the positional
+/// gradient of @p E by x. It reads the leaves of @p E with x's label and ranks
+/// and, where x^+ holds the same elements as x but the exchange of bra and ket
+/// is no operation of x (see below), those with the label and ranks of x^+, at
+/// the exchanged position, as they are written, as elements of one
+/// unconstrained array; G(J) is the derivative by the element at position J.
+///
+/// The symmetry of x. The operations of x are the permutations its
+/// declared symmetry allows: for Symmetry::Antisymm the permutations of the
+/// bra slots times those of the ket slots, each with its sign; for
+/// Symmetry::Nonsymm with ColumnSymmetry::Symm the permutations of the
+/// columns; each alone and, where that is an operation (see below), followed
+/// by the exchange of bra and ket; and, a protoindex list being unordered,
+/// each of these with every order of each distinct protoindex list of x whose
+/// labels are not slots of x. At a position J of x's block (the list of the
+/// bases of its slots) the result is the sum of G over all operations g of x:
+/// `diff(E, x)(J) = sum_g sign(g) G(g J)`. At J this is the derivative by the
+/// independent element J (along J and its symmetry partners) times the order
+/// of J's stabilizer, the number of operations that map J to itself: for the
+/// bra-ket symmetric `h{p_3;p_4}` over one space, the derivative by the
+/// independent element where p_3 ≠ p_4, and twice it on the diagonal,
+/// p_3 = p_4.
+///
+/// Equivalent forms and interchangeable slots. A symmetry-equivalent form, in
+/// short equivalent form, of x is x with its indices in the slot order an
+/// operation makes, with that operation's sign. The sum is taken over the
+/// equivalent forms of x, as the sign times the derivative by that equivalent
+/// form, except that the operations that permute interchangeable slots are
+/// summed by one Â or Ŝ factor. Two slots of one side are interchangeable if
+/// they have one basis, carry the same protoindices, and each protoindex list
+/// of x holds both or neither; two columns are interchangeable if their bra
+/// slots are interchangeable and their ket slots are interchangeable.
+///
+/// The adjoint. If x^+ holds other numbers than x (no bra-ket symmetry, or
+/// BraKetSymmetry::Conjugate, over a complex field), the derivative is
+/// Wirtinger's: leaves written as x^+ are held fixed. If x^+ holds the same
+/// elements as x (BraKetSymmetry::Symm, or a real base field), the exchange of
+/// bra and ket is an operation of x where x has bra-ket symmetry and bra and
+/// ket have one nonzero rank; otherwise the result is the derivative by x plus
+/// the derivative by x^+.
 ///
 /// The free indices of the result are those of @p E plus those of each
 /// variable, under the names the variable is written with. The result is a

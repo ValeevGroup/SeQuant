@@ -1,6 +1,7 @@
 # Unit tests of SeQuant-deriv (symbolic differentiation), kept in their own executable
 add_executable(unit_tests-sequant-deriv ${BUILD_BY_DEFAULT}
     "../test_main.cpp"
+    "contexts.cpp"
     "evaluator.cpp"
     "numerical_check.cpp"
     "test_deriv_numerical_check.cpp"

@@ -189,6 +189,37 @@ TEST_CASE("deriv/numerical-check", "[deriv][numerical-check]") {
   REQUIRE_FALSE(sample(7).empty());
   REQUIRE(sample(7) == sample(7));
   REQUIRE(sample(7) != sample(8));
+  // a sample reaches the diagonal of the differentiation variable: the
+  // derivative of a trace
+  // is nonzero there only
+  t::check_rule(L"h{p_1;p_1}:N-N-N t{a_1;i_1}:N-N-N", L"h{p_3;p_4}:N-N-N", L"");
+  {
+    const auto drawn_difference =
+        [&](std::wstring_view fd, std::wstring_view rd, std::wstring_view xd) {
+          const auto c = t::compare_tangents(T(fd), T(rd), T(xd), {},
+                                             {.count = 256, .seed = 1});
+          REQUIRE_FALSE(c.every_element);
+          return c.difference;
+        };
+    // a result wrong on the diagonal only is found wrong: the stabilizer
+    // factor 2 of a bra-ket symmetric h missing ...
+    t::check_rule(L"h{p_1;p_1}:N-S-N t{a_1;i_1}:N-N-N", L"h{p_3;p_4}:N-S-N",
+                  L"2 t{a_1;i_1}:N-N-N δ{p_4;p_3}:N-S-S");
+    REQUIRE_FALSE(drawn_difference(L"h{p_1;p_1}:N-S-N t{a_1;i_1}:N-N-N",
+                                   L"t{a_1;i_1}:N-N-N δ{p_4;p_3}:N-S-S",
+                                   L"h{p_3;p_4}:N-S-N")
+                      .empty());
+    // ... or a term on the diagonal added to a result nonzero off it
+    const auto fd = L"h{p_1;p_2}:N-N-N u{p_2;p_1}:N-N-N t{a_1;i_1}:N-N-N";
+    const auto xd = L"h{p_3;p_4}:N-N-N";
+    REQUIRE(
+        drawn_difference(fd, L"u{p_4;p_3}:N-N-N t{a_1;i_1}:N-N-N", xd).empty());
+    REQUIRE_FALSE(drawn_difference(fd,
+                                   L"u{p_4;p_3}:N-N-N t{a_1;i_1}:N-N-N + "
+                                   L"t{a_1;i_1}:N-N-N δ{p_4;p_3}:N-S-S",
+                                   xd)
+                      .empty());
+  }
   // the dummies of f named like x's indices are renamed apart from every
   // index of f, also where f holds the next temporary names
   const auto minted = [](const Index& like) {
