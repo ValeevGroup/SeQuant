@@ -443,38 +443,45 @@ auto proto_pattern(const Tensor& t) {
 }
 
 /// throws, with the message starting with @p where , for a differentiation
-/// variable @p x that is rejected whatever the function
-void check_diff_var(const ExprPtr& x, const std::string& where) {
+/// variable @p x that is rejected whatever the function; at_zero() checks its
+/// zeroed tensors and scalars by it too, with @p zeroed , so that the messages
+/// name them
+void check_diff_var(const ExprPtr& x, const std::string& where,
+                    bool zeroed = false) {
   const auto reject = [&where](const std::string& text) {
     throw Exception(where + text);
   };
+  const std::string name =
+      zeroed ? "zeroed tensor" : "differentiation variable";
   if (!x->is<Variable>() &&
       (!x->is<Tensor>() || is_symmetrizer(x) ||
        x->as<Tensor>().label() == reserved::kronecker_label()))
-    reject("the differentiation variable is not a Variable or a tensor leaf");
+    reject("the " + (zeroed ? name + " or scalar" : name) +
+           " is not a Variable or a tensor leaf");
   if (!x->is<Tensor>()) return;
   const auto& t = x->as<Tensor>();
   if (std::ranges::any_of(get_used_indices_with_counts(x), [](const auto& c) {
         return c.second.nonproto() > 1;
       }))
-    reject("the differentiation variable repeats an index");
+    reject("the " + name + " repeats an index");
   for (const auto& positions : proto_pattern(t).first) {
     const auto others = std::ranges::count(positions, -1);
     if (others != 0 && others != std::ssize(positions))
-      reject(
-          "an index of the differentiation variable mixes protoindices that "
-          "are its slots with others");
+      reject("an index of the " + name +
+             " mixes protoindices that are its slots with others");
   }
   if (t.symmetry() == Symmetry::Symm)
-    reject("a differentiation variable with Symmetry::Symm is not supported");
+    reject("a " + name + " with Symmetry::Symm is not supported");
 }
 
 /// throws, with the message starting with @p where , for a @p leaf of the
-/// label and slot counts of @p x (a differentiation variable or its adjoint)
-/// that declares other symmetries: one whose slots each overlap a slot of x,
-/// and vice versa, may hold elements of x
+/// label and slot counts of @p x (a differentiation variable or its adjoint,
+/// or a zeroed tensor or its adjoint, which @p name then says) that declares
+/// other symmetries: one whose slots each overlap a slot of x, and vice versa,
+/// may hold elements of x
 void check_symmetries(const Tensor& leaf, const Tensor& x,
-                      const std::string& where) {
+                      const std::string& where,
+                      const std::string& name = "differentiation variable") {
   // whether each slot of l overlaps some slot of r
   const auto covers = [](const Tensor& l, const Tensor& r) {
     return std::ranges::all_of(l.slots(), [&r](const Index& i) {
@@ -489,17 +496,16 @@ void check_symmetries(const Tensor& leaf, const Tensor& x,
       (leaf.symmetry() != x.symmetry() ||
        leaf.braket_symmetry() != x.braket_symmetry() ||
        leaf.column_symmetry() != x.column_symmetry()))
-    throw Exception(where +
-                    "a leaf declares other symmetries than the differentiation "
-                    "variable");
+    throw Exception(where + "a leaf declares other symmetries than the " +
+                    name);
 }
 
 /// throws, with the message starting with @p where , for a @p leaf of the
 /// block of the equivalent form @p y (leaf_of()) whose protoindices do not
 /// follow its slots as y's do: the same slots as protoindices, and one list
-/// where y has one
-void check_layout(const Tensor& leaf, const Tensor& y,
-                  const std::string& where) {
+/// where y has one; @p name names what y is an equivalent form of
+void check_layout(const Tensor& leaf, const Tensor& y, const std::string& where,
+                  const std::string& name = "differentiation variable") {
   const auto [positions, first] = proto_pattern(leaf);
   const auto [y_positions, y_first] = proto_pattern(y);
   if (positions != y_positions ||
@@ -507,8 +513,8 @@ void check_layout(const Tensor& leaf, const Tensor& y,
           std::views::iota(std::size_t{0}, first.size()),
           [&](std::size_t k) { return first[k] != first[y_first[k]]; }))
     throw Exception(where +
-                    "a leaf's protoindices do not follow its slots as the "
-                    "differentiation variable's do");
+                    "a leaf's protoindices do not follow its slots as the " +
+                    name + "'s do");
 }
 
 /// whether the bra-ket exchange is an operation of @p y : y has bra-ket
@@ -712,6 +718,79 @@ ExprPtr diff(const ExprPtr& E, const container::svector<ExprPtr>& diff_vars) {
   auto result = E;
   for (const auto& x : diff_vars) result = by_one(result, x);
   return result;
+}
+
+ExprPtr at_zero(const ExprPtr& E,
+                const container::svector<ExprPtr>& zero_vars) {
+  const std::string where = "deriv::at_zero: ";
+  // the scalars, and the equivalent forms of each tensor and of its adjoint;
+  // and each tensor and its adjoint
+  container::svector<ExprPtr> ys, tensors;
+  for (const auto& x : zero_vars) {
+    check_diff_var(x, where, true);
+    if (x->is<Variable>()) {
+      ys.push_back(x);
+    } else {
+      for (const auto& [y, phase] : all_equivalent_forms(x, true))
+        ys.push_back(y);
+      tensors.push_back(x);
+      tensors.push_back(adjoint(x));
+    }
+  }
+  // whether the factor f vanishes: it lies inside some equivalent form of one
+  // of zero_vars; throws for one of them under a non-positive power, for a leaf
+  // that matches an equivalent form and lies inside none, and for one whose
+  // protoindices do not follow the slots of an equivalent form it matches
+  const auto zero = [&](const ExprPtr& f) {
+    const auto [base, exponent] =
+        f->is<Power>()
+            ? std::pair{f->as<Power>().base(), f->as<Power>().exponent()}
+        : f->is<TensorPower>() ? std::pair{f->as<TensorPower>().base(),
+                                           f->as<TensorPower>().exponent()}
+                               : std::pair{f, rational(1)};
+    if (base->is<Tensor>())
+      for (const auto& x : tensors)
+        check_symmetries(base->as<Tensor>(), x->as<Tensor>(), where,
+                         "zeroed tensor");
+    bool matched = false, held = false;
+    for (const auto& y : ys) {
+      if (y->is<Variable>()) {
+        held = held || (base->is<Variable>() && base->as<Variable>().label() ==
+                                                    y->as<Variable>().label());
+        continue;
+      }
+      if (!leaf_of(base, y->as<Tensor>())) continue;
+      check_layout(base->as<Tensor>(), y->as<Tensor>(), where, "zeroed tensor");
+      matched = true;
+      held = held || std::ranges::equal(
+                         y->as<Tensor>().slots(), base->as<Tensor>().slots(),
+                         [](const Index& y_l, const Index& l) {
+                           return includes(y_l.basis(), l.basis());
+                         });
+    }
+    if (matched && !held)
+      throw Exception(where +
+                      "a leaf holds elements of a zeroed tensor and lies "
+                      "inside none of the zeroed tensors");
+    if (held && exponent <= 0)
+      throw Exception(where +
+                      "a zeroed tensor or scalar stands under a non-positive "
+                      "power");
+    return held;
+  };
+  auto e = E->clone();
+  expand(e);
+  container::vector<ExprPtr> result;
+  for (const auto& term : terms_of(e)) {
+    // every factor, so that each is checked
+    bool vanishes = false;
+    for (const auto& f : split(term).second) vanishes = zero(f) || vanishes;
+    if (!vanishes) result.push_back(term);
+  }
+  auto r =
+      result.empty() ? ex<Constant>(0) : ex<Sum>(result.begin(), result.end());
+  rapid_simplify(r);
+  return r;
 }
 
 }  // namespace sequant::deriv

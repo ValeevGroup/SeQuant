@@ -65,6 +65,26 @@ namespace sequant::deriv {
 [[nodiscard]] ExprPtr diff(const ExprPtr& E,
                            const container::svector<ExprPtr>& diff_vars);
 
+/// @return @p E where every one of @p zero_vars is zero: the terms that hold
+/// one of them, in one of its equivalent forms or those of its adjoint, are
+/// dropped. A leaf with a tensor variable's label vanishes if it lies inside
+/// that one variable: a leaf that matches an equivalent form (see diff())
+/// vanishes if each of its slots lies within the index space of that equivalent
+/// form's slot. A leaf matches an equivalent form if it has the equivalent
+/// form's label and ranks and each of its slots can hold the equivalent form's
+/// slot in that position: an index space that overlaps that slot's, a basis
+/// that is no other instance of that slot's basis, and as many protoindices.
+/// @throw Exception if a variable is not a Variable or a tensor leaf (such as a
+/// sum, a product, a symmetrizer or a Kronecker delta), repeats an index, has
+/// an index whose protoindices mix its slots with other labels, or declares
+/// Symmetry::Symm; if a variable stands under a non-positive power; or if a
+/// leaf holds elements of a variable and lies inside none of the variables
+/// (also where it lies inside their union), or declares other symmetries than
+/// the variable whose elements it may hold, or its protoindices do not follow
+/// its slots as the variable's do
+[[nodiscard]] ExprPtr at_zero(const ExprPtr& E,
+                              const container::svector<ExprPtr>& zero_vars);
+
 }  // namespace sequant::deriv
 
 #endif  // SEQUANT_CORE_DERIV_DERIV_HPP
