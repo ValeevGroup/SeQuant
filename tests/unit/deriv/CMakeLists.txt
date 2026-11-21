@@ -3,7 +3,9 @@ add_executable(unit_tests-sequant-deriv ${BUILD_BY_DEFAULT}
     "../test_main.cpp"
     "contexts.cpp"
     "evaluator.cpp"
+    "identities.cpp"
     "numerical_check.cpp"
+    "test_deriv_identities.cpp"
     "test_deriv_numerical_check.cpp"
     "test_deriv_rules.cpp"
 )
@@ -17,6 +19,12 @@ target_link_libraries(unit_tests-sequant-deriv PRIVATE
 target_include_directories(unit_tests-sequant-deriv PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_definitions(unit_tests-sequant-deriv PRIVATE
     SEQUANT_UNIT_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
+# the long cases run a part of their checks when SEQUANT_SKIP_LONG_TESTS is ON
+# and in every Debug configuration, as those of unit_tests-sequant are skipped;
+# the identities still run every CC variant, some on a reduced part (what
+# cc_variants() in identities.hpp says)
+target_compile_definitions(unit_tests-sequant-deriv PRIVATE
+    $<${SEQUANT_SKIP_LONG_TESTS_GENEX}:SEQUANT_SKIP_LONG_TESTS=1>)
 set_source_files_properties("../test_main.cpp"
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 # range-v3 names ::meta unqualified, ambiguous with sequant::meta under the
