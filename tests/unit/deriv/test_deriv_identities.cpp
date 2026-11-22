@@ -4,6 +4,7 @@
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/utility/string.hpp>
+#include <SeQuant/domain/mbpt/taylor_series.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include "evaluator.hpp"
 #include "identities.hpp"
@@ -308,6 +309,55 @@ TEST_CASE("deriv/identities/reference-equations", "[deriv][identities]") {
       {"CC{2} canonical traced", 8},
       {"CC{2} open-shell", 20}};
   REQUIRE(compared == of_variants(pinned, pinned));
+}
+
+TEST_CASE("deriv/taylor-series/cc-lagrangian", "[deriv][taylor-series]") {
+  // ℒ with t and λ replaced by their series in ε is ℒ at ε = 0, and the
+  // derivatives of that by λ and t are the t and λ equations SeQuant
+  // generates; its first ε-derivative at 0 is checked against tʼ and λʼ by
+  // reference_equations(); a CC variant marked reduced is left out
+  const auto eps = ex<Variable>(L"ε");
+  container::map<std::string, std::size_t> compared;
+  for (const auto& m : t::cc_variants()) {
+    if (m.reduced_stride != 0) continue;
+    t::with_variant_equations(m, [&](const t::VariantEquations& f) {
+      const std::wstring name = m.open_shell ? L"ℒ case 0" : L"ℒ";
+      const auto L = t::equation_named(f, name);
+      for (const std::size_t order : {1, 2}) {
+        INFO(t::name_of(m) << ", order " << order);
+        const auto L0 = deriv::at_zero(
+            mbpt::taylor_series(mbpt::taylor_series(L, L"t", eps, order), L"λ",
+                                eps, order),
+            {eps});
+        const auto same = t::compare_arrays(L0, L, {}, {.projectors = true});
+        INFO(same.difference);
+        CHECK(same.difference.empty());
+        CHECK(same.nonzero != 0);
+        t::VariantEquations at_zero{.variant = m};
+        for (const auto& [n, e] : f.equations)
+          if (n == name)
+            at_zero.equations.emplace_back(n, L0);
+          else if (n.starts_with(L"t[") || n.starts_with(L"λ["))
+            at_zero.equations.emplace_back(n, e);
+        for (const auto& c : t::reference_equations(at_zero)) {
+          INFO(toUtf8(c.name));
+          const auto reference = t::compare_arrays(
+              c.generated, c.expected, c.free, {.projectors = true});
+          INFO(reference.difference);
+          CHECK(reference.difference.empty());
+          CHECK(reference.nonzero != 0);
+          ++compared[t::name_of(m)];
+        }
+      }
+    });
+  }
+  // t[k], λ[k] for k = 1, 2 at each order; open-shell, each spin case
+  REQUIRE(compared == of_variants(container::map<std::string, std::size_t>{
+                          {"CC{2} CSV spin-orbital", 8},
+                          {"CC{2} CSV traced", 8},
+                          {"CC{2} canonical spin-orbital", 8},
+                          {"CC{2} canonical traced", 8},
+                          {"CC{2} open-shell", 20}}));
 }
 
 TEST_CASE("deriv/identities/each-identity-can-fail", "[deriv][identities]") {
