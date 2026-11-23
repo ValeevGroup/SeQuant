@@ -713,6 +713,8 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x) {
 }  // namespace
 
 ExprPtr diff(const ExprPtr& E, const container::svector<ExprPtr>& diff_vars) {
+  if (!E || std::ranges::any_of(diff_vars, [](const auto& x) { return !x; }))
+    throw Exception("deriv::diff: null argument");
   if (diff_vars.empty()) return E->clone();
   // by_one() works on a clone of its input
   auto result = E;
@@ -723,6 +725,8 @@ ExprPtr diff(const ExprPtr& E, const container::svector<ExprPtr>& diff_vars) {
 ExprPtr at_zero(const ExprPtr& E,
                 const container::svector<ExprPtr>& zero_vars) {
   const std::string where = "deriv::at_zero: ";
+  if (!E || std::ranges::any_of(zero_vars, [](const auto& x) { return !x; }))
+    throw Exception(where + "null argument");
   // the scalars, and the equivalent forms of each tensor and of its adjoint;
   // and each tensor and its adjoint
   container::svector<ExprPtr> ys, tensors;
