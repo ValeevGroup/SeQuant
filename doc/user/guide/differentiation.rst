@@ -297,7 +297,8 @@ and core's canonicalizer accepts that only with ``AssertStrictBraKetSymmetry::No
 summed, and so is one in three or more, as in a Hadamard product under a contraction such as
 :math:`\sum L_{ijab} R_{abij} D_{ijab}^{-1}`. The indices of a variable stay external in the derivatives by later
 variables wherever they stand, so a derivative of a Hadamard product can be differentiated again. A free index of
-``E`` itself must stand in one slot.
+``E`` itself must stand in one slot, or be an index of ``Â`` or ``Ŝ``: those are the external indices of a residual,
+however many other slots hold them.
 
 A leaf may also depend on the differentiation variable through a definition: ``diff(E, {x_1, ..., x_n}, definitions)``
 takes a list of :class:`sequant::ResultExpr`, each a head tensor and its expression. A leaf with the label and ranks of
