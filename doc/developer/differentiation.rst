@@ -154,7 +154,8 @@ their exchange is an equivalent form of its own.
 
 What a symmetrizer over interchangeable slots cannot express is rejected rather than approximated: ``Symmetry::Symm``, for which
 SeQuant has no symmetrizer; two groups of interchangeable slots on one side; and a column-symmetric variable with unequal bra and
-ket ranks, whose unpaired slots core also permutes.
+ket ranks, whose unpaired slots core also permutes (one with at most one slot on each side has no permutation to
+express, and is accepted).
 
 Three more checks guard the matching itself. A leaf with :math:`x`'s label whose slots could hold elements of :math:`x`
 and that declares other symmetries would be read, position by position, as the same array with other symmetries. A leaf
