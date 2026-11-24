@@ -134,6 +134,9 @@ struct Comparison {
   std::string difference;
   /// whether every element was read, not a sample
   bool every_element = false;
+  /// how many of the nonzero elements count toward Sampling::count: all but
+  /// those of the draws of the diagonal, which a sample reads uncounted
+  std::size_t counted = 0;
 };
 
 /// @p a and @p b compared as arrays of the labels of @p free and their

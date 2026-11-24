@@ -203,6 +203,15 @@ enum class Draw {
 /// the most draws a sample takes per informative element it asks for
 constexpr std::size_t draws_per_element = 8;
 
+/// what a reading of assignments did
+struct Reading {
+  /// whether every assignment was read
+  bool every_element = false;
+  /// how many informative ones count toward sampling.count: all but those of
+  /// the draws of the second kind
+  std::size_t counted = 0;
+};
+
 /// calls @p f with each assignment of @p domains , in their order, or, where
 /// there are more than sampling.count, with assignments drawn at random until
 /// @p f says stop. The draws of a first kind go on until sampling.count of
@@ -217,8 +226,9 @@ constexpr std::size_t draws_per_element = 8;
 /// of an element coincide: there a label that takes no value of another group
 /// takes, half the time, the value of an earlier label over its range of its
 /// own group. @p groups gives the group of each label
-/// @return whether every assignment was read
-bool for_each_sampled(
+/// @return whether every assignment was read, and the informative ones that
+/// count
+Reading for_each_sampled(
     const Domains& domains, const container::svector<int>& groups,
     const Sampling& sampling,
     const std::function<Draw(const container::svector<int>&)>& f) {
@@ -255,24 +265,27 @@ bool for_each_sampled(
       for (std::size_t j = 0; j != k; ++j)
         has_diagonal = has_diagonal || (groups[j] == groups[k] &&
                                         domains[j].second == domains[k].second);
-    std::size_t informative = 0;
+    Reading result;
     const auto draws =
         sampling.draws ? sampling.draws : draws_per_element * sampling.count;
-    for (std::size_t n = 0; n != draws && informative != sampling.count; ++n)
+    for (std::size_t n = 0; n != draws && result.counted != sampling.count; ++n)
       for (const bool on_diagonal : {false, true}) {
         if (on_diagonal && !has_diagonal) continue;
         draw(on_diagonal ? diagonal : apart, on_diagonal);
         const auto read = f(numbers);
-        if (read == Draw::stop) return false;
-        if (read == Draw::informative && !on_diagonal) ++informative;
+        if (read == Draw::stop) return result;
+        if (read == Draw::informative && !on_diagonal) ++result.counted;
       }
-    return false;
+    return result;
   }
+  Reading result{.every_element = true};
   bool going = true;
   std::function<void(std::size_t)> each = [&](std::size_t k) {
     if (!going) return;
     if (k == domains.size()) {
-      going = f(numbers) != Draw::stop;
+      const auto read = f(numbers);
+      going = read != Draw::stop;
+      result.counted += read == Draw::informative;
       return;
     }
     for (const auto v : domains[k].second) {
@@ -281,7 +294,7 @@ bool for_each_sampled(
     }
   };
   each(0);
-  return true;
+  return result;
 }
 
 /// the group of each label of @p domains : the position in @p groups of the
@@ -1093,8 +1106,8 @@ namespace {
 /// calls @p f with each element of @p a and of @p b over the labels of
 /// @p free and their protoindices that @p sampling reads, and a description
 /// of where it is, until @p f says stop
-/// @return whether every element was read
-bool for_each_element(
+/// @return whether every element was read, and the informative ones that count
+Reading for_each_element(
     const ExprPtr& a, const ExprPtr& b, const container::set<Index>& free,
     const Data& data, const Sampling& sampling,
     const std::function<Draw(Number, Number,
@@ -1142,7 +1155,7 @@ Comparison compare_arrays(const ExprPtr& a, const ExprPtr& b,
                           const container::set<Index>& free, const Data& data,
                           const Sampling& sampling) {
   Comparison result;
-  result.every_element = for_each_element(
+  const auto reading = for_each_element(
       a, b, free, data, sampling, [&](Number x, Number y, const auto& where) {
         ++result.elements;
         const bool nonzero = is_nonzero(x, y);
@@ -1152,6 +1165,8 @@ Comparison compare_arrays(const ExprPtr& a, const ExprPtr& b,
             "at " + where() + ": " + printed(x) + " against " + printed(y);
         return Draw::stop;
       });
+  result.every_element = reading.every_element;
+  result.counted = reading.counted;
   return result;
 }
 
@@ -1323,7 +1338,7 @@ Comparison compare_tangents(const ExprPtr& f, const ExprPtr& r,
   container::svector<int> groups(f_domains.size(), 0);
   groups.resize(domains.size(), 1);
   Comparison result;
-  result.every_element = for_each_sampled(
+  const auto reading = for_each_sampled(
       domains, groups, sampling, [&](const container::svector<int>& all) {
         const container::svector<int> fv(all.begin(),
                                          all.begin() + f_labels.size()),
@@ -1371,6 +1386,8 @@ Comparison compare_tangents(const ExprPtr& f, const ExprPtr& r,
                             printed(found) + asymmetric;
         return Draw::stop;
       });
+  result.every_element = reading.every_element;
+  result.counted = reading.counted;
   return result;
 }
 

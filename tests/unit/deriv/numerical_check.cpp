@@ -133,18 +133,25 @@ void check_rule(std::wstring_view f, std::wstring_view x,
 }
 
 void require_same(const ExprPtr& a, const ExprPtr& b,
-                  const container::set<Index>& free, const Data& data) {
+                  const container::set<Index>& free, const Data& data,
+                  const Sampling& sampling) {
   INFO(text_of(a) << "\n  vs\n" << text_of(b));
-  const auto c = compare_arrays(a, b, free, data);
+  const auto c = compare_arrays(a, b, free, data, sampling);
   INFO(c.difference);
   REQUIRE(c.difference.empty());
   REQUIRE(c.nonzero != 0);
+  if (sampling.count != 0 && !c.every_element) {
+    INFO(c.counted << " nonzero elements counted, " << sampling.count
+                   << " requested");
+    REQUIRE(c.counted == sampling.count);
+  }
 }
 
 void require_different(const ExprPtr& a, const ExprPtr& b,
-                       const container::set<Index>& free, const Data& data) {
+                       const container::set<Index>& free, const Data& data,
+                       const Sampling& sampling) {
   INFO(text_of(a) << "\n  vs\n" << text_of(b));
-  const auto c = compare_arrays(a, b, free, data);
+  const auto c = compare_arrays(a, b, free, data, sampling);
   REQUIRE_FALSE(c.difference.empty());
   REQUIRE(c.nonzero != 0);
 }

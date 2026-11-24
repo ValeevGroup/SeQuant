@@ -36,16 +36,20 @@ void check_rule(std::wstring_view f, std::wstring_view x,
                 std::wstring_view expected, const Data& data = {});
 
 /// requires @p a and @p b to be the same nonzero array over @p free
-/// (compare_arrays()); by default the strength ε is real
+/// (compare_arrays()) at the elements @p sampling reads, by default every
+/// one; a sample must read the sampling.count nonzero elements it counts (see
+/// Comparison::counted). By default the strength ε is real
 void require_same(const ExprPtr& a, const ExprPtr& b,
                   const container::set<Index>& free = {},
-                  const Data& data = {.real = {L"ε"}});
+                  const Data& data = {.real = {L"ε"}},
+                  const Sampling& sampling = {});
 
 /// requires @p a and @p b to differ as arrays over @p free
 /// (compare_arrays()), read as require_same() reads them
 void require_different(const ExprPtr& a, const ExprPtr& b,
                        const container::set<Index>& free = {},
-                       const Data& data = {.real = {L"ε"}});
+                       const Data& data = {.real = {L"ε"}},
+                       const Sampling& sampling = {});
 
 }  // namespace sequant::deriv::test
 
