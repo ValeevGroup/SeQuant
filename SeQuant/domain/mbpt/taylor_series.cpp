@@ -66,6 +66,66 @@ ExprPtr coefficient(const Tensor& t, std::wstring_view label, std::size_t k,
                              {t.ket().begin(), t.ket().end()}, std::move(aux));
 }
 
+constexpr std::size_t max_order = 9;
+
+/// whether @p t has the slots of a strength tensor: one auxiliary index and
+/// no other slot
+bool strength_shaped(const Tensor& t) {
+  return t.bra_rank() == 0 && t.ket_rank() == 0 && t.aux_rank() == 1;
+}
+
+/// throws, @p where in front of the message, for a nonnull @p strength that
+/// taylor_series() rejects whatever its label and order
+void check_strength(const std::string& where, const ExprPtr& strength) {
+  const auto reject = [&where](const std::string& text) {
+    throw Exception(where + text);
+  };
+  const bool scalar = strength->is<Variable>();
+  const auto* s = strength->is<Tensor>() ? &strength->as<Tensor>() : nullptr;
+  if (!scalar && !(s && strength_shaped(*s)))
+    reject(
+        "the strength must be a Variable or a tensor with one auxiliary index "
+        "and no other slot");
+  if (scalar && strength->as<Variable>().conjugated())
+    reject("the strength must not be conjugated");
+  if (s && s->aux().begin()->has_proto_indices())
+    reject("the index of the strength must not carry protoindices");
+}
+
+/// throws, @p where in front of the message, for a null @p strength , and
+/// for a @p label , @p strength or @p order that taylor_series() rejects
+/// @return the labels of the coefficients of @p label through @p order
+container::set<std::wstring> check_arguments(const std::string& where,
+                                             std::wstring_view label,
+                                             const ExprPtr& strength,
+                                             std::size_t order) {
+  const auto reject = [&where](const std::string& text) {
+    throw Exception(where + text);
+  };
+  if (!strength) reject("null argument");
+  if (label.empty() || is_adjoint_label(label))
+    reject("the label must be nonempty and not an adjoint label");
+  check_strength(where, strength);
+  const bool scalar = strength->is<Variable>();
+  const auto* s = strength->is<Tensor>() ? &strength->as<Tensor>() : nullptr;
+  if (order > max_order)
+    reject("the order must be at most " + std::to_string(max_order) + ", not " +
+           std::to_string(order));
+
+  container::set<std::wstring> coefficients;
+  for (std::size_t k = 1; k <= order; ++k)
+    coefficients.emplace(
+        detail::decorate_with_pert_order(label, static_cast<int>(k)));
+  const auto strength_label = strip_adjoint_label(
+      scalar ? strength->as<Variable>().label() : s->label());
+  if (strength_label == label ||
+      coefficients.contains(std::wstring(strength_label)))
+    reject(
+        "the strength must not be labelled like a tensor to expand or a "
+        "coefficient");
+  return coefficients;
+}
+
 }  // namespace
 
 namespace detail {
@@ -86,34 +146,8 @@ void check_taylor_series(const ExprPtr& expr, std::wstring_view label,
   const auto reject = [&where](const std::string& text) {
     throw Exception(where + text);
   };
-  if (!expr || !strength) reject("null argument");
-  if (label.empty() || is_adjoint_label(label))
-    reject("the label must be nonempty and not an adjoint label");
-  const bool scalar = strength->is<Variable>();
-  const auto* s = strength->is<Tensor>() ? &strength->as<Tensor>() : nullptr;
-  if (!scalar &&
-      !(s && s->bra_rank() == 0 && s->ket_rank() == 0 && s->aux_rank() == 1))
-    reject(
-        "the strength must be a Variable or a tensor with one auxiliary index "
-        "and no other slot");
-  if (scalar && strength->as<Variable>().conjugated())
-    reject("the strength must not be conjugated");
-  if (s && s->aux().begin()->has_proto_indices())
-    reject("the index of the strength must not carry protoindices");
-  if (order > 9)
-    reject("the order must be at most 9, not " + std::to_string(order));
-
-  container::set<std::wstring> coefficients;
-  for (std::size_t k = 1; k <= order; ++k)
-    coefficients.emplace(
-        detail::decorate_with_pert_order(label, static_cast<int>(k)));
-  const auto strength_label = strip_adjoint_label(
-      scalar ? strength->as<Variable>().label() : s->label());
-  if (strength_label == label ||
-      coefficients.contains(std::wstring(strength_label)))
-    reject(
-        "the strength must not be labelled like a tensor to expand or a "
-        "coefficient");
+  if (!expr) reject("null argument");
+  const auto coefficients = check_arguments(where, label, strength, order);
   for_each_atom(expr, [&](const ExprPtr& leaf) {
     if (is_operator(*leaf))
       reject("the expression holds operators; expand its tensor form");
