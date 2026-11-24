@@ -101,6 +101,13 @@ TEST_CASE("latex", "[util]") {
     std::wstring hat_S = L"Ŝ";
     REQUIRE(hat_S.size() == 1);
     REQUIRE(io::latex::diactrics_to_string(hat_S) == L"\\hat{S}");
+    std::wstring dot_t = L"ṫ";
+    REQUIRE(dot_t.size() == 1);
+    REQUIRE(io::latex::diactrics_to_string(dot_t) == L"\\dot{t}");
+    const auto idot_t = ex<Tensor>(L"iṫ", bra{L"i_1"}, ket{L"a_1"});
+    const auto idot_t_latex = idot_t->to_latex();
+    CHECK(idot_t_latex.find(L"i\\dot{t}") != std::wstring::npos);
+    CHECK(idot_t_latex.find(L'ṫ') == std::wstring::npos);
   }
 
   SECTION("UTF->latex") {

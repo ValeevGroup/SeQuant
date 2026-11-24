@@ -310,6 +310,16 @@ std::basic_string<Char, Traits, Alloc> diactrics_to_string_impl(
           }
         }
       }  // circumflex/hat
+      {  // dot above
+         // lower-case characters with dot above
+        const container::map<str_t, str_t> lc = {
+            {SQ_STRLIT(Char, "ṫ"), SQ_STRLIT(Char, "\\dot{t}")}};
+        auto lc_it = lc.find(str_t{ch});
+        if (lc_it != lc.end()) {
+          append(lc_it->second);
+          replaced = true;
+        }
+      }  // dot above
       // pass through other non-ASCII characters
       if (!replaced && !result.empty()) result.push_back(ch);
     } else {  // ASCII character
