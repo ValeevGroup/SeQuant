@@ -325,6 +325,11 @@ class CC {
   /// the Wick vacuum; see hbar_connections().
   [[nodiscard]] LSTOptions lst_options() const;
 
+  /// @return the perturbation `Hʼ(rank, params)` similarity-transformed by the
+  /// cluster operator (see `mbpt::lst()`), truncated at `pertbar_comm_rank`
+  /// nested commutators (default: 2 for a one-body perturbation, else 4)
+  [[nodiscard]] ExprPtr pertbar(size_t rank, const OpParams& params) const;
+
   /// @brief computes reference expectation value of an expression. Dispatches
   /// to `mbpt::op::ref_av()`
   /// @param[in] expr input expression

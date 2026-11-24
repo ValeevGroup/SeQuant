@@ -314,6 +314,12 @@ ExprPtr CC::rdm(size_t rank, std::optional<size_t> comm_rank) const {
   return gamma;
 }
 
+ExprPtr CC::pertbar(size_t rank, const OpParams& params) const {
+  const auto truncate_at = opts_.pertbar_comm_rank.value_or(rank == 1 ? 2 : 4);
+  return mbpt::lst(Hʼ(rank, params), T(N, skip_singles()), truncate_at,
+                   lst_options());
+}
+
 std::vector<ExprPtr> CC::tʼ(size_t rank, size_t order,
                             std::optional<size_t> nbatch) const {
   if (opts_.hbar_singles_comm_rank > 0)
@@ -331,15 +337,7 @@ std::vector<ExprPtr> CC::tʼ(size_t rank, size_t order,
                  "CC::tʼ: the Bernoulli expansion is not supported yet");
   detail::enforce_reference_is_vacuum();
 
-  // construct h1_bar
-  // truncate h1_bar at rank 2 for one-body perturbation operator and at rank 4
-  // for two-body perturbation operator; unless specified otherwise
-  const auto h1_truncate_default = rank == 1 ? 2 : 4;
-  const auto h1_truncate_at =
-      opts_.pertbar_comm_rank.value_or(h1_truncate_default);
-  const auto h1_bar =
-      mbpt::lst(Hʼ(rank, {.order = order, .nbatch = nbatch}),
-                T(N, skip_singles()), h1_truncate_at, lst_options());
+  const auto h1_bar = pertbar(rank, {.order = order, .nbatch = nbatch});
 
   // construct [hbar, Tʼ(1)]
   const auto hbar_truncate_at = opts_.hbar_comm_rank.value_or(
@@ -399,17 +397,10 @@ std::vector<ExprPtr> CC::λʼ(size_t rank, size_t order,
   // construct hbar
   const auto hbar = this->hbar();
 
-  // construct h1_bar
-  // truncate h1_bar at rank 2 for one-body perturbation operator and at rank 4
-  // for two-body perturbation operator; unless specified otherwise
-  const auto h1_truncate_at = (rank == 1) ? opts_.pertbar_comm_rank.value_or(2)
-                                          : opts_.pertbar_comm_rank.value_or(4);
   // connected form (this path is non-unitary, see the assert above); the
   // op_connect built below is a superset of default_op_connections() and so
   // supplies the connectivity that makes it equivalent to the commutator
-  const auto h1_bar =
-      mbpt::lst(Hʼ(rank, {.order = order, .nbatch = nbatch}),
-                T(N, skip_singles()), h1_truncate_at, lst_options());
+  const auto h1_bar = pertbar(rank, {.order = order, .nbatch = nbatch});
 
   // construct [hbar, T(1)]
   const auto hbar_pert =
