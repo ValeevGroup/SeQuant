@@ -14,6 +14,7 @@
 #include <SeQuant/domain/mbpt/op.hpp>
 #include <SeQuant/domain/mbpt/taylor_series.hpp>
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -323,6 +324,74 @@ int main() {
         ex<Constant>(-1) * pow(deserialize(L"D{i_1;a_2}:N-N-N"), -2) *
             deserialize(L"r{a_2;i_1}:N-N-N"));
     // end-snippet-12
+  }
+
+  {
+    // start-snippet-13
+    // the perturbation index runs over the batching space z
+    auto registry = mbpt::make_min_sr_spaces();
+    mbpt::add_batching_spaces(registry);
+    auto context = get_default_context();
+    context.set(registry);
+    const auto scope = set_scoped_default_context(context);
+    // the strength, the frequency and the quasienergy Lagrangian of CCSD
+    const auto ε = deserialize(L"ε{;;z_9}:N-N-N");
+    const auto ω = deserialize(L"ω{;;z_91,z_92}:N-S-N");
+    const mbpt::CC cc{2};
+    const auto L = cc.quasienergy_lagrangian(ε);
+    // D: i d/dt of the Taylor series of `label`, in place of each tensor `leaf`
+    const auto D = [&](const ExprPtr& X, const wchar_t* leaf,
+                       const wchar_t* label) {
+      return mbpt::taylor_series_time_derivative(X, leaf, label, ε, ω, 1);
+    };
+    // the steady state through first order: the Taylor series of t and of λ,
+    // then each iṫ replaced by D of the Taylor series of t
+    const auto steady_state = [&](const ExprPtr& X) {
+      return D(
+          mbpt::taylor_series(mbpt::taylor_series(X, L"t", ε, 1), L"λ", ε, 1),
+          L"iṫ", L"t");
+    };
+    // the first-order doubles equations: the amplitude equations by λ, the
+    // multiplier equations by t and iṫ (the Euler-Lagrange equation)
+    const auto λ2 = deserialize(L"λ{i_1,i_2;a_1,a_2}:A-N-S");
+    const auto t2 = deserialize(L"t{a_1,a_2;i_1,i_2}:A-N-S");
+    const auto iṫ2 = deserialize(L"iṫ{a_1,a_2;i_1,i_2}:A-N-S");
+    const auto ε1 = deserialize(L"ε{;;z_1}:N-N-N");
+    const auto P = diff(L, {iṫ2});
+    const auto Ω = at_zero(diff(steady_state(diff(L, {λ2})), {ε1}), {ε});
+    const auto Ξ = at_zero(
+        diff(steady_state(diff(L, {t2})) - D(P, L"λ", L"λ"), {ε1}), {ε});
+    // CC::tʼ and CC::λʼ, whose frequency is one scalar ω
+    const auto ω0 = ex<Variable>(L"ω");
+    const auto tʼ2 = cc.tʼ(1, 1, 1)[2];
+    const auto λʼ2 = cc.λʼ(1, 1, 1)[2];
+    // at zero frequency the equations are those of CC::tʼ and CC::λʼ
+    require_equivalent(at_zero(Ω, {ω}), at_zero(tʼ2, {ω0}));
+    require_equivalent(at_zero(Ξ, {ω}), at_zero(λʼ2, {ω0}));
+    // the frequency terms
+    const auto Ω_ω = deserialize(
+        L"-1 Â{i_1,i_2;a_1,a_2}:A-N-S t¹{a_1,a_2;i_1,i_2;z_2}:A-N-S "
+        L"ω{;;z_1,z_2}:N-S-N");
+    const auto Ξ_ω = deserialize(
+        L"Â{a_1,a_2;i_1,i_2}:A-N-S λ¹{i_1,i_2;a_1,a_2;z_2}:A-N-S "
+        L"ω{;;z_1,z_2}:N-S-N");
+    require_equivalent(Ω - at_zero(Ω, {ω}), Ω_ω);
+    require_equivalent(Ξ - at_zero(Ξ, {ω}), Ξ_ω);
+    // the reduced linear response function: t through first order and λ
+    // through zeroth, which leaves λ as it is; it holds no frequency
+    const auto ε2 = deserialize(L"ε{;;z_2}:N-N-N");
+    const auto S = D(mbpt::taylor_series(L, L"t", ε, 1), L"iṫ", L"t");
+    const auto F2 = at_zero(diff(S, {ε1, ε2}), {ε});
+    std::size_t frequencies = 0;
+    F2->visit(
+        [&frequencies](const ExprPtr& leaf) {
+          frequencies +=
+              leaf->is<Tensor>() && leaf->as<Tensor>().label() == L"ω";
+        },
+        /*atoms_only=*/true);
+    if (F2->is_zero() || frequencies != 0)
+      throw Exception("unexpected linear response function");
+    // end-snippet-13
   }
 
   return 0;

@@ -216,15 +216,46 @@ their reference equations in full and the remaining identities on one amplitude 
 equations. The finite differences of the Hartree-Fock energy in a strength tensor then check its derivatives at one
 value of the perturbation index and one pair of different values only.
 
+The response tests (``deriv/response/...``, tag ``[response]``) derive the equations and functions from
+``CC::quasienergy_lagrangian`` as :ref:`the user page <differentiation-response-functions>` describes, and compare them
+numerically, most at a sample of elements, with expressions derived independently:
+
+- the Lagrangian at zero strength and zero ``iṫ`` with the ground-state Lagrangian, and its derivative by the strength
+  with :math:`\langle 0 | (1 + \hat\Lambda) \bar h^{(1)} | 0 \rangle` built from ``mbpt``'s operators;
+- the first-order amplitude and multiplier equations with ``CC::tʼ`` and ``CC::λʼ``: spin-orbital, closed-shell, and in
+  the open-shell and pair-specific CC variants of the identities layer;
+- the second-order equations with the chain rule written out with directional derivatives of the parts of
+  :math:`\partial L / \partial \lambda`, :math:`\partial L / \partial t` and :math:`\partial L / \partial (i\dot t)` of
+  explicit order 0 and 1 in the strength;
+- the reduced linear and quadratic response functions with eqs (5.32) and (5.33) of Christiansen, Jørgensen, Hättig,
+  Int. J. Quantum Chem. 68, 1 (1998), each matrix of the printed formulas built as a derivative of the Lagrangian, and
+  the linear one also with the polarizability expressions of doi 10.1002/wcms.1406, eqs 39 and 45, written with
+  SeQuant's operators;
+- the full minus the reduced linear response function with the pairings of the equations with the coefficients that
+  the reduced function leaves out;
+- identities that hold for any function of the strengths: the exchange of two perturbation indices, the truncation that
+  leaves the derivatives through its degree unchanged, and the adjoint of a response function as its complex conjugate.
+
+As in the identities layer, each numerical comparison is shown to fail on one deliberately wrong expression, such as
+an equation without its frequency term or a printed formula with another factor. The heavier cases, most of them at
+every element, carry the hidden tag ``[.slow]`` and run in no CI job; run them with
+``unit_tests-sequant-deriv "[.slow]"``. A filter such as ``"[response]"`` or ``"deriv/response/*"`` selects them too;
+``"[response]~[.slow]"`` selects the others. With ``SEQUANT_SKIP_LONG_TESTS`` only the test case of the Lagrangian
+itself, without the numerical comparison of its text round trip, and three comparisons run: the first-order amplitude
+and multiplier equations of rank 1 against ``CC::tʼ`` and ``CC::λʼ``, and the second-order rank-1 amplitude equation
+from the steady state of ``diff(L, {λ})``, ``λ`` of rank 1, truncated at strength degree 2 against that from the
+untruncated steady state; the time derivative of a Taylor series is then compared with the engine's through order 2,
+not 3.
+
 Generators of functions
 -------------------------
 
-``mbpt::taylor_series`` and the generators in ``mbpt::hf`` (see the user page) write the functions that the engine
-differentiates. They live in the many-body layer, ``SeQuant/domain/mbpt``: ``taylor_series`` labels its coefficients
-with the perturbation orders of ``mbpt``'s perturbation operators (``t¹``) and recognizes ``mbpt`` operators in order to
-reject them, and the ``hf`` generators are built from ``mbpt``'s operators. ``SeQuant::mbpt`` does not link
-``SeQuant::deriv``: the derivative is the caller's few calls. Their tests are in ``tests/unit/deriv``, where the
-numerical check is.
+``mbpt::taylor_series``, ``mbpt::taylor_series_time_derivative``, ``mbpt::truncate_taylor_series``, the generators in
+``mbpt::hf`` and ``CC::quasienergy_lagrangian`` (see the user page) write the functions that the engine differentiates.
+They live in the many-body layer, ``SeQuant/domain/mbpt``: ``taylor_series`` labels its coefficients with the
+perturbation orders of ``mbpt``'s perturbation operators (``t¹``) and recognizes ``mbpt`` operators in order to reject
+them, and the ``hf`` generators are built from ``mbpt``'s operators. ``SeQuant::mbpt`` does not link ``SeQuant::deriv``:
+the derivative is the caller's few calls. Their tests are in ``tests/unit/deriv``, where the numerical check is.
 
 ``taylor_series`` does not use core's ``replace`` (``SeQuant/core/utility/expr.hpp``). There a target finds only
 leaves over the same index spaces, so ``f{p_1;p_2}`` does not find ``f{i_1;a_1}``, and an index that only the
@@ -233,3 +264,20 @@ leaves of the label would hold it in four slots. ``taylor_series`` visits the le
 from the leaf itself. Every index it adds is a new temporary index from core's counter (``Index::make_tmp_index``),
 skipping the names already used in the expression, so it is new whatever state the counter is in; ``hf::energy`` and
 ``hf::orthonormalized`` take their new summed indices the same way.
+
+Three design decisions shape the response generators (see :ref:`the user page <differentiation-response-functions>`).
+The time derivative of the amplitudes is a tensor of its own, ``iṫ``: the quasienergy Lagrangian is then a polynomial
+in its leaves, and both stationarity conditions are derivatives by leaves. The frequency is a tensor, ``ω{;;u,z}``,
+rather than a number per perturbation: ``ε{;;u} ω{;;u,z} p{...;z}`` keeps every index in at most two slots, where
+``ω_z ε{;;z} p{...;z}`` would put ``z`` in three. And the steady state is a substitution: no expression holds anything
+oscillating or a time integral.
+
+``taylor_series_time_derivative`` writes each term of order :math:`k` with ``detail::taylor_series_term``, the function
+with which ``taylor_series`` writes its terms, and relies on its layout: a product of the coefficient first, then the
+:math:`k` strength factors ``ε{;;z_1} ... ε{;;z_k}``. It replaces the :math:`j`-th strength factor in turn by
+``ε{;;u} ω{;;u,z_j}``, with a new ``u``. It does not call ``diff``, so that ``SeQuant::mbpt`` still does not link
+``SeQuant::deriv``; its tests compare it with :math:`\varepsilon_u\, \omega_{uw}` times the derivative by
+:math:`\varepsilon_w` that ``diff`` takes of the Taylor series. ``truncate_taylor_series`` is a pass over the expanded
+expression, since ``taylor_series`` puts an unexpanded sum in place of each leaf and the degree of a product in the
+strength is known only after expansion. It counts a factor of a strength tensor by its label and its slots, whatever its
+index is named.

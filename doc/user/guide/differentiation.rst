@@ -221,7 +221,8 @@ Responses
 ``diff`` takes the dependence on a differentiation variable from ``E`` as written. To differentiate with respect to the
 strength :math:`\varepsilon` of a perturbation, write every quantity that depends on it as its series in
 :math:`\varepsilon`, differentiate, and set :math:`\varepsilon = 0` with ``at_zero``. The :math:`n`-th derivative at
-zero is :math:`n!` times the coefficient of :math:`\varepsilon^n`. The example writes the series by hand;
+zero is :math:`n!` times the coefficient of :math:`\varepsilon^n`; `Coupled-cluster response functions`_ derives the
+coupled-cluster response equations and functions this way. The example writes the series by hand;
 ``mbpt::taylor_series`` writes it for every tensor of a label (see `Taylor series substitution`_):
 
 .. literalinclude:: /examples/user/differentiation.cpp
@@ -524,3 +525,178 @@ The generators expect what follows:
 - **Integrals in h and g.** ``orthonormalized`` needs no rotation, only the complete space. It throws for an expression
   that still holds ``f`` (it takes the result of ``energy``, not of ``rotated_energy``), ``h⁺`` or ``g⁺``, or an
   ``mbpt`` operator, and for a leg of ``h`` or ``g`` that carries protoindices (pair-specific orbitals) or a spin.
+
+.. _differentiation-response-functions:
+
+Coupled-cluster response functions
+------------------------------------
+
+The coupled-cluster response equations and response functions are derivatives of the quasienergy Lagrangian. SeQuant
+returns the Lagrangian, :func:`sequant::mbpt::CC::quasienergy_lagrangian`. The caller derives the equations and
+functions from it with ``diff``, ``at_zero``, ``taylor_series`` and two more functions declared next to
+``taylor_series``, :func:`sequant::mbpt::taylor_series_time_derivative` and
+:func:`sequant::mbpt::truncate_taylor_series`. No function returns the response equations themselves: each is a few
+calls, and the caller chooses the orders of the Taylor series, which decide which terms the result holds (see
+`Response equations and functions`_). The two functions belong to ``SeQuant::mbpt``, as ``taylor_series`` does:
+``taylor_series_time_derivative`` writes the coefficients of the Taylor series as ``taylor_series`` does, and both take
+the strength that ``taylor_series`` takes.
+
+The quasienergy Lagrangian
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+:func:`sequant::mbpt::CC::quasienergy_lagrangian` returns the quasienergy Lagrangian at one time (Helgaker et al.,
+Chem. Rev. 112, 543 (2012)),
+
+.. math::
+
+   L = \langle 0 | (1 + \hat\Lambda)\, e^{-\hat T} \Bigl(\hat H + \sum_z \varepsilon_z \hat h^{(1)}_z
+   - i \frac{\partial}{\partial t}\Bigr) e^{\hat T} | 0 \rangle
+   = \mathcal{H}(t, \lambda; \varepsilon) - \langle \lambda, i\dot t \rangle.
+
+Its parts are these:
+
+- A *perturbation* is a one-body Hermitian operator :math:`\hat h^{(1)}_z` at a frequency. It enters linearly in its
+  *strength* :math:`\varepsilon_z`. The *perturbation index* :math:`z` numbers the perturbations.
+- The strength is a strength tensor (see `Taylor series substitution`_), such as ``ε{;;z_9}``. Its label is neither an
+  adjoint label nor that of another tensor of :math:`L`, and its index is in the batching space ``z`` and is not a
+  temporary index. :math:`\hat h^{(1)}_z` is SeQuant's one-body perturbation ``h¹{p_1;p_2;z_9}``, the one ``CC::tʼ``
+  and ``CC::λʼ`` use, with the index of the strength.
+- :math:`\mathcal{H}` is the same expectation value without :math:`-i\, \partial/\partial t`.
+- The *pairing* :math:`\langle \lambda, x \rangle` sums :math:`\lambda_\mu x_\mu` over the unique excitations
+  :math:`\mu`.
+- ``iṫ`` is a tensor of its own. It stands for :math:`i` times the time derivative of the amplitudes ``t``, has the
+  slots and symmetries of ``t``, and is written ``L"iṫ"``, with the precomposed letter U+1E6B.
+
+:math:`L` is a polynomial in its tensors. The response is orbital-unrelaxed: the orbitals do not depend on the strength.
+The member supports the traditional ansatz with the Wick vacuum as reference, and throws :class:`sequant::Exception`
+otherwise. The options ``hbar_comm_rank`` and ``pertbar_comm_rank`` of ``CC`` truncate the similarity transformations
+of :math:`\hat H` and :math:`\hat h^{(1)}_z` inside :math:`\mathcal{H}`; with the defaults nothing is truncated. The
+equations derived from a truncated Lagrangian are its derivatives. Under a user-set ``hbar_comm_rank`` they are not
+those of ``CC::tʼ`` and ``CC::λʼ``, which build their transformations differently.
+
+The Lagrangian of the theory is the real part of :math:`L`. SeQuant does not take the real part: the amplitudes, the
+multipliers and the strengths enter :math:`L` unconjugated, and every equation and function below is a derivative of
+:math:`L` as it is. The real part is left to evaluation (see `What is left to evaluation`_).
+
+Equations of motion
+^^^^^^^^^^^^^^^^^^^^^^
+
+The time average of the Lagrangian is stationary in the amplitudes and in the multipliers. Each stationarity condition
+is a derivative of :math:`L`:
+
+- by the multipliers, the *amplitude equations* :math:`\Omega = \partial \mathcal{H} / \partial \lambda - i\dot t = 0`,
+  ``diff(L, {λ})``;
+- by the amplitudes, the *multiplier equations*, which are the Euler-Lagrange equation
+
+  .. math::
+
+     \Xi = \frac{\partial L}{\partial t} - i \frac{d}{dt} \frac{\partial L}{\partial (i\dot t)}
+     = \frac{\partial \mathcal{H}}{\partial t} + i\dot\lambda = 0.
+
+  Its first term is ``diff(L, {t})``. Its second is :math:`i\, d/dt` of :math:`P` = ``diff(L, {iṫ})``, which is
+  :math:`-\lambda`.
+
+The steady state
+^^^^^^^^^^^^^^^^^^^
+
+In the steady state, the amplitudes and the multipliers depend on time only through the strengths, each of which
+oscillates as :math:`\varepsilon_z e^{-i\omega_z t}`. On a function of the strengths, :math:`i\, d/dt` is then the
+frequency-weighted derivative
+
+.. math::
+
+   D = \sum_{uz} \varepsilon_u\, \omega_{uz} \frac{\partial}{\partial \varepsilon_z}.
+
+Here :math:`\omega_{uz}` is the *frequency tensor* ``ω{;;u,z}``, the matrix of :math:`i\, \partial/\partial t` on the
+Fourier components of the field. In practice it is diagonal, :math:`\omega_{uz} = \omega_z \delta_{uz}`.
+
+``taylor_series_time_derivative(X, leaf, label, ε, ω, n)`` replaces each tensor labelled ``leaf`` in ``X`` by :math:`D`
+of the Taylor series of ``label`` through order ``n``. ``ω`` gives the label and the symmetries of the frequency tensor;
+its index names are not used. The function has two uses:
+
+- The *steady state* :math:`S` of an expression replaces ``t`` and ``λ`` by their Taylor series, with
+  ``mbpt::taylor_series``, and then each ``iṫ`` by :math:`D` of the Taylor series of ``t``,
+  ``taylor_series_time_derivative(X, L"iṫ", L"t", ε, ω, n)``, through the same order :math:`n` as the Taylor series of
+  ``t``. Another order is rejected where the expression holds a coefficient of ``t``. The Taylor series come first
+  because ``taylor_series`` rejects an expression that already holds ``t¹``.
+- The time derivative :math:`D[P]` is ``taylor_series_time_derivative(P, L"λ", L"λ", ε, ω, n)``, applied to :math:`P`
+  as ``diff`` returns it: :math:`P` is linear in ``λ`` and holds nothing else that depends on time. The steady state of
+  :math:`P` holds coefficients of ``λ`` and is rejected.
+
+Differentiate :math:`L` by ``λ``, ``t`` and ``iṫ`` before taking the steady state. The steady state holds no ``iṫ``, so
+:math:`P` cannot be taken from it, and the multiplier equations would lose their frequency term.
+
+Response equations and functions
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The response equations and functions of order :math:`k` are :math:`k`-th derivatives by the strength at zero strength.
+Each derivative is taken by an element of the strength with an index of its own, such as ``ε{;;z_1}``, ``ε{;;z_2}``,
+..., written ``ε_1``, ``ε_2``, ... below:
+
+- the amplitude equations of order :math:`k` are ``at_zero(diff(S(diff(L, {λ})), {ε_1, ..., ε_k}), {ε})``, with
+  ``t`` through order :math:`k`; for a diagonal :math:`\omega` their part in :math:`t^{(k)}` is
+  :math:`(A - \omega_{z_1} - \cdots - \omega_{z_k})\, t^{(k)}`, :math:`A` the coupled-cluster Jacobian;
+- the multiplier equations of order :math:`k` are ``at_zero(diff(S(diff(L, {t})) - D[P], {ε_1, ..., ε_k}), {ε})``,
+  with ``t`` and ``λ`` through order :math:`k`;
+- the response function of order :math:`N` is ``at_zero(diff(S(L), {ε_1, ..., ε_N}), {ε})``.
+
+The orders of the Taylor series are the caller's choice. Terms are removed only by those orders, by ``at_zero`` and by
+``truncate_taylor_series``:
+
+- With ``t`` and ``λ`` through :math:`N`, the response function holds every term.
+- With ``t`` through :math:`\lfloor N/2 \rfloor` and ``λ`` through :math:`\lfloor (N-1)/2 \rfloor`, it is the
+  *reduced* function of the :math:`2n+1` and :math:`2n+2` rules. The reduced function holds no ``ω``. It equals the
+  full function where the amplitudes and multipliers solve their equations and the frequencies sum to zero. At
+  :math:`N = 2` and :math:`N = 3` the reduced functions are eqs (5.32) and (5.33) of Christiansen, Jørgensen, Hättig,
+  Int. J. Quantum Chem. 68, 1 (1998), with the printed factors, without their symmetrization over :math:`\pm\omega` (see
+  `What is left to evaluation`_).
+
+``truncate_taylor_series(S, ε, N)`` expands ``S`` and drops the products with more than :math:`N` strength factors. The
+derivatives through order :math:`N` at zero strength are unchanged. Truncating the steady state before the :math:`N`
+derivatives makes them much cheaper when the Taylor series hold high orders.
+
+The example derives the first-order doubles equations and the linear response function of coupled-cluster singles and
+doubles. ``CC::tʼ`` and ``CC::λʼ`` write one scalar frequency ``ω`` for every perturbation; with
+:math:`\omega_{uz} = \omega\, \delta_{uz}` the equations are theirs. The example compares their parts at zero frequency
+and their frequency terms separately, and checks that the reduced linear response function holds no frequency:
+
+.. literalinclude:: /examples/user/differentiation.cpp
+   :language: cpp
+   :start-after: start-snippet-13
+   :end-before: end-snippet-13
+   :dedent: 4
+
+For closed-shell equations, trace the Lagrangian first, ``closed_shell_spintrace(L, {})``, and differentiate by the
+leaves as the traced Lagrangian writes them. As for the ground state (see
+`The symmetry of the differentiation variable`_), a derivative is SeQuant's traced equation once put through its
+biorthogonal transform. To trace a spin-orbital equation afterwards with
+:func:`sequant::mbpt::closed_shell_CC_spintrace_v2`, first multiply a rank-1 equation by its projector, such as
+``Â{a_1;i_1}``: the derivative by a rank-1 leaf carries none.
+
+What a result represents
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- **No adjoint or conjugation before differentiating.** The equations and functions are derivatives of :math:`L` as it
+  is. The adjoint of a result is its complex conjugate.
+- **The frequency tensor is** ``ω{;;u,z}:N-S-N`` (bra-ket symmetric, so it is real and keeps its label under
+  ``adjoint``), **and its two indices are not interchangeable.** ``ω{;;u,z}`` and ``ω{;;z,u}`` are different tensors
+  (see the note in `Taylor series substitution`_): the first index is that of the strength in :math:`D`, the second
+  that of the coefficient.
+- **Coefficients of order two and higher are determined only in their part symmetric in the perturbation indices.**
+  ``t²{...;z_1,z_2}`` and ``t²{...;z_2,z_1}`` are different tensors to SeQuant (see the note in `Taylor series
+  substitution`_), and a result holds both; a solver treats :math:`t^{(k)}` and :math:`\lambda^{(k)}` as symmetric in
+  their perturbation indices.
+
+What is left to evaluation
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- **The frequency condition.** The equations hold at any frequencies. A response function is physical only at values
+  of its perturbation indices whose frequencies sum to zero; no expression imposes it.
+- **The real part.** The physical response function is the derivative of the real part of the Lagrangian,
+  :math:`\langle\langle V_{B_0}; V_{B_1}, \ldots \rangle\rangle = \frac{1}{2} [F_N(B_0, B_1, \ldots) + F_N(-B_0, -B_1,
+  \ldots)^*]`, with :math:`F_N` the response function that the calls above give and :math:`-B` the partner of the
+  perturbation :math:`B` (frequency :math:`-\omega_B`): the symmetrization over :math:`\pm\omega` of Christiansen,
+  Jørgensen and Hättig.
+- **The reference value at first order.** :math:`\hat h^{(1)}` is normal ordered relative to the reference, so the
+  first-order function lacks the reference value of the perturbation, ``h¹{i_1;i_1;z_1}`` summed over the occupied
+  ``i_1``, as the ground-state Lagrangian lacks the reference energy. A first-order property adds it.

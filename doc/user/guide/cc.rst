@@ -80,6 +80,8 @@ Coupled-Cluster Response
    std::vector<ExprPtr> λʼ(size_t rank = 1, size_t order = 1);
 
 Derives perturbed amplitude equations for response theory calculations.
+:func:`sequant::mbpt::CC::quasienergy_lagrangian` returns the quasienergy Lagrangian, whose derivatives are the response
+equations of any order and the response functions (see :ref:`differentiation-response-functions`).
 
 Equation-of-Motion Coupled-Cluster
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
