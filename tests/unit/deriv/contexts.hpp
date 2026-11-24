@@ -19,6 +19,11 @@ using ContextScope = sequant::detail::ImplicitContextResetter<
 /// the default context with the batching space z, while the result lives
 [[nodiscard]] ContextScope with_batching_spaces();
 
+/// the context of the CC variants (csv_cc_context(): Complete
+/// canonicalization) over their registry with the batching space z, while the
+/// result lives
+[[nodiscard]] ContextScope response_context();
+
 }  // namespace sequant::deriv::test
 
 #endif  // SEQUANT_TESTS_UNIT_DERIV_CONTEXTS_HPP

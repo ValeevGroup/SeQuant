@@ -30,6 +30,10 @@ bool is_operator(const Expr& e) {
          dynamic_cast<const BOperatorBase*>(&e);
 }
 
+bool strength_shaped(const Tensor& t) {
+  return t.bra_rank() == 0 && t.ket_rank() == 0 && t.aux_rank() == 1;
+}
+
 ExprPtr tensor_like(const Tensor& model, std::wstring_view label,
                     container::svector<Index> b, container::svector<Index> k,
                     container::svector<Index> a) {
@@ -70,12 +74,6 @@ ExprPtr coefficient(const Tensor& t, std::wstring_view label, std::size_t k,
 
 constexpr std::size_t max_order = 9;
 
-/// whether @p t has the slots of a strength tensor: one auxiliary index and
-/// no other slot
-bool strength_shaped(const Tensor& t) {
-  return t.bra_rank() == 0 && t.ket_rank() == 0 && t.aux_rank() == 1;
-}
-
 /// throws, @p where in front of the message, for a nonnull @p strength that
 /// taylor_series() rejects whatever its label and order
 void check_strength(const std::string& where, const ExprPtr& strength) {
@@ -84,7 +82,7 @@ void check_strength(const std::string& where, const ExprPtr& strength) {
   };
   const bool scalar = strength->is<Variable>();
   const auto* s = strength->is<Tensor>() ? &strength->as<Tensor>() : nullptr;
-  if (!scalar && !(s && strength_shaped(*s)))
+  if (!scalar && !(s && detail::strength_shaped(*s)))
     reject(
         "the strength must be a Variable or a tensor with one auxiliary index "
         "and no other slot");
@@ -317,7 +315,7 @@ ExprPtr truncate_taylor_series(const ExprPtr& expr, const ExprPtr& strength,
         b->as<Variable>().label() == label)
       conjugated = conjugated != b->as<Variable>().conjugated();
     else if (b->is<Tensor>() && strength->is<Tensor>() &&
-             strength_shaped(b->as<Tensor>()) &&
+             detail::strength_shaped(b->as<Tensor>()) &&
              strip_adjoint_label(b->as<Tensor>().label()) ==
                  strip_adjoint_label(label))
       conjugated = b->as<Tensor>().label() != label;

@@ -1,21 +1,56 @@
 #include "response.hpp"
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/deriv/deriv.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
+#include <SeQuant/domain/mbpt/models/cc.hpp>
+#include <SeQuant/domain/mbpt/op.hpp>
 #include <SeQuant/domain/mbpt/taylor_series.hpp>
 
 #include "evaluator.hpp"
 
 #include <algorithm>
 #include <string>
+#include <utility>
 
 namespace sequant::deriv::test {
 
+namespace {
+
+/// @p label {first_1…first_r;second_1…second_r}:A-N-S of rank r = @p rank
+ExprPtr antisymmetric_leaf(std::wstring_view label, std::size_t rank,
+                           std::wstring_view first, std::wstring_view second) {
+  container::svector<Index> b, k;
+  for (std::size_t n = 1; n <= rank; ++n) {
+    b.emplace_back(std::wstring(first) + L"_" + std::to_wstring(n));
+    k.emplace_back(std::wstring(second) + L"_" + std::to_wstring(n));
+  }
+  return ex<Tensor>(label, bra(std::move(b)), ket(std::move(k)), aux{},
+                    Symmetry::Antisymm, BraKetSymmetry::Nonsymm,
+                    ColumnSymmetry::Symm);
+}
+
+}  // namespace
+
 ExprPtr strength_at(int k) {
   return deserialize(L"ε{;;z_" + std::to_wstring(k) + L"}:N-N-N");
+}
+
+ExprPtr excitation_leaf(std::wstring_view label, std::size_t rank) {
+  return antisymmetric_leaf(label, rank, L"a", L"i");
+}
+
+ExprPtr deexcitation_leaf(std::wstring_view label, std::size_t rank) {
+  return antisymmetric_leaf(label, rank, L"i", L"a");
+}
+
+ExprPtr ground_state_lagrangian(const mbpt::CC& cc, std::size_t rank) {
+  return simplify(
+      mbpt::op::ref_av((1 + mbpt::op::Λ(rank, cc.skip_singles())) * cc.hbar(),
+                       {.connect = cc.hbar_connections()}));
 }
 
 container::set<Index> z_indices(std::size_t n) {

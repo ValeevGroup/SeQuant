@@ -1,8 +1,13 @@
+#include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/container.hpp>
+#include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/index.hpp>
+#include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/runtime.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/domain/mbpt/bernoulli.hpp>
 #include <SeQuant/domain/mbpt/context.hpp>
@@ -10,6 +15,7 @@
 #include <SeQuant/domain/mbpt/models/cc.hpp>
 #include <SeQuant/domain/mbpt/op.hpp>
 #include <SeQuant/domain/mbpt/spin.hpp>
+#include <SeQuant/domain/mbpt/taylor_series.hpp>
 #include <SeQuant/domain/mbpt/utils.hpp>
 
 #include <algorithm>
@@ -17,6 +23,7 @@
 #include <memory>
 #include <new>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -439,6 +446,66 @@ std::vector<ExprPtr> CC::λʼ(size_t rank, size_t order,
         this->ref_av(freq_term, {});
   }
   return result;
+}
+
+ExprPtr CC::quasienergy_lagrangian(const ExprPtr& strength) const {
+  const auto rejected = [](const std::string& what) {
+    return Exception("mbpt::CC::quasienergy_lagrangian: " + what);
+  };
+  if (opts_.ansatz != Ansatz::T)
+    throw rejected("only the traditional ansatz is supported");
+  if (!detail::reference_is_vacuum())
+    throw rejected("the reference must be the Wick vacuum");
+  if (!strength) throw rejected("the strength is null");
+  const auto shape =
+      "the strength must be a tensor with one auxiliary index and no other "
+      "slot";
+  if (!strength->is<Tensor>()) throw rejected(shape);
+  const auto& s = strength->as<Tensor>();
+  if (!detail::strength_shaped(s)) throw rejected(shape);
+  if (is_adjoint_label(s.label()))
+    throw rejected("the strength must not have an adjoint label");
+  // Hʼ makes its index in the space z from the ordinal alone
+  const auto& index = *s.aux().begin();
+  const auto* z =
+      get_default_context().index_basis_registry()->retrieve_space_ptr(L"z");
+  if (!z || index.basis() != IndexBasis(*z))
+    throw rejected("the strength index must be in the batching index space z");
+  if (index.has_proto_indices())
+    throw rejected("the strength index must have no protoindices");
+  const auto ordinal = index.ordinal();
+  if (!ordinal || *ordinal >= Index::min_tmp_index())
+    throw rejected(
+        "the strength index must have an ordinal below "
+        "Index::min_tmp_index()");
+
+  const auto skip = skip_singles();
+  const auto hamiltonian = this->ref_av(
+      (1 + Λ(N, skip)) *
+          (hbar() +
+           strength * pertbar(1, {.order = 1, .batch_ordinals = {*ordinal}})),
+      concat(hbar_connections(), {{L"h¹", L"t"}}));
+  const auto pairing = detail::substituted(
+      this->ref_av(Λ(N, skip) * T(N, skip), {}),
+      [](const Tensor& t) -> ExprPtr {
+        if (t.label() != L"t") return nullptr;
+        return detail::tensor_like(t, L"iṫ", {t.bra().begin(), t.bra().end()},
+                                   {t.ket().begin(), t.ket().end()},
+                                   {t.aux().begin(), t.aux().end()});
+      });
+  auto result = hamiltonian - pairing;
+  // the factors of the strength are its only tensors of that shape
+  detail::for_each_atom(result, [&](const ExprPtr& atom) {
+    const auto& b = detail::base_of(atom);
+    if (!b->is<Tensor>()) return;
+    const auto& t = b->as<Tensor>();
+    if (strip_adjoint_label(t.label()) == s.label() &&
+        !detail::strength_shaped(t))
+      throw rejected(
+          "the strength must be labelled unlike the other tensors of the "
+          "Lagrangian");
+  });
+  return simplify(std::move(result));
 }
 
 namespace {

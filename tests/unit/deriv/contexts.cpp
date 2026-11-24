@@ -2,6 +2,9 @@
 
 #include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
+#include "csv_test_utils.hpp"
+
+#include <utility>
 
 namespace sequant::deriv::test {
 
@@ -22,6 +25,13 @@ ContextScope with_batching_spaces() {
   auto context = get_default_context();
   context.set(registry);
   return set_scoped_default_context(context);
+}
+
+ContextScope response_context() {
+  auto registry = tests::csv::csv_cc_registry();
+  mbpt::add_batching_spaces(registry);
+  return set_scoped_default_context(
+      tests::csv::csv_cc_context(std::move(registry)));
 }
 
 }  // namespace sequant::deriv::test

@@ -11,6 +11,7 @@ add_executable(unit_tests-sequant-deriv ${BUILD_BY_DEFAULT}
     "test_deriv_hf_numeric.cpp"
     "test_deriv_identities.cpp"
     "test_deriv_numerical_check.cpp"
+    "test_deriv_response.cpp"
     "test_deriv_rules.cpp"
     "test_deriv_taylor_series.cpp"
 )

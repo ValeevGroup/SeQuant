@@ -232,6 +232,38 @@ class CC {
       size_t rank = 1, size_t order = 1,
       std::optional<size_t> nbatch = std::nullopt) const;
 
+  /// @return the coupled-cluster quasienergy Lagrangian at one time,
+  /// simplified [Helgaker et al., Chem. Rev. 112, 543 (2012), eq 494]:
+  /// ⟨0|(1+Λ) e^(−T) (H + Σ_z ε_z h¹_z − i∂/∂t) e^T|0⟩ = ℋ − ⟨λ, iṫ⟩
+  /// @details The terms. z numbers the perturbations, ε_z is the element z of
+  /// @p strength , and h¹_z is `Hʼ(1, {.order = 1, .batch_ordinals = {k}})`,
+  /// k the ordinal of the index of @p strength , so that the two share that
+  /// index. ℋ is the same expectation value without −i∂/∂t, and ⟨λ, iṫ⟩ sums
+  /// over unique excitations. iṫ (U+0069 U+1E6B) is a tensor with the slots
+  /// of t that stands for i times the time derivative of t; it has no entry
+  /// in the operator registry. The result is a polynomial in f, g, h¹, ε, t,
+  /// λ and iṫ.
+  ///
+  /// What is left to the caller. The result holds no reference value
+  /// ⟨0|V|0⟩ of the perturbation V = Σ_z ε_z h¹_z, as the ground-state
+  /// Lagrangian holds no reference energy. The theory defines the Lagrangian
+  /// as the real part of this expression; taking it is left to the evaluator.
+  ///
+  /// Truncation. The options `hbar_comm_rank` and `pertbar_comm_rank`
+  /// truncate the two similarity transformations inside ℋ, of H and of h¹_z;
+  /// with the defaults nothing is truncated. The equations derived from a
+  /// truncated Lagrangian are its derivatives, which are not those of tʼ()
+  /// and λʼ() under a user-set `hbar_comm_rank`: those build their
+  /// transformations differently.
+  /// @param strength ε{;;z_k}: a tensor with one auxiliary index and no other
+  /// slot, labelled neither with an adjoint label nor like another tensor of
+  /// the result; the index is in the batching index space `z` (see
+  /// mbpt::add_batching_spaces()), has no protoindices and an ordinal below
+  /// Index::min_tmp_index()
+  /// @throw Exception unless the ansatz is `Ansatz::T` and the reference is
+  /// the Wick vacuum, and for any other @p strength
+  [[nodiscard]] ExprPtr quasienergy_lagrangian(const ExprPtr& strength) const;
+
   // clang-format off
   /// @brief derives right-side sigma equations for EOM-CC
   /// @param np number of particle creators in R operator

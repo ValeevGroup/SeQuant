@@ -9,10 +9,24 @@
 #include <functional>
 #include <string_view>
 
+namespace sequant::mbpt {
+class CC;
+}
+
 namespace sequant::deriv::test {
 
 /// the strength ε{;;z_k}:N-N-N
 ExprPtr strength_at(int k);
+
+/// @p label {a_1…a_r;i_1…i_r}:A-N-S of rank r = @p rank , as t and iṫ
+ExprPtr excitation_leaf(std::wstring_view label, std::size_t rank);
+
+/// @p label {i_1…i_r;a_1…a_r}:A-N-S of rank r = @p rank , as λ
+ExprPtr deexcitation_leaf(std::wstring_view label, std::size_t rank);
+
+/// the simplified ground-state Lagrangian ⟨0|(1+Λ) H̄|0⟩ of @p cc , whose
+/// excitation rank is @p rank , with Λ as @p cc builds it
+ExprPtr ground_state_lagrangian(const mbpt::CC& cc, std::size_t rank);
 
 /// z_1 … z_n
 container::set<Index> z_indices(std::size_t n);

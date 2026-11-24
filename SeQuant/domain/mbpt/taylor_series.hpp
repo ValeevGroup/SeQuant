@@ -135,6 +135,10 @@ void for_each_atom(E& e, const F& f) {
 /// @return whether @p e is an mbpt::Operator
 [[nodiscard]] bool is_operator(const Expr& e);
 
+/// @return whether @p t has the slots of a strength tensor: one auxiliary
+/// index and no other slot
+[[nodiscard]] bool strength_shaped(const Tensor& t);
+
 /// @return a tensor labelled @p label with the bra @p b , the ket @p k , the
 /// auxiliary indices @p a and the symmetries of @p model
 [[nodiscard]] ExprPtr tensor_like(const Tensor& model, std::wstring_view label,
