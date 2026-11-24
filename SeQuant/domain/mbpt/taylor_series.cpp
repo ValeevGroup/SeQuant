@@ -6,10 +6,12 @@
 #include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
 #include <SeQuant/domain/mbpt/op.hpp>
 #include <SeQuant/domain/mbpt/op_registry.hpp>
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -196,6 +198,101 @@ ExprPtr taylor_series(const ExprPtr& expr, std::wstring_view label,
     container::svector<ExprPtr> terms;
     for (std::size_t k = 0; k <= order; ++k)
       terms.push_back(detail::taylor_series_term(t, label, strength, k, fresh));
+    return ex<Sum>(std::move(terms));
+  });
+}
+
+ExprPtr taylor_series_time_derivative(
+    const ExprPtr& expr, std::wstring_view leaf, std::wstring_view label,
+    const ExprPtr& strength, const ExprPtr& frequency, std::size_t order) {
+  const std::string where = "mbpt::taylor_series_time_derivative: ";
+  const auto reject = [&where](const std::string& text) {
+    throw Exception(where + text);
+  };
+  if (!expr || !frequency) reject("null argument");
+  const auto coefficients = check_arguments(where, label, strength, order);
+  if (!strength->is<Tensor>())
+    reject("the strength must be a tensor, not a Variable");
+  if (leaf.empty() || is_adjoint_label(leaf))
+    reject("the leaf label must be nonempty and not an adjoint label");
+  const auto& s = strength->as<Tensor>();
+  const auto& basis = s.aux().begin()->basis();
+  const auto* w = frequency->is<Tensor>() ? &frequency->as<Tensor>() : nullptr;
+  if (!(w && w->bra_rank() == 0 && w->ket_rank() == 0 && w->aux_rank() == 2))
+    reject(
+        "the frequency must be a tensor with two auxiliary indices and no "
+        "other slot");
+  for (const auto& i : w->aux())
+    if (i.space() != s.aux().begin()->space())
+      reject(
+          "the indices of the frequency must be in the space of the index of "
+          "the strength");
+  const auto w_label = strip_adjoint_label(w->label());
+  if (w_label == strip_adjoint_label(s.label()) || w_label == label ||
+      w_label == leaf || coefficients.contains(std::wstring(w_label)))
+    reject(
+        "the frequency must be labelled unlike the strength, the label, its "
+        "coefficients and the leaf");
+  // the labels of every coefficient of label taylor_series() can write, with
+  // orders
+  container::map<std::wstring, std::size_t> coefficient_orders;
+  for (std::size_t k = 1; k <= max_order; ++k)
+    coefficient_orders.emplace(
+        detail::decorate_with_pert_order(label, static_cast<int>(k)), k);
+  if (leaf == strip_adjoint_label(s.label()) ||
+      coefficient_orders.contains(std::wstring(leaf)))
+    reject(
+        "the leaf must be labelled unlike the strength and the coefficients "
+        "of the label");
+  std::size_t highest = 0;
+  detail::for_each_atom(expr, [&](const ExprPtr& atom) {
+    if (detail::is_operator(*atom))
+      reject("the expression holds operators; expand its tensor form");
+    const auto& b = detail::base_of(atom);
+    if (b->is<Variable>() && b->as<Variable>().label() == leaf)
+      reject("the expression holds a Variable labelled " + toUtf8(leaf));
+    if (!b->is<Tensor>()) return;
+    const auto& l = b->as<Tensor>().label();
+    const auto base = strip_adjoint_label(l);
+    if (base == leaf && l != leaf)
+      reject("the expression holds the adjoint of the leaf");
+    if (atom->is<TensorPower>() && l == leaf)
+      reject("a leaf stands under a power");
+    const auto c = coefficient_orders.find(std::wstring(base));
+    if (c == coefficient_orders.end()) return;
+    if (leaf == label)
+      reject("the leaf is the label and the expression holds its coefficient " +
+             toUtf8(l));
+    highest = std::max(highest, c->second);
+  });
+  if (highest != 0 && highest != order)
+    reject("the expression holds coefficients of " + toUtf8(label) +
+           " through order " + std::to_string(highest) +
+           ", the order given is " + std::to_string(order));
+
+  const auto fresh = detail::fresh_indices(expr);
+  return detail::substituted(expr, [&](const Tensor& t) -> ExprPtr {
+    if (t.label() != leaf) return nullptr;
+    if (order == 0) return ex<Constant>(0);
+    container::svector<ExprPtr> terms;
+    for (std::size_t k = 1; k <= order; ++k) {
+      // the coefficient, then ε{;;z_1} … ε{;;z_k}
+      const auto term =
+          detail::taylor_series_term(t, label, strength, k, fresh);
+      const auto& factors = term->as<Product>().factors();
+      SEQUANT_ASSERT(factors.size() == k + 1);
+      for (std::size_t j = 1; j <= k; ++j) {
+        const auto u = fresh(basis);
+        const auto& zj = *factors[j]->as<Tensor>().aux().begin();
+        container::svector<ExprPtr> d;
+        for (std::size_t f = 0; f != factors.size(); ++f)
+          if (f != j) d.push_back(factors[f]->clone());
+        d.push_back(detail::tensor_like(s, s.label(), {}, {}, {u}));
+        d.push_back(detail::tensor_like(*w, w->label(), {}, {}, {u, zj}));
+        terms.push_back(
+            ex<Product>(term->as<Product>().scalar(), std::move(d)));
+      }
+    }
     return ex<Sum>(std::move(terms));
   });
 }

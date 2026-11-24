@@ -41,6 +41,12 @@ void require_same(const ExprPtr& a, const ExprPtr& b,
                   const container::set<Index>& free = {},
                   const Data& data = {.real = {L"ε"}});
 
+/// requires @p a and @p b to differ as arrays over @p free
+/// (compare_arrays()), read as require_same() reads them
+void require_different(const ExprPtr& a, const ExprPtr& b,
+                       const container::set<Index>& free = {},
+                       const Data& data = {.real = {L"ε"}});
+
 }  // namespace sequant::deriv::test
 
 #endif  // SEQUANT_TESTS_UNIT_DERIV_NUMERICAL_CHECK_HPP

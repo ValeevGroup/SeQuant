@@ -141,4 +141,12 @@ void require_same(const ExprPtr& a, const ExprPtr& b,
   REQUIRE(c.nonzero != 0);
 }
 
+void require_different(const ExprPtr& a, const ExprPtr& b,
+                       const container::set<Index>& free, const Data& data) {
+  INFO(text_of(a) << "\n  vs\n" << text_of(b));
+  const auto c = compare_arrays(a, b, free, data);
+  REQUIRE_FALSE(c.difference.empty());
+  REQUIRE(c.nonzero != 0);
+}
+
 }  // namespace sequant::deriv::test

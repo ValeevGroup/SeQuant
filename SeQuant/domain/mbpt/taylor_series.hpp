@@ -39,6 +39,61 @@ namespace sequant::mbpt {
                                     std::wstring_view label,
                                     const ExprPtr& strength, std::size_t order);
 
+/// @return @p expr with every tensor labelled @p leaf replaced by i d/dt of the
+/// Taylor series of @p label in @p strength through @p order , the strength
+/// oscillating at the frequencies of @p frequency
+///
+/// The time derivative. The strength oscillates: i dε{;;z}/dt is
+/// ε{;;u} ω{;;u,z} summed over u, ω being the frequency tensor, the matrix of
+/// i d/dt on the perturbations (ω{;;u,z} = ω_z δ{u;z} for perturbations at
+/// the frequencies ω_z). The term of order k of the Taylor series that
+/// taylor_series() writes, (1/k!) p⁽ᵏ⁾{…;z_1…z_k} ε{;;z_1} … ε{;;z_k}, then
+/// becomes Σ_{j=1..k} (1/k!) p⁽ᵏ⁾{…;z_1…z_k} · Π_{i≠j} ε{;;z_i} ·
+/// ε{;;u} ω{;;u,z_j}: each strength factor in turn replaced by
+/// ε{;;u} ω{;;u,z_j}. The term of order 0 does not depend on time: at
+/// @p order 0 every leaf becomes 0, whereas taylor_series() at order 0 keeps
+/// it.
+///
+/// The form of the result. The coefficient p⁽ᵏ⁾ is the one taylor_series()
+/// writes for a leaf labelled @p label with the slots and symmetries of the
+/// replaced leaf; ω has the label and symmetries of @p frequency . The z_i of
+/// one leaf and order are shared by its k terms, each u is new, and all are
+/// named unlike any index of @p expr . Nothing is expanded or simplified.
+///
+/// Two uses. The substitution is leaf by leaf. If @p leaf is not @p label ,
+/// the leaf stands for i d/dt of the tensor @p label , whose Taylor series
+/// was substituted before: coefficients of @p label in @p expr are accepted,
+/// through @p order . If @p leaf is @p label , the result is i d/dt of
+/// @p expr only where @p expr is linear in the leaf and holds nothing else
+/// that depends on time (λ λ g gives Dλ·Dλ·g, D being i d/dt); coefficients
+/// of @p label in @p expr are then rejected, as only the zeroth-order leaf
+/// would be replaced.
+/// @param expr the expression whose leaves labelled @p leaf are replaced
+/// @param leaf the label of the tensors to replace: nonempty, not an adjoint
+/// label, and neither the label of the strength nor that of a coefficient of
+/// @p label
+/// @param label the label whose Taylor series is differentiated, as
+/// taylor_series() takes it
+/// @param strength a tensor that taylor_series() takes as the strength (one
+/// auxiliary index and no other slot), not a Variable
+/// @param frequency a tensor with two auxiliary indices, both in the index
+/// space of the strength's index, and no other slot, labelled unlike the
+/// strength, @p label , its coefficients and @p leaf ; its index names are
+/// not used
+/// @param order the order given to taylor_series() for @p label ; checked where
+/// @p expr holds a coefficient of @p label , and cannot be checked otherwise
+/// @throw Exception for a null argument; for a @p label , @p strength or
+/// @p order that taylor_series() rejects, also where @p expr holds no leaf;
+/// for a Variable strength, another @p leaf or another @p frequency ; for an
+/// mbpt::Operator, a Variable labelled @p leaf , the adjoint of a leaf or a
+/// leaf under a TensorPower in @p expr ; if @p leaf is not @p label , for
+/// coefficients of @p label (or their adjoints) in @p expr whose highest
+/// order is not @p order ; and, if @p leaf is @p label , for a coefficient of
+/// @p label (or its adjoint) in @p expr
+[[nodiscard]] ExprPtr taylor_series_time_derivative(
+    const ExprPtr& expr, std::wstring_view leaf, std::wstring_view label,
+    const ExprPtr& strength, const ExprPtr& frequency, std::size_t order);
+
 namespace detail {
 
 /// calls @p f with each atom of @p e , @p e itself if it is one; the base of
@@ -80,7 +135,10 @@ void check_taylor_series(const ExprPtr& expr, std::wstring_view label,
 /// @return the term of order @p k of the series of the leaf @p t in
 /// @p strength , as taylor_series() writes it, @p t itself for k = 0; @p label
 /// is the base label of @p t , the arguments are those check_taylor_series()
-/// accepts, and @p fresh makes the perturbation indices
+/// accepts, and @p fresh makes the perturbation indices. For k > 0 it is a
+/// Product whose factors are the coefficient p⁽ᵏ⁾ first, then, for a strength
+/// tensor, the k strength factors ε{;;z_1} … ε{;;z_k}, for a Variable the
+/// strength or its power; taylor_series_time_derivative() relies on this layout
 [[nodiscard]] ExprPtr taylor_series_term(
     const Tensor& t, std::wstring_view label, const ExprPtr& strength,
     std::size_t k, const std::function<Index(const IndexBasis&)>& fresh);
