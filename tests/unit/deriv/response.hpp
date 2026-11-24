@@ -33,6 +33,10 @@ container::svector<container::map<Index, std::size_t>> slots_per_product(
 /// the most slots an index of a product of @p e takes
 std::size_t max_slots(const ExprPtr& e);
 
+/// the number of nonzero products of @p e expanded, by their number of
+/// tensors labelled ε
+container::map<std::size_t, std::size_t> products_by_degree(const ExprPtr& e);
+
 /// the frequency ω{;;z_91,z_92}:N-S-N, the tensor that gives the frequency
 /// tensor's label and symmetries; its index names are not used
 ExprPtr frequency();

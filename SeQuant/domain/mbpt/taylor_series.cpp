@@ -297,4 +297,66 @@ ExprPtr taylor_series_time_derivative(
   });
 }
 
+ExprPtr truncate_taylor_series(const ExprPtr& expr, const ExprPtr& strength,
+                               std::size_t degree) {
+  const std::string where = "mbpt::truncate_taylor_series: ";
+  const auto reject = [&where](const std::string& text) {
+    throw Exception(where + text);
+  };
+  if (!expr || !strength) reject("null argument");
+  check_strength(where, strength);
+  const std::wstring_view label = strength->is<Variable>()
+                                      ? strength->as<Variable>().label()
+                                      : strength->as<Tensor>().label();
+
+  // the number of factors of the strength in the atom a
+  const auto factors_in = [&](const ExprPtr& a) -> std::size_t {
+    const auto& b = detail::base_of(a);
+    bool conjugated = a->is<Power>() && a->as<Power>().conjugated();
+    if (b->is<Variable>() && strength->is<Variable>() &&
+        b->as<Variable>().label() == label)
+      conjugated = conjugated != b->as<Variable>().conjugated();
+    else if (b->is<Tensor>() && strength->is<Tensor>() &&
+             strength_shaped(b->as<Tensor>()) &&
+             strip_adjoint_label(b->as<Tensor>().label()) ==
+                 strip_adjoint_label(label))
+      conjugated = b->as<Tensor>().label() != label;
+    else
+      return 0;
+    if (conjugated) reject("the expression holds the adjoint of the strength");
+    if (!a->is<Power>() && !a->is<TensorPower>()) return 1;
+    const auto& e = a->is<Power>() ? a->as<Power>().exponent()
+                                   : a->as<TensorPower>().exponent();
+    if (denominator(e) != 1 || e < 0)
+      reject("a power of the strength has an exponent that is not natural");
+    return numerator(e).convert_to<std::size_t>();
+  };
+  detail::for_each_atom(expr, [&](const ExprPtr& a) { (void)factors_in(a); });
+
+  container::svector<ExprPtr> kept;
+  const auto keep = [&](const ExprPtr& product) {
+    std::size_t n = 0;
+    detail::for_each_atom(product,
+                          [&](const ExprPtr& a) { n += factors_in(a); });
+    if (n <= degree) kept.push_back(product);
+  };
+  // the degree of a product is known only after expansion
+  const auto keep_products_of = [&](const ExprPtr& summand) {
+    auto x = summand->clone();
+    expand(x);
+    if (x->is<Sum>())
+      for (const auto& product : x->as<Sum>().summands()) keep(product);
+    else
+      keep(x);
+  };
+  if (expr->is<Sum>())
+    for (const auto& summand : expr->as<Sum>().summands())
+      keep_products_of(summand);
+  else
+    keep_products_of(expr);
+  if (kept.empty()) return ex<Constant>(0);
+  if (kept.size() == 1) return kept.front();
+  return ex<Sum>(std::move(kept));
+}
+
 }  // namespace sequant::mbpt

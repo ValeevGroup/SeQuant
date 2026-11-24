@@ -66,6 +66,23 @@ std::size_t max_slots(const ExprPtr& e) {
   return result;
 }
 
+container::map<std::size_t, std::size_t> products_by_degree(const ExprPtr& e) {
+  container::map<std::size_t, std::size_t> result;
+  for (const auto& summand : summands_of(e))
+    for (const auto& product : products_of(summand)) {
+      if (product->is_zero()) continue;
+      std::size_t degree = 0;
+      product->visit(
+          [&degree](const ExprPtr& leaf) {
+            if (leaf->is<Tensor>() && leaf->as<Tensor>().label() == L"ε")
+              ++degree;
+          },
+          /*atoms_only=*/true);
+      ++result[degree];
+    }
+  return result;
+}
+
 ExprPtr frequency() { return deserialize(L"ω{;;z_91,z_92}:N-S-N"); }
 
 ExprPtr with_scalar_frequency(const ExprPtr& e) {

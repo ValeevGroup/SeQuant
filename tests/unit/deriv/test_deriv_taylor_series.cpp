@@ -27,6 +27,7 @@ namespace {
 
 using deriv::test::frequency;
 using deriv::test::max_slots;
+using deriv::test::products_by_degree;
 using deriv::test::require_different;
 using deriv::test::require_same;
 using deriv::test::slots_per_product;
@@ -628,5 +629,136 @@ TEST_CASE("deriv/taylor-series/time-derivative", "[deriv][taylor-series]") {
             L"y", L"t", eps, omega);
     rejects(mbpt::op::t(1), L"t", L"t", eps, omega);
     rejects(mbpt::op::t(1), L"y", L"t", eps, omega);
+  }
+}
+
+// mbpt::truncate_taylor_series: the strength derivatives through the degree
+// against those of the untruncated Taylor series, the products kept, and its
+// rejected input
+TEST_CASE("deriv/taylor-series/truncate", "[deriv][taylor-series]") {
+  using Catch::Matchers::StartsWith;
+  using mbpt::truncate_taylor_series;
+  using Degrees = container::map<std::size_t, std::size_t>;
+  const auto T = [](std::wstring_view s) { return deserialize(s); };
+  const auto scope = with_batching_spaces();
+  const auto eps = strength_at(9);
+  const auto E =
+      T(L"1/2 g{i_1,i_2;a_1,a_2}:A-C-S t{a_1;i_1}:N-N-N t{a_2;i_2}:N-N-N");
+
+  SECTION("derivatives up to the degree") {
+    const auto S = mbpt::taylor_series(E, L"t", eps, 3);
+    for (std::size_t N = 0; N <= 3; ++N) {
+      const auto C = truncate_taylor_series(S, eps, N);
+      for (std::size_t n = 0; n <= N + 1; ++n) {
+        INFO("degree " << N << ", derivative " << n);
+        const auto dC = strength_derivative(C, eps, n);
+        const auto dS = strength_derivative(S, eps, n);
+        if (n <= N)
+          require_same(dC, dS, z_indices(n));
+        else
+          require_different(dC, dS, z_indices(n));
+      }
+    }
+  }
+
+  SECTION("products of the degree survive") {
+    const auto S = mbpt::taylor_series(E, L"t", eps, 2);
+    const auto degrees = products_by_degree(S);
+    REQUIRE(degrees == Degrees{{0, 1}, {1, 2}, {2, 3}, {3, 2}, {4, 1}});
+    const std::size_t kept[] = {1, 3, 6, 8, 9};
+    for (std::size_t N = 0; N <= 4; ++N) {
+      INFO("degree " << N);
+      Degrees expected;
+      for (const auto& [d, n] : degrees)
+        if (d <= N) expected[d] = n;
+      const auto truncated =
+          products_by_degree(truncate_taylor_series(S, eps, N));
+      REQUIRE(truncated == expected);
+      std::size_t total = 0;
+      for (const auto& [d, n] : truncated) total += n;
+      REQUIRE(total == kept[N]);
+    }
+    // one product kept: the product, not a sum of one
+    const auto C = truncate_taylor_series(S, eps, 0);
+    REQUIRE(C->is<Product>());
+    require_same(C, E);
+  }
+
+  SECTION("ω and h¹ are not counted") {
+    const auto Y =
+        T(L"ε{;;z_1}:N-N-N ω{;;z_1,z_2}:N-S-N h¹{i_1;a_1;z_2}:N-C-S "
+          L"t{a_1;i_1}:N-N-N");
+    const auto C = truncate_taylor_series(Y, eps, 1);
+    REQUIRE(C->is<Product>());
+    REQUIRE(*C == *Y);
+    const auto zero = truncate_taylor_series(Y, eps, 0);
+    REQUIRE(zero->is<Constant>());
+    REQUIRE(zero->is_zero());
+    const auto Y2 =
+        T(L"ε{;;z_1}:N-N-N ε{;;z_3}:N-N-N ω{;;z_1,z_2}:N-S-N "
+          L"h¹{i_1;a_1;z_2}:N-C-S t¹{a_1;i_1;z_3}:N-N-N");
+    REQUIRE(truncate_taylor_series(Y2, eps, 1)->is_zero());
+    REQUIRE(*truncate_taylor_series(Y2, eps, 2) == *Y2);
+    // a power of the strength tensor counts with its exponent
+    const auto Y3 = ex<TensorPower>(T(L"ε{;;z_1}:N-N-N"), 2) *
+                    T(L"X{;;z_1}:N-N-N t{a_1;i_1}:N-N-N");
+    REQUIRE(truncate_taylor_series(Y3, eps, 1)->is_zero());
+    REQUIRE(*truncate_taylor_series(Y3, eps, 2) == *Y3);
+  }
+
+  SECTION("scalar strength") {
+    const auto e = ex<Variable>(L"ε");
+    const auto S = mbpt::taylor_series(E, L"t", e, 3);
+    for (std::size_t N = 0; N <= 3; ++N) {
+      const auto C = truncate_taylor_series(S, e, N);
+      for (std::size_t n = 0; n <= N + 1; ++n) {
+        INFO("degree " << N << ", derivative " << n);
+        const auto dC = strength_derivative(C, e, n);
+        const auto dS = strength_derivative(S, e, n);
+        if (n <= N)
+          require_same(dC, dS);
+        else
+          require_different(dC, dS);
+      }
+    }
+    // ε^2 ε t has degree 3
+    const auto P = ex<Power>(e, 2) * e * T(L"t{a_1;i_1}:N-N-N");
+    const container::set<Index> free{Index(L"a_1"), Index(L"i_1")};
+    REQUIRE(truncate_taylor_series(P, e, 2)->is_zero());
+    require_same(truncate_taylor_series(P, e, 3), P, free);
+  }
+
+  SECTION("rejections") {
+    const auto e = ex<Variable>(L"ε");
+    const auto rejects = [&](const ExprPtr& x, const ExprPtr& strength) {
+      const auto text = [](const ExprPtr& y) {
+        return y ? deriv::test::text_of(y) : std::string("null");
+      };
+      INFO(text(x) << "; " << text(strength));
+      REQUIRE_THROWS_WITH(truncate_taylor_series(x, strength, 1),
+                          StartsWith("mbpt::truncate_taylor_series: "));
+    };
+    rejects(nullptr, eps);
+    rejects(E, nullptr);
+    // strengths that taylor_series() rejects
+    for (const auto& strength :
+         {T(L"ε{p_1;p_2}:N-N-N"), T(L"ε{;;z_1,z_2}:N-N-N"), ex<Constant>(2),
+          adjoint(e), T(L"ε{;;z_1<p_1>}:N-N-N")}) {
+      REQUIRE_THROWS(mbpt::taylor_series(E, L"t", strength, 1));
+      rejects(E, strength);
+    }
+    // the adjoint of the strength
+    rejects(adjoint(T(L"ε{;;z_1}:N-N-N")) * T(L"X{;;z_1}:N-N-N") * E, eps);
+    rejects(adjoint(e) * E, e);
+    rejects(adjoint(ex<Power>(e, 2)) * E, e);
+    rejects(ex<Power>(adjoint(e), 2) * E, e);
+    REQUIRE_NOTHROW(
+        truncate_taylor_series(adjoint(ex<Variable>(L"x")) * E, e, 1));
+    // a power that is not natural
+    rejects(ex<Power>(e, rational(1, 2)) * E, e);
+    rejects(ex<Power>(e, -1) * E, e);
+    rejects(
+        ex<TensorPower>(T(L"ε{;;z_1}:N-N-N"), -1) * T(L"X{;;z_1}:N-N-N") * E,
+        eps);
   }
 }

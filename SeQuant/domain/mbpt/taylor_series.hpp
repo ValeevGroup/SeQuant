@@ -94,6 +94,29 @@ namespace sequant::mbpt {
     const ExprPtr& expr, std::wstring_view leaf, std::wstring_view label,
     const ExprPtr& strength, const ExprPtr& frequency, std::size_t order);
 
+/// @return @p expr expanded, without the products that hold more than
+/// @p degree factors of @p strength : the sum of the kept products, the
+/// kept summand itself if one is kept, Constant(0) if none is
+///
+/// The derivatives by the strength up to @p degree at zero strength are
+/// unchanged by the truncation. Each summand of @p expr is expanded on its
+/// own.
+///
+/// The degree of a product. For a strength tensor, a factor of the strength
+/// is a tensor with its label, no bra, no ket and one auxiliary index,
+/// whatever that index is named; for a Variable, the Variable. A power of the
+/// strength counts with its exponent; every other factor, such as ω or h¹,
+/// counts zero.
+/// @param expr the expression to truncate
+/// @param strength as taylor_series() takes it
+/// @param degree the highest number of factors of @p strength kept
+/// @throw Exception for a null argument, a @p strength that taylor_series()
+/// rejects, the adjoint of @p strength in @p expr , or a power of
+/// @p strength in @p expr whose exponent is not a natural number
+[[nodiscard]] ExprPtr truncate_taylor_series(const ExprPtr& expr,
+                                             const ExprPtr& strength,
+                                             std::size_t degree);
+
 namespace detail {
 
 /// calls @p f with each atom of @p e , @p e itself if it is one; the base of
