@@ -138,7 +138,8 @@ const Tensor* leaf_over(const ExprPtr& e, std::wstring_view label,
 
 /// the occupied and the virtual free indices of the first product of @p e ,
 /// each ordered by spin, then label: SeQuant writes the ↑ column of a
-/// mixed-spin amplitude first
+/// mixed-spin amplitude first. Indices of the perturbation space z are left
+/// out
 std::pair<container::svector<Index>, container::svector<Index>> free_indices(
     const ExprPtr& e);
 

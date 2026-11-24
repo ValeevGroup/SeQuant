@@ -30,6 +30,7 @@
 #include <complex>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -183,6 +184,7 @@ using deriv::test::projector_of;
 using deriv::test::residual_variable;
 using deriv::test::symmetrized_coefficient;
 using deriv::test::with_leaves_replaced;
+using deriv::test::with_same_spin_antisymmetrizer;
 using deriv::test::z_indices;
 
 /// a copy of @p e , simplified
@@ -293,6 +295,104 @@ void check_closed_shell(const ClosedShellSampling& counts) {
     require_same_elements(M2, multiplier, free_l, co);
     require_different_elements(M2, multiplier_without_omega, free_l, co);
   }
+}
+
+/// an order-1 equation compared over the CC variants: tʼ[rank] if amplitude,
+/// else λʼ[rank], at count elements of each spin case, 0 being every one
+struct Order1Equation {
+  bool amplitude = true;
+  std::size_t rank = 1;
+  std::size_t count = 0;
+};
+
+/// in the context of the CC variant @p variant with the batching space z
+/// added: the order-1 equations of its quasienergy Lagrangian against CC{2}'s
+/// tʼ(1, 1, 1), λʼ(1, 1, 1) in that context, each with the control
+/// without its ω term, and the multiplier equations without the
+/// Euler-Lagrange term against λʼ without its ω term. Closed shell: L traced
+/// first, the equations after SeQuant's biorthogonal step; open shell: the one
+/// spin case of L, each spin case of tʼ, λʼ. Returns the number of spin cases
+/// compared
+std::size_t check_variant_order1(const deriv::test::CCVariant& variant,
+                                 const std::vector<Order1Equation>& equations) {
+  std::size_t compared = 0;
+  deriv::test::with_variant_equations(
+      variant, [&](const deriv::test::VariantEquations&) {
+        auto context = get_default_context();
+        auto registry = std::make_shared<IndexBasisRegistry>(
+            *context.index_basis_registry());
+        mbpt::add_batching_spaces(registry);
+        context.set(registry);
+        const auto scope = set_scoped_default_context(context);
+        const mbpt::CC cc{2};
+        auto L = lagrangian_of(cc);
+        if (variant.traced) {
+          L = simplify(mbpt::closed_shell_spintrace(L, {}));
+        } else if (variant.open_shell) {
+          const auto cases = mbpt::open_shell_CC_spintrace(L);
+          REQUIRE(cases.size() == 1);
+          L = simplify(cases.front()->clone());
+        }
+        CHECK(term_count(L) == (variant.traced       ? 159
+                                : variant.open_shell ? 267
+                                                     : 60));
+        const auto tp = cc.tʼ(1, 1, 1), lp = cc.λʼ(1, 1, 1);
+        for (const auto& [amplitude, rank, count] : equations) {
+          INFO((amplitude ? "tʼ[" : "λʼ[") << rank << "]");
+          const auto& e = (amplitude ? tp : lp)[rank];
+          Expressions spin_cases;
+          if (variant.traced)
+            spin_cases.push_back(
+                simplify(mbpt::closed_shell_CC_spintrace_v2(e)));
+          else if (variant.open_shell)
+            for (const auto& c : mbpt::open_shell_CC_spintrace(e))
+              spin_cases.push_back(simplify(c->clone()));
+          else
+            spin_cases.push_back(e);
+          for (std::size_t c = 0; c != spin_cases.size(); ++c) {
+            INFO("spin case " << c);
+            auto generated = spin_cases[c];
+            const auto x = residual_variable(L, generated, amplitude);
+            // the perturbation index z_1 of an open-shell residual is not a
+            // slot of its differentiation variable
+            REQUIRE(x->as<Tensor>().bra_rank() == x->as<Tensor>().ket_rank());
+            auto expected = amplitude ? amplitude_equations(L, x, 1)
+                                      : multiplier_equations(L, x, 1);
+            auto no_euler_lagrange =
+                amplitude
+                    ? nullptr
+                    : multiplier_equations_without_euler_lagrange(L, x, 1);
+            // before Â is put in front: Â times the residual is one term
+            auto generated_without_omega = without_terms_of(generated, {L"ω"});
+            if (variant.open_shell) {
+              generated = with_same_spin_antisymmetrizer(generated, x);
+              generated_without_omega =
+                  with_same_spin_antisymmetrizer(generated_without_omega, x);
+            } else if (variant.traced) {
+              const auto* p = projector_of(generated);
+              REQUIRE(p);
+              expected = biorthogonal(expected, *p);
+              if (no_euler_lagrange)
+                no_euler_lagrange = biorthogonal(no_euler_lagrange, *p);
+            }
+            const auto free = externals_of(generated);
+            expected = with_scalar_frequency(expected);
+            require_same_elements(expected, generated, free, count);
+            require_different_elements(expected, generated_without_omega, free,
+                                       count);
+            if (no_euler_lagrange) {
+              INFO("without the Euler-Lagrange term");
+              no_euler_lagrange = with_scalar_frequency(no_euler_lagrange);
+              require_same_elements(no_euler_lagrange, generated_without_omega,
+                                    free, count);
+              require_different_elements(no_euler_lagrange, generated, free,
+                                         count);
+            }
+            ++compared;
+          }
+        }
+      });
+  return compared;
 }
 
 /// the direction of the leaf @p leaf with the coefficient @p coefficient {…;z}
@@ -1510,5 +1610,72 @@ TEST_CASE("deriv/response/functions/adjoint/ccsd", "[deriv][response][.slow]") {
   }
   INFO("full");
   check_adjoint(response_kernel(L, 2, true));
+}
+#endif
+
+#ifndef SEQUANT_SKIP_LONG_TESTS
+// the first-order equations in the CC variants of the identity tests
+// (identities.hpp) against CC::tʼ and CC::λʼ in that variant
+TEST_CASE("deriv/response/cc-variants/open-shell", "[deriv][response]") {
+  // tʼ[1], λʼ[1]: 2 spin cases each; tʼ[2], λʼ[2]: 3 each
+  CHECK(check_variant_order1({.open_shell = true},
+                             {{.amplitude = true, .rank = 1},
+                              {.amplitude = false, .rank = 1},
+                              {.amplitude = true, .rank = 2},
+                              {.amplitude = false, .rank = 2}}) == 10);
+}
+
+TEST_CASE("deriv/response/cc-variants/pair-specific", "[deriv][response]") {
+  CHECK(check_variant_order1(
+            {.csv = true}, {{.amplitude = true, .rank = 1, .count = 4},
+                            {.amplitude = false, .rank = 1, .count = 1},
+                            {.amplitude = true, .rank = 2, .count = 4},
+                            {.amplitude = false, .rank = 2, .count = 4}}) == 4);
+}
+
+TEST_CASE("deriv/response/cc-variants/pair-specific-closed-shell",
+          "[deriv][response]") {
+  // λʼ[1] costs seconds per element: every-element/rank-1 only
+  CHECK(check_variant_order1({.csv = true, .traced = true},
+                             {{.amplitude = true, .rank = 1, .count = 2},
+                              {.amplitude = true, .rank = 2, .count = 4},
+                              {.amplitude = false, .rank = 2, .count = 4}}) ==
+        3);
+}
+
+// the cases above at every element; hidden, run by hand
+
+TEST_CASE("deriv/response/cc-variants/pair-specific/every-element",
+          "[deriv][response][.slow]") {
+  CHECK(check_variant_order1({.csv = true},
+                             {{.amplitude = true, .rank = 1},
+                              {.amplitude = false, .rank = 1},
+                              {.amplitude = true, .rank = 2},
+                              {.amplitude = false, .rank = 2}}) == 4);
+}
+
+TEST_CASE(
+    "deriv/response/cc-variants/pair-specific-closed-shell/every-element/"
+    "rank-1",
+    "[deriv][response][.slow]") {
+  CHECK(check_variant_order1({.csv = true, .traced = true},
+                             {{.amplitude = true, .rank = 1},
+                              {.amplitude = false, .rank = 1}}) == 2);
+}
+
+TEST_CASE(
+    "deriv/response/cc-variants/pair-specific-closed-shell/every-element/"
+    "amplitude-rank-2",
+    "[deriv][response][.slow]") {
+  CHECK(check_variant_order1({.csv = true, .traced = true},
+                             {{.amplitude = true, .rank = 2}}) == 1);
+}
+
+TEST_CASE(
+    "deriv/response/cc-variants/pair-specific-closed-shell/every-element/"
+    "multiplier-rank-2",
+    "[deriv][response][.slow]") {
+  CHECK(check_variant_order1({.csv = true, .traced = true},
+                             {{.amplitude = false, .rank = 2}}) == 1);
 }
 #endif

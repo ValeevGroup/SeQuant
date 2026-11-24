@@ -128,8 +128,10 @@ std::pair<container::svector<Index>, container::svector<Index>> free_indices(
   const auto& registry = *get_default_context().index_basis_registry();
   container::svector<Index> occupied, virtuals;
   for (const auto& i :
-       indices_of_product(products_of(summands_of(e).front()).front()).free)
+       indices_of_product(products_of(summands_of(e).front()).front()).free) {
+    if (i.space().base_key() == L"z") continue;
     (registry.is_pure_occupied(i.space()) ? occupied : virtuals).push_back(i);
+  }
   for (auto* is : {&occupied, &virtuals})
     std::ranges::sort(*is, {}, [](const Index& i) {
       return std::pair(i.space().qns().to_int32(), std::wstring(i.label()));
