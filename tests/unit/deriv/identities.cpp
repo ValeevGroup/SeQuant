@@ -63,21 +63,6 @@ std::size_t degree_in(const ExprPtr& f, const std::wstring& key) {
   return result;
 }
 
-/// @p e without its terms that hold a leaf labelled one of @p labels
-ExprPtr without_terms_of(const ExprPtr& e,
-                         std::initializer_list<std::wstring_view> labels) {
-  Expressions kept;
-  for (const auto& term : summands_of(e))
-    if (!holds(term, [&](const Expr& l) {
-          return std::ranges::any_of(labels, [&](std::wstring_view label) {
-            return is_tensor_labeled(l, label) ||
-                   (l.is<Variable>() && l.as<Variable>().label() == label);
-          });
-        }))
-      kept.push_back(term);
-  return sum_of(std::move(kept));
-}
-
 /// @p e with each leaf of the block of @p target replaced by @p value at its
 /// indices (core's replace)
 ExprPtr with_block_replaced(const ExprPtr& e, const ExprPtr& target,
@@ -88,7 +73,28 @@ ExprPtr with_block_replaced(const ExprPtr& e, const ExprPtr& target,
   return result;
 }
 
-/// the first factor Â or Ŝ of a term of @p e ; none if no term has one
+}  // namespace
+
+ExprPtr terms_where(const ExprPtr& e,
+                    const std::function<bool(const ExprPtr&)>& keep) {
+  Expressions kept;
+  for (const auto& term : summands_of(e))
+    if (keep(term)) kept.push_back(term);
+  return sum_of(std::move(kept));
+}
+
+ExprPtr without_terms_of(const ExprPtr& e,
+                         std::initializer_list<std::wstring_view> labels) {
+  return terms_where(e, [&](const ExprPtr& term) {
+    return !holds(term, [&](const Expr& l) {
+      return std::ranges::any_of(labels, [&](std::wstring_view label) {
+        return is_tensor_labeled(l, label) ||
+               (l.is<Variable>() && l.as<Variable>().label() == label);
+      });
+    });
+  });
+}
+
 const AbstractTensor* projector_of(const ExprPtr& e) {
   for (const auto& term : summands_of(e)) {
     Constant::scalar_type scalar = 1;
@@ -98,8 +104,6 @@ const AbstractTensor* projector_of(const ExprPtr& e) {
   return nullptr;
 }
 
-/// a leaf of @p e labelled @p label whose bra has the spaces of @p indices ,
-/// in any order
 const Tensor* leaf_over(const ExprPtr& e, std::wstring_view label,
                         const container::svector<Index>& indices) {
   auto spaces = [](const auto& range) {
@@ -119,9 +123,6 @@ const Tensor* leaf_over(const ExprPtr& e, std::wstring_view label,
   return result;
 }
 
-/// the occupied and the virtual free indices of the first product of @p e ,
-/// each ordered by spin, then label: SeQuant writes the ↑ column of a
-/// mixed-spin amplitude first
 std::pair<container::svector<Index>, container::svector<Index>> free_indices(
     const ExprPtr& e) {
   const auto& registry = *get_default_context().index_basis_registry();
@@ -136,9 +137,6 @@ std::pair<container::svector<Index>, container::svector<Index>> free_indices(
   return {std::move(occupied), std::move(virtuals)};
 }
 
-/// SeQuant's biorthogonal transform of the closed-shell moment @p r over the
-/// external pairs (ket, bra) of the projector @p p , as
-/// closed_shell_CC_spintrace_v2 applies it
 ExprPtr biorthogonal(const ExprPtr& r, const AbstractTensor& p) {
   auto moment = r->clone();
   pop_tensor(moment, reserved::symm_label());
@@ -147,6 +145,36 @@ ExprPtr biorthogonal(const ExprPtr& r, const AbstractTensor& p) {
     pairs.push_back({p._ket()[k], p._bra()[k]});
   return mbpt::biorthogonal_transform_pre_nnsproject(moment, pairs);
 }
+
+ExprPtr residual_variable(const ExprPtr& L, const ExprPtr& e,
+                          bool amplitude_equation) {
+  // the differentiation variable: the other amplitude, written with the
+  // external indices of the equation, bra and ket as the projector holds them
+  container::svector<Index> b, k;
+  if (const auto* projector = projector_of(e)) {
+    for (const auto& i : projector->_bra()) b.push_back(i);
+    for (const auto& i : projector->_ket()) k.push_back(i);
+  } else {
+    const auto [occupied, virtuals] = free_indices(e);
+    b = amplitude_equation ? occupied : virtuals;
+    k = amplitude_equation ? virtuals : occupied;
+  }
+  const auto label = amplitude_equation ? L"λ" : L"t";
+  const auto* leaf = leaf_over(L, label, b);
+  REQUIRE(leaf);
+  return mbpt::detail::tensor_like(*leaf, label, b, k, {});
+}
+
+ExprPtr with_same_spin_antisymmetrizer(const ExprPtr& e, const ExprPtr& x) {
+  const auto& t = x->as<Tensor>();
+  if (t.symmetry() != Symmetry::Antisymm || t.bra_rank() < 2) return e;
+  return ex<Tensor>(reserved::antisymm_label(), t.bra(), t.ket(), aux{},
+                    Symmetry::Antisymm, BraKetSymmetry::Nonsymm,
+                    ColumnSymmetry::Symm) *
+         e;
+}
+
+namespace {
 
 /// @p y with its indices renamed apart from those of x, as schwarz()
 /// differentiates by it
@@ -416,35 +444,16 @@ container::svector<ReferenceEquation> reference_equations(
     if ((!t_eq && !λ_eq) || name.starts_with(L"t[0]") ||
         name.starts_with(L"λ[0]"))
       continue;
-    // the differentiation variable: the other amplitude, written with the
-    // external indices of the equation, bra and ket as the projector holds them
-    container::svector<Index> b, k;
-    const auto* projector = projector_of(e);
-    if (projector) {
-      for (const auto& i : projector->_bra()) b.push_back(i);
-      for (const auto& i : projector->_ket()) k.push_back(i);
-    } else {
-      const auto [occupied, virtuals] = free_indices(e);
-      b = t_eq ? occupied : virtuals;
-      k = t_eq ? virtuals : occupied;
-    }
-    const auto label = t_eq ? L"λ" : L"t";
-    const auto* leaf = leaf_over(L, label, b);
-    REQUIRE(leaf);
-    const auto x = mbpt::detail::tensor_like(*leaf, label, b, k, {});
+    const auto x = residual_variable(L, e, t_eq);
     const auto r = diff(L, {x});
     ReferenceEquation entry{.name = name, .generated = e, .expected = r};
     if (variant.open_shell) {
       // the generated same-spin residuals carry no Â
-      if (x->as<Tensor>().symmetry() == Symmetry::Antisymm && b.size() > 1)
-        entry.generated =
-            ex<Tensor>(reserved::antisymm_label(), bra(b), ket(k), aux{},
-                       Symmetry::Antisymm, BraKetSymmetry::Nonsymm,
-                       ColumnSymmetry::Symm) *
-            e;
+      entry.generated = with_same_spin_antisymmetrizer(e, x);
     } else if (variant.traced) {
       // closed_shell_CC_spintrace_v2 writes the residual after SeQuant's
       // biorthogonal transform
+      const auto* projector = projector_of(e);
       REQUIRE(projector);
       entry.expected = biorthogonal(r, *projector);
     }

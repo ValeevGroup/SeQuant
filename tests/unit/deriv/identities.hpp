@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -116,6 +117,48 @@ ExprPtr renamed_apart(const ExprPtr& x, std::size_t by);
 /// @p e without the factors Â, Ŝ whose slots are all among @p indices
 ExprPtr without_projectors_over(const ExprPtr& e,
                                 const container::set<Index>& indices);
+
+/// the terms of @p e , in order, for which @p keep is true, called once per
+/// term in that order: their sum, the term itself if one is kept,
+/// Constant(0) if none is
+ExprPtr terms_where(const ExprPtr& e,
+                    const std::function<bool(const ExprPtr& term)>& keep);
+
+/// @p e without its terms that hold a leaf labelled one of @p labels
+ExprPtr without_terms_of(const ExprPtr& e,
+                         std::initializer_list<std::wstring_view> labels);
+
+/// the first factor Â or Ŝ of a term of @p e ; none if no term has one
+const AbstractTensor* projector_of(const ExprPtr& e);
+
+/// a leaf of @p e labelled @p label whose bra has the spaces of @p indices ,
+/// in any order
+const Tensor* leaf_over(const ExprPtr& e, std::wstring_view label,
+                        const container::svector<Index>& indices);
+
+/// the occupied and the virtual free indices of the first product of @p e ,
+/// each ordered by spin, then label: SeQuant writes the ↑ column of a
+/// mixed-spin amplitude first
+std::pair<container::svector<Index>, container::svector<Index>> free_indices(
+    const ExprPtr& e);
+
+/// SeQuant's biorthogonal transform of the closed-shell moment @p r over the
+/// external pairs (ket, bra) of the projector @p p , as
+/// closed_shell_CC_spintrace_v2 applies it
+ExprPtr biorthogonal(const ExprPtr& r, const AbstractTensor& p);
+
+/// the differentiation variable by which @p L is differentiated to give the
+/// residual @p e : λ if @p amplitude_equation , else t, written like its leaf
+/// in L with the external indices of e, bra and ket as the projector of e holds
+/// them; without one, the free occupied indices of e are the bra of λ and the
+/// ket of t
+ExprPtr residual_variable(const ExprPtr& L, const ExprPtr& e,
+                          bool amplitude_equation);
+
+/// Â{bra of x; ket of x} @p e if the differentiation variable @p x is
+/// antisymmetric of rank above 1, else e: the Â that an open-shell same-spin
+/// residual by x lacks
+ExprPtr with_same_spin_antisymmetrizer(const ExprPtr& e, const ExprPtr& x);
 
 // the identities
 
