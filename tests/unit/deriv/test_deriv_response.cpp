@@ -26,6 +26,8 @@
 #include "response.hpp"
 
 #include <algorithm>
+#include <array>
+#include <complex>
 #include <cstddef>
 #include <functional>
 #include <optional>
@@ -571,6 +573,447 @@ void check_index_coincidence(bool ccd) {
   }
 }
 
+// the response functions; [C]: Christiansen, Jørgensen, Hättig, Int. J.
+// Quantum Chem. 68, 1 (1998)
+
+using deriv::test::pairing_with;
+
+/// the excitation ranks of CC{2}, or of CCD if @p ccd
+container::svector<std::size_t> excitation_ranks(bool ccd) {
+  return ccd ? container::svector<std::size_t>{2}
+             : container::svector<std::size_t>{1, 2};
+}
+
+/// the response kernel F_N of @p L , N = @p n , the response function before
+/// the real part is taken: its steady state differentiated n times by the
+/// strength, at zero strength. Full: t and λ through n, the steady state
+/// truncated at strength degree n first; reduced: t through ⌊n/2⌋, λ through
+/// ⌊(n−1)/2⌋
+ExprPtr response_kernel(const ExprPtr& L, std::size_t n, bool full) {
+  const auto eps = strength_at(9);
+  if (!full)
+    return strength_derivative(steady_state(L, n / 2, (n - 1) / 2), eps, n);
+  return strength_derivative(
+      mbpt::truncate_taylor_series(steady_state(L, n, n), eps, n), eps, n);
+}
+
+/// the part of @p L of explicit order 0 in the strength: L⁰
+ExprPtr zeroth_order_part(const ExprPtr& L) {
+  return deriv::at_zero(L, {strength_at(9)});
+}
+
+/// the part of @p L of explicit order 1 in the strength ε{;;z_k}: L¹{z_k}
+ExprPtr first_order_part(const ExprPtr& L, int k) {
+  return deriv::at_zero(deriv::diff(L, {strength_at(k)}), {strength_at(9)});
+}
+
+/// @p e closed-shell spin-traced
+ExprPtr spin_traced(const ExprPtr& e) {
+  return simplify(mbpt::closed_shell_spintrace(e, {}));
+}
+
+/// @p e with the indices @p x and @p y exchanged
+ExprPtr with_indices_exchanged(const ExprPtr& e, const Index& x,
+                               const Index& y) {
+  return transform_expr(e, container::map<Index, Index>{{x, y}, {y, x}});
+}
+
+/// @p e without its first term that holds a tensor labelled @p label
+ExprPtr without_first_term_of(const ExprPtr& e, std::wstring_view label) {
+  return without_first_term_where(e, [label](const ExprPtr& term) {
+    return !tensors_labelled(term, label).empty();
+  });
+}
+
+/// the terms of @p e with @p t leaves t¹, @p lambda leaves λ¹ and @p h
+/// leaves h¹
+ExprPtr terms_with_leaf_counts(const ExprPtr& e, std::size_t t,
+                               std::size_t lambda, std::size_t h) {
+  const auto kept = terms_where(e, [&](const ExprPtr& term) {
+    return tensors_labelled(term, L"t¹").size() == t &&
+           tensors_labelled(term, L"λ¹").size() == lambda &&
+           tensors_labelled(term, L"h¹").size() == h;
+  });
+  REQUIRE_FALSE(kept->is_zero());
+  return kept;
+}
+
+/// [C 5.32], P(η^X t^Y + @p f F t^X t^Y), the printed f being ½, over
+/// (X, Y) = (z_1, z_2) and, if @p both , (z_2, z_1): η^X t^Y = ∂_t L¹{X}·t¹{Y},
+/// F t^X t^Y = ∂_t² L⁰·(t¹{X}, t¹{Y}), with the excitation ranks @p ranks
+ExprPtr linear_response_formula(const ExprPtr& L,
+                                const container::svector<std::size_t>& ranks,
+                                rational f, bool both) {
+  const auto L0 = zeroth_order_part(L);
+  const auto term = [&](int x, int y) {
+    const Index X(L"z_" + std::to_wstring(x)), Y(L"z_" + std::to_wstring(y));
+    return directional_derivative(first_order_part(L, x),
+                                  {first_order_direction(L"t", L"t¹", Y)},
+                                  ranks) +
+           ex<Constant>(f) *
+               directional_derivative(L0,
+                                      {first_order_direction(L"t", L"t¹", X),
+                                       first_order_direction(L"t", L"t¹", Y)},
+                                      ranks);
+  };
+  return both ? term(1, 2) + term(2, 1) : term(1, 2);
+}
+
+/// the factors of the four parts of [C 5.33], as printed by default
+struct QuadraticFactors {
+  rational fx = {1, 2};
+  rational g = {1, 6};
+  rational a = 1;
+  rational b = {1, 2};
+};
+
+/// the parts of [C 5.33] for each permutation (X, Y, Z) of (z_1, z_2, z_3)
+/// in lexicographic order: ∂_t² L¹{X}·(t¹{Y}, t¹{Z}) (F^X t^Y t^Z),
+/// ∂_t³ L⁰·(t¹{X}, t¹{Y}, t¹{Z}) (G t^X t^Y t^Z), ∂_λ∂_t L¹{Y}·(λ¹{X}, t¹{Z})
+/// (t̄^X A^Y t^Z), ∂_λ∂_t² L⁰·(λ¹{X}, t¹{Y}, t¹{Z}) (t̄^X B t^Y t^Z)
+using QuadraticParts = std::vector<std::array<ExprPtr, 4>>;
+
+QuadraticParts quadratic_response_parts(
+    const ExprPtr& L, const container::svector<std::size_t>& ranks) {
+  const auto L0 = zeroth_order_part(L);
+  const std::array L1{first_order_part(L, 1), first_order_part(L, 2),
+                      first_order_part(L, 3)};
+  const auto t = [](int k) {
+    return first_order_direction(L"t", L"t¹",
+                                 Index(L"z_" + std::to_wstring(k)));
+  };
+  const auto lambda = [](int k) {
+    return first_order_direction(L"λ", L"λ¹",
+                                 Index(L"z_" + std::to_wstring(k)));
+  };
+  const auto along = derivative_along(ranks);
+  QuadraticParts result;
+  std::array p{1, 2, 3};
+  do {
+    const auto [x, y, z] = p;
+    result.push_back({along(L1[x - 1], {t(y), t(z)}),
+                      along(L0, {t(x), t(y), t(z)}),
+                      along(L1[y - 1], {lambda(x), t(z)}),
+                      along(L0, {lambda(x), t(y), t(z)})});
+  } while (std::ranges::next_permutation(p).found);
+  return result;
+}
+
+/// [C 5.33], P{[f_x F^X + f_g G t^X] t^Y + t̄^X [f_a A^Y + f_b B t^Y]} t^Z,
+/// from @p parts and the factors @p f , without the permutation @p skip if
+/// given
+ExprPtr quadratic_response_formula(const QuadraticParts& parts,
+                                   const QuadraticFactors& f,
+                                   std::optional<std::size_t> skip = {}) {
+  const std::array factors{f.fx, f.g, f.a, f.b};
+  Expressions terms;
+  for (std::size_t s = 0; s != parts.size(); ++s) {
+    if (skip == s) continue;
+    for (std::size_t k = 0; k != factors.size(); ++k)
+      if (factors[k] != 0)
+        terms.push_back(ex<Constant>(factors[k]) * parts[s][k]);
+  }
+  return ex<Sum>(terms.begin(), terms.end());
+}
+
+/// the first-order amplitudes T¹{z_k} of CC{2}
+ExprPtr first_order_amplitudes(std::size_t k) {
+  return mbpt::op::Tʼ(2, {.order = 1, .batch_ordinals = {k}});
+}
+
+/// the polarizability without perturbed multipliers [doi 10.1002/wcms.1406,
+/// eq 45], its θ being h¹{z_1}, its h¹ h¹{z_2}, its X T¹{z_1} and its T¹
+/// T¹{z_2}: ⟨0|(1+Λ)[θ̄ T¹ + h̄¹ X + H̄ T¹ X]|0⟩, every operator connected to
+/// the amplitudes
+ExprPtr polarizability_eq45(const mbpt::CC& cc) {
+  const auto x = first_order_amplitudes(1), t1 = first_order_amplitudes(2);
+  const auto expr =
+      (1 + mbpt::op::Λ(2)) *
+      (one_body_bar(perturbation_operator(1)) * t1 +
+       one_body_bar(perturbation_operator(2)) * x + cc.hbar() * t1 * x);
+  return simplify(mbpt::op::ref_av(
+      expr,
+      {.connect = mbpt::concat(
+           cc.hbar_connections(),
+           {{L"h¹", L"t"}, {L"h¹", L"t¹"}, {L"f", L"t¹"}, {L"g", L"t¹"}})}));
+}
+
+/// the polarizability as an expectation value [doi 10.1002/wcms.1406, eq 39],
+/// its θ being h¹{z_1}, its T¹, Λ¹ T¹{z_2}, Λ¹{z_2}:
+/// ⟨0|(1+Λ) θ̄ T¹ + Λ¹ θ̄|0⟩, θ connected to the amplitudes
+ExprPtr polarizability_eq39() {
+  const auto theta = one_body_bar(perturbation_operator(1));
+  const auto expr =
+      (1 + mbpt::op::Λ(2)) * theta * first_order_amplitudes(2) +
+      mbpt::op::Λʼ(2, {.order = 1, .batch_ordinals = {2}}) * theta;
+  return simplify(
+      mbpt::op::ref_av(expr, {.connect = {{L"h¹", L"t"}, {L"h¹", L"t¹"}}}));
+}
+
+/// requires @p F to be unchanged by the exchange of @p x and @p y , both
+/// sides simplified first if @p simplify_first ; the control: F without its
+/// first term holding h¹, a term not symmetric by itself, against its own
+/// exchange. The equality holds for any function of the strengths (mixed
+/// partial derivatives commute): it guards the engine's handling of the
+/// perturbation indices, not the generators
+void check_exchange(const ExprPtr& F, const Index& x, const Index& y,
+                    const container::set<Index>& free, std::size_t count,
+                    bool simplify_first) {
+  INFO(toUtf8(x.label()) << " exchanged with " << toUtf8(y.label()));
+  const auto prepared = [simplify_first](const ExprPtr& e) {
+    return simplified_if(simplify_first, e);
+  };
+  require_same_elements(prepared(F), prepared(with_indices_exchanged(F, x, y)),
+                        free, count);
+  INFO("control: without its first term holding h¹, against its own exchange");
+  const auto D = without_first_term_of(F, L"h¹");
+  require_different_elements(
+      prepared(D), prepared(with_indices_exchanged(D, x, y)), free, count);
+}
+
+/// the number of products of @p degrees
+std::size_t product_count(
+    const container::map<std::size_t, std::size_t>& degrees) {
+  std::size_t result = 0;
+  for (const auto& [degree, n] : degrees) result += n;
+  return result;
+}
+
+/// the steady-state @p S truncated at strength degree @p n : every product of
+/// degree at most n, fewer products than S, which holds products of higher
+/// degree; its n-th strength derivative equals that of S, the control being
+/// the truncation without its first product of degree n, at @p count elements,
+/// both sides simplified first if @p simplify_first
+void check_truncation(const ExprPtr& S, std::size_t n, std::size_t count,
+                      bool simplify_first) {
+  const auto eps = strength_at(9);
+  const auto truncated = mbpt::truncate_taylor_series(S, eps, n);
+  const auto before = products_by_degree(S),
+             after = products_by_degree(truncated);
+  INFO("the truncation at degree " << n);
+  REQUIRE(before.rbegin()->first > n);
+  REQUIRE(after.rbegin()->first <= n);
+  REQUIRE(product_count(after) < product_count(before));
+  const auto prepared = [simplify_first](const ExprPtr& e) {
+    return simplified_if(simplify_first, e);
+  };
+  const auto untruncated = prepared(strength_derivative(S, eps, n));
+  const auto free = z_indices(n);
+  require_same_elements(prepared(strength_derivative(truncated, eps, n)),
+                        untruncated, free, count);
+  INFO("control: the truncation without its first product of degree " << n);
+  const auto lacking = without_first_product_of_degree(truncated, n);
+  require_different_elements(prepared(strength_derivative(lacking, eps, n)),
+                             untruncated, free, count);
+}
+
+/// the N = 2 reduced kernel against [C 5.32], with or without singles
+/// (@p ccd ), spin-traced if @p traced , at @p count elements; controls: 1 in
+/// place of ½ on F, the permutation (z_2, z_1) left out
+void check_linear_response_formula(bool ccd, bool traced, std::size_t count) {
+  const auto L = ccsd_or_ccd_lagrangian(ccd);
+  const auto ranks = excitation_ranks(ccd);
+  const auto prepared = [traced](const ExprPtr& e) {
+    return traced ? spin_traced(e) : e;
+  };
+  const auto R2 = prepared(response_kernel(L, 2, false));
+  const auto free = z_indices(2);
+  const rational half{1, 2};
+  require_same_elements(
+      R2, prepared(linear_response_formula(L, ranks, half, true)), free, count);
+  {
+    INFO("control: 1 in place of ½ on F");
+    require_different_elements(
+        R2, prepared(linear_response_formula(L, ranks, 1, true)), free, count);
+  }
+  INFO("control: the permutation (z_2, z_1) left out");
+  require_different_elements(
+      R2, prepared(linear_response_formula(L, ranks, half, false)), free,
+      count);
+}
+
+/// the elements the [C 5.33] comparisons of the quadratic response kernel
+/// read, 0 being every one
+struct QuadraticSampling {
+  /// the G and B parts, both sides simplified first
+  std::size_t parts = 0;
+  /// the whole kernel, both sides simplified first
+  std::size_t whole = 0;
+  /// the controls 1 in place of ½ on F^X and ½ in place of 1/6 on G of the
+  /// whole kernel, and one permutation left out of the G and B parts
+  bool all_controls = false;
+};
+
+/// the N = 3 reduced CCSD kernel against [C 5.33], at the elements of
+/// @p counts : if @p whole , the whole kernel, else each of the four parts
+/// into which it splits by its numbers of t¹, λ¹ and h¹, against its part of
+/// the formula
+void check_quadratic_response_formula(const QuadraticSampling& counts,
+                                      bool whole) {
+  const auto L = ccsd_or_ccd_lagrangian(false);
+  const auto R3 = response_kernel(L, 3, false);
+  const auto parts = quadratic_response_parts(L, excitation_ranks(false));
+  const auto free = z_indices(3);
+  const auto formula = [&parts](const QuadraticFactors& f,
+                                std::optional<std::size_t> skip = {}) {
+    return quadratic_response_formula(parts, f, skip);
+  };
+  const auto control = [&free](const char* what, const ExprPtr& kernel,
+                               const ExprPtr& other, std::size_t count) {
+    INFO("control: " << what);
+    require_different_elements(kernel, other, free, count);
+  };
+  const rational half{1, 2};
+  if (!whole) {
+    const auto G = terms_with_leaf_counts(R3, 3, 0, 0),
+               FX = terms_with_leaf_counts(R3, 2, 0, 1),
+               A = terms_with_leaf_counts(R3, 1, 1, 1),
+               B = terms_with_leaf_counts(R3, 2, 1, 0);
+    CHECK(term_count(G) == 72);
+    CHECK(term_count(FX) == 18);
+    CHECK(term_count(A) == 66);
+    CHECK(term_count(B) == 306);
+    REQUIRE(term_count(G) + term_count(FX) + term_count(A) + term_count(B) ==
+            term_count(R3));
+    {
+      INFO("the F^X part");
+      const QuadraticFactors f{.fx = half, .g = 0, .a = 0, .b = 0};
+      require_same_elements(FX, formula(f), free);
+      control("1 in place of ½", FX, formula({.fx = 1, .g = 0, .a = 0, .b = 0}),
+              0);
+      control("one permutation left out", FX, formula(f, 0), 0);
+    }
+    {
+      INFO("the A^Y part");
+      const QuadraticFactors f{.fx = 0, .g = 0, .a = 1, .b = 0};
+      require_same_elements(A, formula(f), free);
+      control("one permutation left out", A, formula(f, 0), 0);
+    }
+    {
+      INFO("the G part");
+      const auto Gs = simplified_copy(G);
+      const QuadraticFactors f{.fx = 0, .g = {1, 6}, .a = 0, .b = 0};
+      require_same_elements(Gs, simplified_copy(formula(f)), free,
+                            counts.parts);
+      control("½ in place of 1/6", Gs,
+              simplified_copy(formula({.fx = 0, .g = half, .a = 0, .b = 0})),
+              counts.parts);
+      if (counts.all_controls)
+        control("one permutation left out", Gs, simplified_copy(formula(f, 0)),
+                counts.parts);
+    }
+    INFO("the B part");
+    const auto Bs = simplified_copy(B);
+    const QuadraticFactors f{.fx = 0, .g = 0, .a = 0, .b = half};
+    require_same_elements(Bs, simplified_copy(formula(f)), free, counts.parts);
+    control("1 in place of ½", Bs,
+            simplified_copy(formula({.fx = 0, .g = 0, .a = 0, .b = 1})),
+            counts.parts);
+    if (counts.all_controls)
+      control("one permutation left out", Bs, simplified_copy(formula(f, 0)),
+              counts.parts);
+    return;
+  }
+  INFO("the whole kernel");
+  const auto c = counts.whole;
+  const auto Rs = simplified_copy(R3);
+  require_same_elements(Rs, simplified_copy(formula({})), free, c);
+  control("one permutation left out", Rs, simplified_copy(formula({}, 0)), c);
+  control("the t̄ B t t part removed", Rs, simplified_copy(formula({.b = 0})),
+          c);
+  if (!counts.all_controls) return;
+  control("1 in place of ½ on F^X", Rs, simplified_copy(formula({.fx = 1})), c);
+  control("½ in place of 1/6 on G", Rs, simplified_copy(formula({.g = half})),
+          c);
+}
+
+/// the amplitude equations of order 1 by the multiplier leaf, as the
+/// derivative by ε{;;z_k} of the steady state of diff(L, {λ}) at zero
+/// strength, with their frequency term
+std::function<ExprPtr(const ExprPtr&)> first_order_amplitude_equations(
+    const ExprPtr& L, int k) {
+  return [L, k](const ExprPtr& lambda) {
+    return deriv::at_zero(
+        deriv::diff(steady_state(deriv::diff(L, {lambda}), 1, 1),
+                    {strength_at(k)}),
+        {strength_at(9)});
+  };
+}
+
+/// the N = 2 full kernel minus the reduced one against
+/// ⟨λ¹{z_2}, Ω¹{z_1}⟩ + ⟨λ¹{z_1}, Ω¹{z_2}⟩ + ⟨λ²_sym, Ω⁰⟩ + ⟨Ξ⁰, t²_sym⟩
+/// − Σ_w [ω{z_1,w} ⟨λ, t²_sym{w,z_2}⟩ + ω{z_2,w} ⟨λ, t²_sym{w,z_1}⟩], Ω¹ with
+/// its frequency term, Ω⁰, Ξ⁰ the ground-state equations; controls: without
+/// the frequency term, with its sign flipped
+void check_full_minus_reduced(bool ccd, std::size_t count) {
+  const auto L = ccsd_or_ccd_lagrangian(ccd);
+  const auto ranks = excitation_ranks(ccd);
+  const auto eps = strength_at(9);
+  const Index z1(L"z_1"), z2(L"z_2");
+  const auto along = derivative_along(ranks);
+  const auto difference =
+      response_kernel(L, 2, true) - response_kernel(L, 2, false);
+  const auto first_order =
+      pairing_with(first_order_direction(L"λ", L"λ¹", z2),
+                   first_order_amplitude_equations(L, 1), ranks) +
+      pairing_with(first_order_direction(L"λ", L"λ¹", z1),
+                   first_order_amplitude_equations(L, 2), ranks);
+  // ℋ at zero strength
+  const auto H0 = deriv::at_zero(
+      L, {eps, excitation_leaf(L"iṫ", 1), excitation_leaf(L"iṫ", 2)});
+  const auto second_order = along(H0, {second_order_direction(L"λ", L"λ²")}) +
+                            along(H0, {second_order_direction(L"t", L"t²")});
+  // diff(L, {iṫ}) is −λ
+  const auto frequency_term =
+      along(L, {frequency_direction(L"iṫ", L"t²", true)});
+  const auto free = z_indices(2);
+  require_same_elements(difference, first_order + second_order + frequency_term,
+                        free, count);
+  {
+    INFO("control: without the frequency term");
+    require_different_elements(difference, first_order + second_order, free,
+                               count);
+  }
+  INFO("control: the frequency term with its sign flipped");
+  require_different_elements(
+      difference, first_order + second_order - frequency_term, free, count);
+}
+
+/// requires adjoint(@p F ), F a kernel over z_1, z_2, to be the complex
+/// conjugate of F at every element (element_of(): compare_arrays() cannot
+/// conjugate); controls: adjoint(F) against F, adjoint(F without its last
+/// summand) against the conjugate of F
+void check_adjoint(const ExprPtr& F) {
+  const deriv::test::Data data{.real = {L"ε"}, .projectors = true};
+  deriv::test::Domains domains;
+  deriv::test::add_domain(Index(L"z_1"), {}, domains);
+  const auto& values = domains.front().second;
+  const auto A = adjoint(F), A_dropped = adjoint(without_last_summand(F));
+  const auto close = [](std::complex<double> x, std::complex<double> y) {
+    return std::abs(x - y) <= 1e-12 * std::max(1., std::abs(x));
+  };
+  std::size_t elements = 0, nonzero = 0;
+  bool differs = false, differs_dropped = false;
+  for (const int u : values)
+    for (const int v : values) {
+      const deriv::test::Values at{{L"z_1", u}, {L"z_2", v}};
+      const auto f = deriv::test::element_of(F, at, data);
+      const auto a = deriv::test::element_of(A, at, data);
+      INFO("at z_1 = " << u << ", z_2 = " << v);
+      REQUIRE(close(a, std::conj(f)));
+      ++elements;
+      nonzero += std::abs(f) > 1e-12;
+      differs = differs || !close(a, f);
+      differs_dropped =
+          differs_dropped ||
+          !close(deriv::test::element_of(A_dropped, at, data), std::conj(f));
+    }
+  CHECK(elements == 4);
+  REQUIRE(nonzero != 0);
+  REQUIRE(differs);
+  REQUIRE(differs_dropped);
+}
+
 #endif  // SEQUANT_SKIP_LONG_TESTS
 
 }  // namespace
@@ -865,5 +1308,207 @@ TEST_CASE("deriv/response/equations/index-coincidence/ccsd",
           "[deriv][response][.slow]") {
   const auto scope = deriv::test::response_context();
   check_index_coincidence(/*ccd=*/false);
+}
+#endif
+
+#ifndef SEQUANT_SKIP_LONG_TESTS
+// the reduced linear response kernel of CCSD against the polarizability of
+// doi 10.1002/wcms.1406, eq 45, and ε-derivative of ⟨h¹⟩ against its eq 39
+TEST_CASE("deriv/response/functions/polarizability", "[deriv][response]") {
+  const auto scope = deriv::test::response_context();
+  const mbpt::CC cc{2};
+  const auto L = lagrangian_of(cc);
+  const auto eps = strength_at(9);
+  const Index z1(L"z_1"), z2(L"z_2");
+  const auto free = z_indices(2);
+  const auto R2 = response_kernel(L, 2, false);
+  const auto eq45 = polarizability_eq45(cc);
+  require_same_elements(R2, eq45, free, 1);
+  {
+    INFO("control: X and T¹ exchanged");
+    // z_1 and z_2 then stand in two slots of one product each, which simplify
+    // and the spin trace read as summed: compared as built
+    const auto exchanged =
+        with_leaves_replaced(eq45, L"t¹", [&](const Tensor& t) {
+          return with_indices_exchanged(t.clone(), z1, z2);
+        });
+    require_different_elements(R2, exchanged, free, 1);
+  }
+
+  // the expectation value of h¹{z_1}, differentiated by ε{;;z_2}
+  const auto expectation = deriv::at_zero(
+      deriv::diff(steady_state(deriv::diff(L, {strength_at(1)}), 1, 1),
+                  {strength_at(2)}),
+      {eps});
+  const auto eq39 = polarizability_eq39();
+  require_same_elements(expectation, eq39, free);
+  INFO("control: eq 39 without its λ¹ terms");
+  require_different_elements(expectation, without_terms_of(eq39, {L"λ¹"}),
+                             free);
+}
+
+// the reduced linear response kernel of CCD against [C], eq 5.32
+TEST_CASE("deriv/response/functions/linear-christiansen-5.32",
+          "[deriv][response]") {
+  const auto scope = deriv::test::response_context();
+  check_linear_response_formula(/*ccd=*/true, /*traced=*/false, 0);
+}
+
+// the reduced quadratic response kernel of CCSD, in its four parts, against
+// [C], eq 5.33
+TEST_CASE("deriv/response/functions/quadratic-christiansen-5.33/parts",
+          "[deriv][response]") {
+  const auto scope = deriv::test::response_context();
+  check_quadratic_response_formula({.parts = 1}, /*whole=*/false);
+}
+
+// the same kernel, whole, against [C], eq 5.33
+TEST_CASE("deriv/response/functions/quadratic-christiansen-5.33/whole",
+          "[deriv][response]") {
+  const auto scope = deriv::test::response_context();
+  check_quadratic_response_formula({.whole = 1}, /*whole=*/true);
+}
+
+// the full minus the reduced linear response kernel of CCD against the
+// pairings of the equations with the coefficients the reduced one leaves out
+TEST_CASE("deriv/response/functions/full-minus-reduced", "[deriv][response]") {
+  const auto scope = deriv::test::response_context();
+  check_full_minus_reduced(/*ccd=*/true, 2);
+}
+
+// the reduced kernels of order 2 (CCSD) and 3 (CCD) against themselves with
+// two perturbation indices exchanged; they hold no ω and no iṫ
+TEST_CASE("deriv/response/functions/symmetry", "[deriv][response]") {
+  const auto scope = deriv::test::response_context();
+  const Index z1(L"z_1"), z2(L"z_2"), z3(L"z_3");
+  const auto F2 = response_kernel(ccsd_or_ccd_lagrangian(false), 2, false);
+  check_exchange(F2, z1, z2, z_indices(2), 1, /*simplify_first=*/true);
+  const auto F3 = response_kernel(ccsd_or_ccd_lagrangian(true), 3, false);
+  check_exchange(F3, z1, z2, z_indices(3), 2, /*simplify_first=*/false);
+  check_exchange(F3, z2, z3, z_indices(3), 2, /*simplify_first=*/false);
+  // the check of the generators: the reduced kernels hold no ω and no iṫ
+  for (const auto& F : {F2, F3})
+    for (const auto* label : {L"ω", L"iṫ"}) {
+      INFO(toUtf8(label));
+      REQUIRE(tensors_labelled(F, label).empty());
+    }
+  // control: the full kernel holds ω
+  REQUIRE_FALSE(
+      tensors_labelled(response_kernel(ccsd_or_ccd_lagrangian(true), 2, true),
+                       L"ω")
+          .empty());
+}
+
+// the strength derivatives of a steady-state Lagrangian truncated by
+// mbpt::truncate_taylor_series against those of the untruncated one
+TEST_CASE("deriv/response/functions/truncation", "[deriv][response]") {
+  const auto scope = deriv::test::response_context();
+  {
+    INFO("N = 2 full, CCD");
+    const auto S = steady_state(ccsd_or_ccd_lagrangian(true), 2, 2);
+    const auto before = products_by_degree(S),
+               after = products_by_degree(
+                   mbpt::truncate_taylor_series(S, strength_at(9), 2));
+    CHECK(product_count(before) == 186);
+    CHECK(product_count(after) == 86);
+    CHECK(before.rbegin()->first == 6);
+    CHECK(after.rbegin()->first == 2);
+    check_truncation(S, 2, 1, /*simplify_first=*/false);
+  }
+  INFO("N = 3 reduced, CCSD");
+  const auto S = steady_state(ccsd_or_ccd_lagrangian(false), 1, 1);
+  const auto before = products_by_degree(S),
+             after = products_by_degree(
+                 mbpt::truncate_taylor_series(S, strength_at(9), 3));
+  CHECK(product_count(before) == 444);
+  CHECK(product_count(after) == 427);
+  CHECK(before.rbegin()->first == 5);
+  CHECK(after.rbegin()->first == 3);
+  check_truncation(S, 3, 1, /*simplify_first=*/true);
+}
+
+// the reduced linear response kernel of CCD against [C], eq 5.32, both
+// closed-shell traced
+TEST_CASE("deriv/response/functions/closed-shell-linear-christiansen-5.32",
+          "[deriv][response]") {
+  const auto scope = deriv::test::response_context();
+  check_linear_response_formula(/*ccd=*/true, /*traced=*/true, 1);
+}
+
+// the adjoint of the reduced linear response kernel of CCD against its
+// complex conjugate
+TEST_CASE("deriv/response/functions/adjoint", "[deriv][response]") {
+  const auto scope = deriv::test::response_context();
+  check_adjoint(response_kernel(ccsd_or_ccd_lagrangian(true), 2, false));
+}
+
+// the cases above at every element, or for CCSD; hidden, run by hand
+
+TEST_CASE("deriv/response/functions/linear-christiansen-5.32/ccsd",
+          "[deriv][response][.slow]") {
+  const auto scope = deriv::test::response_context();
+  check_linear_response_formula(/*ccd=*/false, /*traced=*/false, 0);
+}
+
+TEST_CASE("deriv/response/functions/quadratic-christiansen-5.33/every-element",
+          "[deriv][response][.slow]") {
+  const auto scope = deriv::test::response_context();
+  check_quadratic_response_formula({.all_controls = true}, /*whole=*/false);
+  check_quadratic_response_formula({.all_controls = true}, /*whole=*/true);
+}
+
+TEST_CASE("deriv/response/functions/full-minus-reduced/ccsd",
+          "[deriv][response][.slow]") {
+  const auto scope = deriv::test::response_context();
+  check_full_minus_reduced(/*ccd=*/false, 0);
+}
+
+TEST_CASE("deriv/response/functions/closed-shell-polarizability",
+          "[deriv][response][.slow]") {
+  const auto scope = deriv::test::response_context();
+  const mbpt::CC cc{2};
+  const auto R2 = spin_traced(response_kernel(lagrangian_of(cc), 2, false));
+  const auto eq45 = polarizability_eq45(cc);
+  const auto free = z_indices(2);
+  require_same_elements(R2, spin_traced(eq45), free);
+  INFO("control: eq 45 without its last term, traced");
+  require_different_elements(R2, spin_traced(without_last_summand(eq45)), free);
+}
+
+TEST_CASE("deriv/response/functions/symmetry/ccsd",
+          "[deriv][response][.slow]") {
+  const auto scope = deriv::test::response_context();
+  const Index z1(L"z_1"), z2(L"z_2"), z3(L"z_3");
+  const auto F3 = response_kernel(ccsd_or_ccd_lagrangian(false), 3, false);
+  check_exchange(F3, z1, z2, z_indices(3), 0, /*simplify_first=*/false);
+  check_exchange(F3, z2, z3, z_indices(3), 0, /*simplify_first=*/false);
+}
+
+TEST_CASE("deriv/response/functions/symmetry/full-quadratic-ccd",
+          "[deriv][response][.slow]") {
+  const auto scope = deriv::test::response_context();
+  const Index z1(L"z_1"), z2(L"z_2"), z3(L"z_3");
+  const auto F3 = response_kernel(ccsd_or_ccd_lagrangian(true), 3, true);
+  REQUIRE_FALSE(tensors_labelled(F3, L"ω").empty());
+  check_exchange(F3, z1, z2, z_indices(3), 0, /*simplify_first=*/false);
+  check_exchange(F3, z2, z3, z_indices(3), 0, /*simplify_first=*/false);
+}
+
+TEST_CASE("deriv/response/functions/truncation/ccsd",
+          "[deriv][response][.slow]") {
+  const auto scope = deriv::test::response_context();
+  check_truncation(steady_state(ccsd_or_ccd_lagrangian(false), 1, 1), 3, 0,
+                   /*simplify_first=*/true);
+}
+
+TEST_CASE("deriv/response/functions/adjoint/ccsd", "[deriv][response][.slow]") {
+  const auto scope = deriv::test::response_context();
+  const auto L = ccsd_or_ccd_lagrangian(false);
+  {
+    INFO("reduced");
+    check_adjoint(response_kernel(L, 2, false));
+  }
+  INFO("full");
+  check_adjoint(response_kernel(L, 2, true));
 }
 #endif
