@@ -1690,127 +1690,23 @@ SECTION("Open-shell spin-tracing") {
             L"i↓_3}}_{{a↓_2}}}}");
   }
 
-  {  // Now working here NNC
-    // the ext indices of ft3:\n";
-    auto input = ex<Constant>(rational{1, 12}) *
-                 ex<Tensor>(L"f", bra{L"a_1"}, ket{L"a_4"}) *
-                 ex<Tensor>(L"t", bra{L"a_2", L"a_3", L"a_4"},
+  // non-conserving open-shell
+  {
+    auto input = ex<Constant>(rational{1, 4}) *
+                 ex<Tensor>(L"R", bra{L"a_1", L"a_2", L"a_3"},
                             ket{L"i_1", L"i_2", L"i_3"}, Symmetry::Antisymm);
-
-    // std::wcout << "1st os-st-NNC g t 2h1p: " << to_latex_align(input) <<
-    // std::endl;
-
-    auto ext_idx = external_indices(input);
-    for (auto& idx : ext_idx) {
-      for (auto& slotted : idx) {
-        std::wcout << "ext_group is: " << slotted.index().to_latex()
-                   << std::endl;
-      }
-    }
-
-    auto const ext_idxs = external_indices(input);
-    for (size_t g = 0; g < ext_idxs.size(); ++g) {
-      std::wcout << L"group[" << g << L"]: ";
-      for (auto& slotted : ext_idxs[g]) {
-        std::wcout << slotted.index().to_latex() << L" ";
-      }
-      std::wcout << L"\n";
-    }
 
     auto result = open_shell_spintrace(
         input,
         IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3", L"a_3"}});
+    REQUIRE(result.size() == 6);
 
-    std::wcout << "1st os-st-NNC g t 2h1p: " << to_latex_align(result[1])
-               << std::endl;
-    // std::wcout << "2nd os-st-NNC g t 2h1p: " << to_latex_align(result[1]) <<
-    // std::endl; std::wcout << "3rd os-st-NNC g t 2h1p: " <<
-    // to_latex_align(result[2]) << std::endl; std::wcout << "4th os-st-NNC g t
-    // 2h1p: " << to_latex_align(result[3]) << std::endl; std::wcout << "5th
-    // os-st-NNC g t 2h1p: " << to_latex_align(result[4]) << std::endl;
-    // std::wcout << "6th os-st-NNC g t 2h1p: " << to_latex_align(result[5]) <<
-    // std::endl;
-
-    // REQUIRE(result.size() == 6);
-    // REQUIRE_THAT(result[0],
-    //              EquivalentTo("1/12 f{a↑1;a↑4}
-    //              t{a↑2,a↑3,a↑4;i↑1,i↑2,i↑3}:A"));
-    // REQUIRE_THAT(result[1],
-    //              EquivalentTo("-1/12 f{a↑1;a↑3} t{a↑2,a↑3,a↓3;i↑_1,i↑2,i↓3} +
-    //              "
-    //                  "1/12 f{a↑1;a↑3} t{a↑2,a↑3,a↓3;i↑2,i↑1,i↓3}"));
-    // REQUIRE_THAT(result[2],
-    //              EquivalentTo("-1/12 f{a↑1;a↑2} t{a↑2,a↓2,a↓3;i↑1,i↓3,i↓2} +
-    //              "
-    //                           "1/12 f{a↑1;a↑2} t{a↑2,a↓2,a↓3;i↑1,i↓2,i↓3}"));
-    // REQUIRE_THAT(result[3],
-    //              EquivalentTo("1/12 f{a↓1;a↓4}
-    //              t{a↓2,a↓3,a↓4;i↓1,i↓2,i↓3}:A"));
-
-    // Second test
-    auto input_2 =
-        ex<Constant>(rational{1, 1}) *
-        ex<Tensor>(L"f", bra{L"i_1"}, ket{L"a_1"}) *
-        ex<Tensor>(L"R", bra{L"a_1"}, ket{L"i_1", L"i_2"}, Symmetry::Antisymm);
-
-    auto result_2 = open_shell_spintrace(
-        input_2,
-        container::svector<container::svector<Index>>{{Index{L"i_2"}}});
-    // std::wcout << "check if R has nonsymm (0): " <<
-    // to_latex_align(result_2[0]) << std::endl; std::wcout << "check if R has
-    // nonsymm (1): " << to_latex_align(result_2[1]) << std::endl;
-
-    auto input_3 = ex<Constant>(rational{1, 12}) *
-                   ex<Tensor>(L"f", bra{L"a_1"}, ket{L"a_4"}) *
-                   ex<Tensor>(L"t", bra{L"a_2", L"a_3", L"a_4"},
-                              ket{L"i_1", L"i_2"}, Symmetry::Antisymm);
-
-    auto const ext_idxs_3 = external_indices(input_3);
-    for (size_t g = 0; g < ext_idxs_3.size(); ++g) {
-      std::wcout << L"group[" << g << L"]: ";
-      for (auto& slotted : ext_idxs_3[g]) {
-        std::wcout << slotted.index().to_latex() << L" ";
-      }
-      std::wcout << L"\n";
-    }
-    auto result_3 = open_shell_spintrace(
-        input_3, IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"a_3"}});
-
-    // std::wcout << "1st os-st-NNC g t 2h1p: " << to_latex_align(result_3[1])
-    // << std::endl; std::wcout <<
-  }
-
-  {  // check for zero terms
-    auto input_1 =
-        ex<Constant>(rational{1, 12}) *
-        ex<Tensor>(L"R", bra{}, ket{L"i_1", L"i_2"}, Symmetry::Antisymm);
-
-    auto input_2 =
-        ex<Constant>(rational{1, 12}) *
-        ex<Tensor>(L"R", bra{}, ket{L"i_4", L"i_3"}, Symmetry::Antisymm) *
-        ex<Tensor>(L"t", bra{L"a_1"}, ket{L"i_5"}) *
-        ex<Tensor>(L"g", bra{L"i_4", L"i_5"}, ket{L"i_1", L"i_2"},
-                   Symmetry::Antisymm);
-
-    auto const ext_idxs = external_indices(input_2);
-    for (size_t g = 0; g < ext_idxs.size(); ++g) {
-      std::wcout << L"group[" << g << L"]: ";
-      for (auto& slotted : ext_idxs[g]) {
-        std::wcout << slotted.index().to_latex() << L" ";
-      }
-      std::wcout << L"\n";
-    }
-
-    // auto os
-    auto expand_antisym_R2h = expand_antisymm(input_1);
-
-    auto result_1 =
-        open_shell_spintrace(input_1, IdxGroupList{{L"i_1"}, {L"i_2"}});
-
-    std::wcout << "expand antisymm R 2h: " << to_latex_align(expand_antisym_R2h)
-               << std::endl;
-    std::wcout << "1st os-st-NNC R 2h: " << to_latex_align(result_1[1])
-               << std::endl;
+    REQUIRE_THAT(result[0], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↑3}:A"));
+    REQUIRE_THAT(result[1], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↑3}"));
+    REQUIRE_THAT(result[2], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↑3}"));
+    REQUIRE_THAT(result[3], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↓3}"));
+    REQUIRE_THAT(result[4], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↓3}"));
+    REQUIRE_THAT(result[5], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↓3}:A"));
   }
 
   // f * t3
