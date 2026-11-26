@@ -1625,38 +1625,14 @@ SECTION("Open-shell spin-tracing") {
   //  g
   {
     auto input = ex<Constant>(rational{1, 4}) *
-                 ex<Tensor>(L"R", bra{L"a_1", L"a_2", L"a_3"},
-                            ket{L"i_1", L"i_2", L"i_3"}, Symmetry::Antisymm);
+                 ex<Tensor>(L"g", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"},
+                            Symmetry::Antisymm);
     auto result = open_shell_spintrace(
-        input,
-        IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3", L"a_3"}});
-    REQUIRE(result.size() == 4);
-    // std::wcout << "os-st-NNC 3h2p: " << to_latex_align(result[1]) <<
-    // std::endl;
-
-    // REQUIRE_THAT(result[0], EquivalentTo("1/4 g{a↑1,a↑2;i↑1,i↑2}:A"));
-    // REQUIRE_THAT(result[1], EquivalentTo("1/4 g{a↑1,a↓2;i↑1,i↓2}"));
-    // REQUIRE_THAT(result[2], EquivalentTo("1/4 g{a↓1,a↓2;i↓1,i↓2}:A"));
-
-    // auto input2 = ex<Constant>(rational{1, 4}) *
-    //        ex<Tensor>(L"R", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2", L"i_3"},
-    //                   Symmetry::Antisymm);
-
-    auto input2 =
-        ex<Constant>(rational{1, 4}) *
-        ex<Tensor>(L"R", bra{L"a_1"}, ket{L"i_1", L"i_2"}, Symmetry::Antisymm);
-
-    auto result2 =
-        open_shell_spintrace(input2, IdxGroupList{{L"i_1", L"a_1"}, {L"i_2"}});
-    REQUIRE(result2.size() == 4);
-    std::wcout << "fourth os-st-NNC 2h1p: " << to_latex_align(result2[3])
-               << std::endl;
-    // REQUIRE_THAT(result2[0], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↑3}:A"));
-    // REQUIRE_THAT(result2[1], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↑3}"));
-    // REQUIRE_THAT(result2[2], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↑3}"));
-    // REQUIRE_THAT(result2[3], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↓3}"));
-    // REQUIRE_THAT(result2[4], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↓3}"));
-    // REQUIRE_THAT(result2[5], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↓3}:A"));
+        input, IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}});
+    REQUIRE(result.size() == 3);
+    REQUIRE_THAT(result[0], EquivalentTo("1/4 g{a↑1,a↑2;i↑1,i↑2}:A"));
+    REQUIRE_THAT(result[1], EquivalentTo("1/4 g{a↑1,a↓2;i↑1,i↓2}"));
+    REQUIRE_THAT(result[2], EquivalentTo("1/4 g{a↓1,a↓2;i↓1,i↓2}:A"));
   }
 
   // an input that simplifies to zero gives zero in every spin case
@@ -1837,52 +1813,6 @@ SECTION("Open-shell spin-tracing") {
                << std::endl;
   }
 
-  SECTION("open-shell 2h mixed-spin: R g t from spin-orbital") {
-    std::wcout << "here start zero term test:\n";
-
-    // Spin-orbital input: R^{i4 i3} ḡ^{i1}_{i4}{}^{i2}_{i5} t^{i5}_{a1}
-    auto input =
-        ex<Constant>(rational{1, 1}) *
-        ex<Tensor>(L"R", bra{}, ket{Index{L"i_4"}, Index{L"i_3"}},
-                   Symmetry::Antisymm) *
-        ex<Tensor>(L"g", bra{Index{L"i_1"}, Index{L"i_4"}},
-                   ket{Index{L"i_2"}, Index{L"i_5"}}, Symmetry::Antisymm) *
-        ex<Tensor>(L"t", bra{Index{L"i_5"}}, ket{Index{L"a_1"}});
-
-    auto const ext_idxs = external_indices(input);
-
-    for (size_t g = 0; g < ext_idxs.size(); ++g) {
-      std::wcout << L"group[" << g << L"]: ";
-      for (auto& slotted : ext_idxs[g]) {
-        std::wcout << slotted.index().to_latex() << L" ";
-      }
-      std::wcout << L"\n";
-    }
-
-    // Spintrace for a specific spin case that includes the mixed-spin 2h term.
-    // You can adjust target_spin_case if needed once you inspect the LaTeX.
-    auto os_vec = open_shell_spintrace(input, ext_idxs,
-                                       /*target_spin_case=*/1);
-    REQUIRE(os_vec.size() == 1);
-    auto os_expr = os_vec.front();
-
-    // before canonicalization
-    std::wcout << "After open_shell_spintrace (before canon): "
-               << to_latex_align(os_expr) << L"\n";
-
-    // detail::reset_idx_tags(os_expr);
-    canonicalize(os_expr);
-    simplify(os_expr);
-
-    std::wcout << "After open_shell_spintrace + canonicalize: "
-               << to_latex_align(os_expr) << L"\n";
-
-    // Regression: the mixed-spin 2h contribution must NOT collapse to pure
-    // zero. REQUIRE_FALSE(os_expr->is<Constant>() &&
-    //               os_expr->as<Constant>().value() == 0);
-    std::wcout << "here finish zero term test:\n";
-  }
-
   // f * t3
   {
     auto input =
@@ -1988,56 +1918,7 @@ SECTION("Open-shell spin-tracing") {
     // t{a↑1,a↓2;i↑2,i↓2}")); REQUIRE_THAT(result[2],
     //              EquivalentTo("1/2 f{i↓3;i↓1} t{a↓1,a↓2;i↓2,i↓3}:A"));
   }
-  {
-    auto A2_ab =
-        Tensor(antisymm_label(), bra{i1A, i2B}, ket{}, Symmetry::Antisymm);
 
-    auto R_1 = Tensor(L"R", bra{},
-                      ket{
-                          i3A,
-                          i2B,
-                      },
-                      Symmetry::Antisymm);
-    auto f_1 = Tensor(L"f", bra{i3A}, ket{i1A}, Symmetry::Nonsymm);
-    auto input_first_Rf = ex<Tensor>(R_1) * ex<Tensor>(f_1);
-    input_first_Rf = ex<Constant>(rational{-1, 1}) * input_first_Rf;
-    canonicalize(input_first_Rf);
-    std::wcout << "how it canonicalizes the first term? "
-               << to_latex_align(input_first_Rf) << std::endl;
-
-    auto R_2 = Tensor(L"R", bra{}, ket{i2B, i3A}, Symmetry::Nonsymm);
-    auto f_2 = Tensor(L"f", bra{i3A}, ket{i1A}, Symmetry::Nonsymm);
-    auto input_second_Rf = ex<Tensor>(R_2) * ex<Tensor>(f_2);
-    canonicalize(input_second_Rf);
-    std::wcout << "how it canonicalizes the second term? "
-               << to_latex_align(input_second_Rf) << std::endl;
-
-    auto input_12 = input_first_Rf + input_second_Rf;
-    canonicalize(input_12);
-    std::wcout << "how it canonicalizes the sum of first and second terms? "
-               << to_latex_align(input_12) << std::endl;
-
-    auto R_3 = Tensor(L"R", bra{}, ket{i1A, i3B}, Symmetry::Nonsymm);
-    auto f_3 = Tensor(L"f", bra{i3B}, ket{i2B}, Symmetry::Nonsymm);
-    auto input_third_Rf = ex<Tensor>(R_3) * ex<Tensor>(f_3);
-    input_third_Rf = ex<Constant>(rational{-1, 1}) * input_third_Rf;
-    canonicalize(input_third_Rf);
-    std::wcout << "how it canonicalizes the third term? "
-               << to_latex_align(input_third_Rf) << std::endl;
-
-    auto R_4 = Tensor(L"R", bra{}, ket{i3B, i1A}, Symmetry::Nonsymm);
-    auto f_4 = Tensor(L"f", bra{i3B}, ket{i2B}, Symmetry::Nonsymm);
-    auto input_fourth_Rf = ex<Tensor>(R_4) * ex<Tensor>(f_4);
-    canonicalize(input_fourth_Rf);
-    std::wcout << "how it canonicalizes the fourth term? "
-               << to_latex_align(input_fourth_Rf) << std::endl;
-
-    auto input_sum =
-        input_first_Rf + input_second_Rf + input_third_Rf + input_fourth_Rf;
-    canonicalize(input_sum);
-    std::wcout << "how it canonicalizes the sum? " << to_latex_align(input_sum)
-               << std::endl;
-  }
   // aab: g*t3 (CCSDT R3 4)
   {
     auto A2_aab = Tensor(antisymm_label(), bra{i1A, i2A}, ket{a1A, a2A},
