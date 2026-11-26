@@ -1693,19 +1693,22 @@ SECTION("Open-shell spin-tracing") {
   // non-conserving open-shell
   {
     auto input = ex<Constant>(rational{1, 4}) *
-                 ex<Tensor>(L"R", bra{L"a_1", L"a_2", L"a_3"},
+                 ex<Tensor>(L"R", bra{L"a_1", L"a_2"},
                             ket{L"i_1", L"i_2", L"i_3"}, Symmetry::Antisymm);
 
     auto result = open_shell_spintrace(
-        input,
-        IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3", L"a_3"}});
+        input, IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3"}});
     REQUIRE(result.size() == 6);
 
     REQUIRE_THAT(result[0], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↑3}:A"));
-    REQUIRE_THAT(result[1], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↑3}"));
-    REQUIRE_THAT(result[2], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↑3}"));
-    REQUIRE_THAT(result[3], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↓3}"));
-    REQUIRE_THAT(result[4], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↓3}"));
+    REQUIRE_THAT(result[1], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↑3} - "
+                                         "1/4 R{a↑1,a↓2;i↑3,i↓2,i↑1}"));
+    REQUIRE_THAT(result[2], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↑3} - "
+                                         "1/4 R{a↓1,a↓2;i↓2,i↓1,i↑3}"));
+    REQUIRE_THAT(result[3], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↓3} - "
+                                         "1/4 R{a↑1,a↑2;i↑2,i↑1,i↓3}"));
+    REQUIRE_THAT(result[4], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↓3} - "
+                                         "1/4 R{a↑1,a↓2;i↑1,i↓3,i↓2}"));
     REQUIRE_THAT(result[5], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↓3}:A"));
   }
 
