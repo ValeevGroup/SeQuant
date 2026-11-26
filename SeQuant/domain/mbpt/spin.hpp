@@ -360,7 +360,7 @@ struct ClosedShellCCSpintraceOptions {
 /// @brief closed-shell spin trace of CC equations for the singlet or triplet
 ///        state; dispatches to closed_shell_CC_singlet_spintrace or
 ///        closed_shell_CC_triplet_spintrace
-/// @throw Exception if @p options has an invalid multiplicity
+/// @throw Exception if @p options has an unsupported multiplicity
 ExprPtr closed_shell_CC_spintrace(ExprPtr const& expr,
                                   ClosedShellCCSpintraceOptions options = {});
 

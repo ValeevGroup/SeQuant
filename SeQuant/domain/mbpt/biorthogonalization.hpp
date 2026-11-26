@@ -813,7 +813,7 @@ auto triplet_nns_project(btas::Tensor<Args...> const& arr, size_t bra_rank) {
 /// @param arr the evaluated residual
 /// @param bra_rank the particle rank of the residual
 /// @param options the options passed to closed_shell_CC_spintrace
-/// @throw Exception for an invalid multiplicity, or if the backend of @p arr
+/// @throw Exception for an unsupported multiplicity, or if the backend of @p arr
 ///        does not implement the triplet path
 // clang-format on
 template <typename Array>
@@ -833,7 +833,8 @@ Array closed_shell_CC_nns_project(Array const& arr, std::size_t bra_rank,
           "closed_shell_CC_nns_project: the triplet path is not implemented "
           "for this backend");
   }
-  throw Exception("closed_shell_CC_nns_project: invalid multiplicity");
+  throw Exception("closed_shell_CC_nns_project: unsupported multiplicity " +
+                  std::to_string(options.multiplicity) + " (supported: 1, 3)");
 }
 
 }  // namespace sequant::mbpt

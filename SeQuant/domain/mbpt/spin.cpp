@@ -2332,7 +2332,8 @@ ExprPtr closed_shell_CC_spintrace(ExprPtr const& expr,
       return closed_shell_CC_triplet_spintrace(expr,
                                                {.compact = options.compact});
   }
-  throw Exception("closed_shell_CC_spintrace: invalid multiplicity");
+  throw Exception("closed_shell_CC_spintrace: unsupported multiplicity " +
+                  std::to_string(options.multiplicity) + " (supported: 1, 3)");
 }
 
 container::svector<std::pair<std::wstring, ExprPtr>> spintrace_by_sector(
