@@ -1690,28 +1690,6 @@ SECTION("Open-shell spin-tracing") {
             L"i↓_3}}_{{a↓_2}}}}");
   }
 
-  // non-conserving open-shell
-  {
-    auto input = ex<Constant>(rational{1, 4}) *
-                 ex<Tensor>(L"R", bra{L"a_1", L"a_2"},
-                            ket{L"i_1", L"i_2", L"i_3"}, Symmetry::Antisymm);
-
-    auto result = open_shell_spintrace(
-        input, IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3"}});
-    REQUIRE(result.size() == 6);
-
-    REQUIRE_THAT(result[0], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↑3}:A"));
-    REQUIRE_THAT(result[1], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↑3} - "
-                                         "1/4 R{a↑1,a↓2;i↑3,i↓2,i↑1}"));
-    REQUIRE_THAT(result[2], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↑3} - "
-                                         "1/4 R{a↓1,a↓2;i↓2,i↓1,i↑3}"));
-    REQUIRE_THAT(result[3], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↓3} - "
-                                         "1/4 R{a↑1,a↑2;i↑2,i↑1,i↓3}"));
-    REQUIRE_THAT(result[4], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↓3} - "
-                                         "1/4 R{a↑1,a↓2;i↑1,i↓3,i↓2}"));
-    REQUIRE_THAT(result[5], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↓3}:A"));
-  }
-
   // f * t3
   {
     auto input =
@@ -1733,60 +1711,6 @@ SECTION("Open-shell spin-tracing") {
                               "1/12 f{a↑1;a↑2} t{a↑2,a↓2,a↓3;i↑1,i↓2,i↓3}"));
     REQUIRE_THAT(result[3],
                  EquivalentTo("1/12 f{a↓1;a↓4} t{a↓2,a↓3,a↓4;i↓1,i↓2,i↓3}:A"));
-  }
-
-  {  // non-conserving test: 2h0p, -2*A*R*f,
-    auto input =
-        ex<Constant>(rational{-2, 1}) *
-        ex<Tensor>(antisymm_label(), bra{L"i_1", L"i_2"}, ket{},
-                   Symmetry::Antisymm) *
-        ex<Tensor>(L"R", bra{}, ket{L"i_1", L"i_3"}, Symmetry::Antisymm) *
-        ex<Tensor>(L"f", bra{L"i_3"}, ket{L"i_2"});
-
-    auto result = open_shell_spintrace(input, IdxGroupList{{L"i_1"}, {L"i_2"}});
-    REQUIRE(result.size() == 3);
-    REQUIRE_THAT(result[0], EquivalentTo("f{i↑3;i↑1}:N-N-N R{;i↑2,i↑3}:A - "
-                                         "f{i↑3;i↑2}:N-N-N R{;i↑1,i↑3}:A"));
-    REQUIRE_THAT(result[1], EquivalentTo("f{i↓1;i↓2}:N-N-N R{;i↓1,i↑1}:N-N-N - "
-                                         "f{i↓1;i↓2}:N-N-N R{;i↑1,i↓1}:N-N-N - "
-                                         "f{i↑2;i↑1}:N-N-N R{;i↑2,i↓2}:N-N-N + "
-                                         "f{i↑2;i↑1}:N-N-N R{;i↓2,i↑2}:N-N-N"));
-    REQUIRE_THAT(result[2], EquivalentTo("-f{i↓3;i↓2}:N-N-N R{;i↓1,i↓3}:A + "
-                                         "f{i↓3;i↓1}:N-N-N R{;i↓2,i↓3}:A"));
-  }
-
-  {  // non-conserving test: 1h0p, A*R*f (with a 2h1p R)
-    auto input =
-        ex<Tensor>(antisymm_label(), bra{L"i_1"}, ket{}, Symmetry::Antisymm) *
-        ex<Tensor>(L"R", bra{L"a_1"}, ket{L"i_1", L"i_2"}, Symmetry::Antisymm) *
-        ex<Tensor>(L"f", bra{L"i_2"}, ket{L"a_1"});
-
-    auto result = open_shell_spintrace(input, IdxGroupList{{L"i_1"}});
-    REQUIRE(result.size() == 2);
-    REQUIRE_THAT(result[0],
-                 EquivalentTo("f{i↑2;a↑1}:N-N-N R{a↑1;i↑1,i↑2}:A - "
-                              "f{i↓1;a↓1}:N-N-N R{a↓1;i↓1,i↑1}:N-N-S"));
-    REQUIRE_THAT(result[1],
-                 EquivalentTo("f{i↓2;a↓1}:N-N-N R{a↓1;i↓1,i↓2}:A - "
-                              "f{i↑1;a↑1}:N-N-N R{a↑1;i↑1,i↓1}:N-N-S"));
-  }
-
-  {  // non-conserving test: 1h0p, A*R*g (with a 2h1p R)
-    auto input =
-        ex<Constant>(rational{-1, 2}) *
-        ex<Tensor>(antisymm_label(), bra{L"i_1"}, ket{}, Symmetry::Antisymm) *
-        ex<Tensor>(L"R", bra{L"a_1"}, ket{L"i_2", L"i_3"}, Symmetry::Antisymm) *
-        ex<Tensor>(L"g", bra{L"i_2", L"i_3"}, ket{L"i_1", L"a_1"},
-                   Symmetry::Antisymm);
-
-    auto result = open_shell_spintrace(input, IdxGroupList{{L"i_1"}});
-    REQUIRE(result.size() == 2);
-    REQUIRE_THAT(result[0],
-                 EquivalentTo("-1/2 g{i↑2,i↑3;i↑1,a↑1}:A R{a↑1;i↑2,i↑3}:A + "
-                              "g{i↑2,i↓1;i↑1,a↓1}:N-N-S R{a↓1;i↓1,i↑2}:N-N-S"));
-    REQUIRE_THAT(result[1],
-                 EquivalentTo("-1/2 g{i↓2,i↓3;i↓1,a↓1}:A R{a↓1;i↓2,i↓3}:A + "
-                              "g{i↑1,i↓2;a↑1,i↓1}:N-N-S R{a↑1;i↑1,i↓2}:N-N-S"));
   }
 
   // aab: g*t3 (CCSDT R3 4)
@@ -1900,6 +1824,88 @@ SECTION("Open-shell spin-tracing") {
         input2,
         IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3", L"a_3"}});
     REQUIRE(result2[1]->size() == 24);
+  }
+  SECTION("non-conserving") {
+    {  // non-conserving test: 1h0p, A*R*f (with a 2h1p R)
+      auto input =
+          ex<Tensor>(antisymm_label(), bra{L"i_1"}, ket{}, Symmetry::Antisymm) *
+          ex<Tensor>(L"R", bra{L"a_1"}, ket{L"i_1", L"i_2"},
+                     Symmetry::Antisymm) *
+          ex<Tensor>(L"f", bra{L"i_2"}, ket{L"a_1"});
+
+      auto result = open_shell_spintrace(input, IdxGroupList{{L"i_1"}});
+      REQUIRE(result.size() == 2);
+      REQUIRE_THAT(result[0],
+                   EquivalentTo("f{i↑2;a↑1}:N-N-N R{a↑1;i↑1,i↑2}:A - "
+                                "f{i↓1;a↓1}:N-N-N R{a↓1;i↓1,i↑1}:N-N-S"));
+      REQUIRE_THAT(result[1],
+                   EquivalentTo("f{i↓2;a↓1}:N-N-N R{a↓1;i↓1,i↓2}:A - "
+                                "f{i↑1;a↑1}:N-N-N R{a↑1;i↑1,i↓1}:N-N-S"));
+    }
+
+    {  // non-conserving test: 1h0p, A*R*g (with a 2h1p R)
+      auto input =
+          ex<Constant>(rational{-1, 2}) *
+          ex<Tensor>(antisymm_label(), bra{L"i_1"}, ket{}, Symmetry::Antisymm) *
+          ex<Tensor>(L"R", bra{L"a_1"}, ket{L"i_2", L"i_3"},
+                     Symmetry::Antisymm) *
+          ex<Tensor>(L"g", bra{L"i_2", L"i_3"}, ket{L"i_1", L"a_1"},
+                     Symmetry::Antisymm);
+
+      auto result = open_shell_spintrace(input, IdxGroupList{{L"i_1"}});
+      REQUIRE(result.size() == 2);
+      REQUIRE_THAT(
+          result[0],
+          EquivalentTo("-1/2 g{i↑2,i↑3;i↑1,a↑1}:A R{a↑1;i↑2,i↑3}:A + "
+                       "g{i↑2,i↓1;i↑1,a↓1}:N-N-S R{a↓1;i↓1,i↑2}:N-N-S"));
+      REQUIRE_THAT(
+          result[1],
+          EquivalentTo("-1/2 g{i↓2,i↓3;i↓1,a↓1}:A R{a↓1;i↓2,i↓3}:A + "
+                       "g{i↑1,i↓2;a↑1,i↓1}:N-N-S R{a↑1;i↑1,i↓2}:N-N-S"));
+    }
+
+    {  // non-conserving R (3h2p)
+      auto input = ex<Constant>(rational{1, 4}) *
+                   ex<Tensor>(L"R", bra{L"a_1", L"a_2"},
+                              ket{L"i_1", L"i_2", L"i_3"}, Symmetry::Antisymm);
+
+      auto result = open_shell_spintrace(
+          input, IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3"}});
+      REQUIRE(result.size() == 6);
+
+      REQUIRE_THAT(result[0], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↑3}:A"));
+      REQUIRE_THAT(result[1], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↑3} - "
+                                           "1/4 R{a↑1,a↓2;i↑3,i↓2,i↑1}"));
+      REQUIRE_THAT(result[2], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↑3} - "
+                                           "1/4 R{a↓1,a↓2;i↓2,i↓1,i↑3}"));
+      REQUIRE_THAT(result[3], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↓3} - "
+                                           "1/4 R{a↑1,a↑2;i↑2,i↑1,i↓3}"));
+      REQUIRE_THAT(result[4], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↓3} - "
+                                           "1/4 R{a↑1,a↓2;i↑1,i↓3,i↓2}"));
+      REQUIRE_THAT(result[5], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↓3}:A"));
+    }
+
+    {  // non-conserving test: 2h0p, -2*A*R*f,
+      auto input =
+          ex<Constant>(rational{-2, 1}) *
+          ex<Tensor>(antisymm_label(), bra{L"i_1", L"i_2"}, ket{},
+                     Symmetry::Antisymm) *
+          ex<Tensor>(L"R", bra{}, ket{L"i_1", L"i_3"}, Symmetry::Antisymm) *
+          ex<Tensor>(L"f", bra{L"i_3"}, ket{L"i_2"});
+
+      auto result =
+          open_shell_spintrace(input, IdxGroupList{{L"i_1"}, {L"i_2"}});
+      REQUIRE(result.size() == 3);
+      REQUIRE_THAT(result[0], EquivalentTo("f{i↑3;i↑1}:N-N-N R{;i↑2,i↑3}:A - "
+                                           "f{i↑3;i↑2}:N-N-N R{;i↑1,i↑3}:A"));
+      REQUIRE_THAT(result[1],
+                   EquivalentTo("f{i↓1;i↓2}:N-N-N R{;i↓1,i↑1}:N-N-N - "
+                                "f{i↓1;i↓2}:N-N-N R{;i↑1,i↓1}:N-N-N - "
+                                "f{i↑2;i↑1}:N-N-N R{;i↑2,i↓2}:N-N-N + "
+                                "f{i↑2;i↑1}:N-N-N R{;i↓2,i↑2}:N-N-N"));
+      REQUIRE_THAT(result[2], EquivalentTo("-f{i↓3;i↓2}:N-N-N R{;i↓1,i↓3}:A + "
+                                           "f{i↓3;i↓1}:N-N-N R{;i↓2,i↓3}:A"));
+    }
   }
 }
 
@@ -2103,7 +2109,7 @@ SECTION("triplet spin-tracing") {
   }
 
   SECTION("closed_shell_CC_spintrace") {
-    // 2h2p EOM-like residual term: f contracted with R2
+    // 2h2p triplet EOM term
     auto expr = deserialize(
         std::wstring(L"Â{i_1,i_2;a_1,a_2} * f{a_1;a_3} * R{a_3,a_2;i_1,i_2}"),
         {.def_perm_symm = Symmetry::Nonsymm});
