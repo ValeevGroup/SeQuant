@@ -1735,39 +1735,24 @@ SECTION("Open-shell spin-tracing") {
                  EquivalentTo("1/12 f{a↓1;a↓4} t{a↓2,a↓3,a↓4;i↓1,i↓2,i↓3}:A"));
   }
 
-  {  // ft2 , 2h1p
-
+  {  // non-conserving test: 2h0p, -2*A*R*f,
     auto input =
         ex<Constant>(rational{-2, 1}) *
         ex<Tensor>(antisymm_label(), bra{L"i_1", L"i_2"}, ket{},
                    Symmetry::Antisymm) *
         ex<Tensor>(L"R", bra{}, ket{L"i_1", L"i_3"}, Symmetry::Antisymm) *
         ex<Tensor>(L"f", bra{L"i_3"}, ket{L"i_2"});
-    std::wcout << "input: -2ARf 2h0p: " << to_latex_align(input);
 
     auto result = open_shell_spintrace(input, IdxGroupList{{L"i_1"}, {L"i_2"}});
-    canonicalize(result[1]);
-    // REQUIRE(result.size() == 4);
-
-    std::wcout << "-2ARf,result[0]: " << to_latex_align(result[0]) << std::endl;
-    std::wcout << "-2ARf, result[1]: " << to_latex_align(result[1])
-               << std::endl;
-    std::wcout << "-2ARf,result[2]: " << to_latex_align(result[2]) << std::endl;
-
-    // REQUIRE_THAT(result[0],
-    //              EquivalentTo("1/2 f{i↑3;i↑1} t{a↑1,a↑2;i↑2,i↑3}:A"));
-    // REQUIRE_THAT(result[1], EquivalentTo("-1/2 f{i↑2;i↑1}
-    // t{a↑1,a↓2;i↑2,i↓2}")); REQUIRE_THAT(result[2],
-    //              EquivalentTo("1/2 f{i↓3;i↓1} t{a↓1,a↓2;i↓2,i↓3}:A"));
-
-    // printed results, later set then as the required.
-    //  ext indices is: {i_2} result[0]: \begin{align}
-    //  & {{{\frac{1}{12}}}{f^{{i↑_2}}_{{i↑_1}}}{R^{{i↑_1}}_{}}}
-    //  \end{align}
-    //  result[1]: \begin{align}
-    //  & {{{\frac{1}{12}}}{f^{{i↓_2}}_{{i↓_1}}}{R^{{i↓_1}}_{}}}
-    //  \end{align}
-    //  fR1 finished
+    REQUIRE(result.size() == 3);
+    REQUIRE_THAT(result[0], EquivalentTo("f{i↑3;i↑1}:N-N-N R{;i↑2,i↑3}:A - "
+                                         "f{i↑3;i↑2}:N-N-N R{;i↑1,i↑3}:A"));
+    REQUIRE_THAT(result[1], EquivalentTo("f{i↓1;i↓2}:N-N-N R{;i↓1,i↑1}:N-N-N - "
+                                         "f{i↓1;i↓2}:N-N-N R{;i↑1,i↓1}:N-N-N - "
+                                         "f{i↑2;i↑1}:N-N-N R{;i↑2,i↓2}:N-N-N + "
+                                         "f{i↑2;i↑1}:N-N-N R{;i↓2,i↑2}:N-N-N"));
+    REQUIRE_THAT(result[2], EquivalentTo("-f{i↓3;i↓2}:N-N-N R{;i↓1,i↓3}:A + "
+                                         "f{i↓3;i↓1}:N-N-N R{;i↓2,i↓3}:A"));
   }
 
   //     // f * R (NNC: 3h2p)
