@@ -2158,130 +2158,38 @@ SECTION("triplet spin-tracing") {
                       Exception);
   }
 
-  SECTION("triplet 2h2p layout") {
-    using namespace sequant;
-    using namespace sequant::mbpt;
+  SECTION("triplet EOM 2h2p") {
+    // f contracted with R2
+    const auto expr =
+        deserialize(L"Â{i_1,i_2;a_1,a_2} * f{a_1;a_3} * R{a_3,a_2;i_1,i_2}",
+                    {.def_perm_symm = Symmetry::Antisymm});
 
-    using ords_t = container::svector<std::size_t>;
-    std::vector<ords_t> sorted;
-    for (std::size_t p = 0; p != 4; ++p)
-      sorted.push_back(mbpt::detail::compute_permuted_indices_bra_ket(p, 2));
-    std::sort(sorted.begin(), sorted.end());
-    REQUIRE(sorted ==
-            std::vector<ords_t>{
-                {0, 1, 2, 3}, {0, 1, 3, 2}, {1, 0, 2, 3}, {1, 0, 3, 2}});
+    // non-compact expression
+    REQUIRE_THAT(closed_shell_CC_triplet_spintrace(expr, {.compact = false}),
+                 EquivalentTo(L"-1/8 f{a_1;a_3} * R{a_2,a_3;i_1,i_2}:N-N-N "
+                              L"+ 3/8 f{a_2;a_3} * R{a_1,a_3;i_1,i_2}:N-N-N "
+                              L"- 1/8 f{a_1;a_3} * R{a_3,a_2;i_2,i_1}:N-N-N "
+                              L"- 1/8 f{a_2;a_3} * R{a_1,a_3;i_2,i_1}:N-N-N "
+                              L"- 1/8 f{a_2;a_3} * R{a_3,a_1;i_2,i_1}:N-N-N "
+                              L"+ 3/8 f{a_1;a_3} * R{a_3,a_2;i_1,i_2}:N-N-N "
+                              L"- 1/8 f{a_2;a_3} * R{a_3,a_1;i_1,i_2}:N-N-N "
+                              L"- 1/8 f{a_1;a_3} * R{a_2,a_3;i_2,i_1}:N-N-N"));
+    // compact expression
+    REQUIRE_THAT(closed_shell_CC_triplet_spintrace(expr),
+                 EquivalentTo(L"1/2 f{a_2;a_3} * R{a_1,a_3;i_1,i_2}:N-N-N "
+                              L"+ 1/2 f{a_1;a_3} * R{a_3,a_2;i_1,i_2}:N-N-N"));
   }
 
-  SECTION("triplet 2h2p compact") {
-    using namespace sequant;
-    using namespace sequant::mbpt;
-
-    auto ctx = get_default_context();
-    ctx.set(CanonicalizeOptions{.method = CanonicalizationMethod::Complete});
-    auto _ = set_scoped_default_context(ctx);
-
-    // four full {c, c, c, -3c} hash groups taken from the triplet R2
-    // residual
-    auto P = [](const wchar_t* s) {
-      return deserialize(std::wstring(s), {.def_perm_symm = Symmetry::Nonsymm});
-    };
-    auto term = [&](rational c, const wchar_t* s) -> ExprPtr {
-      return ex<Constant>(c) * P(s);
-    };
-
-    const ExprPtr full =
-        // --- group 0 ---
-        term(ratio(-3, 4),
-             L"R{i_1,i_2;a_3,a_4} * g{a_3,a_4;i_3,a_2} * t{i_3;a_1}") +
-        term(ratio(1, 4),
-             L"R{i_2,i_1;a_3,a_4} * g{a_3,a_4;i_3,a_2} * t{i_3;a_1}") +
-        term(ratio(1, 4),
-             L"R{i_2,i_1;a_3,a_4} * g{a_3,a_4;i_3,a_1} * t{i_3;a_2}") +
-        term(ratio(1, 4),
-             L"R{i_1,i_2;a_3,a_4} * g{a_3,a_4;i_3,a_1} * t{i_3;a_2}") +
-        // --- group 1 ---
-        term(ratio(1, 2),
-             L"R{i_1;a_3} * g{a_4,a_3;i_3,i_4} * t{i_4;a_2} * "
-             L"t{i_2,i_3;a_1,a_4}") +
-        term(ratio(-3, 2),
-             L"R{i_1;a_3} * g{a_4,a_3;i_3,i_4} * t{i_4;a_1} * "
-             L"t{i_2,i_3;a_2,a_4}") +
-        term(ratio(1, 2),
-             L"R{i_2;a_3} * g{a_4,a_3;i_3,i_4} * t{i_4;a_1} * "
-             L"t{i_1,i_3;a_2,a_4}") +
-        term(ratio(1, 2),
-             L"R{i_2;a_3} * g{a_4,a_3;i_3,i_4} * t{i_4;a_2} * "
-             L"t{i_1,i_3;a_1,a_4}") +
-        // --- group 2 ---
-        term(ratio(3, 4),
-             L"R{i_1;a_3} * g{a_3,a_4;i_3,i_4} * t{i_4;a_2} * "
-             L"t{i_3,i_2;a_1,a_4}") +
-        term(ratio(-1, 4),
-             L"R{i_2;a_3} * g{a_4,a_3;i_3,i_4} * t{i_3;a_1} * "
-             L"t{i_4,i_1;a_2,a_4}") +
-        term(ratio(-1, 4),
-             L"R{i_1;a_3} * g{a_4,a_3;i_3,i_4} * t{i_3;a_1} * "
-             L"t{i_4,i_2;a_2,a_4}") +
-        term(ratio(-1, 4),
-             L"R{i_2;a_3} * g{a_3,a_4;i_3,i_4} * t{i_4;a_2} * "
-             L"t{i_3,i_1;a_1,a_4}") +
-        // --- group 3 (kept term is +1/4 under layout-preferring filter) ---
-        term(ratio(1, 4),
-             L"R{i_1,i_3;a_2,a_3} * g{a_4,a_3;i_3,a_1} * t{i_2;a_4}") +
-        term(ratio(-3, 4),
-             L"R{i_1,i_3;a_1,a_3} * g{a_4,a_3;i_3,a_2} * t{i_2;a_4}") +
-        term(ratio(1, 4),
-             L"R{i_2,i_3;a_2,a_3} * g{a_4,a_3;i_3,a_1} * t{i_1;a_4}") +
-        term(ratio(1, 4),
-             L"R{i_2,i_3;a_1,a_3} * g{a_4,a_3;i_3,a_2} * t{i_1;a_4}");
-
-    const container::svector<container::svector<Index>> ext_idxs{
-        {Index(L"i_1"), Index(L"a_1")}, {Index(L"i_2"), Index(L"a_2")}};
-
-    // compaction keeps one (-3c) representative per group.
-    const ExprPtr compact = triplet_maxcoeff_compact(full, ext_idxs);
-    REQUIRE(compact->is<Sum>());
-    REQUIRE(compact->size() == 4);
-  }
-
-  SECTION("triplet 3h3p layouts") {
-    using namespace sequant;
-    using namespace sequant::mbpt;
-
-    using ords_t = container::svector<std::size_t>;
-    std::vector<ords_t> all;
-    for (std::size_t p = 0; p != 36; ++p)
-      all.push_back(mbpt::detail::compute_permuted_indices_bra_ket(p, 3));
-    std::sort(all.begin(), all.end());
-    REQUIRE(std::adjacent_find(all.begin(), all.end()) == all.end());
-
-    auto contains = [&](const ords_t& ords) {
-      return std::binary_search(all.begin(), all.end(), ords);
-    };
-    REQUIRE(contains({0, 1, 2, 3, 4, 5}));  // identity
-    REQUIRE(contains({0, 2, 1, 3, 5, 4}));  // E-leg pair swap
-    REQUIRE(contains({1, 0, 2, 4, 3, 5}));  // whole-pair swap 0,1
-    REQUIRE(contains({0, 1, 2, 3, 5, 4}));  // ket-only swap 1,2
-  }
-
-  SECTION("triplet 3h3p spintrace") {
-    using namespace sequant;
-    using namespace sequant::mbpt;
-
-    auto ctx = get_default_context();
-    ctx.set(CanonicalizeOptions{.method = CanonicalizationMethod::Complete});
-    auto _ = set_scoped_default_context(ctx);
-
-    // toy 3h3p EOM-like residual term: f contracted with R3;
-    auto expr =
-        deserialize(std::wstring(L"Â{i_1,i_2,i_3;a_1,a_2,a_3} * f{a_4;a_1} * "
-                                 L"R{i_1,i_2,i_3;a_4,a_2,a_3}"),
-                    {.def_perm_symm = Symmetry::Nonsymm});
-
-    const auto st = closed_shell_CC_triplet_spintrace(expr, {.compact = false});
-    REQUIRE(st);
-    REQUIRE(st->is<Sum>());
-    REQUIRE(st->size() > 0);
+  SECTION("triplet EOM 3h3p") {
+    // f * R3 term of the EOM-CCSDT R3 equations, as generated by CC{3}.eom_r
+    const auto expr = deserialize(
+        L"3 Â{i_1,i_2,i_3;a_1,a_2,a_3}:A-N-S * "
+        L"R{a_1,a_2,a_4;i_1,i_2,i_3}:A-N-S * f{a_3;a_4}:A-C-S");
+    REQUIRE_THAT(
+        closed_shell_CC_triplet_spintrace(expr),
+        EquivalentTo(L"f{a_3;a_4}:N-C-S * R{a_1,a_2,a_4;i_1,i_2,i_3}:N-N-N "
+                     L"+ f{a_3;a_4}:N-C-S * R{a_1,a_4,a_2;i_1,i_3,i_2}:N-N-N "
+                     L"+ f{a_1;a_4}:N-C-S * R{a_4,a_3,a_2;i_1,i_3,i_2}:N-N-N"));
   }
 
   SECTION("triplet biorthogonal transformation") {
