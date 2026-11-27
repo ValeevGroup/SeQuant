@@ -152,6 +152,20 @@ class compute_eomcc_closedshell {
       std::wcout << "R[" << i << "] size: " << st->size()
                  << " time: " << dt.count() << " s\n";
 
+      // validated term counts of the closed-shell singlet residual
+      if (N == 2 && type == EqnType::right && np == 2 && nh == 2) {
+        if (i == 1) runtime_assert(st->size() == 42);
+        if (i == 2) runtime_assert(st->size() == 102);
+      }
+      if (N == 3 && type == EqnType::right && np == 3 && nh == 3) {
+        if (i == 1) runtime_assert(st->size() == 46);
+        if (i == 2) runtime_assert(st->size() == 130);
+        if (i == 3)
+          runtime_assert(
+              st->size() ==
+              (biorth_method == BiorthogonalizationMethod::V2 ? 206 : 1104));
+      }
+
       if (print) {
         std::wcout << "\n R[" << i << "] equations:\n"
                    << to_latex_align(st, 0, 4) << "\n";

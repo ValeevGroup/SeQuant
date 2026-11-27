@@ -15,6 +15,7 @@ set(TEST_CASES
     # Open-shell / closed-shell spin-adapted EOM-CC
     "os_eom.cpp"
     "singletCSeom.cpp -> 2 2h2p R"
+    "singletCSeom.cpp -> 2 2h2p R V1|2 2h2p R V2|3 3h3p R V1|3 3h3p R V2"
     "tripletCSeom.cpp -> 2 2h2p R|3 3h3p R"
 )
 
