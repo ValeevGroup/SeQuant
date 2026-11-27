@@ -126,24 +126,51 @@ TEST_CASE("biorthogonalization", "[Biorthogonalization]") {
     }
   }
 
-  SECTION("triplet sparse biorthogonalizer coefficients") {
-    // non-zero coefficients; the rest of the (n!)^2 row must be zero
-    const std::vector<std::vector<std::pair<std::size_t, rational>>> nonzeros =
-        {{{0, rational{1, 2}}},
-         {{0, rational{-1, 16}}, {3, rational{3, 16}}},
-         {{14, rational{-1, 160}},
-          {21, rational{-1, 160}},
-          {34, rational{1, 80}},
-          {35, rational{3, 80}}}};
-    const std::vector<std::size_t> row_sizes = {1, 4, 36};
-    for (std::size_t n = 1; n <= 3; ++n) {
-      std::vector<rational> expected(row_sizes[n - 1], rational{0});
-      for (const auto& [i, c] : nonzeros[n - 1]) expected[i] = c;
-      REQUIRE(mbpt::detail::compute_triplet_sparse_biorthogonalizer_coeffs(n) ==
-              expected);
+  SECTION("triplet") {
+    SECTION("triplet sparse biorthogonalizer coefficients") {
+      // non-zero coefficients; the rest of the (n!)^2 row must be zero
+      const std::vector<std::vector<std::pair<std::size_t, rational>>>
+          nonzeros = {{{0, rational{1, 2}}},
+                      {{0, rational{-1, 16}}, {3, rational{3, 16}}},
+                      {{14, rational{-1, 160}},
+                       {21, rational{-1, 160}},
+                       {34, rational{1, 80}},
+                       {35, rational{3, 80}}}};
+      const std::vector<std::size_t> row_sizes = {1, 4, 36};
+      for (std::size_t n = 1; n <= 3; ++n) {
+        std::vector<rational> expected(row_sizes[n - 1], rational{0});
+        for (const auto& [i, c] : nonzeros[n - 1]) expected[i] = c;
+        REQUIRE(mbpt::detail::compute_triplet_sparse_biorthogonalizer_coeffs(
+                    n) == expected);
+      }
+    }
+
+    SECTION("triplet combined residual") {
+      // {input, expected output}
+      const std::vector<std::pair<std::wstring, std::wstring>> rows = {
+          {L"f{a_2;a_1} R{i_1;a_2} - f{i_1;i_2} R{i_2;a_1}",
+           L"1/2 (f{a_2;a_1} R{i_1;a_2} - f{i_1;i_2} R{i_2;a_1})"},
+          {L"R{i_1,i_2;a_3,a_4}:N-N-N g{a_3,a_4;i_3,a_2} t{i_3;a_1}",
+           L"3/16 R{i_1,i_2;a_3,a_4}:N-N-N g{a_3,a_4;i_3,a_2} t{i_3;a_1} "
+           L"- 1/16 R{i_2,i_1;a_3,a_4}:N-N-N g{a_3,a_4;i_3,a_1} t{i_3;a_2}"},
+          // a bare tensor is weighted like a Product
+          {L"R{i_1,i_2;a_1,a_2}:N-N-N",
+           L"3/16 R{i_1,i_2;a_1,a_2}:N-N-N - 1/16 R{i_2,i_1;a_2,a_1}:N-N-N"},
+      };
+
+      for (const auto& [input, expected] : rows) {
+        CAPTURE(toUtf8(input));
+
+        ExprPtr input_expr = deserialize(input);
+
+        auto externals = external_indices(input_expr);
+
+        ExprPtr actual = mbpt::triplet_combined_residual(input_expr, externals);
+
+        REQUIRE_THAT(actual, EquivalentTo(expected));
+      }
     }
   }
-
   SECTION("error") {
     const std::vector<std::vector<std::wstring>> inputs = {
         {L"R{i1,u1;a1,u2} = X{i1,u1;a1,u2}"},
