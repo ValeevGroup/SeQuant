@@ -2192,78 +2192,52 @@ SECTION("triplet spin-tracing") {
                      L"+ f{a_1;a_4}:N-C-S * R{a_4,a_3,a_2;i_1,i_3,i_2}:N-N-N"));
   }
 
-  SECTION("triplet biorthogonal transformation") {
-    using namespace sequant;
-    using namespace sequant::mbpt;
-
-    auto ctx = get_default_context();
-    ctx.set(CanonicalizeOptions{.method = CanonicalizationMethod::Complete});
-    auto _ = set_scoped_default_context(ctx);
-
-    auto P = [](const wchar_t* s) {
-      return deserialize(std::wstring(s), {.def_perm_symm = Symmetry::Nonsymm});
+  SECTION("NNS projection of the compact terms rebuilds the full terms") {
+    // {input, rank}
+    const std::vector<std::pair<std::wstring, std::size_t>> rows = {
+        {L"Â{i_1,i_2;a_1,a_2} * f{a_1;a_3} * R{a_3,a_2;i_1,i_2}", 2},
+        {L"1/2 Â{i_1,i_2;a_1,a_2} * g{a_1,a_2;a_3,a_4} * R{a_3,a_4;i_1,i_2}",
+         2},
+        {L"Â{i_1,i_2;a_1,a_2} * g{a_1,a_2;a_3,i_2} * R{a_3;i_1}", 2},
+        {L"Â{i_1,i_2,i_3;a_1,a_2,a_3} * f{a_1;a_4} * "
+         L"R{a_4,a_2,a_3;i_1,i_2,i_3}",
+         3},
     };
 
-    // a single-Product input
-    const ExprPtr V =
-        P(L"R{i_1,i_2;a_3,a_4} * g{a_3,a_4;i_3,a_2} * t{i_3;a_1}");
-    const ExprPtr V_ps =
-        P(L"R{i_2,i_1;a_3,a_4} * g{a_3,a_4;i_3,a_1} * t{i_3;a_2}");
+    for (const auto& [input, n] : rows) {
+      CAPTURE(toUtf8(input));
+      const auto expr =
+          deserialize(input, {.def_perm_symm = Symmetry::Antisymm});
+      const auto full =
+          closed_shell_CC_triplet_spintrace(expr, {.compact = false});
+      const auto compact = closed_shell_CC_triplet_spintrace(expr);
 
-    const container::svector<container::svector<Index>> ext_idxs{
-        {Index(L"i_1"), Index(L"a_1")}, {Index(L"i_2"), Index(L"a_2")}};
+      // round-trip of compact and non-compact
+      // applying triplet_nns_project on compact residual produces the
+      // non-compacts.
+      container::svector<Index>
+          slots;  // need both bra and ket indices for permutation
+      for (std::size_t k = 1; k <= n; ++k)
+        slots.emplace_back(L"i_" + std::to_wstring(k));
+      for (std::size_t k = 1; k <= n; ++k)
+        slots.emplace_back(L"a_" + std::to_wstring(k));
 
-    auto require_equal = [](ExprPtr lhs, ExprPtr rhs) {
-      ExprPtr diff = lhs - rhs;
-      canonicalize(diff);
-      simplify(diff);
-      REQUIRE(diff->size() == 0);
-    };
+      const auto& weights =
+          mbpt::detail::triplet_nns_projection_weights<double>(n);
+      Sum nns_projected;
+      for (std::size_t p = 0; p < weights.size(); ++p) {
+        if (weights[p] == 0) continue;
+        const auto permuted =
+            mbpt::detail::compute_permuted_indices_bra_ket(p, n);
+        container::map<Index, Index> replacements;
+        for (std::size_t k = 0; k < slots.size(); ++k)
+          replacements.emplace(slots[k], slots[permuted[k]]);
+        nns_projected.append(
+            transform_expr(compact, replacements, to_rational(weights[p])));
+      }
 
-    require_equal(
-        triplet_combined_residual(V, ext_idxs),
-        ex<Constant>(ratio(3, 16)) * V - ex<Constant>(ratio(1, 16)) * V_ps);
-
-    {  // "bare tensor term is weighted like a Product")
-      const ExprPtr R = P(L"R{i_1,i_2;a_1,a_2}");
-      const ExprPtr R_prod = ex<Product>(1, ExprPtrList{R->clone()});
-      REQUIRE(R->is<Tensor>());
-      REQUIRE(R_prod->is<Product>());
-      require_equal(triplet_combined_residual(R, ext_idxs),
-                    triplet_combined_residual(R_prod, ext_idxs));
+      REQUIRE_THAT(ex<Sum>(std::move(nns_projected)), EquivalentTo(full));
     }
-  }
-
-  SECTION("triplet_combined_residual_singles") {
-    using namespace sequant;
-    using namespace sequant::mbpt;
-
-    auto ctx = get_default_context();
-    ctx.set(CanonicalizeOptions{.method = CanonicalizationMethod::Complete});
-    auto _ = set_scoped_default_context(ctx);
-
-    auto P = [](const wchar_t* s) {
-      return deserialize(std::wstring(s), {.def_perm_symm = Symmetry::Nonsymm});
-    };
-
-    const ExprPtr V =
-        P(L"f{a_2;a_1} * R{i_1;a_2}") - P(L"f{i_1;i_2} * R{i_2;a_1}");
-
-    const container::svector<container::svector<Index>> ext_idxs{
-        {Index(L"i_1"), Index(L"a_1")}};
-
-    // the rank-1 biorthogonal transform, without its symmetrizer
-    ExprPtr biorth = V->clone();
-    const ExprPtr expected =
-        remove_tensor(biorthogonal_transform_pre_nnsproject(
-                          biorth, ext_idxs,
-                          /*factor_out_nns_projector=*/false),
-                      reserved::symm_label());
-
-    ExprPtr diff = triplet_combined_residual(V, ext_idxs) - expected;
-    canonicalize(diff);
-    simplify(diff);
-    REQUIRE(diff->size() == 0);
   }
 }
 }
