@@ -3,6 +3,7 @@
 #include <SeQuant/core/logger.hpp>
 #include <SeQuant/core/runtime.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/timer.hpp>
 #include <SeQuant/domain/mbpt/context.hpp>
@@ -11,6 +12,8 @@
 #include <SeQuant/domain/mbpt/spin.hpp>
 
 #include <range/v3/algorithm/transform.hpp>
+
+#include <sstream>
 
 using namespace sequant;
 using namespace sequant::mbpt;
@@ -21,7 +24,7 @@ namespace {
     std::ostringstream oss;                                  \
     oss << "failed assert at line " << __LINE__              \
         << " in equation-of-motion coupled cluster example"; \
-    throw std::runtime_error(oss.str().c_str());             \
+    throw Exception(oss.str());                              \
   }
 
 TimerPool<32> timer_pool;
@@ -34,7 +37,7 @@ std::pair<size_t, size_t> parse_excitation_manifold(std::string& str) {
   const auto p_pos = str.find('p');
 
   if (h_pos == std::string::npos && p_pos == std::string::npos) {
-    throw std::runtime_error(
+    throw Exception(
         "Invalid excitation manifold string: must contain 'h' or 'p'");
   }
 
@@ -58,7 +61,7 @@ std::pair<size_t, size_t> parse_excitation_manifold(std::string& str) {
   }
 
   if (result.first == 0 && result.second == 0)
-    throw std::runtime_error(
+    throw Exception(
         "Invalid excitation manifold: both particle and hole ranks cannot be "
         "zero");
 
@@ -115,7 +118,7 @@ class compute_eomcc_openshell {
         SEQUANT_ASSERT(term->is<Product>());
         for (const auto& factor : *term)
           if (factor->is<Tensor>()) return factor->as<Tensor>();
-        throw std::runtime_error("os_eom: no Tensor factor in first term");
+        throw Exception("os_eom: no Tensor factor in first term");
       };
       Tensor A = first_tensor(eqvec[i].is<Sum>() ? eqvec[i]->at(0) : eqvec[i]);
       std::wcout << "\n R[" << i << "]: A tensor (first tensor): \n"

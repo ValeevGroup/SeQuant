@@ -3,6 +3,7 @@
 #include <SeQuant/core/logger.hpp>
 #include <SeQuant/core/runtime.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/timer.hpp>
@@ -14,6 +15,7 @@
 #include <range/v3/algorithm/transform.hpp>
 
 #include <chrono>
+#include <sstream>
 
 using namespace sequant;
 using namespace sequant::mbpt;
@@ -24,7 +26,7 @@ namespace {
     std::ostringstream oss;                                  \
     oss << "failed assert at line " << __LINE__              \
         << " in equation-of-motion coupled cluster example"; \
-    throw std::runtime_error(oss.str().c_str());             \
+    throw Exception(oss.str());                              \
   }
 
 TimerPool<32> timer_pool;
@@ -37,7 +39,7 @@ std::pair<size_t, size_t> parse_excitation_manifold(std::string& str) {
   const auto p_pos = str.find('p');
 
   if (h_pos == std::string::npos && p_pos == std::string::npos) {
-    throw std::runtime_error(
+    throw Exception(
         "Invalid excitation manifold string: must contain 'h' or 'p'");
   }
 
@@ -58,7 +60,7 @@ std::pair<size_t, size_t> parse_excitation_manifold(std::string& str) {
   }
 
   if (result.first == 0 && result.second == 0)
-    throw std::runtime_error(
+    throw Exception(
         "Invalid excitation manifold: both particle and hole ranks cannot be "
         "zero");
 
@@ -202,8 +204,8 @@ int main(int argc, char* argv[]) {
   } else if (biorth_str == "V2") {
     biorth_method = BiorthogonalizationMethod::V2;
   } else {
-    throw std::runtime_error("Invalid biorthogonalization method: " +
-                             biorth_str + " (expected V1 or V2)");
+    throw Exception("Invalid biorthogonalization method: " + biorth_str +
+                    " (expected V1 or V2)");
   }
 
   sequant::set_default_context(sequant::Context(
