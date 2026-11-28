@@ -900,7 +900,7 @@ sequant::intmax_t triplet_rank(std::size_t n) {
 }
 
 /// last row of the pseudoinverse of the triplet overlap matrix; the hardcoded
-/// triplet residual row differs from it by a null-space vector (for now)
+/// triplet residual row differs from it by a null-space vector
 std::vector<double> compute_triplet_biorthogonalizer_coeffs(
     std::size_t n_particles, double threshold) {
   auto overlap = triplet_overlap_matrix(n_particles);
@@ -1003,7 +1003,7 @@ ExprPtr triplet_maxcoeff_compact_impl(ExprPtr expr, IdxGroups&& ext_idxs) {
     return order;
   };
 
-  // scale the compact term by rank/dim (doubles: rank 3 of 4, triples: 9 of 36)
+  // scale the compact term by dim/rank (doubles: rank 3 of 4, triples: 9 of 36)
   const rational dim_over_rank = n_particles == 2 ? rational(4, 3) : 4;
 
   Sum compact;

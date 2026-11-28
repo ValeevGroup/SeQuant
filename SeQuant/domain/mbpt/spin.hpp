@@ -402,6 +402,10 @@ std::vector<ExprPtr> open_shell_P_op_vector(const Tensor& A);
 /// @warning the "antisymmetrizer" tensor A is assumed to be at the front of each tensor
 /// network, hence must use "complete" canonicalization to produce the input expression.
 /// @note this performs full expansion of the antisymmetrizer
+/// @note non-particle-conserving moments (bra rank != ket rank) are also
+/// supported; with n_paired = min(bra rank, ket rank) and
+/// n_unpaired = |bra rank - ket rank| they give
+/// (n_paired + 1) * (n_unpaired + 1) spin cases instead of n + 1
 /// @sa open_shell_CC_spintrace
 // clang-format on
 std::vector<ExprPtr> open_shell_spintrace(
@@ -428,6 +432,10 @@ std::vector<ExprPtr> open_shell_spintrace(
 /// spin-up and spin-down columns.
 /// Expressions without a leading antisymmetrizer (e.g. a CC energy expression)
 /// collapse to a single expression which sums over all spin combinations
+/// @note non-particle-conserving moments (bra rank != ket rank) are also
+/// supported; with n_paired = min(bra rank, ket rank) and
+/// n_unpaired = |bra rank - ket rank| they give
+/// (n_paired + 1) * (n_unpaired + 1) spin cases instead of n + 1
 /// @param expr the input expression
 /// @return vector of spin-traced expressions for each spincase
 /// @warning when an "antisymmetrizer" tensor A is present it is assumed to be at the
