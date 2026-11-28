@@ -667,6 +667,65 @@ auto biorthogonal_singlet_nns_project(TAPPTensor<T, Alloc> const& arr,
   return biorthogonal_singlet_nns_project_tapp(arr, bra_rank);
 }
 
+/// \brief TAPP analogue of triplet_nns_project_ta
+///
+/// \param arr The tensor to be projected
+/// \param bra_rank The rank of the bra indices
+///
+/// \return The projected TAPPTensor.
+/// \throw Exception unless the bra and ket ranks are equal, or beyond
+///        quadruples (array rank 8)
+template <typename T, typename Alloc>
+auto triplet_nns_project_tapp(TAPPTensor<T, Alloc> const& arr,
+                              size_t bra_rank) {
+  using ranges::views::iota;
+  size_t const rank = arr.rank();
+  if (2 * bra_rank != rank)
+    throw Exception(
+        "triplet_nns_project_tapp: the bra and ket ranks must be equal");
+
+  // singles need no NNS projection
+  if (rank <= 2) return arr;
+
+  using numeric_type = T;
+
+  const auto& weights =
+      detail::triplet_nns_projection_weights<numeric_type>(bra_rank);
+
+  using perm_type = container::svector<size_t>;
+
+  TAPPTensor<T, Alloc> result;
+
+  perm_type perm = iota(size_t{0}, rank) | ranges::to<perm_type>;
+  container::svector<int64_t> perm_i64(perm.begin(), perm.end());
+
+  bool result_initialized = false;
+  for (size_t p = 0; p < weights.size(); ++p) {
+    if (weights[p] == numeric_type(0)) continue;
+
+    perm_type annot = detail::compute_permuted_indices_bra_ket(p, bra_rank);
+    container::svector<int64_t> annot_i64(annot.begin(), annot.end());
+
+    TAPPTensor<T, Alloc> temp;
+    tapp_ops::permute(arr, annot_i64, temp, perm_i64);
+    tapp_ops::scal(weights[p], temp);
+
+    if (result_initialized) {
+      result += temp;
+    } else {
+      result = temp;
+      result_initialized = true;
+    }
+  }
+
+  return result;
+}
+
+template <typename T, typename Alloc>
+auto triplet_nns_project(TAPPTensor<T, Alloc> const& arr, size_t bra_rank) {
+  return triplet_nns_project_tapp(arr, bra_rank);
+}
+
 #endif  // defined(SEQUANT_HAS_TAPP)
 
 #if defined(SEQUANT_HAS_TILEDARRAY)
