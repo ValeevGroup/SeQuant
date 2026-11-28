@@ -409,22 +409,36 @@ std::optional<std::vector<T>> hardcoded_triplet_nns_projector(
 /// \tparam T The numeric type (must be floating point or complex)
 /// \param n_particles The rank of external index pairs
 ///
-/// \return Vector of weights (see hardcoded_triplet_nns_projector)
-///
-/// \throw Exception unless \p n_particles is 2 or 3
+/// \return (memoized) Vector of hardcoded/computed triplet nns weights
+/// \throw Exception unless 2 <= \p n_particles <= 4
 template <typename T>
   requires(std::floating_point<T> || meta::is_complex_v<T>)
 [[nodiscard]] const std::vector<T>& triplet_nns_projection_weights(
     std::size_t n_particles) {
-  static const std::vector<T> rows[2] = {
-      *hardcoded_triplet_nns_projector<T>(2),
-      *hardcoded_triplet_nns_projector<T>(3)};
-  if (n_particles != 2 && n_particles != 3)
+  if (n_particles < 2 || n_particles > 4)
     throw Exception(
         "triplet NNS projector weights are only available for "
-        "n_particles = 2, 3, requested rank is : " +
+        "n_particles = 2, 3, 4, requested rank is : " +
         std::to_string(n_particles));
-  return rows[n_particles - 2];
+
+  static std::mutex cache_mutex;
+  static std::condition_variable cache_cv;
+  static container::map<std::size_t, std::optional<std::vector<T>>> cache;
+
+  return sequant::detail::memoize(
+      cache, cache_mutex, cache_cv, n_particles, [&]() -> std::vector<T> {
+        if (auto hardcoded_coeffs =
+                hardcoded_triplet_nns_projector<T>(n_particles)) {
+          return std::move(hardcoded_coeffs.value());
+        }
+        auto coeffs = detail::compute_triplet_nns_p_coeffs(n_particles);
+        std::vector<T> nns_p_coeffs;
+        nns_p_coeffs.reserve(coeffs.size());
+        for (const auto& c : coeffs) {
+          nns_p_coeffs.push_back(static_cast<T>(c));
+        }
+        return nns_p_coeffs;
+      });
 }
 
 }  // namespace detail
@@ -716,8 +730,8 @@ auto triplet_perm_project_ta(
 /// metric-null component of the array. Apply to the Davidson trial vector
 /// each iteration, and to the H*R residual when the compact equations were
 /// evaluated, where it also rebuilds the terms dropped by
-/// triplet_maxcoeff_compact; no-op for singles (array rank 2), throws beyond
-/// triples (array rank 6).
+/// triplet_maxcoeff_compact (up to triples); no-op for singles (array rank 2),
+/// throws beyond quadruples (array rank 8).
 template <typename... Args>
 auto triplet_nns_project_ta(TA::DistArray<Args...> const& arr,
                             size_t bra_rank) {
