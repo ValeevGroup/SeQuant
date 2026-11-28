@@ -127,6 +127,32 @@ TEST_CASE("biorthogonalization", "[Biorthogonalization]") {
   }
 
   SECTION("triplet") {
+    SECTION("triplet NNS projector") {
+      using Catch::Matchers::WithinAbs;
+      constexpr double tolerance = 1e-12;
+
+      for (std::size_t n = 2; n <= 3; ++n) {
+        CAPTURE(n);
+        const auto hardcoded_nns =
+            mbpt::detail::hardcoded_triplet_nns_projector<double>(n);
+        REQUIRE(hardcoded_nns.has_value());
+        const auto computed_nns = mbpt::detail::compute_triplet_nns_p_coeffs(n);
+        REQUIRE(hardcoded_nns->size() == computed_nns.size());
+        for (std::size_t i = 0; i < computed_nns.size(); ++i) {
+          CAPTURE(i);
+          REQUIRE_THAT((*hardcoded_nns)[i],
+                       WithinAbs(computed_nns[i], tolerance));
+        }
+      }
+
+      // hardcoded does not have rank 4, so it falls back to the computed one
+      const auto& weights4 =
+          mbpt::detail::triplet_nns_projection_weights<double>(4);
+      REQUIRE(weights4 == mbpt::detail::compute_triplet_nns_p_coeffs(4));
+      REQUIRE_THROWS_AS(mbpt::detail::triplet_nns_projection_weights<double>(5),
+                        Exception);
+    }
+
     SECTION("triplet sparse biorthogonalizer coefficients") {
       // non-zero coefficients; the rest of the (n!)^2 row must be zero
       const std::vector<std::vector<std::pair<std::size_t, rational>>>
