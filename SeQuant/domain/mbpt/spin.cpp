@@ -1430,8 +1430,7 @@ std::vector<ExprPtr> open_shell_P_op_vector(const Tensor& A) {
 
     container::svector<int> alpha_bra_indices, beta_bra_indices;
     for (size_t i = 0; i < n_bra; ++i) {
-      size_t g = (i < n_paired) ? i : n_paired + (i - n_paired);
-      if (group_spins[g] == 0)
+      if (group_spins[i] == 0)
         alpha_bra_indices.push_back(static_cast<int>(i));
       else
         beta_bra_indices.push_back(static_cast<int>(i));
@@ -1439,8 +1438,7 @@ std::vector<ExprPtr> open_shell_P_op_vector(const Tensor& A) {
 
     container::svector<int> alpha_ket_indices, beta_ket_indices;
     for (size_t i = 0; i < n_ket; ++i) {
-      size_t g = (i < n_paired) ? i : n_paired + (i - n_paired);
-      if (group_spins[g] == 0)
+      if (group_spins[i] == 0)
         alpha_ket_indices.push_back(static_cast<int>(i));
       else
         beta_ket_indices.push_back(static_cast<int>(i));
