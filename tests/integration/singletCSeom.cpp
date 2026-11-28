@@ -137,10 +137,6 @@ class compute_eomcc_closedshell {
       const auto tstart = std::chrono::high_resolution_clock::now();
       auto st = closed_shell_CC_singlet_spintrace(eqvec[i],
                                                   {.method = biorth_method});
-      // if (i > 1) {
-      //   st = S_maps(st);
-      //   simplify(st);
-      // }
       for (auto& term : *st) {
         if (term->is<Product>())
           term = remove_tensor(term.as_shared_ptr<Product>(),
@@ -197,7 +193,7 @@ int main(int argc, char* argv[]) {
 
   // command line arguments:
   //   argv[1]: NMAX (CC rank)
-  //   argv[2]: excitation manifold (e.g. "1h1p", "2h1p")
+  //   argv[2]: excitation manifold (e.g. "1h1p", "2h2p")
   //   argv[3]: equation type ("R" or "L")
   //   argv[4]: biorthogonalization method ("V1" or "V2")
   //   argv[5]: "print" or "noprint"

@@ -198,7 +198,6 @@ int main(int argc, char* argv[]) {
   sequant::set_default_context(sequant::Context(
       {.index_basis_registry_shared_ptr = make_min_sr_spaces(),
        .vacuum = Vacuum::SingleProduct,
-       // .assert_strict_braket_symmetry = false,
        .canonicalization_options = CanonicalizeOptions().copy_and_set(
            CanonicalizationMethod::Complete)}));
   mbpt::set_default_mbpt_context(
