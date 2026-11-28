@@ -375,11 +375,7 @@ ExprPtr swap_spin(const ExprPtr& expr);
 ExprPtr merge_tensors(const Tensor& O1, const Tensor& O2);
 
 /// @brief Vector of Anti-symmetrizers for spin-traced open-shell expr
-/// @param all_external_spin_assignments if true, one entry per external spin
-/// string (2^n groups, same as spintrace_by_sector); if false, legacy orbit
-/// encoding (n+1 or NPC grid).
-std::vector<ExprPtr> open_shell_A_op(
-    const Tensor& A, bool all_external_spin_assignments = false);
+std::vector<ExprPtr> open_shell_A_op(const Tensor& A);
 
 /// @brief Generate a vector of permutation operators for partial expansion of
 /// antisymmstrizer
@@ -390,8 +386,7 @@ std::vector<ExprPtr> open_shell_A_op(
 /// @return a vector of expression pointers containing permutation operators as
 /// a sum
 /// @warning This function assumes the antisymmetrizer (A) has a canonical form
-std::vector<ExprPtr> open_shell_P_op_vector(
-    const Tensor& A, bool all_external_spin_assignments = false);
+std::vector<ExprPtr> open_shell_P_op_vector(const Tensor& A);
 
 // clang-format off
 /// @brief Traces out spin degrees of freedom from fermionic operator moments

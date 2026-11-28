@@ -1342,23 +1342,15 @@ ExprPtr merge_tensors(const Tensor& O1, const Tensor& O2) {
 namespace {
 
 std::size_t open_shell_n_spin_cases(std::size_t n_groups, bool npc,
-                                    std::size_t n_paired,
-                                    bool all_external_spin_assignments) {
-  if (all_external_spin_assignments) return std::size_t{1} << n_groups;
+                                    std::size_t n_paired) {
   const auto n_unpaired = n_groups - n_paired;
   return npc ? (n_paired + 1) * (n_unpaired + 1) : (n_groups + 1);
 }
 
 void open_shell_fill_group_spins(std::size_t sc, std::size_t n_groups, bool npc,
                                  std::size_t n_paired,
-                                 bool all_external_spin_assignments,
                                  container::svector<int>& group_spins) {
   group_spins.assign(n_groups, 0);
-  if (all_external_spin_assignments) {
-    for (std::size_t g = 0; g < n_groups; ++g)
-      group_spins[g] = static_cast<int>((sc >> g) & 1u);
-    return;
-  }
   if (npc) {
     const auto n_paired_beta = sc % (n_paired + 1);
     const auto n_unpaired_beta = sc / (n_paired + 1);
@@ -1376,16 +1368,14 @@ void open_shell_fill_group_spins(std::size_t sc, std::size_t n_groups, bool npc,
 
 }  // namespace
 
-std::vector<ExprPtr> open_shell_A_op(const Tensor& A,
-                                     bool all_external_spin_assignments) {
+std::vector<ExprPtr> open_shell_A_op(const Tensor& A) {
   SEQUANT_ASSERT(A.label() == reserved::antisymm_label());
   const auto n_bra = A.bra_rank();
   const auto n_ket = A.ket_rank();
   const auto n_paired = std::min(n_bra, n_ket);
   const auto n_groups = std::max(n_bra, n_ket);
   const bool npc = (n_bra != n_ket);
-  const auto n_spin_cases = open_shell_n_spin_cases(
-      n_groups, npc, n_paired, all_external_spin_assignments);
+  const auto n_spin_cases = open_shell_n_spin_cases(n_groups, npc, n_paired);
 
   std::vector<ExprPtr> result(n_spin_cases);
 
@@ -1398,8 +1388,7 @@ std::vector<ExprPtr> open_shell_A_op(const Tensor& A,
     // groups [0, n_paired) are paired (bra+ket), [n_paired, n_groups) are
     // unpaired
     container::svector<int> group_spin;
-    open_shell_fill_group_spins(sc, n_groups, npc, n_paired,
-                                all_external_spin_assignments, group_spin);
+    open_shell_fill_group_spins(sc, n_groups, npc, n_paired, group_spin);
 
     // assign spin to bra and ket indices according to their group
     auto assign_spin = [&](auto& indices, std::size_t rank,
@@ -1422,8 +1411,7 @@ std::vector<ExprPtr> open_shell_A_op(const Tensor& A,
   return result;
 }
 
-std::vector<ExprPtr> open_shell_P_op_vector(
-    const Tensor& A, bool all_external_spin_assignments) {
+std::vector<ExprPtr> open_shell_P_op_vector(const Tensor& A) {
   SEQUANT_ASSERT(A.label() == reserved::antisymm_label());
   const auto n_bra = A.bra_rank();
   const auto n_ket = A.ket_rank();
@@ -1431,15 +1419,14 @@ std::vector<ExprPtr> open_shell_P_op_vector(
   const auto n_paired = std::min(n_bra, n_ket);
   const bool nonparticle_conserving = (n_bra != n_ket);
   const auto n_spin_cases =
-      open_shell_n_spin_cases(n_groups, nonparticle_conserving, n_paired,
-                              all_external_spin_assignments);
+      open_shell_n_spin_cases(n_groups, nonparticle_conserving, n_paired);
 
   std::vector<ExprPtr> result_vector(n_spin_cases);
 
   for (size_t sc = 0; sc < n_spin_cases; ++sc) {
     container::svector<int> group_spins;
     open_shell_fill_group_spins(sc, n_groups, nonparticle_conserving, n_paired,
-                                all_external_spin_assignments, group_spins);
+                                group_spins);
 
     container::svector<int> alpha_bra_indices, beta_bra_indices;
     for (size_t i = 0; i < n_bra; ++i) {
