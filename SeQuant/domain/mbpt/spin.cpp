@@ -1339,12 +1339,6 @@ ExprPtr merge_tensors(const Tensor& O1, const Tensor& O2) {
                            O1.braket_symmetry(), O1.column_symmetry()));
 }
 
-template <bool check_ext_indices, detail::index_group_range IdxGroups>
-ExprPtr spintrace_impl(
-    const ExprPtr& expression, IdxGroups&& ext_index_groups,
-    bool spinfree_index_spaces,
-    const std::function<bool(uint64_t)>& spincase_predicate = {});
-
 namespace {
 
 std::size_t open_shell_n_spin_cases(std::size_t n_groups, bool npc,
@@ -1914,7 +1908,7 @@ template <bool check_ext_indices, detail::index_group_range IdxGroups>
 ExprPtr spintrace_impl(
     const ExprPtr& expression, IdxGroups&& ext_index_groups,
     bool spinfree_index_spaces,
-    const std::function<bool(uint64_t)>& spincase_predicate) {
+    const std::function<bool(uint64_t)>& spincase_predicate = {}) {
   // Escape immediately if expression is a constant
   if (expression->is<Constant>() || expression->is<Variable>()) {
     return expression;
