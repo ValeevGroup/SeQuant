@@ -1182,21 +1182,6 @@ ExprPtr closed_shell_CC_singlet_spintrace_v1(
   }
   simplify(st_expr);
 
-  // if (ext_idxs.size() <= 1){
-  //   if (st_expr->is<Sum>())
-  //   {
-  //     for (auto& term : *st_expr) {
-  //       if (term->is<Product>())
-  //         term = remove_tensor(term.as_shared_ptr<Product>(),
-  //                              reserved::symm_label());
-  //     }
-  //   }
-  // }else if(ext_idxs.size() > 1) {
-  //   st_expr = S_maps(st_expr);
-  //   st_expr = ex<Constant>(2) * st_expr;
-  //   simplify(st_expr);
-  // }
-
   return st_expr;
 }
 
@@ -1228,10 +1213,6 @@ ExprPtr closed_shell_CC_singlet_spintrace_v2(
     // Biorthogonal transformation with factoring out NNS projector
     st_expr = biorthogonal_transform_pre_nnsproject(st_expr, ext_idxs);
   }
-  // if (ext_idxs.size() > 1) {
-  //   st_expr = S_maps(st_expr);
-  //   simplify(st_expr);
-  // }
 
   simplify(st_expr);
   // std::wcout << "final eqs after symm: "
