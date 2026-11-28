@@ -134,11 +134,41 @@ class compute_eomcc_openshell {
                    << "]: " << os_st[sc].size() << " terms\n";
         if (print) std::wcout << to_latex_align(os_st[sc], 0, 4) << "\n";
       }
+
+      // validated term counts for open-shell residual, per spin case
+      // 2h2p
+      if (N == 2 && type == EqnType::right && np == 2 && nh == 2) {
+        if (i == 1) {
+          runtime_assert(os_st.size() == 2);
+          runtime_assert(os_st[0].size() == 42 && os_st[1].size() == 42);
+        }
+        if (i == 2) {
+          runtime_assert(os_st.size() == 3);
+          runtime_assert(os_st[0].size() == 78 && os_st[1].size() == 176 &&
+                         os_st[2].size() == 78);
+        }
+      }
+      // 3h3p
+      if (N == 3 && type == EqnType::right && np == 3 && nh == 3) {
+        if (i == 1) {
+          runtime_assert(os_st.size() == 2);
+          runtime_assert(os_st[0].size() == 46 && os_st[1].size() == 46);
+        }
+        if (i == 2) {
+          runtime_assert(os_st.size() == 3);
+          runtime_assert(os_st[0].size() == 111 && os_st[1].size() == 232 &&
+                         os_st[2].size() == 111);
+        }
+        if (i == 3) {
+          runtime_assert(os_st.size() == 4);
+          runtime_assert(os_st[0].size() == 160 && os_st[1].size() == 466 &&
+                         os_st[2].size() == 466 && os_st[3].size() == 160);
+        }
+      }
     }
   }
 };
 }  // namespace
-// TODO add open-shell EOM residual term counts
 
 int main(int argc, char* argv[]) {
   std::wcout.precision(std::numeric_limits<double>::max_digits10);

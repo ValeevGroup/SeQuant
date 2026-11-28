@@ -13,8 +13,7 @@ set(TEST_CASES
     # Unitary Coupled-Cluster, both H̄ expansions (BCH and Bernoulli).
     "ucc.cpp -> 2 bch 2|2 bch 3|2 bernoulli 2|2 bernoulli 3"
     # Open-shell / closed-shell spin-adapted EOM-CC
-    "os_eom.cpp"
-    "singletCSeom.cpp -> 2 2h2p R"
+    "os_eom.cpp -> 2 2h2p R|3 3h3p R"
     "singletCSeom.cpp -> 2 2h2p R V1|2 2h2p R V2|3 3h3p R V1|3 3h3p R V2"
     "tripletCSeom.cpp -> 2 2h2p R|3 3h3p R"
 )
