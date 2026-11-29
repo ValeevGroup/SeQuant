@@ -52,6 +52,8 @@ TEST_CASE("cost_report step", "[extint]") {
     CHECK_NOTHROW(CostReportStep{}.set_options(
         json{{"space_symbols", {{"i", "\xf0\x9d\x92\xaa"}}}}));
     rejects(json{{"cache", {{"min_repeats", 2}}}}, "mandatory");
+    rejects(json{{"cache", {{"volatile", "T2"}, {"min_repeats", 0}}}},
+            "at least 1");
     rejects(json{{"cache", {{"volatile", "T2"}, {"bogus", 1}}}},
             "Unknown option");
   }

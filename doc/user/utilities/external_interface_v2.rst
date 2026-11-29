@@ -354,8 +354,8 @@ the cost of an optimized factorization. A leading (anti)symmetrizer is not count
    * - :code:`cache`
      - If given, an object configuring a simulation of the intermediates that a cache would keep across all inputs. Its properties are
        :code:`volatile` (required; same format as :code:`replay.volatile` of the :code:`optimize` step), :code:`min_repeats` (number of uses for
-       an intermediate to be cached; default 2) and :code:`max_footprint` (intermediates with more elements than this are not cached; 0, the
-       default, is unlimited).
+       an intermediate to be cached, at least 1; default 2) and :code:`max_footprint` (intermediates with more elements than this are not
+       cached; 0, the default, is unlimited).
      - -
      - No
 

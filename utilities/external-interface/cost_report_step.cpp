@@ -473,6 +473,9 @@ void CostReportStep::set_options(const nlohmann::json &options) {
           cache.volatile_spec = cvalue.dump();
         } else if (ckey == "min_repeats") {
           cache.min_repeats = parse_count(cvalue, "Value for " + cname);
+          if (cache.min_repeats == 0) {
+            throw Exception("Value for " + cname + " must be at least 1");
+          }
         } else if (ckey == "max_footprint") {
           if (!cvalue.is_number() || cvalue.get<double>() < 0.0) {
             throw Exception("Value for " + cname +

@@ -1846,13 +1846,13 @@ class CacheManager {
 ///
 /// \param nodes An iterable of eval nodes.
 ///
-/// \param min_repeats Minimum number of repeats for a node to be cached. By
-///                    default (1) everything is cached, so use-count tracking
-///                    is exact. Pass 2 to
-///                    cache only nodes reached more than once, which caches
-///                    less and leaves the use counts approximate. Either way
-///                    registration costs O(1) per cached node: the cache keys
-///                    on the nodes' addresses and copies none of them.
+/// \param min_repeats Minimum number of repeats for a node to be cached; at
+///                    least 1. By default (1) everything is cached, so
+///                    use-count tracking is exact. Pass 2 to cache only nodes
+///                    reached more than once, which caches less and leaves the
+///                    use counts approximate. Either way registration costs
+///                    O(1) per cached node: the cache keys on the nodes'
+///                    addresses and copies none of them.
 ///
 /// \return A cache manager. Its keys point into \p nodes, which must outlive
 ///         it with its nodes in place (see \c CacheManager); the overload
@@ -1869,6 +1869,7 @@ auto cache_manager(meta::eval_node_range auto const& nodes,
       std::is_reference_v<std::ranges::range_reference_t<decltype(nodes)>>,
       "cache_manager(): the node range must yield references to nodes (the "
       "cache keys on their addresses)");
+  SEQUANT_ASSERT(min_repeats >= 1);
   using Hasher = TreeNodeHasher<TreeNode, force_hash_collisions>;
   using Comp = TreeNodeEqualityComparator<TreeNode>;
 
@@ -1945,7 +1946,8 @@ struct zero_footprint {
 /// \param is_volatile `bool(TreeNode const&)`: true if the node is
 ///        intrinsically volatile. Only its value on leaves matters in practice
 ///        (volatility propagates up), but it is consulted on every node.
-/// \param min_repeats minimum NP repeats to cache (default 1). Pass 2 to
+/// \param min_repeats minimum NP repeats to cache; at least 1 (default 1).
+///                    Pass 2 to
 ///                    cache only nodes reached more than once, which caches
 ///                    less and leaves the use counts approximate.
 ///                    Cost note: 1 registers every internal node, and a cached
@@ -1991,6 +1993,7 @@ auto cache_manager(meta::eval_node_range auto const& nodes, auto&& is_volatile,
     { footprint_of(n) } -> std::convertible_to<double>;
   }
 {
+  SEQUANT_ASSERT(min_repeats >= 1);
   // Stamp the cross-occurrence lifetime mask on this same forest before the
   // DAG walk / veto below reads it (the batch-variant veto reads
   // EvalExpr::mask_all_full()). Doing this here -- rather than leaving it to
@@ -2178,8 +2181,8 @@ auto cache_manager(Nodes&& nodes, auto&& is_volatile, size_t min_repeats = 1,
 /// \note Reordering the terms in a Sum affects the peak cache memory.
 ///
 /// \param expr A Sum whose terms will be evaluated by reusing intermediates.
-/// \param min_repeats Minimum number of repeats for a node to be cached. If not
-/// provided, will use the default of \c cache_manager().
+/// \param min_repeats Minimum number of repeats for a node to be cached, at
+/// least 1. If not provided, will use the default of \c cache_manager().
 /// \return AsyCost object representing the peak memory as a polynomial in
 ///         the index-space sizes of the stored tensors.
 ///

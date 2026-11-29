@@ -45,7 +45,8 @@ struct CacheConfig {
   /// Footprint gate (bytes): a node whose result footprint exceeds this is not
   /// cached. 0 (default) disables the gate.
   double max_footprint = 0.;
-  /// Minimum non-persistent repeats to cache an internal node (CSE rule).
+  /// Minimum non-persistent repeats to cache an internal node (CSE rule); at
+  /// least 1.
   std::size_t min_repeats = 1;
   /// `bool(EvalNodeDryRun const&)`: true if the node is intrinsically volatile
   /// (typically the amplitude leaves). Empty => nothing is volatile.
