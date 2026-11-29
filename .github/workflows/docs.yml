@@ -18,7 +18,7 @@ jobs:
         -DCMAKE_PREFIX_PATH='/usr/include/boost'
         -DBUILD_TESTING=OFF
         -DSEQUANT_BUILD_DOCS=ON
-        -DSEQUANT_BUILD_DOCS_API_BREATHEEXHALE=ON
+        -DSEQUANT_BUILD_DOCS_API_BREATHE=ON
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

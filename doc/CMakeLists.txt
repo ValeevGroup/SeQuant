@@ -1,6 +1,6 @@
 option(SEQUANT_BUILD_DOCS "Build SeQuant documentation using Doxygen and Sphinx" OFF)
 add_feature_info(BUILD_DOCS SEQUANT_BUILD_DOCS "Build SeQuant documentation. Doxygen and Sphinx are required.")
-option(SEQUANT_BUILD_DOCS_API_BREATHEEXHALE "Use Doxygen/Breathe/Exhale to generate API docs (slower than pure Doxygen, but is built into Sphinx docs)" OFF)
+option(SEQUANT_BUILD_DOCS_API_BREATHE "Use Doxygen/Breathe/Exhale to generate API docs (slower than pure Doxygen, but is built into Sphinx docs)" OFF)
 
 if (SEQUANT_BUILD_DOCS)
     # Main documentation targets
@@ -30,7 +30,7 @@ if (SEQUANT_BUILD_DOCS)
 
     file(MAKE_DIRECTORY "${SEQUANT_DOXYGEN_OUTPUT_DIR}")
 
-    if (SEQUANT_BUILD_DOCS_API_BREATHEEXHALE)
+    if (SEQUANT_BUILD_DOCS_API_BREATHE)
         set(SEQUANT_DOXYGEN_BUILD_HTML NO)
         set(SEQUANT_DOXYGEN_BUILD_XML YES)
     else()
@@ -122,7 +122,7 @@ if (SEQUANT_BUILD_DOCS)
     set(SEQUANT_SPHINX_DEPENDENCIES
             "DEPENDS" "doxygen-sequant"
     )
-    if (SEQUANT_BUILD_DOCS_API_BREATHEEXHALE)
+    if (SEQUANT_BUILD_DOCS_API_BREATHE)
         set(SEQUANT_SPHINX_EXTRA_EXTENSIONS "'breathe','exhale',")
         set(SEQUANT_SPHINX_BREATHE_PROJECTS "breathe_projects = {\"SeQuant\": \"${SEQUANT_DOXYGEN_OUTPUT_DIR}/xml\"}")
         # Link to breathe/exhale generated genindex
