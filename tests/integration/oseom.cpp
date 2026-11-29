@@ -4,7 +4,6 @@
 #include <SeQuant/core/runtime.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/utility/exception.hpp>
-#include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/timer.hpp>
 #include <SeQuant/domain/mbpt/context.hpp>
@@ -14,7 +13,6 @@
 
 #include <range/v3/algorithm/transform.hpp>
 
-#include <chrono>
 #include <sstream>
 
 using namespace sequant;
@@ -44,12 +42,15 @@ std::pair<size_t, size_t> parse_excitation_manifold(std::string& str) {
   }
 
   if (h_pos != std::string::npos && p_pos == std::string::npos) {
+    // holes only
     result.first = std::stoi(str.substr(0, h_pos));
     result.second = 0;
   } else if (p_pos != std::string::npos && h_pos == std::string::npos) {
+    // particles only
     result.first = 0;
     result.second = std::stoi(str.substr(0, p_pos));
   } else {
+    // hp/ph cases
     if (h_pos < p_pos) {
       result.first = std::stoi(str.substr(0, h_pos));
       result.second = std::stoi(str.substr(h_pos + 1, p_pos - h_pos - 1));
@@ -75,24 +76,21 @@ inline const container::map<std::string, EqnType> str2type = {
 inline const container::map<EqnType, std::wstring> type2wstr = {
     {EqnType::left, L"L"}, {EqnType::right, L"R"}};
 
-class compute_eomcc_closedshell {
+class compute_eomcc_openshell {
   size_t N, np, nh;
   std::string manifold;
   EqnType type;
-  BiorthogonalizationMethod biorth_method;
 
  public:
-  compute_eomcc_closedshell(
-      size_t n, const std::string& exc_manifold, EqnType t = EqnType::right,
-      BiorthogonalizationMethod bm = BiorthogonalizationMethod::V2)
-      : N(n), manifold(exc_manifold), type(t), biorth_method(bm) {
+  compute_eomcc_openshell(size_t n, const std::string& exc_manifold,
+                          EqnType t = EqnType::right)
+      : N(n), manifold(exc_manifold), type(t) {
     std::tie(nh, np) = parse_excitation_manifold(manifold);
   }
 
   void operator()(bool print) {
     SEQUANT_ASSERT(get_default_context().spbasis() == SPBasis::Spinor);
-
-    // generate spin-orbital EOM eqs first
+    // generate spin-orbital EOM equations
     timer_pool.start(N);
     std::vector<ExprPtr> eqvec;
     switch (type) {
@@ -111,68 +109,63 @@ class compute_eomcc_closedshell {
                << ", manifold=" << sequant::toUtf16(manifold) << "]"
                << " computed in " << timer_pool.read(N) << " s\n";
 
-    // report spin-orbital sizes (analogous to the ground-state CC test)
     for (size_t i = 0; i < eqvec.size(); ++i) {
       if (eqvec[i] == nullptr) continue;
-      std::wcout << "Spin-orbital R[" << i << "] size: " << eqvec[i]->size()
-                 << "\n";
-    }
 
-    // closed-shell spintrace: one ExprPtr per equation (a Sum of terms),
-    // mirroring the ground-state CC pattern
-    const std::wstring biorth_label =
-        (biorth_method == BiorthogonalizationMethod::V1) ? L"v1" : L"v2";
-    std::wcout << "\nClosed-shell EOM-CC spintrace with biorthogonal "
-               << biorth_label << " transformation:\n";
+      // the first factor that actually is a Tensor
+      auto first_tensor = [](const ExprPtr& term) -> Tensor {
+        if (term->is<Tensor>()) return term->as<Tensor>();
+        SEQUANT_ASSERT(term->is<Product>());
+        for (const auto& factor : *term)
+          if (factor->is<Tensor>()) return factor->as<Tensor>();
+        throw Exception("oseom: no Tensor factor in first term");
+      };
+      Tensor A = first_tensor(eqvec[i].is<Sum>() ? eqvec[i]->at(0) : eqvec[i]);
+      std::wcout << "\n R[" << i << "]: A tensor (first tensor): \n"
+                 << to_latex_align(ex<Tensor>(A)) << "\n";
+      std::wcout << "R[" << i << "] has " << eqvec[i].size() << " terms\n";
 
-    std::vector<ExprPtr> cs_st_eom(eqvec.size());
+      // open-shell spin adaptation: one expression per external spin case
+      auto os_st = open_shell_CC_spintrace(eqvec[i]);
+      std::wcout << "number of spin cases " << os_st.size() << "\n";
 
-    timer_pool.start(N + 16);  // distinct slot for spintracing timer
-    for (size_t i = 0; i < eqvec.size(); ++i) {
-      if (eqvec[i] == nullptr) {
-        cs_st_eom[i] = nullptr;
-        continue;
+      for (size_t sc = 0; sc < os_st.size(); ++sc) {
+        std::wcout << "open-shell spin case [" << sc << "] R[" << i
+                   << "]: " << os_st[sc].size() << " terms\n";
+        if (print) std::wcout << to_latex_align(os_st[sc], 0, 4) << "\n";
       }
 
-      const auto tstart = std::chrono::high_resolution_clock::now();
-      auto st = closed_shell_CC_singlet_spintrace(eqvec[i],
-                                                  {.method = biorth_method});
-      for (auto& term : *st) {
-        if (term->is<Product>())
-          term = remove_tensor(term.as_shared_ptr<Product>(),
-                               reserved::symm_label());
-      }
-      const auto tstop = std::chrono::high_resolution_clock::now();
-      std::chrono::duration<double> dt = tstop - tstart;
-
-      std::wcout << "R[" << i << "] size: " << st->size()
-                 << " time: " << dt.count() << " s\n";
-
-      // validated term counts of the closed-shell singlet residual
+      // validated term counts for open-shell residual, per spin case
+      // 2h2p
       if (N == 2 && type == EqnType::right && np == 2 && nh == 2) {
-        if (i == 1) runtime_assert(st->size() == 42);
-        if (i == 2) runtime_assert(st->size() == 102);
+        if (i == 1) {
+          runtime_assert(os_st.size() == 2);
+          runtime_assert(os_st[0].size() == 42 && os_st[1].size() == 42);
+        }
+        if (i == 2) {
+          runtime_assert(os_st.size() == 3);
+          runtime_assert(os_st[0].size() == 78 && os_st[1].size() == 176 &&
+                         os_st[2].size() == 78);
+        }
       }
+      // 3h3p
       if (N == 3 && type == EqnType::right && np == 3 && nh == 3) {
-        if (i == 1) runtime_assert(st->size() == 46);
-        if (i == 2) runtime_assert(st->size() == 130);
-        if (i == 3)
-          runtime_assert(
-              st->size() ==
-              (biorth_method == BiorthogonalizationMethod::V2 ? 206 : 1104));
+        if (i == 1) {
+          runtime_assert(os_st.size() == 2);
+          runtime_assert(os_st[0].size() == 46 && os_st[1].size() == 46);
+        }
+        if (i == 2) {
+          runtime_assert(os_st.size() == 3);
+          runtime_assert(os_st[0].size() == 111 && os_st[1].size() == 232 &&
+                         os_st[2].size() == 111);
+        }
+        if (i == 3) {
+          runtime_assert(os_st.size() == 4);
+          runtime_assert(os_st[0].size() == 160 && os_st[1].size() == 466 &&
+                         os_st[2].size() == 466 && os_st[3].size() == 160);
+        }
       }
-
-      if (print) {
-        std::wcout << "\n R[" << i << "] equations:\n"
-                   << to_latex_align(st, 0, 4) << "\n";
-      }
-
-      cs_st_eom[i] = std::move(st);
     }
-    timer_pool.stop(N + 16);
-
-    std::wcout << "\nClosed-shell spintracing completed in "
-               << timer_pool.read(N + 16) << " s\n";
   }
 };
 }  // namespace
@@ -191,12 +184,7 @@ int main(int argc, char* argv[]) {
   constexpr size_t DEFAULT_NMAX = 4;
 #endif
 
-  // command line arguments:
-  //   argv[1]: NMAX (CC rank)
-  //   argv[2]: excitation manifold (e.g. "1h1p", "2h2p")
-  //   argv[3]: equation type ("R" or "L")
-  //   argv[4]: biorthogonalization method ("V1" or "V2")
-  //   argv[5]: "print" or "noprint"
+  // read command line arguments
   const size_t NMAX = argc > 1 ? std::stoi(argv[1]) : DEFAULT_NMAX;
   SEQUANT_ASSERT(NMAX > 0 && "Invalid NMAX");
   const std::string exc_manifold =
@@ -204,19 +192,8 @@ int main(int argc, char* argv[]) {
                : (std::to_string(NMAX) + "h" + std::to_string(NMAX) + "p");
   SEQUANT_ASSERT(!exc_manifold.empty() && "Invalid excitation manifold");
   const std::string eqn_type = argc > 3 ? argv[3] : "R";
-  const std::string biorth_str = argc > 4 ? argv[4] : "V2";
-  const std::string print_str = argc > 5 ? argv[5] : "noprint";
+  const std::string print_str = argc > 4 ? argv[4] : "noprint";
   const bool print = print_str == "print";
-
-  BiorthogonalizationMethod biorth_method;
-  if (biorth_str == "V1") {
-    biorth_method = BiorthogonalizationMethod::V1;
-  } else if (biorth_str == "V2") {
-    biorth_method = BiorthogonalizationMethod::V2;
-  } else {
-    throw Exception("Invalid biorthogonalization method: " + biorth_str +
-                    " (expected V1 or V2)");
-  }
 
   sequant::set_default_context(sequant::Context(
       {.index_basis_registry_shared_ptr = make_min_sr_spaces(),
@@ -226,8 +203,8 @@ int main(int argc, char* argv[]) {
   mbpt::set_default_mbpt_context(
       {.op_registry_ptr = mbpt::make_minimal_registry()});
 
+  // change to true to print stats
   Logger::instance().wick_stats = false;
 
-  compute_eomcc_closedshell{NMAX, exc_manifold, str2type.at(eqn_type),
-                            biorth_method}(print);
+  compute_eomcc_openshell{NMAX, exc_manifold, str2type.at(eqn_type)}(print);
 }
