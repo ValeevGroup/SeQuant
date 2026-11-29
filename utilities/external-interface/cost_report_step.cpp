@@ -170,15 +170,10 @@ ExpressionCost analyze(std::string name, const ResultExpr &expr,
         rec.memory = result_memory(*node);
         rec.flops = Flops{}(node);
         // A result is named as in the equation: below a scaling node, the
-        // result before scaling still carries an intermediate's name, and the
-        // layout of a result's indices depends on its term
-        if (is_result) {
-          rec.label = slot_label(*tree);
-          rec.spaces = space_signature(*tree, options);
-        } else {
-          rec.label = node->label();
-          rec.spaces = space_signature(*node, options);
-        }
+        // result before scaling still carries an intermediate's name
+        const TreeNode &named = is_result ? tree : node;
+        rec.label = slot_label(*named);
+        rec.spaces = space_signature(*named, options);
       }
       ++rec.uses;
       if (rec.intermediate || is_result) return;
@@ -186,7 +181,7 @@ ExpressionCost analyze(std::string name, const ResultExpr &expr,
       if (inserted) return;
       // First built as some term's result: list it as this intermediate, whose
       // label, indices and construction can differ
-      rec.label = node->label();
+      rec.label = slot_label(*node);
       rec.spaces = space_signature(*node, options);
       auto entry = res.catalog.extract(it);
       entry.key() = node;

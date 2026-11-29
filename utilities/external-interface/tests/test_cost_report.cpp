@@ -347,6 +347,25 @@ TEST_CASE("cost_report step", "[extint]") {
                            ContainsSubstring("| Cached | 1 |"));
   }
 
+  SECTION("names an intermediate with its indices in slot order") {
+    const TempDir tmp;
+    const std::filesystem::path report = tmp.path / "report.md";
+    ExecutionContext ctx;
+    // The contraction g T lays out its result as i2,a2
+    ctx.set_data("in", 0,
+                 ProcessingData{test_support::expr_data(
+                     {L"E = g{i1,i2;a1,a2}:A-S-S T{a1;i1}:A-S-S "
+                      L"T{a2;i2}:A-S-S"})});
+    CostReportStep step;
+    step.set_options(json{{"output", report.string()},
+                          {"space_symbols", {{"i", "O"}, {"a", "V"}}}});
+    REQUIRE(step.run("cost", ctx, {"in.0"}) == 0);
+    const std::string text = read_file(report);
+    INFO(text);
+    REQUIRE_THAT(text,
+                 Catch::Matchers::ContainsSubstring("| 1 | I(a_2,i_2) | VO |"));
+  }
+
   SECTION("rejects several expressions under one name") {
     ExecutionContext ctx;
     ctx.set_data("in", 0,

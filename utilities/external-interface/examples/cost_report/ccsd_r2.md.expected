@@ -12,7 +12,7 @@ Total operations (symbolic): 8*i^4a^2 + i^2a^2
 
 | Rank | Result | Spaces | Memory (MB) | Uses | Construction | Local ops |
 |---|---|---|---|---|---|---|
-| 1 | I(i_4,i_3,i_1,i_2) | OOOO | 0.0763 | 2 | (g(a_3,a_4,i_1,i_2) * t(i_3,i_4,a_3,a_4)) | 2*i^4a^2 |
+| 1 | I(i_3,i_4,i_1,i_2) | OOOO | 0.0763 | 2 | (g(a_3,a_4,i_1,i_2) * t(i_3,i_4,a_3,a_4)) | 2*i^4a^2 |
 
 ### Most expensive contractions
 
@@ -20,7 +20,7 @@ Total operations (symbolic): 8*i^4a^2 + i^2a^2
 |---|---|---|---|---|---|
 | 1 | R2(a_1,a_2,i_1,i_2) | VVOO | 1 | ((g(a_3,a_4,i_1,i_2) * t(i_3,i_4,a_3,a_4)) * R(a_1,a_2,i_3,i_4)) | 2*i^4a^2 |
 | 2 | R2(a_1,a_2,i_1,i_2) | VVOO | 1 | ((g(a_3,a_4,i_1,i_2) * t(i_3,i_4,a_3,a_4)) * t(a_1,a_2,i_3,i_4)) | 2*i^4a^2 |
-| 3 | I(i_4,i_3,i_1,i_2) | OOOO | 2 | (g(a_3,a_4,i_1,i_2) * t(i_3,i_4,a_3,a_4)) | 2*i^4a^2 |
+| 3 | I(i_3,i_4,i_1,i_2) | OOOO | 2 | (g(a_3,a_4,i_1,i_2) * t(i_3,i_4,a_3,a_4)) | 2*i^4a^2 |
 
 ### Shape census
 
