@@ -29,8 +29,8 @@ registry, modify the copy and set it on a copy of the context.
 Constructing a ``Context`` from scratch and registering index spaces by hand, as shown in
 :doc:`/user/getting_started/index_spaces`, is the right approach when a custom vocabulary of index spaces is needed. For standard
 quantum-chemistry conventions, :func:`sequant::mbpt::load` is a one-line shortcut: it builds a ready-made
-:class:`sequant::IndexBasisRegistry` for one of a few common conventions (:class:`sequant::mbpt::Convention` — minimal,
-single-reference, multi-reference, F12, ...; :class:`sequant::mbpt::SpinConvention` controls whether/how spin is tracked), sets it
+:class:`sequant::IndexBasisRegistry` for one of a few common conventions (:enum:`sequant::mbpt::Convention` — minimal,
+single-reference, multi-reference, F12, ...; :enum:`sequant::mbpt::SpinConvention` controls whether/how spin is tracked), sets it
 and ``Vacuum::SingleProduct`` on a copy of the current default context, and installs that copy as the default context:
 
 .. literalinclude:: /examples/user/context.cpp
@@ -108,7 +108,7 @@ The MBPT ``Context``
 
 Everything under :code:`SeQuant/domain/mbpt` (predefined operators, the :doc:`CC equation generator <cc>`, ...) additionally consults a
 second, MBPT-specific context, :class:`sequant::mbpt::Context`. Its main content is an :class:`sequant::mbpt::OpRegistry`: a map from
-operator labels (``"t"``, ``"f"``, ``"g"``, ...) to their :class:`sequant::mbpt::OpClass` (excitation, de-excitation, or general),
+operator labels (``"t"``, ``"f"``, ``"g"``, ...) to their :enum:`sequant::mbpt::OpClass` (excitation, de-excitation, or general),
 which is what lets SeQuant recognize e.g. that ``t`` is an excitation operator without inspecting its tensor form. It is configured
 separately from the core ``Context``, via :func:`sequant::mbpt::set_default_mbpt_context`:
 
@@ -134,7 +134,7 @@ registered under a name, whose registry entry says whether it is orthonormal (:f
    :end-before: end-snippet-4
    :dedent: 2
 
-The :class:`sequant::mbpt::NormalizationConvention` controls operator prefactors. Its default is ``Default``;
+The :enum:`sequant::mbpt::NormalizationConvention` controls operator prefactors. Its default is ``Default``;
 :doc:`operator` describes the two conventions and which operators each one affects.
 
 Several bases of one space can meet in an expression: the canonical and the localized orbitals of a perturbation theory,

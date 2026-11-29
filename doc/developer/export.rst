@@ -10,7 +10,7 @@ The export pipeline
 -------------------------
 
 ``export_groups()`` (the driver behind the ``export_group()``/``export_expression()`` convenience wrappers) processes a range of
-:class:`sequant::ExpressionGroup`\ s — named-or-unnamed collections of :class:`sequant::ExportNode` trees meant to be exported together,
+:class:`sequant::ExpressionGroup`\ s — named-or-unnamed collections of :type:`sequant::ExportNode` trees meant to be exported together,
 e.g. as one function — in five stages:
 
 1. **Validate.** If more than one group is given, the generator must report ``supports_named_sections()`` and every group must be named.

@@ -75,7 +75,7 @@ The use of interval arithmetic for quantum number changes allows to treat operat
 it into individual contributions, each with definite effect on quantum numbers. This is especially useful when the number of index spaces increases.
 
 .. seealso::
-    - Although the user can construct ``mbpt::Operator`` directly, SeQuant predefines factories for many commonly-used operators. For example, functions :class:`H_ <sequant::mbpt::op::H_>`, :class:`T_ <sequant::mbpt::op::T_>`, :class:`Λ_ <sequant::mbpt::op::Λ_>`, :class:`R_ <sequant::mbpt::op::R_>`, and :class:`L_ <sequant::mbpt::op::L_>`  in the ``mbpt::op`` namespace all return instances of ``Operator`` (or expressions built from them), each representing a specific type of many-body operator (Hamiltonian, excitation, deexcitation, etc).
+    - Although the user can construct ``mbpt::Operator`` directly, SeQuant predefines factories for many commonly-used operators. For example, functions :func:`H <sequant::mbpt::op::H>`, :func:`T <sequant::mbpt::op::T>`, ``Λ``, ``R``, and ``L`` in the ``mbpt::op`` namespace all return instances of ``Operator`` (or expressions built from them), each representing a specific type of many-body operator (Hamiltonian, excitation, deexcitation, etc).
     - There are convenient helper functions available in ``sequant::mbpt`` namespace for constructing different types of ``QuantumNumberChange`` objects. For example, see ``sequant::mbpt::excitation_type_qns``.
 
 Operator Registry
@@ -115,7 +115,7 @@ The registry is stored in the :class:`mbpt::Context <sequant::mbpt::Context>`. S
 Normalization conventions
 ---------------------------
 
-:class:`sequant::mbpt::NormalizationConvention` in the MBPT context controls prefactors of coefficient-summed operators.
+:enum:`sequant::mbpt::NormalizationConvention` in the MBPT context controls prefactors of coefficient-summed operators.
 For an operator with :math:`c` creators and :math:`a` annihilators, let :math:`m=c!a!` in a spin-orbital basis;
 in a spin-free basis, :math:`c=a` and :math:`m=c!`.
 
@@ -127,7 +127,7 @@ in a spin-free basis, :math:`c=a` and :math:`m=c!`.
   (:cpp:enumerator:`OpClass::Gen <sequant::mbpt::OpClass::Gen>`), such as the Hamiltonian, perturbations, and F12 geminals,
   have supplied coefficients and retain :math:`1/m`.
 
-The prefactor follows from the operator's :class:`sequant::mbpt::OpClass`, so register a custom operator whose coefficients
+The prefactor follows from the operator's :enum:`sequant::mbpt::OpClass`, so register a custom operator whose coefficients
 are solved for as ``Ex`` or ``Deex``. Projectors are recognized by the reserved labels ``reserved::antisymm_label()``
 (``Â``) and ``reserved::symm_label()`` (``Ŝ``): only operators with these labels receive the projector prefactor, and any
 other operator is normalized by its class. The replacement operator ``ã`` has explicit free indices and no summed

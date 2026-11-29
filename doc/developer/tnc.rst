@@ -4,7 +4,7 @@ Tensor Network Canonicalizer
 :doc:`The canonicalization guide </user/guide/canonicalization>` motivates *why* canonical form matters and names the mechanism: a
 colored-graph representation of the network, put into canonical form via the bundled `bliss <https://users.aalto.fi/~tjunttil/bliss/>`_
 graph-automorphism library. This page picks up from there — how that graph is built and how its canonical form is translated back into a
-concrete relabeling — for contributors working on :class:`sequant::TensorNetwork` (an alias for the current implementation,
+concrete relabeling — for contributors working on :type:`sequant::TensorNetwork` (an alias for the current implementation,
 ``TensorNetworkV3``; ``V1``/``V2`` remain in the tree for comparison and are exercised by the same parametrized tests).
 
 Graph construction

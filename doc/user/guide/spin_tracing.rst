@@ -11,7 +11,7 @@ step in deriving efficient closed-shell coupled-cluster and many-body perturbati
 The ``mbpt::Spin`` quantum number
 ------------------------------------
 
-Spin is represented as an ordinary :doc:`index space quantum number <context>`, :class:`sequant::mbpt::Spin` (``alpha``, ``beta``, or
+Spin is represented as an ordinary :doc:`index space quantum number <context>`, :enum:`sequant::mbpt::Spin` (``alpha``, ``beta``, or
 ``any``/``none`` for "unspecified/spin-free"), attached to an :class:`sequant::Index` through its :class:`sequant::IndexSpace`. Helper
 functions such as :func:`sequant::mbpt::make_spinalpha`, :func:`sequant::mbpt::make_spinbeta`, and :func:`sequant::mbpt::to_spin`
 add, change, or query this quantum number on individual indices:

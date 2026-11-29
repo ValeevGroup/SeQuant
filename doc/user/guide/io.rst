@@ -19,7 +19,7 @@ The produced LaTeX code is not self-contained. It needs to be embedded in a suit
 `tensor <https://ctan.org/pkg/tensor>`_ has been loaded.
 
 .. warning::
-   Some objects also have a :func:`to_latex` member function. However, we don't provide any guarantees about which types do and they may also be
+   Some objects also have a ``to_latex`` member function. However, we don't provide any guarantees about which types do and they may also be
    removed in future SeQuant versions. Hence, you should always prefer using :func:`sequant::io::latex::to_string`.
 
 .. note::
@@ -60,33 +60,35 @@ for ``std::format_error`` alone does not catch it.
 Serialization
 =============
 
+.. cpp:namespace-push:: sequant::io::serialization
+
 SeQuant provides `serialization <https://en.wikipedia.org/wiki/Serialization>`_ support. This means that SeQuant objects can be transformed into some
 intermediary storable format (*serialization*), which can later be converted back (*deserialization*) to yield the original SeQuant object.
 
 Functions associated with this live in the :code:`sequant::io::serialization` namespace. At the moment, there is only a text format implemented via
 :func:`to_string` and :func:`from_string`. More formats may be added at a later point. It is important to note that in order to work with C++'s
 type system, :func:`from_string` is a template that takes in the type of object it is supposed to produce. The most important variants are
-:func:`from_string<ExprPtr>` and :func:`from_string<ResultExpr>` where the former also allows to deserialize any :class:`Expr` subclass.
-Depending on the used template type, the expected format of the input will change accordingly.
+:func:`from_string\<ExprPtr> <from_string>` and :func:`from_string\<ResultExpr> <from_string>` where the former also allows to deserialize any
+:class:`Expr` subclass. Depending on the used template type, the expected format of the input will change accordingly.
 
 As SeQuant's capabilities develop over time, it can be necessary to adapt the syntax of the serialization format.
 By default, the abovementioned functions will always adhere to the latest parse syntax specification. However, they can be
-instructed to work with a different version by explicitly specifying a :class:`SerializationSyntax` when calling them or using one of the versioned
+instructed to work with a different version by explicitly specifying a :enum:`SerializationSyntax` when calling them or using one of the versioned
 function calls.
 
 .. warning::
-   All syntax versions except :class:`SerializationSyntax::Latest` are considered deprecated. Support for them will remain available for some time but
+   All syntax versions except :enumerator:`SerializationSyntax::Latest` are considered deprecated. Support for them will remain available for some time but
    might get removed in future versions of SeQuant.
 
 If the shorthands header is included, text-based serialization and deserialization is available as :func:`sequant::serialize` and
-:func:`sequant::deserialize<T>`.
+``sequant::deserialize<T>``.
 
 
 Customizations
 --------------
 
 The exact serialization format can be customized to some extend by providing :class:`SerializationOptions` and :class:`DeserializationOptions`
-instances when calling the respective functions. Among other things, they allow for specification of a specific :class:`SerializationSyntax`. For an
+instances when calling the respective functions. Among other things, they allow for specification of a specific :enum:`SerializationSyntax`. For an
 overview of all customization options, please refer to the documentation of those classes in the API reference.
 
 .. note::
@@ -137,16 +139,16 @@ V1
    ==============  ===============================================================  ===========================================
 
 The single-letter codes in ``SymmetrySpec`` abbreviate the corresponding enumerators, one letter per field: ``[ASN]`` is the tensor's
-permutational :class:`Symmetry <sequant::Symmetry>` (``A`` = Antisymm, ``S`` = Symm, ``N`` = Nonsymm); ``[SCN]`` is its
-:class:`BraKetSymmetry <sequant::BraKetSymmetry>` (``S`` = Symm, ``C`` = Conjugate, ``N`` = Nonsymm); and the final ``[SN]`` is its
-:class:`ColumnSymmetry <sequant::ColumnSymmetry>` (``S`` = Symm, ``N`` = Nonsymm — this field has no Conjugate case). A tensor's trailing
+permutational :enum:`Symmetry <sequant::Symmetry>` (``A`` = Antisymm, ``S`` = Symm, ``N`` = Nonsymm); ``[SCN]`` is its
+:enum:`BraKetSymmetry <sequant::BraKetSymmetry>` (``S`` = Symm, ``C`` = Conjugate, ``N`` = Nonsymm); and the final ``[SN]`` is its
+:enum:`ColumnSymmetry <sequant::ColumnSymmetry>` (``S`` = Symm, ``N`` = Nonsymm — this field has no Conjugate case). A tensor's trailing
 ``:A-C-S`` in the example below therefore reads "antisymmetric, conjugate bra-ket symmetric, symmetric column".
 
 A power is written ``base^(exponent)``, e.g. ``D{i_1,i_2;a_1,a_2}^(-1)``; besides a number or a variable, the base may also be a tensor, which yields a
 :class:`sequant::TensorPower`.
 
-:func:`sequant::io::serialization::from_string<ExprPtr>` will start at rule :code:`Expression`, whereas
-:func:`sequant::io::serialization::from_string<ResultExpr>` will start at :code:`Result`.
+:func:`sequant::io::serialization::from_string\<ExprPtr> <from_string>` will start at rule :code:`Expression`, whereas
+:func:`sequant::io::serialization::from_string\<ResultExpr> <from_string>` will start at :code:`Result`.
 
 
 Examples
@@ -158,3 +160,5 @@ scaled by the constant ``1/2``:
 ::
 
    R1{u1;i1} = f{u1;i1} - Ym1{u1;u2} f{u2;i1} - Ym1{u3;u2} * g{u1,u2;u3,i1} + 1/2 Ym2{u1,u4;u_2,u_3} g{u2,u3;u4,i1}:A-C-S
+
+.. cpp:namespace-pop::

@@ -84,7 +84,7 @@ since both need to know the external index pairing and symmetry of the result, n
 A tensorial expression that a later equation needs as a factor, a Hadamard (element-wise) product such as
 :math:`\ell^{a_1 a_2}_{i_1 i_2} = M^{a_1 a_2}_{i_1 i_2} / D^{a_1 a_2}_{i_1 i_2}` in a perturbative correction, is composed through heads: it
 becomes its own ``ResultExpr``, whose head declares the external indices and symmetries once, and the later equation uses that head
-as a leaf via :func:`ResultExpr::result_as_tensor() <sequant::ResultExpr::result_as_tensor>` rather than respelling it. This is also
+as a leaf via :class:`ResultExpr::result_as_tensor() <sequant::ResultExpr>` rather than respelling it. This is also
 how a compound expression is raised to a power: name it, then apply :func:`sequant::pow` to the leaf.
 
 .. literalinclude:: /examples/user/expressions.cpp
@@ -128,7 +128,7 @@ may spell it, names a bra-ket symmetric head too; for a conjugate-symmetric head
 equation), and for a head without bra-ket symmetry it is a different tensor. A head that matches the leaf as written takes
 precedence over one that matches it swapped. A leaf with the same label but a different shape remains an ordinary leaf, served by
 the leaf evaluator. A leaf that names a head must declare the head's symmetries, otherwise binarization throws; spelling the use
-through :func:`ResultExpr::result_as_tensor() <sequant::ResultExpr::result_as_tensor>` guarantees that. A
+through :class:`ResultExpr::result_as_tensor() <sequant::ResultExpr>` guarantees that. A
 :class:`sequant::Variable` leaf names a scalar head by its label; a conjugated use, or a use as the base of a scalar power,
 throws, so define the conjugate or the power as its own equation. Two equations with the same label and shape (for a bra-ket
 symmetric head, also with bra and ket swapped), and a definition that reaches its own head, are errors as well; the API reference
