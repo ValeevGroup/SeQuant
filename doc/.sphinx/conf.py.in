@@ -29,19 +29,6 @@ extensions = [
 @SEQUANT_SPHINX_BREATHE_PROJECTS@
 breathe_default_project = "SeQuant"
 
-# Exhale Configuration
-exhale_args = {
-    # note: this is required to be a subdirectory to wherever the other sources live
-    "containmentFolder": "@SEQUANT_SPHINX_API_DOCS_DIR@",
-    "rootFileName": "library_root.rst",
-    "doxygenStripFromPath": "..",
-    "rootFileTitle": "API Reference",
-    "createTreeView": True,  # Enable tree view for better API navigation
-    "treeViewIsBootstrap": True,
-    "exhaleExecutesDoxygen": False,  # We run Doxygen separately
-    "exhaleDoxygenStdin": "",
-}
-
 # Current default in Sphinx is MathJax v3, but we are using v4
 # see https://stackoverflow.com/questions/78813688/mathjax-rendering-issue-in-sphinx-with-symbol
 mathjax_path = 'https://cdn.jsdelivr.net/npm/mathjax@4.0.0-beta.3/tex-mml-chtml.js'
