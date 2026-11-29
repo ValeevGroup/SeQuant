@@ -2476,7 +2476,10 @@ PREDEFINED             = SEQUANT_DOXYGEN
 # definition found in the source code.
 # This tag requires that the tag ENABLE_PREPROCESSING is set to YES.
 
-EXPAND_AS_DEFINED      = SEQUANT_DEPRECATED_MEMBER
+EXPAND_AS_DEFINED      = SEQUANT_DEPRECATED_MEMBER \
+                         SEQUANT_DECLARE_DESERIALIZATION_FUNC \
+                         SEQUANT_DECLARE_DESERIALIZATION_FUNC_SPECIALIZATION \
+                         SEQUANT_DECLARE_SERIALIZATION_FUNC
 
 # If the SKIP_FUNCTION_MACROS tag is set to YES then Doxygen's preprocessor will
 # remove all references to function-like macros that are alone on a line, have
