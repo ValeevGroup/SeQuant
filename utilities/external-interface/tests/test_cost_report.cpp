@@ -327,6 +327,26 @@ TEST_CASE("cost_report step", "[extint]") {
     }
   }
 
+  SECTION("the cache counts only intermediates") {
+    const TempDir tmp;
+    const std::filesystem::path report = tmp.path / "report.md";
+    ExecutionContext ctx;
+    // Each term's result and the scaling by 1/2 are built once each
+    ctx.set_data("in", 0,
+                 ProcessingData{test_support::expr_data(
+                     {L"R{a1;i1} = 1/2 (A{a1;a2} B{a2;i2}) C{i2;i1} + "
+                      L"(A{a1;a2} B{a2;i2}) G{i2;i1} + D{a1;i1}"})});
+    CostReportStep step;
+    step.set_options(json{{"output", report.string()},
+                          {"cache", {{"volatile", "C"}, {"min_repeats", 1}}}});
+    REQUIRE(step.run("cost", ctx, {"in.0"}) == 0);
+    const std::string text = read_file(report);
+    INFO(text);
+    using Catch::Matchers::ContainsSubstring;
+    REQUIRE_THAT(text, ContainsSubstring("distinct intermediates: 1;") &&
+                           ContainsSubstring("| Cached | 1 |"));
+  }
+
   SECTION("rejects several expressions under one name") {
     ExecutionContext ctx;
     ctx.set_data("in", 0,
