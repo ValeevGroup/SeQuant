@@ -14,6 +14,7 @@
 #include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/expr.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/string.hpp>
 #include <SeQuant/domain/mbpt/spin.hpp>
 #include <SeQuant/version.hpp>
@@ -48,11 +49,13 @@ using TreeNode = EvalNode<EvalExpr>;
 using Hasher = TreeNodeHasher<TreeNode>;
 using Comparator = TreeNodeEqualityComparator<TreeNode>;
 
-/// Catalog entry for one distinct intermediate (eval-tree node).
+/// Catalog entry for one distinct operation (internal eval-tree node).
 struct Record {
   std::size_t uses = 0;       ///< how often the trees build this node
   AsyCost memory, flops;      ///< result footprint and local op count
   std::string label, spaces;  ///< tensor label and space signature
+  /// Whether some term builds it as an intermediate rather than as its result
+  bool intermediate = false;
 };
 
 /// Cost analysis of one result expression.
@@ -84,6 +87,15 @@ std::string space_signature(const EvalExpr &ev,
   return result;
 }
 
+/// Like EvalExpr::label, but with a tensor's indices in their slot order, as
+/// space_signature lists them, rather than in the order its evaluation lays
+/// them out
+std::string slot_label(const EvalExpr &ev) {
+  if (!ev.is_tensor()) return ev.label();
+  return toUtf8(ev.as_tensor().label()) + "(" +
+         csv_labels(ev.as_tensor().const_braketaux_indices()) + ")";
+}
+
 AsyCost result_memory(const EvalExpr &ev) {
   if (!ev.is_tensor()) return AsyCost::zero();
   AsyCost::ExponentMap exponents;
@@ -99,18 +111,26 @@ AsyCost result_memory(const EvalExpr &ev) {
 // sizes a lower-degree node can be the larger one.
 AsyCost numeric_peak_storage(const TreeNode &tree) {
   AsyCost result = AsyCost::zero();
-  tree.visit([&](const TreeNode &n) {
+  tree.visit_internal([&](const TreeNode &n) {
     AsyCost cost = AsyCost::zero();
-    if (n.leaf()) {
-      if (n->is_tensor()) cost = result_memory(*n);
-    } else {
-      if (n.left()->is_tensor()) cost = cost + result_memory(*n.left());
-      if (n.right()->is_tensor()) cost = cost + result_memory(*n.right());
-      if (n->is_tensor()) cost = cost + result_memory(*n);
-    }
+    if (n.left()->is_tensor()) cost = cost + result_memory(*n.left());
+    if (n.right()->is_tensor()) cost = cost + result_memory(*n.right());
+    if (n->is_tensor()) cost = cost + result_memory(*n);
     if (result.ops() < cost.ops()) result = cost;
   });
   return result;
+}
+
+/// Whether @p n scales its left operand by a constant
+bool is_scaling(const TreeNode &n) {
+  return !n.leaf() && n->op_type() == EvalOp::Product &&
+         n.right()->is_constant();
+}
+
+/// Whether @p n is a product of two tensors
+bool is_contraction(const TreeNode &n) {
+  return !n.leaf() && n->op_type() == EvalOp::Product &&
+         n.left()->is_tensor() && n.right()->is_tensor();
 }
 
 /// Calls @p f on every term of @p expr. Summands of nested sums are terms too;
@@ -135,21 +155,42 @@ ExpressionCost analyze(std::string name, const ResultExpr &expr,
   pop_symmetrizer(rhs);
 
   auto scan = [&](const TreeNode &tree) {
+    // A term's root is its result, not an intermediate. Binarization scales by
+    // a prefactor other than 1 in a node of its own, whose operand is then the
+    // result before scaling.
+    std::vector<const TreeNode *> result_nodes{&tree};
+    while (is_scaling(*result_nodes.back()))
+      result_nodes.push_back(&result_nodes.back()->left());
     tree.visit_internal([&](const TreeNode &node) {
-      // A term's root is its result, not an intermediate
-      if (node.root()) return;
-      auto it = res.catalog.find(node);
-      if (it == res.catalog.end()) {
-        Record rec;
-        rec.uses = 1;
+      auto [it, inserted] = res.catalog.try_emplace(node);
+      Record &rec = it->second;
+      const bool is_result =
+          std::ranges::find(result_nodes, &node) != result_nodes.end();
+      if (inserted) {
         rec.memory = result_memory(*node);
         rec.flops = Flops{}(node);
-        rec.label = node->label();
-        rec.spaces = space_signature(*node, options);
-        res.catalog.emplace(node, std::move(rec));
-      } else {
-        ++it->second.uses;
+        // A result is named as in the equation: below a scaling node, the
+        // result before scaling still carries an intermediate's name, and the
+        // layout of a result's indices depends on its term
+        if (is_result) {
+          rec.label = slot_label(*tree);
+          rec.spaces = space_signature(*tree, options);
+        } else {
+          rec.label = node->label();
+          rec.spaces = space_signature(*node, options);
+        }
       }
+      ++rec.uses;
+      if (rec.intermediate || is_result) return;
+      rec.intermediate = true;
+      if (inserted) return;
+      // First built as some term's result: list it as this intermediate, whose
+      // label, indices and construction can differ
+      rec.label = node->label();
+      rec.spaces = space_signature(*node, options);
+      auto entry = res.catalog.extract(it);
+      entry.key() = node;
+      res.catalog.insert(std::move(entry));
     });
   };
 
@@ -173,7 +214,7 @@ ExpressionCost analyze(std::string name, const ResultExpr &expr,
   res.n_terms = res.trees.size();
 
   for (const auto &[_, rec] : res.catalog) {
-    if (rec.memory == AsyCost::zero()) continue;
+    if (!rec.intermediate || rec.memory == AsyCost::zero()) continue;
     ++res.n_distinct;
     if (res.largest_mem.ops() < rec.memory.ops()) res.largest_mem = rec.memory;
     if (rec.uses >= 2) ++res.n_reused;
@@ -262,7 +303,7 @@ void report_largest(const ExpressionCost &cost, std::size_t top_n,
                     double bytes_per_elem, std::ostream &out) {
   std::vector<Row> rows;
   for (const auto &[node, rec] : cost.catalog)
-    if (rec.memory != AsyCost::zero())
+    if (rec.intermediate && rec.memory != AsyCost::zero())
       rows.push_back({mb(rec.memory, bytes_per_elem), full_expr(node), &rec});
   sort_rows(rows);
   out << "| Rank | Result | Spaces | Memory (MB) | Uses | Construction | "
@@ -279,7 +320,7 @@ void report_expensive(const ExpressionCost &cost, std::size_t top_n,
                       std::ostream &out) {
   std::vector<Row> rows;
   for (const auto &[node, rec] : cost.catalog)
-    if (rec.flops != AsyCost::zero())
+    if (is_contraction(node))
       rows.push_back({rec.flops.ops(), full_expr(node), &rec});
   sort_rows(rows);
   out << "| Rank | Result | Spaces | Uses | Construction | "
@@ -300,7 +341,7 @@ void report_shape_census(const ExpressionCost &cost, double bytes_per_elem,
   };
   std::map<std::string, Agg> by_shape;
   for (const auto &[_, rec] : cost.catalog) {
-    if (rec.memory == AsyCost::zero()) continue;
+    if (!rec.intermediate || rec.memory == AsyCost::zero()) continue;
     auto &g = by_shape[rec.spaces];
     ++g.count;
     g.uses += rec.uses;

@@ -363,11 +363,15 @@ Each result's section starts with a one-line summary and the total operation cou
 most expensive contractions and the shape census. If :code:`cache` is given, a single cache section follows all result sections. The figures that
 are not self-explanatory are:
 
-* *Distinct intermediates*: the tensor-valued internal nodes of the result's evaluation trees, without the root of each summand. Structurally equal
-  nodes count once, also across summands, and the number of times each one is built is given as its uses. *Reused* counts the ones with two or more
-  uses.
-* *Peak storage*: the memory of the heaviest single operation, i.e. a product or sum with its two operands plus its result, or a term that is a
-  single tensor, maximized over all summands at the sizes of :code:`index_spaces`. It is not the memory held by a cache; the cache section reports that.
+* *Distinct intermediates*: the tensor-valued internal nodes of the result's evaluation trees, without the result of each summand: its root, and
+  for a summand with a prefactor other than 1 also the operation whose result the root scales by it. Structurally equal nodes count once, also across
+  summands, and the number of times each one is built is given as its uses. *Reused* counts the ones with two or more uses.
+* *Most expensive contractions*: the distinct products of two tensors in the evaluation trees, ranked by operation count. Unlike the
+  intermediates, these include the contraction that builds each summand's result, listed under the result's label. Scaling by a prefactor and
+  copying a single tensor into the result are not contractions; *Total operations* counts them.
+* *Peak storage*: the memory of the heaviest single operation, i.e. a product or sum with its two operands plus its result, maximized over all
+  summands at the sizes of :code:`index_spaces`. A summand that is a single tensor counts as a copy of it into the result. It is not the memory
+  held by a cache; the cache section reports that.
 * *Shape census*: groups the distinct intermediates by shape, i.e. the sequence of :code:`space_symbols` characters of their indices. As spaces
   without an entry all show as :code:`X`, one shape can cover tensors of different sizes; its size is that of its largest member.
 * *Cache*: a simulation of the cache over the evaluation trees of all input expressions together. *Cached* counts every intermediate that the

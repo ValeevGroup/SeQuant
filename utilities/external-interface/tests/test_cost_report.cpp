@@ -236,6 +236,97 @@ TEST_CASE("cost_report step", "[extint]") {
     REQUIRE_THAT(top, !ContainsSubstring("| 2 | I("));
   }
 
+  SECTION("a prefactor changes neither intermediates nor contractions") {
+    const TempDir tmp;
+    const std::filesystem::path report = tmp.path / "report.md";
+    // The summary line and the contractions table
+    auto sections = [&](const wchar_t *expr) {
+      ExecutionContext ctx;
+      ctx.set_data("in", 0, ProcessingData{test_support::expr_data({expr})});
+      CostReportStep step;
+      step.set_options(json{{"output", report.string()}});
+      REQUIRE(step.run("cost", ctx, {"in.0"}) == 0);
+      const std::string text = read_file(report);
+      const auto begin = text.find("Terms:");
+      const auto table = text.find("### Most expensive contractions");
+      REQUIRE(table != std::string::npos);
+      return std::pair{
+          text.substr(begin, text.find('\n', begin) - begin),
+          text.substr(table, text.find("### Shape census") - table)};
+    };
+    const auto unscaled = sections(L"R{a1;i1} = (A{a1;a2} B{a2;i2}) C{i2;i1}");
+    INFO(unscaled.second);
+    REQUIRE_THAT(unscaled.first, Catch::Matchers::ContainsSubstring(
+                                     "distinct intermediates: 1"));
+    REQUIRE(sections(L"R{a1;i1} = 1/2 (A{a1;a2} B{a2;i2}) C{i2;i1}") ==
+            unscaled);
+  }
+
+  SECTION("contractions include each term's result") {
+    const TempDir tmp;
+    const std::filesystem::path report = tmp.path / "report.md";
+    ExecutionContext ctx;
+    // A B is the first term's result and an intermediate of the second; D is
+    // copied into the result, which is no contraction
+    ctx.set_data("in", 0,
+                 ProcessingData{test_support::expr_data(
+                     {L"R{a1;i1} = A{a1;a2} B{a2;i1} + "
+                      L"A{a1;a2} B{a2;i2} C{i2;i1} + D{a1;i1}"})});
+    CostReportStep step;
+    step.set_options(json{{"output", report.string()}});
+    REQUIRE(step.run("cost", ctx, {"in.0"}) == 0);
+    const std::string text = read_file(report);
+    INFO(text);
+    using Catch::Matchers::ContainsSubstring;
+    REQUIRE_THAT(text,
+                 ContainsSubstring("distinct intermediates: 1; reused: 1;"));
+    const auto contractions = text.find("### Most expensive contractions");
+    REQUIRE(contractions != std::string::npos);
+    REQUIRE_THAT(
+        text.substr(contractions),
+        ContainsSubstring("| R(a_1,i_1) | XX | 1 | "
+                          "((A(a_1,a_2) * B(a_2,i_2)) * C(i_2,i_1)) |"));
+    REQUIRE_THAT(text.substr(contractions), !ContainsSubstring("D(a_1,i_1)"));
+    REQUIRE_THAT(text.substr(0, contractions),
+                 ContainsSubstring("| 1 | I(a_1,i_2) | XX |") &&
+                     ContainsSubstring("| 2 | (A(a_1,a_2) * B(a_2,i_2)) |"));
+  }
+
+  SECTION("names a term's result with its indices as in the equation") {
+    const TempDir tmp;
+    const std::filesystem::path report = tmp.path / "report.md";
+    ExecutionContext ctx;
+    // The contraction lays out its result as i2,i1,a2,a1
+    ctx.set_data("in", 0,
+                 ProcessingData{test_support::expr_data(
+                     {L"R{a1,a2;i1,i2} = A{i1,i2;a3,a4} B{a3,a4;a1,a2}"})});
+    CostReportStep step;
+    step.set_options(json{{"output", report.string()},
+                          {"space_symbols", {{"i", "O"}, {"a", "V"}}}});
+    REQUIRE(step.run("cost", ctx, {"in.0"}) == 0);
+    const std::string text = read_file(report);
+    INFO(text);
+    REQUIRE_THAT(text, Catch::Matchers::ContainsSubstring(
+                           "| 1 | R(a_1,a_2,i_1,i_2) | VVOO | 1 | "));
+  }
+
+  SECTION("names a scalar result") {
+    const TempDir tmp;
+    const std::filesystem::path report = tmp.path / "report.md";
+    for (const wchar_t *expr :
+         {L"E = A{a1;i1} B{i1;a1}", L"E = 1/2 A{a1;i1} B{i1;a1}"}) {
+      ExecutionContext ctx;
+      ctx.set_data("in", 0, ProcessingData{test_support::expr_data({expr})});
+      CostReportStep step;
+      step.set_options(json{{"output", report.string()}});
+      REQUIRE(step.run("cost", ctx, {"in.0"}) == 0);
+      const std::string text = read_file(report);
+      INFO(text);
+      REQUIRE_THAT(
+          text, Catch::Matchers::ContainsSubstring("| 1 | E | scalar | 1 | "));
+    }
+  }
+
   SECTION("rejects several expressions under one name") {
     ExecutionContext ctx;
     ctx.set_data("in", 0,
