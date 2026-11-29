@@ -366,6 +366,26 @@ TEST_CASE("cost_report step", "[extint]") {
                  Catch::Matchers::ContainsSubstring("| 1 | I(a_2,i_2) | VO |"));
   }
 
+  SECTION("the cache leaves out scalar intermediates") {
+    const TempDir tmp;
+    const std::filesystem::path report = tmp.path / "report.md";
+    ExecutionContext ctx;
+    // A B is a scalar, built in both terms
+    ctx.set_data("in", 0,
+                 ProcessingData{test_support::expr_data(
+                     {L"R{a1;i1} = (A{a2;i2} B{i2;a2}) C{a1;i1} + "
+                      L"(A{a2;i2} B{i2;a2}) D{a1;i1}"})});
+    CostReportStep step;
+    step.set_options(json{{"output", report.string()},
+                          {"cache", {{"volatile", "C"}, {"min_repeats", 1}}}});
+    REQUIRE(step.run("cost", ctx, {"in.0"}) == 0);
+    const std::string text = read_file(report);
+    INFO(text);
+    using Catch::Matchers::ContainsSubstring;
+    REQUIRE_THAT(text, ContainsSubstring("distinct intermediates: 0;") &&
+                           ContainsSubstring("| Cached | 0 |"));
+  }
+
   SECTION("rejects several expressions under one name") {
     ExecutionContext ctx;
     ctx.set_data("in", 0,

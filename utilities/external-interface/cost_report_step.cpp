@@ -232,7 +232,8 @@ CacheCost simulate_cache(const CostReportStep::CacheOptions &options,
       [](const TreeNode &n) { return result_memory(*n).ops(); },
       options.max_footprint);
 
-  // The cache may also keep a node that is only ever some term's result
+  // The cache may also keep a node that is only ever some term's result, or a
+  // scalar, which the intermediates do not include
   auto is_intermediate = [&](const TreeNode &n) {
     return std::ranges::any_of(costs, [&](const ExpressionCost &c) {
       auto it = c.catalog.find(n);
@@ -242,8 +243,8 @@ CacheCost simulate_cache(const CostReportStep::CacheOptions &options,
 
   CacheCost r;
   cm.for_each_key([&](const TreeNode &n) {
-    if (!is_intermediate(n)) return;
     const AsyCost mem = result_memory(*n);
+    if (mem == AsyCost::zero() || !is_intermediate(n)) return;
     r.cached_footprint += mem;
     ++r.n_cached;
     if (cm.persistent(n)) {
