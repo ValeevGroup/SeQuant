@@ -88,9 +88,9 @@ std::unique_ptr<ExpressionFilter::Rule> parse_contains_expr(
   return rule;
 }
 
-std::shared_ptr<ExpressionFilter> parse_tensor_filter(
+std::unique_ptr<ExpressionFilter> parse_tensor_filter(
     const nlohmann::json &value, const std::string &name) {
-  auto filter = std::make_shared<ExpressionFilter>();
+  auto filter = std::make_unique<ExpressionFilter>();
   filter->set_require_all(false);
 
   auto add_rule = [&](const nlohmann::json &entry) {

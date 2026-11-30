@@ -37,7 +37,7 @@ std::unique_ptr<ExpressionFilter::Rule> parse_contains_label(
 /// pattern (string) or an object holding "expr" (compared in block mode unless
 /// it gives "tensor_equality_mode") or "label". @p name names the option in
 /// errors.
-std::shared_ptr<ExpressionFilter> parse_tensor_filter(
+std::unique_ptr<ExpressionFilter> parse_tensor_filter(
     const nlohmann::json &value, const std::string &name);
 
 /// Reads a non-negative integer from @p value, using @p what in errors
