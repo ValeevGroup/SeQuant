@@ -83,9 +83,7 @@ class Fusion {
 /// on a bra-ket symmetric tensor or in the slot opposite \c F's.
 ///
 /// \pre no summand has an index that appears in both factors of its top
-///      contraction without being summed over (a Hadamard-style index), and
-///      the summands do not rely on broadcasting: a renamed dummy may take the
-///      label of a result index that a group's summands do not carry
+///      contraction without being summed over (a Hadamard-style index)
 /// \param summands the summands of a Sum
 /// \param fixed if not empty, one flag per summand; a flagged summand is kept
 ///        as is

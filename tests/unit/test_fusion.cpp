@@ -6,6 +6,7 @@
 #include <SeQuant/core/expressions/expr_algorithms.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 
 #include <array>
 #include <memory>
@@ -110,6 +111,20 @@ TEST_CASE("fuse_top_factors", "[optimize]") {
                binary(1, t(L"g{i4,i3;i1,a2}"), t(L"t{a2;i3}")))};
     auto const out = fuse_top_factors(in);
     REQUIRE(out.size() == 1);
+    REQUIRE(same_value(sum_of(out), sum_of(in)));
+  }
+
+  SECTION("renamed dummies avoid the indices of the other summands") {
+    // as above, and the third summand, which is not fused, carries i2: the
+    // renamed dummy of the second X must not become i2
+    Sum::summands_type in{
+        binary(1, t(L"t{a1;i3}"), t(L"f{i3;i1}")),
+        binary(1, t(L"t{a1;i4}"),
+               binary(1, t(L"g{i4,i3;i1,a2}"), t(L"t{a2;i3}"))),
+        binary(1, t(L"s{a1;i5}"), t(L"x{i5,i2;i1,i2}"))};
+    auto const out = fuse_top_factors(in);
+    REQUIRE(out.size() == 2);
+    REQUIRE(!get_used_indices(out.front()).contains(Index{L"i_2"}));
     REQUIRE(same_value(sum_of(out), sum_of(in)));
   }
 

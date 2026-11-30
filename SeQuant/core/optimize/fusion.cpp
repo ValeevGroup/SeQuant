@@ -287,12 +287,13 @@ Sum::summands_type fuse(Sum::summands_type const& summands,
                         std::vector<bool> const& fixed = {});
 
 /// Fuses \p group (two or more members with equal factor keys \p keys).
-/// \p outer holds the indices of the enclosing expression, which renamed
-/// dummies must avoid.
+/// \p outer holds the indices of the enclosing expression and \p in_use those
+/// of all \p summands, which renamed dummies must avoid.
 ExprPtr fuse_group(Sum::summands_type const& summands,
                    std::vector<std::array<FactorKey, 2>> const& keys,
                    std::vector<Member> const& group,
-                   container::set<Index> const& outer) {
+                   container::set<Index> const& outer,
+                   container::set<Index> const& in_use) {
   auto const [pos0, side0] = group.front();
   auto const& shared = summands[pos0]->as<Product>().factor(side0);
 
@@ -301,11 +302,10 @@ ExprPtr fuse_group(Sum::summands_type const& summands,
   container::set<Index> taken = free_indices(summands[pos0]);
   taken.merge(get_used_indices(shared));
   taken.insert(outer.begin(), outer.end());
-  // fresh indices avoid every index of the group and of the enclosing
-  // expression
+  // fresh indices avoid every index of the summands, not only of the group: a
+  // result index that the group does not carry is one too
   container::unordered_set<Index> used(outer.begin(), outer.end());
-  for (auto const& m : group)
-    for (auto const& ix : get_used_indices(summands[m.pos])) used.insert(ix);
+  used.insert(in_use.begin(), in_use.end());
   IndexFactory fresh([&used](Index const& ix) { return !used.contains(ix); },
                      1);
 
@@ -378,13 +378,16 @@ Sum::summands_type fuse(Sum::summands_type const& summands,
     group_of[i] = keys[i][side].key;
   }
 
+  container::set<Index> in_use;
+  for (auto const& s : summands) in_use.merge(get_used_indices(s));
+
   Sum::summands_type result;
   for (std::size_t i = 0; i < n; ++i) {
     auto const* g = group_of[i] ? &groups.at(*group_of[i]) : nullptr;
     if (!g || g->size() < 2)
       result.push_back(summands[i]);
     else if (g->front().pos == i)
-      result.push_back(fuse_group(summands, keys, *g, outer));
+      result.push_back(fuse_group(summands, keys, *g, outer, in_use));
   }
   return result;
 }
