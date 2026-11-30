@@ -372,6 +372,10 @@ struct ExprWithHash {
   bool intermediate = false;
   /// the node that produced \c expr
   EvalExprNode const* node = nullptr;
+  /// if orient_intermediates moved indices of \c expr: \c expr with all its
+  /// indices in aux slots in data order (its node's canon_indices), so that the
+  /// contraction is canonicalized by data mode rather than by oriented slot
+  ExprPtr canon_expr = nullptr;
 };
 
 void all_indices(IndexSet& result, ExprPtr const& expr) {
@@ -590,6 +594,14 @@ void orient_intermediates(container::svector<ExprWithHash>& facs,
     for (auto const& ix : t.bra()) place(ix, true);
     for (auto const& ix : t.ket()) place(ix, false);
     if (!changed) continue;
+    // the node's data is laid out in its canon_indices order
+    Index::index_vector data_ix = (*facs[k].node)->canon_indices();
+    SEQUANT_ASSERT(data_ix.size() ==
+                   t.bra().size() + t.ket().size() + t.aux().size());
+    facs[k].canon_expr = ex<Tensor>(
+        t.label(), sequant::bra(Index::index_vector{}),
+        sequant::ket(Index::index_vector{}), sequant::aux(std::move(data_ix)),
+        t.symmetry(), t.braket_symmetry(), t.column_symmetry());
     facs[k].expr =
         ex<Tensor>(t.label(), sequant::bra(std::move(bra_ix)),
                    sequant::ket(std::move(ket_ix)), sequant::aux(t.aux()),
@@ -878,7 +890,9 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
         return result;
       }();
 
-      auto tn = TensorNetwork(ts);
+      auto tn = TensorNetwork(subfacs | transform([](auto&& t) {
+                                return t.canon_expr ? t.canon_expr : t.expr;
+                              }));
       auto named_indices = tn.ext_indices();
       for (auto&& ix : uncontracted_idxs) named_indices.emplace(ix);
 

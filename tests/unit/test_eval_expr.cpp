@@ -700,6 +700,20 @@ TEST_CASE("binarize-nested-sum", "[eval][binarize]") {
         root(L"t{a1;i3} (y{i1,i2;a1,a2}:N-N-N + g{a1,a2;i1,i2}:N-S-N)"));
   }
 
+  SECTION("an oriented intermediate hashes by its data layout") {
+    // t contracts a different mode of the same Sum in each product; both
+    // orientations put the contracted index in the third bra slot
+    auto const x =
+        root(L"(g{a1,a2;i3,i2}:N-S-N + h{a1,a2;i3,i2}:N-S-N) t{a3;i3}:N-N-N");
+    auto const y =
+        root(L"(g{a1,a2;i3,i2}:N-S-N + h{a1,a2;i3,i2}:N-S-N) t{a3;i2}:N-N-N");
+    REQUIRE(x->hash_value() != y->hash_value());
+    // the same contraction with t's free index renamed hashes alike
+    auto const x_renamed =
+        root(L"(g{a1,a2;i3,i2}:N-S-N + h{a1,a2;i3,i2}:N-S-N) t{a5;i3}:N-N-N");
+    REQUIRE(x->hash_value() == x_renamed->hash_value());
+  }
+
   SECTION("an adjoint is not reoriented") {
     // t⁺{i_1;a_1}: its bra/ket split is what makes it an adjoint
     Tensor t(L"t", bra{L"a_1"}, ket{L"i_1"}, Symmetry::Nonsymm,
