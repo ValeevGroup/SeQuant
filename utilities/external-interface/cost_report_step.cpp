@@ -102,20 +102,12 @@ AsyCost result_memory(const EvalExpr &ev) {
                         : AsyCost::zero();
 }
 
-// Like min_storage() in eval_node.hpp, but maxes numerically (by .ops(), the
-// size at the registered index-space sizes) rather than by
-// AsyCost::operator<, which orders by symbolic polynomial degree: at actual
-// sizes a lower-degree node can be the larger one.
+/// The storage of the heaviest operation in @p tree, compared at the
+/// registered index-space sizes rather than by symbolic degree
 AsyCost numeric_peak_storage(const TreeNode &tree) {
-  AsyCost result = AsyCost::zero();
-  tree.visit_internal([&](const TreeNode &n) {
-    AsyCost cost = AsyCost::zero();
-    if (n.left()->is_tensor()) cost = cost + result_memory(*n.left());
-    if (n.right()->is_tensor()) cost = cost + result_memory(*n.right());
-    if (n->is_tensor()) cost = cost + result_memory(*n);
-    if (result.ops() < cost.ops()) result = cost;
+  return min_storage(tree, [](const AsyCost &a, const AsyCost &b) {
+    return a.ops() < b.ops();
   });
-  return result;
 }
 
 /// Whether @p n scales its left operand by a constant
