@@ -190,6 +190,19 @@ The complete API reference is available as standalone Doxygen-generated document
     # Add Sphinx to main documentation target
     add_dependencies(doc-sequant sphinx-sequant)
 
+    if (SEQUANT_BUILD_DOCS_API_BREATHE)
+        # Test the page generator, and fail if a C++ role in the documentation
+        # does not resolve
+        add_custom_target(sphinx-check-sequant
+            COMMAND ${Python_EXECUTABLE} -B -m unittest discover -s "${SEQUANT_SPHINX_SOURCE_DIR}" -p "test_*.py"
+            COMMAND ${Python_EXECUTABLE} "${SEQUANT_SPHINX_SOURCE_DIR}/check_api_docs.py"
+                    "${SEQUANT_SPHINX_HTML_DIR}" "${SEQUANT_SPHINX_API_DOCS_DIR}"
+            COMMENT "Checking the API reference and the C++ roles of the documentation"
+            VERBATIM
+        )
+        add_dependencies(sphinx-check-sequant sphinx-sequant)
+    endif()
+
     # `html` is a standard GNU target: https://www.gnu.org/prep/standards/html_node/Standard-Targets.html#Standard-Targets
     add_custom_target_subproject(sequant html DEPENDS doc-sequant)
 endif()

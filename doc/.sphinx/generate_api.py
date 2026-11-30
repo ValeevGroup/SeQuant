@@ -16,7 +16,9 @@ single target:
 
 The pages use only Breathe's documented directives. The output directory also
 gets ``toctree.inc``, the toctree of the listing pages for the API reference
-page to include.
+page to include, and ``declared.txt``, for check_api_docs.py: a line for each
+entity the pages declare, with its qualified names separated by tabs (with and
+without the inline namespaces it is in, either of which Breathe may use).
 """
 
 import collections
@@ -134,10 +136,11 @@ def page_members(memberdefs, scope, skipped):
 
 
 def namespace_page(name, title, memberdefs, project, skipped):
-    """The page of namespace ``name`` ("" for the global namespace)."""
+    """The page of namespace ``name`` ("" for the global namespace) and the
+    qualified names it declares."""
     members = page_members(memberdefs, name, skipped)
     if not name and not members:
-        return None
+        return None, []
     overloads = collections.Counter(m.findtext("name") for m in members if m.get("kind") == "function")
     body = heading(title)
     if name:
@@ -156,7 +159,7 @@ def namespace_page(name, title, memberdefs, project, skipped):
             continue
         targets.append(target)
         body += directive(MEMBER_DIRECTIVES[m.get("kind")], target, project)
-    return body
+    return body, sorted({t.partition("(")[0] for t in targets})
 
 
 def file_page(refid, compounddef, class_docs):
@@ -200,6 +203,16 @@ def main(xml_dir, out_dir, project):
         if inner.get("prot") != "private"
     }
 
+    inline_namespaces = {
+        name for kind, name, refid in all_compounds if kind == "namespace" and compounddef(refid).get("inline") == "yes"
+    }
+
+    def spellings(name):
+        """``name``, and ``name`` without the inline namespaces it is in"""
+        scopes = name.split("::")
+        visible = [s for i, s in enumerate(scopes) if "::".join(scopes[: i + 1]) not in inline_namespaces]
+        return sorted({name, "::".join(visible)})
+
     class_docs = {
         refid: (name, f"{kind}/{refid}")
         for kind, name, refid in all_compounds
@@ -209,6 +222,7 @@ def main(xml_dir, out_dir, project):
     skipped = Skipped()
     listings = {listing: [] for listing in LISTINGS}  # -> [(title, docname)]
     toctree = list(LISTINGS)
+    declared = set()
     global_members = []
     for kind, name, refid in all_compounds:
         if "@" in name:  # anonymous namespace
@@ -217,15 +231,19 @@ def main(xml_dir, out_dir, project):
             doc = class_docs[refid][1]
             write(doc, heading(f"{kind.capitalize()} {name}") + directive(f"doxygen{kind}", name, project, CLASS_OPTIONS))
             listings["classes"].append((name, doc))
+            declared.add(name)
         elif kind == "concept":
             doc = f"concept/{refid}"
             write(doc, heading(f"Concept {name}") + directive("doxygenconcept", name, project))
             listings["concepts"].append((name, doc))
+            declared.add(name)
         elif kind == "namespace":
             members = compounddef(refid).iterfind("sectiondef/memberdef")
+            body, names = namespace_page(name, f"Namespace {name}", members, project, skipped)
             doc = f"namespace/{refid}"
-            write(doc, namespace_page(name, f"Namespace {name}", members, project, skipped))
+            write(doc, body)
             listings["namespaces"].append((name, doc))
+            declared.update(names)
         elif kind == "file":
             file = compounddef(refid)
             global_members.extend(file.iterfind("sectiondef/memberdef"))
@@ -236,10 +254,11 @@ def main(xml_dir, out_dir, project):
         elif kind == "page" and name == "deprecated":
             write("deprecated", heading("Deprecated") + directive("doxygenpage", name, project), orphan=False)
             toctree.append("deprecated")
-    body = namespace_page("", "Global namespace", global_members, project, skipped)
+    body, names = namespace_page("", "Global namespace", global_members, project, skipped)
     if body:
         write("namespace/global", body)
         listings["namespaces"].append(("(global)", "namespace/global"))
+        declared.update(names)
 
     for listing, entries in listings.items():
         page = heading(listing.capitalize())
@@ -248,6 +267,8 @@ def main(xml_dir, out_dir, project):
         (out_dir / f"{listing}.rst").write_text(page, encoding="utf-8")
     entries = "".join(f"   api/{doc}\n" for doc in toctree)
     (out_dir / "toctree.inc").write_text(f".. toctree::\n   :maxdepth: 1\n\n{entries}", encoding="utf-8")
+    lines = ("\t".join(spellings(n)) + "\n" for n in sorted(declared))
+    (out_dir / "declared.txt").write_text("".join(lines), encoding="utf-8")
     skipped.report()
 
 
