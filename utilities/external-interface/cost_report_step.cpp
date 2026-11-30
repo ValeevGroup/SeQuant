@@ -97,12 +97,9 @@ std::string slot_label(const EvalExpr &ev) {
 }
 
 AsyCost result_memory(const EvalExpr &ev) {
-  if (!ev.is_tensor()) return AsyCost::zero();
-  AsyCost::ExponentMap exponents;
   // Aux indices count towards the size, consistent with space_signature
-  for (const auto &idx : ev.as_tensor().const_braketaux_indices())
-    ++exponents[idx.basis()];
-  return AsyCost{std::move(exponents)};
+  return ev.is_tensor() ? AsyCost{sequant::detail::basis_counts(ev.as_tensor())}
+                        : AsyCost::zero();
 }
 
 // Like min_storage() in eval_node.hpp, but maxes numerically (by .ops(), the
