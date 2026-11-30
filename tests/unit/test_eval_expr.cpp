@@ -714,6 +714,26 @@ TEST_CASE("binarize-nested-sum", "[eval][binarize]") {
     REQUIRE(x->hash_value() == x_renamed->hash_value());
   }
 
+  SECTION("Sum hash depends on the summands' phases") {
+    // u{a2,a1;i1,i3} = -u{a1,a2;i1,i3}: the first summands are the same
+    // contraction up to sign, which is in their phase
+    auto const x =
+        root(L"u{a1,a2;i1,i3}:A-N-S w{i3;i2}:N-N-N + v{a1,a2;i1,i2}:A-N-S");
+    auto const y =
+        root(L"u{a2,a1;i1,i3}:A-N-S w{i3;i2}:N-N-N + v{a1,a2;i1,i2}:A-N-S");
+    REQUIRE(x.left()->canon_phase() == -y.left()->canon_phase());
+    CHECK(x->hash_value() != y->hash_value());
+
+    // as in a summed intermediate made by term fusion
+    auto const fx = root(
+        L"t{i2;a3}:N-N-N (u{a1,a2;i1,i3}:A-N-S w{i3;i2}:N-N-N"
+        L" + v{a1,a2;i1,i2}:A-N-S)");
+    auto const fy = root(
+        L"t{i2;a3}:N-N-N (u{a2,a1;i1,i3}:A-N-S w{i3;i2}:N-N-N"
+        L" + v{a1,a2;i1,i2}:A-N-S)");
+    CHECK(fx->hash_value() != fy->hash_value());
+  }
+
   SECTION("an adjoint is not reoriented") {
     // t⁺{i_1;a_1}: its bra/ket split is what makes it an adjoint
     Tensor t(L"t", bra{L"a_1"}, ket{L"i_1"}, Symmetry::Nonsymm,

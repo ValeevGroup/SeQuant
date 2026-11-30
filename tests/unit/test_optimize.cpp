@@ -567,6 +567,18 @@ TEST_CASE("optimize", "[optimize]") {
       simplify(diff);
       REQUIRE(diff->is<Constant>());
       REQUIRE(diff->as<Constant>().is_zero());
+
+      // the fused sums binarize; in the second, t pairs bra a1 with bra a1 of
+      // g and h through their bra-ket symmetry, which their sum lacks
+      auto const symm = deserialize(
+          L"t{a1;i3} g{a1,a2;i1,i2}:N-S-N + t{a1;i3} h{a1,a2;i1,i2}:N-S-N");
+      auto const symm_fused = optimize(
+          symm, OptimizeOptions{.fuse = FuseSum::Fuse, .inner_pow = {}});
+      REQUIRE(symm_fused->as<Sum>().size() == 1);
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+      REQUIRE_NOTHROW(binarize(fused));
+      REQUIRE_NOTHROW(binarize(symm_fused));
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
     }
 
     SECTION("Parallel optimization of summands matches sequential") {
