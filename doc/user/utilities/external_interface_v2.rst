@@ -305,8 +305,9 @@ Writes a Markdown report on the cost of evaluating the input expressions in the 
 :code:`optimize` step): the largest intermediates, the most expensive contractions, the peak storage of a single operation, the total operation
 count and the number of intermediates per shape. Memory is given in MB at the sizes of :code:`index_spaces`, with 16 bytes per element if any index
 lies in a space that is not :code:`real_valued` and 8 bytes otherwise; operation counts are symbolic. Each input expression gets its own section,
-named after the expression's result (e.g. :code:`R2`; :code:`Unnamed` if it has no label). Two expressions with the same result are an
-error, which the step reports before analyzing anything.
+named after the expression's result (e.g. :code:`R2`; :code:`Unnamed` if it has no label). Results that share a label, such as the blocks
+of one residual or the results of spin-tracing a mixed-space head, are named after their whole head instead (e.g. :code:`R2(a_1,u_2;u_1,i_1)`).
+Two expressions with the same head, or several without a label, are an error, which the step reports before analyzing anything.
 
 This step does not factorize anything itself: it binarizes every summand in the order of its factors, so run :code:`optimize` first to report
 the cost of an optimized factorization. A leading (anti)symmetrizer is not counted, since the result stands for it.
@@ -342,9 +343,10 @@ the cost of an optimized factorization. A leading (anti)symmetrizer is not count
      - :code:`{}`
      - No
    * - :code:`dump_tree`
-     - Whether to also write the binary evaluation tree of every summand, one line per summand, to :code:`<stem>.<result>.tree.txt` next to
-       :code:`output`, where :code:`<stem>` is the file name of :code:`output` without its extension. The results then must not contain a path
-       separator, and must differ in more than case.
+     - Whether to also write the binary evaluation tree of every summand, one line per summand, to :code:`<stem>.<label>.tree.txt` next to
+       :code:`output`, where :code:`<stem>` is the file name of :code:`output` without its extension. The k-th of several results sharing a
+       label (in input order, from 1) goes to :code:`<stem>.<label>.<k>.tree.txt`. These file names, the numbered ones included, then must
+       not contain a path separator, and must differ in more than case.
      - false
      - No
    * - :code:`omit_revision`

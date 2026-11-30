@@ -51,7 +51,9 @@ class CostReportStep : public ProcessingStep {
     /// Rows in the largest/most-expensive tables
     std::size_t top_n = 20;
     /// Also write each expression's binarized trees to
-    /// `<output stem>.<name>.tree.txt` in the directory of `output`
+    /// `<output stem>.<label>.tree.txt` in the directory of `output`, or
+    /// `<output stem>.<label>.<k>.tree.txt` for the k-th of several results
+    /// sharing a label
     bool dump_tree = false;
     /// Leave out the SeQuant revision (for reproducible reports)
     bool omit_revision = false;

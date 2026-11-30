@@ -386,7 +386,43 @@ TEST_CASE("cost_report step", "[extint]") {
                            ContainsSubstring("| Cached | 0 |"));
   }
 
-  SECTION("rejects several expressions under one name") {
+  SECTION("names results that share a label after their heads") {
+    using Catch::Matchers::ContainsSubstring;
+    const TempDir tmp;
+    const std::filesystem::path report = tmp.path / "report.md";
+    ExecutionContext ctx;
+    ctx.set_data(
+        "in", 0,
+        ProcessingData{test_support::expr_data(
+            {L"R1{a1;i1} = + f{a1;i1}:A-H-S", L"R1{i1;a1} = + g{i1;a1}:A-H-S",
+             L"R2{a1;i1} = + h{a1;i1}:A-H-S"})});
+    // Same indices as the first R1, but all in the bra
+    ctx.set_data("in", 1,
+                 ProcessingData{test_support::expr_data(
+                     {L"R1{a1,i1;} = + k{a1,i1;}:A-H-S"})});
+    CostReportStep step;
+    step.set_options(json{{"output", report.string()}, {"dump_tree", true}});
+    REQUIRE(step.run("cost", ctx, {"in.0", "in.1"}) == 0);
+
+    const std::string text = read_file(report);
+    CHECK_THAT(text, ContainsSubstring("\n## R1(a_1;i_1)\n"));
+    CHECK_THAT(text, ContainsSubstring("\n## R1(i_1;a_1)\n"));
+    CHECK_THAT(text, ContainsSubstring("\n## R1(a_1,i_1;)\n"));
+    CHECK_THAT(text, ContainsSubstring("\n## R2\n"));
+    // Dumps are numbered in input order, across inputs; a label of its own is
+    // not
+    CHECK_THAT(read_file(tmp.path / "report.R1.1.tree.txt"),
+               ContainsSubstring("f(a_1,i_1)"));
+    CHECK_THAT(read_file(tmp.path / "report.R1.2.tree.txt"),
+               ContainsSubstring("g(i_1,a_1)"));
+    CHECK_THAT(read_file(tmp.path / "report.R1.3.tree.txt"),
+               ContainsSubstring("k("));
+    CHECK_THAT(read_file(tmp.path / "report.R2.tree.txt"),
+               ContainsSubstring("h(a_1,i_1)"));
+    CHECK_FALSE(std::filesystem::exists(tmp.path / "report.R1.tree.txt"));
+  }
+
+  SECTION("rejects several expressions with one head") {
     ExecutionContext ctx;
     ctx.set_data("in", 0,
                  ProcessingData{test_support::expr_data(
@@ -394,7 +430,7 @@ TEST_CASE("cost_report step", "[extint]") {
                       L"R1{a1;i1} = + g{a1;i1}:A-H-S"})});
     CostReportStep step;
     REQUIRE_THROWS_WITH(step.run("cost", ctx, {"in.0"}),
-                        Catch::Matchers::ContainsSubstring("'R1'"));
+                        Catch::Matchers::ContainsSubstring("'R1(a_1;i_1)'"));
   }
 
   SECTION("names must also be distinct, safe file names for tree dumps") {
@@ -422,6 +458,13 @@ TEST_CASE("cost_report step", "[extint]") {
                         Catch::Matchers::ContainsSubstring("ignoring case"));
     REQUIRE_THROWS_WITH(run({separator}, true),
                         Catch::Matchers::ContainsSubstring("path separator"));
+    // The first of two numbered R1 dumps would be named like this result
+    ResultExpr numbered = r,
+               transposed = deserialize<ResultExpr>(L"R1{i1;a1} = f{i1;a1}");
+    numbered.set_label(L"R1.1");
+    REQUIRE_THROWS_WITH(
+        run({numbered, r, transposed}, true),
+        Catch::Matchers::ContainsSubstring("tree dumps 'R1.1'"));
     REQUIRE_THROWS_WITH(
         run({unlabeled, unlabeled}, false),
         Catch::Matchers::ContainsSubstring("without a result label"));
@@ -430,6 +473,8 @@ TEST_CASE("cost_report step", "[extint]") {
     REQUIRE_THROWS_WITH(run({placeholder, unlabeled}, false),
                         Catch::Matchers::ContainsSubstring("'Unnamed'"));
     CHECK_FALSE(std::filesystem::exists(tmp.path / "report.md"));
+    // Only the tree dumps' names collide
+    REQUIRE_NOTHROW(run({numbered, r, transposed}, false));
   }
 
   SECTION("errors name the failing input") {

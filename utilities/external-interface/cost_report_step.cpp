@@ -402,6 +402,17 @@ std::string expression_name(const ResultExpr &expr) {
   return expr.has_label() ? toUtf8(expr.label()) : std::string(unnamed);
 }
 
+/// The label of @p expr with its bra, ket and (if any) aux indices, e.g.
+/// `R2(a_1,u_2;u_1,i_1)`; just the label for a scalar
+std::string head_name(const ResultExpr &expr) {
+  std::string result = toUtf8(expr.label());
+  if (expr.bra().empty() && expr.ket().empty() && expr.aux().empty())
+    return result;
+  result += "(" + csv_labels(expr.bra()) + ";" + csv_labels(expr.ket());
+  if (!expr.aux().empty()) result += ";" + csv_labels(expr.aux());
+  return result + ")";
+}
+
 /// A section name; `labeled` is false for the placeholder of an unlabeled
 /// expression
 struct SectionName {
@@ -409,16 +420,16 @@ struct SectionName {
   bool labeled;
 };
 
-/// Throws if two of @p names coincide. With @p dump_tree the names are also
-/// file names, so they must not contain a path separator and must differ in
-/// more than case (as file systems may ignore it).
-void check_names(const std::vector<SectionName> &names, bool dump_tree,
+/// Throws if two of @p names coincide. With @p file_names the names are
+/// those of tree dumps, so they must not contain a path separator and must
+/// differ in more than case (as file systems may ignore it).
+void check_names(const std::vector<SectionName> &names, bool file_names,
                  std::string_view kind) {
   // Folded name -> whether its first owner is labeled
   std::map<std::wstring, bool> keys;
   for (const auto &[name, labeled] : names) {
     std::wstring key = toUtf16(name);
-    if (dump_tree) {
+    if (file_names) {
       if (key.find_first_of(L"/\\") != std::wstring::npos) {
         throw Exception(std::string(kind) + " cannot name a tree dump after '" +
                         std::string(name) +
@@ -428,6 +439,12 @@ void check_names(const std::vector<SectionName> &names, bool dump_tree,
     }
     const auto [it, inserted] = keys.emplace(std::move(key), labeled);
     if (inserted) continue;
+    if (file_names) {
+      throw Exception(std::string(kind) + " would write several tree dumps '" +
+                      std::string(name) +
+                      "' (ignoring case, as some file systems do); report "
+                      "them in separate steps");
+    }
     if (!labeled && !it->second) {
       throw Exception(std::string(kind) +
                       " got several expressions without a result label; "
@@ -435,11 +452,7 @@ void check_names(const std::vector<SectionName> &names, bool dump_tree,
     }
     throw Exception(std::string(kind) +
                     " got several expressions with result '" +
-                    std::string(name) +
-                    (dump_tree ? "' (ignoring case, as tree dumps are named "
-                                 "after it)"
-                               : "'") +
-                    "; report them in separate steps");
+                    std::string(name) + "'; report them in separate steps");
   }
 }
 
@@ -556,8 +569,11 @@ std::size_t CostReportStep::run(std::string_view step_id, ExecutionContext &ctx,
 
   struct NamedExpr {
     const ResultExpr *expr;
-    std::string name;
     std::string input_id;
+    /// Section name
+    std::string name;
+    /// What its tree dump is named after
+    std::string dump_name;
   };
   // Gathered before any analysis, so that naming errors surface at once
   std::vector<NamedExpr> exprs;
@@ -574,7 +590,7 @@ std::size_t CostReportStep::run(std::string_view step_id, ExecutionContext &ctx,
       try {
         const auto &data = convert_data<ExpressionData>(current.data.get());
         for (const ResultExpr &expr : data.expressions) {
-          exprs.push_back({&expr, expression_name(expr), input_id});
+          exprs.push_back({&expr, input_id, {}, {}});
         }
       } catch (const std::exception &e) {
         throw Exception("Error in " + kind() + " on input " + input_id + ": " +
@@ -582,12 +598,32 @@ std::size_t CostReportStep::run(std::string_view step_id, ExecutionContext &ctx,
       }
     }
   }
+  // Results that share a label, such as the blocks of one residual, are told
+  // apart by their heads in sections and by ordinals in tree dump names
   {
-    std::vector<SectionName> names;
-    names.reserve(exprs.size());
+    std::map<std::wstring, std::size_t> n_labeled, ordinal;
     for (const NamedExpr &e : exprs)
+      if (e.expr->has_label()) ++n_labeled[e.expr->label()];
+    for (NamedExpr &e : exprs) {
+      if (!e.expr->has_label() || n_labeled[e.expr->label()] == 1) {
+        e.name = e.dump_name = expression_name(*e.expr);
+      } else {
+        e.name = head_name(*e.expr);
+        e.dump_name = toUtf8(e.expr->label()) + "." +
+                      std::to_string(++ordinal[e.expr->label()]);
+      }
+    }
+  }
+  {
+    std::vector<SectionName> names, dump_names;
+    names.reserve(exprs.size());
+    dump_names.reserve(exprs.size());
+    for (const NamedExpr &e : exprs) {
       names.push_back({e.name, e.expr->has_label()});
-    check_names(names, options_.dump_tree, kind());
+      dump_names.push_back({e.dump_name, e.expr->has_label()});
+    }
+    check_names(names, false, kind());
+    if (options_.dump_tree) check_names(dump_names, true, kind());
   }
 
   std::vector<ExpressionCost> costs;
@@ -620,13 +656,13 @@ std::size_t CostReportStep::run(std::string_view step_id, ExecutionContext &ctx,
   }
 
   if (options_.dump_tree) {
-    for (const ExpressionCost &cost : costs) {
+    for (std::size_t i = 0; i < costs.size(); ++i) {
       const std::filesystem::path path =
           output.parent_path() /
-          (output.stem().string() + "." + cost.name + ".tree.txt");
+          (output.stem().string() + "." + exprs[i].dump_name + ".tree.txt");
       std::ofstream to(path);
       if (!to) throw Exception("Cannot open dump file '" + path.string() + "'");
-      for (const auto &tree : cost.trees) to << full_expr(tree) << "\n";
+      for (const auto &tree : costs[i].trees) to << full_expr(tree) << "\n";
       to.close();
       if (!to) {
         throw Exception("Failed writing dump file '" + path.string() + "'");
