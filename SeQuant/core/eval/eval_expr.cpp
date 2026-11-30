@@ -364,6 +364,14 @@ auto imed_hashes(Rng const& rng) {
 struct ExprWithHash {
   ExprPtr expr;
   size_t hash;
+  /// true if \c expr stands for the result of a Sum, Power or Broadcast node
+  /// (see factor_in_canonical_layout); such a tensor has no symmetries and its
+  /// split of its indices into bra and ket is bookkeeping. A leaf, an Adjoint
+  /// and an inlined equation's head are excluded: their bra/ket split is
+  /// meaningful.
+  bool intermediate = false;
+  /// the node that produced \c expr
+  EvalExprNode const* node = nullptr;
 };
 
 void all_indices(IndexSet& result, ExprPtr const& expr) {
@@ -463,7 +471,9 @@ void collect_tensor_factors(EvalExprNode const& node,  //
         !op || *op == EvalOp::Adjoint || node->is_equation_boundary();
     collect.emplace_back(ExprWithHash{
         .expr = as_written ? node->expr() : factor_in_canonical_layout(node),
-        .hash = node->hash_value()});
+        .hash = node->hash_value(),
+        .intermediate = !as_written,
+        .node = &node});
     // The sign of the factor as written relative to what its expr() is in
     // the network:
     // - a leaf: its canonical spelling, hence leaf_phase;
@@ -483,6 +493,107 @@ void collect_tensor_factors(EvalExprNode const& node,  //
     // a scalar equation is no factor of the network: only its hash stands
     // for it in the hash of the product, hence canon_phase
     phase *= node->canon_phase();
+  }
+}
+
+/// true if every term of \p node carries \p ix on a bra-ket symmetric tensor
+/// or in the bra (\p in_bra) or ket slot
+bool carries_in(EvalExprNode const& node, Index const& ix, bool in_bra) {
+  // a stack rather than recursion over the summands of a long Sum chain
+  std::vector<EvalExprNode const*> terms{&node};
+  while (!terms.empty()) {
+    auto const& n = *terms.back();
+    terms.pop_back();
+    if (auto op = n->op_type(); op && !n.leaf() && !n->is_equation_boundary()) {
+      if (*op == EvalOp::Sum) {
+        terms.push_back(&n.left());
+        terms.push_back(&n.right());
+        continue;
+      }
+      if (*op == EvalOp::Power) {
+        terms.push_back(&n.left());
+        continue;
+      }
+      if (*op == EvalOp::Product) {
+        if (!carries_in(n.left(), ix, in_bra) &&
+            !carries_in(n.right(), ix, in_bra))
+          return false;
+        continue;
+      }
+    }
+    if (!n->is_tensor()) return false;
+    auto const& t = n->as_tensor();
+    auto const in = [&ix](auto const& slot) {
+      return std::ranges::find(slot, ix) != slot.end();
+    };
+    if (!(in_bra ? in(t.bra()) : in(t.ket())) &&
+        !(t.braket_symmetry() == BraKetSymmetry::Symm &&
+          (in(t.bra()) || in(t.ket()))))
+      return false;
+  }
+  return true;
+}
+
+/// A contraction must pair a bra slot with a ket slot, unless one of the
+/// tensors is bra-ket symmetric. The result tensor of an intermediate (see
+/// ExprWithHash::intermediate) is never bra-ket symmetric, and its split of
+/// indices into bra and ket follows its first term only. Where it puts a
+/// contracted index (one not in \p uncontracted) in the same kind of slot as
+/// another factor that is not bra-ket symmetric, the check is made on each term
+/// instead: every term of the intermediate must carry the index on a bra-ket
+/// symmetric tensor or in the slot opposite the other factor's. E.g. a Sum made
+/// by optimize's term fusion, F (g X_1 + g X_2), whose summands contracted with
+/// F through g's bra-ket symmetry, passes. The index is then moved to that
+/// opposite slot of the result tensor. Does nothing unless
+/// AssertStrictBraKetSymmetry is on.
+/// \throw Exception if a term pairs like slots without bra-ket symmetry at
+///        such an index
+template <typename IndexSet>
+void orient_intermediates(container::svector<ExprWithHash>& facs,
+                          IndexSet const& uncontracted) {
+  // without the strict check a contraction may pair like slots
+  if (!get_default_context().assert_strict_braket_symmetry()) return;
+  // ponytail: an index shared by two intermediates is oriented against the
+  // other's layout at the time, in factor order
+  for (std::size_t k = 0; k < facs.size(); ++k) {
+    if (!facs[k].intermediate || !facs[k].expr->is<Tensor>()) continue;
+    auto const& t = facs[k].expr->as<Tensor>();
+    if (t.braket_symmetry() == BraKetSymmetry::Symm) continue;
+    // the slot of ix in the first other factor that carries it in a bra or
+    // ket slot and is not bra-ket symmetric
+    auto partner_in_bra = [&](Index const& ix) -> std::optional<bool> {
+      for (std::size_t m = 0; m < facs.size(); ++m) {
+        if (m == k || !facs[m].expr->is<Tensor>()) continue;
+        auto const& o = facs[m].expr->as<Tensor>();
+        if (o.braket_symmetry() == BraKetSymmetry::Symm) continue;
+        if (std::ranges::find(o.bra(), ix) != o.bra().end()) return true;
+        if (std::ranges::find(o.ket(), ix) != o.ket().end()) return false;
+      }
+      return std::nullopt;
+    };
+    Index::index_vector bra_ix, ket_ix;
+    bool changed = false;
+    auto place = [&](Index const& ix, bool in_bra) {
+      bool to_bra = in_bra;
+      if (auto p = partner_in_bra(ix);
+          p && *p == in_bra && !uncontracted.contains(ix)) {
+        to_bra = !in_bra;
+        if (!carries_in(*facs[k].node, ix, to_bra))
+          throw Exception("binarize: index " + toUtf8(ix.full_label()) +
+                          " is contracted between two bra slots (or two ket "
+                          "slots) of tensors without bra-ket symmetry in a "
+                          "term of an intermediate");
+      }
+      changed |= to_bra != in_bra;
+      (to_bra ? bra_ix : ket_ix).push_back(ix);
+    };
+    for (auto const& ix : t.bra()) place(ix, true);
+    for (auto const& ix : t.ket()) place(ix, false);
+    if (!changed) continue;
+    facs[k].expr =
+        ex<Tensor>(t.label(), sequant::bra(std::move(bra_ix)),
+                   sequant::ket(std::move(ket_ix)), sequant::aux(t.aux()),
+                   t.symmetry(), t.braket_symmetry(), t.column_symmetry());
   }
 }
 
@@ -746,6 +857,7 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
       std::int8_t factor_phase = 1;
       collect_tensor_factors(left, subfacs, factor_phase);
       collect_tensor_factors(right, subfacs, factor_phase);
+      orient_intermediates(subfacs, uncontracted_idxs);
       auto ts = subfacs | transform([](auto&& t) { return t.expr; });
       IndexGroups<IndexVec> const target_indices = [prod = ex<Product>(ts),
                                                     &uncontracted_idxs]() {

@@ -659,6 +659,63 @@ TEST_CASE("a Sum factor places the proto-indices of its slots",
         product(L"i2", L"i1")->hash_value());
 }
 
+// A nested Sum, as made by optimize's term fusion: F (c1 B1 + c2 B2)
+TEST_CASE("binarize-nested-sum", "[eval][binarize]") {
+  using namespace sequant;
+
+  auto const root = [](std::wstring_view s) {
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize(deserialize(s));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+
+  SECTION("a summed intermediate is oriented to pair bra with ket") {
+    // t g and t h pair bra a1 with bra a1 through the bra-ket symmetry of g
+    // and h; their sum has none
+    REQUIRE_NOTHROW(root(L"t{a1;i3} g{a1,a2;i1,i2}:N-S-N"));
+    REQUIRE_NOTHROW(
+        root(L"t{a1;i3} (g{a1,a2;i1,i2}:N-S-N + h{a1,a2;i1,i2}:N-S-N)"));
+    REQUIRE_NOTHROW(root(
+        L"t{a1;i3} (g{a1,a2;i4,i2}:N-S-N s{i1;i4} + h{a1,a2;i1,i2}:N-S-N)"));
+  }
+
+  SECTION("a summed intermediate is not oriented without bra-ket symmetry") {
+    // as without the sum, a1 pairs bra with bra
+    REQUIRE_THROWS(root(L"t{a1;i3} x{a1,a2;i1,i2}:N-N-N"));
+    REQUIRE_THROWS(
+        root(L"t{a1;i3} (x{a1,a2;i1,i2}:N-N-N + y{a1,a2;i1,i2}:N-N-N)"));
+    REQUIRE_THROWS(
+        root(L"t{a1;i3} (g{a1,a2;i1,i2}:N-S-N + y{a1,a2;i1,i2}:N-N-N)"));
+    // the sum takes its layout from y, which pairs correctly, so it is not
+    // oriented and its terms are not checked
+    REQUIRE_NOTHROW(
+        root(L"t{a1;i3} (y{i1,i2;a1,a2}:N-N-N + x{a1,a2;i1,i2}:N-N-N)"));
+  }
+
+  SECTION("each term of a summed intermediate is checked on its own") {
+    // g pairs a1 through its bra-ket symmetry, y through its ket slot
+    REQUIRE_NOTHROW(
+        root(L"t{a1;i3} (g{a1,a2;i1,i2}:N-S-N + y{i1,i2;a1,a2}:N-N-N)"));
+    REQUIRE_NOTHROW(
+        root(L"t{a1;i3} (y{i1,i2;a1,a2}:N-N-N + g{a1,a2;i1,i2}:N-S-N)"));
+  }
+
+  SECTION("an adjoint is not reoriented") {
+    // t⁺{i_1;a_1}: its bra/ket split is what makes it an adjoint
+    Tensor t(L"t", bra{L"a_1"}, ket{L"i_1"}, Symmetry::Nonsymm,
+             BraKetSymmetry::Nonsymm, ColumnSymmetry::Nonsymm);
+    t.adjoint();
+    auto const bin = [](ExprPtr const& e) {
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+      return binarize(e);
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    };
+    REQUIRE_NOTHROW(bin(deserialize(L"s{i_2;i_1}:N-N-N") * ex<Tensor>(t)));
+    REQUIRE_THROWS_AS(bin(deserialize(L"s{i_1;i_2}:N-N-N") * ex<Tensor>(t)),
+                      Exception);
+  }
+}
+
 TEST_CASE("proto-index-liveness", "[eval]") {
   using namespace sequant;
 

@@ -75,6 +75,13 @@ class Fusion {
 /// Each summand is fused through the side (left or right factor) that matches
 /// the most summands; ties go to the left factor.
 ///
+/// The summed \c X's evaluate to an intermediate without bra-ket symmetry,
+/// even if each \c X contracted with \c F through a bra-ket symmetric tensor;
+/// binarize moves the intermediate's indices between bra and ket so that each
+/// contraction with \c F pairs a bra slot with a ket slot, and rejects the
+/// product unless every summed \c X carries each index it contracts with \c F
+/// on a bra-ket symmetric tensor or in the slot opposite \c F's.
+///
 /// \pre no summand has an index that appears in both factors of its top
 ///      contraction without being summed over (a Hadamard-style index), and
 ///      the summands do not rely on broadcasting: a renamed dummy may take the
