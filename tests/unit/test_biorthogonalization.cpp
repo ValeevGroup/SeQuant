@@ -113,7 +113,7 @@ TEST_CASE("biorthogonalization", "[Biorthogonalization]") {
       }
 
       const auto hardcoded_nns =
-          mbpt::detail::hardcoded_nns_projector<double>(n);
+          mbpt::detail::hardcoded_singlet_nns_projector<double>(n);
       REQUIRE(hardcoded_nns.has_value());
       // asserts that the computed projector is idempotent
       const auto computed_nns = mbpt::detail::compute_nns_p_coeffs(n);
@@ -126,6 +126,77 @@ TEST_CASE("biorthogonalization", "[Biorthogonalization]") {
     }
   }
 
+  SECTION("triplet") {
+    SECTION("triplet NNS projector") {
+      using Catch::Matchers::WithinAbs;
+      constexpr double tolerance = 1e-12;
+
+      for (std::size_t n = 2; n <= 3; ++n) {
+        CAPTURE(n);
+        const auto hardcoded_nns =
+            mbpt::detail::hardcoded_triplet_nns_projector<double>(n);
+        REQUIRE(hardcoded_nns.has_value());
+        const auto computed_nns = mbpt::detail::compute_triplet_nns_p_coeffs(n);
+        REQUIRE(hardcoded_nns->size() == computed_nns.size());
+        for (std::size_t i = 0; i < computed_nns.size(); ++i) {
+          CAPTURE(i);
+          REQUIRE_THAT((*hardcoded_nns)[i],
+                       WithinAbs(computed_nns[i], tolerance));
+        }
+      }
+
+      // hardcoded does not have rank 4, so it falls back to the computed one
+      const auto& weights4 =
+          mbpt::detail::triplet_nns_projection_weights<double>(4);
+      REQUIRE(weights4 == mbpt::detail::compute_triplet_nns_p_coeffs(4));
+      REQUIRE_THROWS_AS(mbpt::detail::triplet_nns_projection_weights<double>(5),
+                        Exception);
+    }
+
+    SECTION("triplet sparse biorthogonalizer coefficients") {
+      // non-zero coefficients; the rest of the (n!)^2 row must be zero
+      const std::vector<std::vector<std::pair<std::size_t, rational>>>
+          nonzeros = {{{0, rational{1, 2}}},
+                      {{0, rational{-1, 16}}, {3, rational{3, 16}}},
+                      {{14, rational{-1, 160}},
+                       {21, rational{-1, 160}},
+                       {34, rational{1, 80}},
+                       {35, rational{3, 80}}}};
+      const std::vector<std::size_t> row_sizes = {1, 4, 36};
+      for (std::size_t n = 1; n <= 3; ++n) {
+        std::vector<rational> expected(row_sizes[n - 1], rational{0});
+        for (const auto& [i, c] : nonzeros[n - 1]) expected[i] = c;
+        REQUIRE(mbpt::detail::compute_triplet_sparse_biorthogonalizer_coeffs(
+                    n) == expected);
+      }
+    }
+
+    SECTION("triplet combined residual") {
+      // {input, expected output}
+      const std::vector<std::pair<std::wstring, std::wstring>> rows = {
+          {L"f{a_2;a_1} R{i_1;a_2} - f{i_1;i_2} R{i_2;a_1}",
+           L"1/2 (f{a_2;a_1} R{i_1;a_2} - f{i_1;i_2} R{i_2;a_1})"},
+          {L"R{i_1,i_2;a_3,a_4}:N-N-N g{a_3,a_4;i_3,a_2} t{i_3;a_1}",
+           L"3/16 R{i_1,i_2;a_3,a_4}:N-N-N g{a_3,a_4;i_3,a_2} t{i_3;a_1} "
+           L"- 1/16 R{i_2,i_1;a_3,a_4}:N-N-N g{a_3,a_4;i_3,a_1} t{i_3;a_2}"},
+          // a bare tensor is weighted like a Product
+          {L"R{i_1,i_2;a_1,a_2}:N-N-N",
+           L"3/16 R{i_1,i_2;a_1,a_2}:N-N-N - 1/16 R{i_2,i_1;a_2,a_1}:N-N-N"},
+      };
+
+      for (const auto& [input, expected] : rows) {
+        CAPTURE(toUtf8(input));
+
+        ExprPtr input_expr = deserialize(input);
+
+        auto externals = external_indices(input_expr);
+
+        ExprPtr actual = mbpt::triplet_combined_residual(input_expr, externals);
+
+        REQUIRE_THAT(actual, EquivalentTo(expected));
+      }
+    }
+  }
   SECTION("error") {
     const std::vector<std::vector<std::wstring>> inputs = {
         {L"R{i1,u1;a1,u2} = X{i1,u1;a1,u2}"},
