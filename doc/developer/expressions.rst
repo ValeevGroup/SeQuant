@@ -53,11 +53,12 @@ Broadcast sums under a head
 -------------------------------
 
 Broadcast is a property of a ``ResultExpr``, not of a ``Sum``: only a head names the modes a summand lacks, and supplies their
-slot (bra or ket) and extent. Hence :func:`is_valid(const ResultExpr&) <sequant::is_valid>` checks a Sum on the rhs per summand
-(each summand's external indices are a subset of the head's, each carries every aux index of the head, since broadcast is over
-bra and ket modes only, and together they cover it; a head index that a summand uses in any slot counts as supplied, since head
-indices are never contracted), while ``is_valid`` of a bare ``Sum`` keeps requiring
-uniform external indices. The symbolic layer keeps a broadcast Sum as written (``optimize(ResultExpr&)`` optimizes the summands
+slot (bra or ket) and extent. Hence :func:`is_valid(const ResultExpr&) <sequant::is_valid>` checks the rhs per term, the
+summands of a Sum or else the rhs as one term (each term's external indices are a subset of the head's, each carries every aux
+index of the head, since broadcast is over bra and ket modes only, and together they cover it; a head index that a term uses in any
+slot counts as supplied, since head indices are never contracted; a broadcast summand whose one non-scalar factor is a tensor must
+not trace over an index, since it is broadcast as is), while ``is_valid`` of a bare ``Sum`` keeps requiring uniform external
+indices. The symbolic layer keeps a broadcast Sum as written (``optimize(ResultExpr&)`` optimizes the summands
 like any others); ``binarize(const ResultExpr&)`` wraps each summand that lacks head indices (by ``detail::supplied_result_indices`` on
 the summand as written: unlike ``is_valid``, which strips symmetrizers first, it counts the slots of an Â or Ŝ factor,
 because binarization keeps that factor as a leaf whose slots carry the head's indices) in a unary ``EvalOp::Broadcast`` node shaped like a ``Power`` node: the operand subtree on the left, a
@@ -93,6 +94,40 @@ legality checks see the head instead of, e.g., a Hadamard product with a dummy i
 reason :func:`sequant::to_expr` of a node above a boundary shows the head, not the expansion; the boundary node itself expands to
 its right-hand side. The flag is not part of the node's hash, so an inlined subtree hashes like the same subtree written out,
 and repeated uses of one head are recognized as one intermediate.
+
+Phases of evaluation nodes
+------------------------------
+
+Every node has a hash and a phase (``EvalExpr::canon_phase``): the value of the node as written is the phase times the canonical
+value the hash stands for. Caches, the ordered executor and common-subexpression elimination hold canonical values and multiply
+by the phase of each occurrence, so that occurrences differing by a sign are one value. The phase is one part of the node's
+``CanonTransform`` (``EvalExpr::canon_transform``), which also carries an elementwise conjugation and a bra-ket exchange (see
+:doc:`conjugation`); a cache or a cell of the ordered executor is converted by the whole transform. A leaf evaluator is the
+exception to "as written": it is given the stored (canonical) spelling of a leaf (the node's ``expr()``) and returns the array of
+that spelling, which is the canonical value; what relates the two is the leaf's transform (``EvalExpr::leaf_transform``, whose sign
+is ``EvalExpr::leaf_phase``), and it is applied once to what the evaluator returns, by the reader (``evaluate_impl``'s leaf branch,
+the ordered executor's operand read), after the array as returned is stored. Every tensor leaf is respelled, a tensor of tensors
+included.
+
+The phase of a product is that of canonicalizing the network of its factors times the sign of each factor as written relative
+to what represents it in that network, which depends on the kind of the factor:
+
+- a leaf is its canonical spelling, with the states of its transform spelled back on (``EvalExpr::denoted_expr``), and contributes
+  its leaf phase;
+- an inlined tensor equation is its head as written, with the symmetry of the head, through which the network itself accounts
+  for the order of the head's slots; it contributes no sign (nor does an ``Adjoint`` node, likewise a tensor as written);
+- any other node (``Sum``, ``Power``, ``Broadcast``, ``KramersFlip``) is a tensor without symmetry that stands for the node's
+  canonical value, and contributes its phase. That tensor is not the node's ``expr()``, which is shared by every intermediate of its shape and has
+  its slots ordered by label: its label carries the hash of the node, and its slots follow the node's canonical indices, so
+  that two such factors of a network, or two layouts of one, are not mistaken for each other. The canonical indices that are
+  only proto-indices of the slots are appended as slots of their own, since the proto-indices of a slot are not ordered;
+- an inlined scalar equation is not part of the network, only its hash enters the hash of the product, and contributes its
+  phase; so does a ``RealPart`` or ``ImagPart`` node, which carries the phase of what it projects.
+
+A ``Sum`` has phase 1 and is laid out as its first summand is. Its hash includes, for each summand, the phase and, unless the
+summand is laid out as the ``Sum`` is, the position of each of its canonical indices in that layout. The positions are those of
+the canonical indices the summand happens to have: where a summand has a symmetry of its own that exchanges them (``p{a_1;i_1}
+p{a_2;i_2}``), two sums that are relabelings of each other can hash differently, and are then not shared.
 
 Export binarizes one ``ResultExpr`` at a time and never inlines; a tree from the system overload is not meant for export, since
 its consumed heads would appear as intermediates without definitions.

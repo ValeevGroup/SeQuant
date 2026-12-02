@@ -124,32 +124,6 @@ ExprPtr denoted_scalar(Node const &node) {
   return e;
 }
 
-/// @return the sign @p node contributes to the computation that consumes it
-///         as an operand. A leaf's stored spelling is the array the generator
-///         names, and the sign the block canonicalizer took off that spelling
-///         (an antisymmetric bundle reordered into slot order) is the one part
-///         of the leaf's transform no spelling carries, so it reaches the
-///         emitted term as a scalar. An internal node contributes none: its
-///         phase relates the value it computes to the slot a cache would hold
-///         it in, and the export computes every node from what its operands
-///         denote, so the sign the node's own operands carried is already in
-///         its emitted computation.
-template <typename Node>
-Constant::scalar_type operand_sign(Node const &node) {
-  return node.leaf() ? Constant::scalar_type(node->canon_phase())
-                     : Constant::scalar_type(1);
-}
-
-/// @return the spelling @p node denotes as an operand of a summation, i.e.
-///         denoted_scalar() scaled by operand_sign()
-template <typename Node>
-ExprPtr signed_operand(Node const &node) {
-  ExprPtr e = denoted_scalar(node);
-  if (auto const sign = operand_sign(node); sign != 1)
-    return ex<Product>(sign, ExprPtrList{std::move(e)}, Product::Flatten::No);
-  return e;
-}
-
 /// Visitor objects that will steer code generation while visiting a given
 /// expression/evaluation tree by triggering the corresponding callbacks in the
 /// provided Generator objects.
@@ -348,40 +322,63 @@ class GenerationVisitor {
 
     // Assemble the expression that should be evaluated
     container::svector<ExprPtr> expressions;
+    // An operand's expr() is what the generated code reads. That of a leaf is
+    // its stored (canonical) spelling, with its states folded into the name
+    // by the preprocessing, which differs from the leaf as written by the
+    // node's leaf_phase; the expression is multiplied by it. An internal node
+    // contributes no sign: the export computes every node from what its
+    // operands denote, so the sign of its own operands is already in its
+    // emitted computation.
+    const auto leaf_phase = [](const ExportNode<NodeData> &operand) {
+      return operand.leaf() ? operand->leaf_phase() : std::int8_t{1};
+    };
+    const auto add = [&expressions](ExprPtr expr, std::int8_t phase) {
+      expressions.push_back(phase == 1 ? std::move(expr)
+                                       : ex<Constant>(phase) * expr);
+    };
     switch (node->op_type().value()) {
-      case EvalOp::Product: {
-        // a leaf operand's canonicalization sign scales the term
-        auto prod = ex<Product>(ExprPtrList{denoted_scalar(node.left()),
-                                            denoted_scalar(node.right())},
-                                Product::Flatten::No);
-        prod->as<Product>().scale(operand_sign(node.left()) *
-                                  operand_sign(node.right()));
-        expressions.push_back(std::move(prod));
+      case EvalOp::Product:
+        // a scalar leaf is read in the spelling it denotes (denoted_scalar)
+        add(ex<Product>(ExprPtrList{denoted_scalar(node.left()),
+                                    denoted_scalar(node.right())},
+                        Product::Flatten::No),
+            leaf_phase(node.left()) * leaf_phase(node.right()));
         break;
-      }
       case EvalOp::RealPart:
       case EvalOp::ImagPart:
       case EvalOp::KramersFlip:
         throw Exception(
             "export: a Re/Im/KramersFlip eval node has no exported form");
       case EvalOp::Adjoint:
-        // Unary IR op (master's): the bare-leaf operand (node.left()), whose
-        // bra/ket order is swapped relative to the result, is handed over --
-        // that index reordering is the transpose the adjoint materializes.
-        // Real-field only: the elementwise conjugation is not exported.
-        expressions.push_back(node.left()->expr());
+        // Unary IR op. The adjoint result (node->expr(), the marker-bearing
+        // tensor) is the assignment target node->as_tensor(); the right child
+        // is the Constant(1) sentinel. Emitting node->expr() here would yield a
+        // self-referential `result = result` that never reads the operand.
+        // Instead hand the code generator the bare-leaf operand (node.left()),
+        // whose bra/ket order is swapped relative to the result — that index
+        // reordering is exactly the transpose the adjoint must materialize.
+        //
+        // LIMITATION (real-field only): this emits the conjugate-*transpose*
+        // minus the conjugation — only the index permutation is exported, not
+        // the elementwise conj. For a real scalar field conj is the identity so
+        // the exported code is exact; for a complex field it is incomplete. The
+        // exported-expression IR has no conjugation node to carry that
+        // operation yet (the eval-path backends apply conj directly in
+        // Result::adjoint()). Adding complex-correct export requires
+        // representing conj in the generated IR — tracked separately.
+        add(node.left()->expr(), leaf_phase(node.left()));
         break;
       case EvalOp::Power:
         // Unary IR op: the left child is the operand tensor, the right child
         // the Constant sentinel carrying the exponent. The power is taken
         // element-wise, so the operand's indices are the result's and no
         // transpose is implied.
-        expressions.push_back(pow(node.left()->expr(), power_exponent(node)));
+        add(pow(node.left()->expr(), power_exponent(node)), power_phase(node));
         break;
       case EvalOp::Broadcast:
         // Unary IR op: the left child is the operand, whose modes are a subset
         // of the result's; the generator broadcasts it over the others
-        expressions.push_back(node.left()->expr());
+        add(node.left()->expr(), leaf_phase(node.left()));
         break;
       case EvalOp::Sum: {
         switch (node->compute_selection()) {
@@ -390,14 +387,14 @@ class GenerationVisitor {
             // computation that should be exported.
             return;
           case ComputeSelection::Left:
-            expressions.push_back(signed_operand(node.left()));
+            add(denoted_scalar(node.left()), leaf_phase(node.left()));
             break;
           case ComputeSelection::Right:
-            expressions.push_back(signed_operand(node.right()));
+            add(denoted_scalar(node.right()), leaf_phase(node.right()));
             break;
           case ComputeSelection::Both:
-            expressions.push_back(signed_operand(node.left()));
-            expressions.push_back(signed_operand(node.right()));
+            add(denoted_scalar(node.left()), leaf_phase(node.left()));
+            add(denoted_scalar(node.right()), leaf_phase(node.right()));
             break;
         }
         break;
@@ -943,8 +940,9 @@ class PreprocessVisitor {
     // spelling it denotes -- and a leaf whose state already named an array of
     // its own (a ꙳ over a complex basis) stores that state, which its
     // transform then does not carry. The transform stays on the node: the
-    // one export reader left once the spelling carries the states is
-    // operand_sign(), for the phase no spelling carries.
+    // one export reader left once the spelling carries the states is the
+    // node's leaf_phase (GenerationVisitor::process_computation), for the
+    // phase no spelling carries.
     if (node.leaf() && node->is_tensor() && node->canon_transform().conj) {
       // the '⁺' is the state a leaf's construction always takes off the
       // stored spelling; a '꙳' over a complex basis stays on it (t⁺꙳ stores

@@ -1080,25 +1080,31 @@ TensorNetworkV3::canonicalize_slots(CanonicalizeSlotsOptions options) {
           slot_type = IndexSlotType::IndexBundle;
         } else {
           // a high-order hyperindex: a named index shared among more than 2
-          // tensor slots (e.g. an auxiliary/batching index common to many
-          // factors, as in Laplace-transform MP2 or tensor hypercontraction).
-          // Supported only for auxiliary indices, which carry no vector-space
-          // (bra/ket) character; classify by the aux slot it occupies. A
-          // non-auxiliary high-order hyperindex has no well-defined slot type,
-          // so hard-error (in every build config, not just assertion-enabled
-          // ones) rather than silently mis-canonicalize it.
-          bool all_aux = true;
+          // tensor slots. An auxiliary slot carries no vector-space (bra/ket)
+          // character, so any number of them may share the index:
+          // - every slot is auxiliary (e.g. an auxiliary/batching index
+          //   common to many factors, as in Laplace-transform MP2 or tensor
+          //   hypercontraction): classify by the aux slot it occupies;
+          // - 1 or 2 slots are not auxiliary (e.g. an index kept open between
+          //   the slots of 2 tensors on which the modes of the result of an
+          //   operation also depend: the tensor that stands for such a result
+          //   in a network carries the index in an aux slot, see
+          //   factor_in_canonical_layout in eval_expr.cpp): classify as the
+          //   named index that connects 2 slots is.
+          // A hyperindex in more than 2 non-auxiliary slots has no
+          // well-defined slot type, so hard-error (in every build config, not
+          // just assertion-enabled ones) rather than silently mis-canonicalize
+          // it.
+          std::size_t n_nonaux = 0;
           for (std::size_t v = 0; v != edge_it->vertex_count(); ++v)
-            if (edge_it->vertex(v).getOrigin() != Origin::Aux) {
-              all_aux = false;
-              break;
-            }
-          if (!all_aux)
+            if (edge_it->vertex(v).getOrigin() != Origin::Aux) ++n_nonaux;
+          if (n_nonaux > 2)
             throw Exception(
                 "TensorNetworkV3::canonicalize_slots: high-order (shared among "
-                ">2 tensor slots) non-auxiliary hyperindices are not "
+                ">2 non-auxiliary tensor slots) hyperindices are not "
                 "supported");
-          slot_type = IndexSlotType::TensorAux;
+          slot_type = n_nonaux == 0 ? IndexSlotType::TensorAux
+                                    : IndexSlotType::IndexBundle;
         }
       } else
         slot_type = IndexSlotType::IndexBundle;

@@ -71,16 +71,13 @@ inline constexpr std::wstring_view label_scalar{L"Z"};
 template <std::ranges::range Bra, std::ranges::range Ket,
           std::ranges::range Aux>
 ExprPtr make_tensor(const BinarizationOptions& opts, bra<Bra> b, ket<Ket> k,
-                    aux<Aux> a, const TensorSymmetries& syms,
-                    bool keep_order = false) {
+                    aux<Aux> a, const TensorSymmetries& syms) {
   // This function is creating intermediate tensors, which don't come with
   // an externally provided "correct"/canonical order of its indices.
   // Hence, we are free to define our own canonical order, which we
-  // conveniently set to the indices being sorted in each group -- _except_
-  // when the caller passes an order that must be kept (keep_order): the
-  // placeholder of an opaque node (a Sum) is what an enclosing tensor network
-  // sees, so its slots must be spelled in the order the value is laid out in
-  // (see binarize(Sum)).
+  // conveniently set to the indices being sorted in each group. (The order
+  // the value is laid out in is the node's canonical indices; a network that
+  // has the node as a factor reads it off factor_in_canonical_layout.)
   if (opts.merge_indices) {
     using std::ranges::begin;
     using std::ranges::end;
@@ -90,15 +87,13 @@ ExprPtr make_tensor(const BinarizationOptions& opts, bra<Bra> b, ket<Ket> k,
     indices.insert(indices.end(), begin(k), end(k));
     indices.insert(indices.end(), begin(a), end(a));
 
-    if (!keep_order) std::ranges::sort(indices);
+    std::ranges::sort(indices);
     return ex<Tensor>(label_tensor, bra(), ket(), aux(std::move(indices)),
                       syms);
   } else {
-    if (!keep_order) {
-      std::ranges::sort(b);
-      std::ranges::sort(k);
-      std::ranges::sort(a);
-    }
+    std::ranges::sort(b);
+    std::ranges::sort(k);
+    std::ranges::sort(a);
 
     return ex<Tensor>(label_tensor, std::move(b), std::move(k), std::move(a),
                       syms);
@@ -108,14 +103,12 @@ ExprPtr make_tensor(const BinarizationOptions& opts, bra<Bra> b, ket<Ket> k,
 template <std::ranges::range Bra, std::ranges::range Ket,
           std::ranges::range Aux>
 ExprPtr make_tensor_wo_symmetries(const BinarizationOptions& opts, bra<Bra>&& b,
-                                  ket<Ket>&& k, aux<Aux>&& a,
-                                  bool keep_order = false) {
+                                  ket<Ket>&& k, aux<Aux>&& a) {
   return make_tensor<Bra, Ket, Aux>(
       opts, b, k, a,
       TensorSymmetries{.perm = Symmetry::Nonsymm,
                        .braket = BraKetSymmetry::Nonsymm,
-                       .column = ColumnSymmetry::Nonsymm},
-      keep_order);
+                       .column = ColumnSymmetry::Nonsymm});
 }
 
 ExprPtr make_tensor(Tensor const& t, bool with_symm,
@@ -342,6 +335,10 @@ EvalExpr::EvalExpr(Tensor const& tnsr, eval::KramersBlindness const* blindness)
   // array of its own. Every route to one stored spelling lands on one slot.
   auto const [transform, kramers_fired] = normalize_leaf(expr_->as<Tensor>());
   canon_transform_ = transform;
+  // expr_ is the stored spelling from here on, in both branches below (a
+  // tensor of tensors is put into the slot order of its canonical labeling):
+  // the transform is this leaf's leaf transform, its phase the leaf phase
+  respelled_ = true;
   // Kramers-blind identity (kramers_blind.hpp): the indices of the normalized
   // spelling whose flavour the served value does not depend on. Empty (the
   // default, and whenever the hook is inactive) => identity exactly as below.
@@ -427,6 +424,8 @@ EvalExpr::EvalExpr(Tensor const& tnsr, eval::KramersBlindness const* blindness)
       }
     }
   } else {
+    // a single (protoindex-free) tensor: normalize_leaf above has
+    // block-canonicalized it in place, and the sign is in canon_transform_
     auto const& t = expr_->as<Tensor>();
     canon_indices_ = t.const_indices() | ranges::to<index_vector>;
     if (!erasure.empty()) {
@@ -478,6 +477,7 @@ EvalExpr::EvalExpr(Variable const& v)
   if (vv.conjugated()) {
     canon_transform_.conj = true;
     vv.conjugate();
+    respelled_ = true;
   }
   hash_value_ = hash::value(vv);
 }
@@ -491,6 +491,7 @@ EvalExpr::EvalExpr(Power const& p)
   if (pp.conjugated()) {
     canon_transform_.conj = true;
     pp.conjugate();
+    respelled_ = true;
   }
   hash_value_ = hash::value(pp);
 }
@@ -615,12 +616,14 @@ std::int8_t EvalExpr::canon_phase() const noexcept {
 }
 
 ExprPtr EvalExpr::denoted_expr() const {
+  // what the leaf constructor took off the spelling it stores; the identity
+  // for the result of an operation, whose expr() is as written
+  const auto tr = leaf_transform();
   if (is_scalar()) {
     // a scalar leaf stores the unmarked spelling with the conjugation on its
     // transform (see the Variable and Power constructors); a Constant and an
     // internal placeholder carry nothing to re-materialize
-    if (!op_type_.has_value() && canon_transform().conj &&
-        (is_variable() || is_power())) {
+    if (tr.conj && (is_variable() || is_power())) {
       auto e = expr_->clone();
       if (e->is<Variable>())
         e->as<Variable>().conjugate();
@@ -637,8 +640,7 @@ ExprPtr EvalExpr::denoted_expr() const {
   // Only a leaf's spelling names a user tensor whose states the decoder took
   // off; an internal node's placeholder is built in the denoted orientation
   // (see binarize(Product)'s scalar branch) and carries no state.
-  if (!op_type_.has_value()) {
-    const auto tr = canon_transform();
+  if (respelled_) {
     // a Kramers-folded leaf (T19 layer 2) stores the up-row partner of the
     // as-written spelling: flip the flavors back. The fold's conj bit is
     // consumed by that flip (the served block is the elementwise conjugate of
@@ -659,6 +661,14 @@ ExprPtr EvalExpr::denoted_expr() const {
 
 CanonTransform EvalExpr::canon_transform() const noexcept {
   return canon_transform_;
+}
+
+CanonTransform EvalExpr::leaf_transform() const noexcept {
+  return respelled_ ? canon_transform_ : CanonTransform{};
+}
+
+std::int8_t EvalExpr::leaf_phase() const noexcept {
+  return leaf_transform().phase;
 }
 
 const EvalBatchInfo& EvalExpr::batch_info() const noexcept {
@@ -752,14 +762,18 @@ container::svector<size_t> imed_hashes(Rng const& rng) {
 struct ExprWithHash {
   ExprPtr expr;
   size_t hash;
-  /// the factor's own retrieval transform: its phase is the part of its
-  /// orientation that its spelling in the network cannot carry (an index
-  /// reorder), and hoistable() of it is the gate an enclosing hoist runs on
-  /// (see collect_tensor_factors, binarize(Product))
+  /// the factor's own retrieval transform: hoistable() of it is the gate an
+  /// enclosing conjugation hoist runs on (see binarize(Product)). Its phase
+  /// is not read off here: collect_tensor_factors hands the sign of every
+  /// factor up through its \c phase argument.
   CanonTransform transform{};
   /// whether the factor is a leaf (false: a Sum-rooted intermediate); see
   /// eval::erasable_indices
   bool leaf = true;
+  /// how many aux slots at the end of \c expr only place the indices that the
+  /// modes of the factor depend on (see factor_in_canonical_layout); they are
+  /// no slots of the node the factor stands for
+  std::size_t n_layout_aux = 0;
 };
 
 void all_indices(IndexSet& result, ExprPtr const& expr) {
@@ -781,10 +795,57 @@ IndexSet all_indices(ExprPtr const& expr) {
 }
 
 ///
-/// \brief Collect tensors appearing as a factor at the leaf node of a product
-///        sub-tree, or, at the root node of a sum sub-tree or of an inlined
-///        equation (see EvalExpr::is_equation_boundary).
+/// \return the tensor that stands for the result of the Sum, Power or
+///         Broadcast \p node as a factor of a network
 ///
+/// The value of such a node is laid out by its canonical indices, and nodes
+/// of one hash are one value in that layout whatever their indices are
+/// labeled. Its \c expr() does not tell them apart from other nodes, nor one
+/// layout from another: every intermediate has the same label, and the slots
+/// of its bra, of its ket and of its aux are each ordered by the labels of the
+/// indices. The tensor returned has the slots of each of the three in the
+/// order of the canonical indices, and a label made of the hash of the node
+/// and of the positions of its slots in the canonical layout, since which of
+/// those are in the bra and which in the ket is not fixed by the hash (nodes
+/// of bra-ket symmetric factors can differ in it). The canonical indices that
+/// are only proto-indices of the slots follow the aux, in their order: the
+/// proto-indices of a slot are not ordered, so without these the network
+/// would not tell which of them is which in the layout.
+///
+ExprPtr factor_in_canonical_layout(EvalExprNode const& node) {
+  auto const& t = node->as_tensor();
+  auto const& layout = node->canon_indices();
+  auto const position = [&layout](Index const& ix) {
+    auto const it = std::ranges::find(layout, ix);
+    SEQUANT_ASSERT(it != layout.end());
+    return std::distance(layout.begin(), it);
+  };
+  std::wstring label{t.label()};
+  label += L'#' + std::to_wstring(node->hash_value());
+  auto const sorted = [&position, &label](auto const& slots) {
+    auto indices = slots | ranges::to<container::svector<Index>>;
+    std::ranges::sort(indices, std::less{}, position);
+    for (Index const& ix : indices)
+      label += L'.' + std::to_wstring(position(ix));
+    return indices;
+  };
+  auto b = sorted(t.bra());
+  auto k = sorted(t.ket());
+  auto a = sorted(t.aux());
+  // the canonical indices that are in no slot are there only as proto-indices
+  // of those that are
+  for (std::size_t pos = 0; pos != layout.size(); ++pos) {
+    Index const& ix = layout[pos];
+    if (ranges::any_of(t.slots(), [&ix](auto const& s) { return s == ix; }))
+      continue;
+    label += L'.' + std::to_wstring(pos);
+    a.push_back(ix);
+  }
+  return ex<Tensor>(std::move(label), bra(std::move(b)), ket(std::move(k)),
+                    aux(std::move(a)), t.symmetry(), t.braket_symmetry(),
+                    t.column_symmetry());
+}
+
 /// a child's structural identity: slot hash + conj/swap salt (0 for a
 /// trivial transform, keeping marker-free hashes byte-stable)
 inline size_t salted_hash(EvalExprNode const& n) {
@@ -794,56 +855,93 @@ inline size_t salted_hash(EvalExprNode const& n) {
   return h;
 }
 
-/// \return the product of the phases of the scalar-valued nodes this walk
-///         steps over, which the enclosing product's transform carries. A
-///         collected factor hands its phase up on its ExprWithHash, and a
-///         Product child's own phase needs no term of its own (its
-///         sub-network is part of the flattened one, so its reorder sign is
-///         inside that network's canonicalization phase), but a
-///         scalar-valued child -- a closed Sum, a Re/Im projection, a scalar
-///         leaf -- is opaque here: it contributes neither a spelling nor a
-///         network, so the enclosing node is the only place its phase can
-///         land.
+///
+/// \brief Collect tensors appearing as a factor at the leaf node of a product
+///        sub-tree, or, at the root node of a sum sub-tree or of an inlined
+///        equation (see EvalExpr::is_equation_boundary).
+///
+/// \param[in,out] phase multiplied by the sign by which each factor of the
+///        sub-tree as written differs from what is collected for it (see
+///        EvalExpr::leaf_phase for a leaf, EvalExpr::canon_phase otherwise).
+///        A Product child has no term of its own (its sub-network is part of
+///        the flattened one, so its reorder sign is inside that network's
+///        canonicalization phase); a scalar-valued child that is not a
+///        product is opaque (it contributes neither a spelling nor a
+///        network) and contributes its phase.
+///
 template <typename Rng>
-[[nodiscard]] std::int8_t collect_tensor_factors(EvalExprNode const& node,  //
-                                                 Rng& collect) {
+void collect_tensor_factors(EvalExprNode const& node,  //
+                            Rng& collect, std::int8_t& phase) {
   static_assert(std::is_same_v<ranges::range_value_t<Rng>, ExprWithHash>);
 
+  // Treat a unary node (Adjoint, Power, Broadcast, KramersFlip) and an
+  // inlined equation the same as Sum here: each produces a tensor result
+  // that enters a parent Product as a single factor — the parent shouldn't
+  // recurse past its boundary, just collect the tensor that stands for the
+  // node and move on.
   if (auto op = node->op_type();
-      node->is_tensor() &&
-      (!op || *op == EvalOp::Sum || *op == EvalOp::KramersFlip ||
-       is_unary(*op) || node->is_equation_boundary())) {
-    // Leaf tensors enter in their denoted spelling (transform re-materialized
-    // syntactically); a Sum-rooted subtree contributes its result tensor,
-    // and so does a KramersFlip wrapper (its expr() is the flipped-flavour
-    // spelling the parent contracts through); denoted_expr() hands every one
-    // of them over as a fresh Tensor -- the collected factor is respelled in
-    // place by the caller's conj strip, and the node still owns its
-    // placeholder. A unary node of the other kinds (Adjoint, Power, Broadcast)
-    // and an inlined equation enter as the tensor they hold, with no transform
-    // of their own.
-    bool const spelled =
-        !op || *op == EvalOp::Sum || *op == EvalOp::KramersFlip;
-    auto e = spelled ? node->denoted_expr() : node->expr();
-    // The spelling carries the factor's conj / bra-ket swap but not its
-    // reorder phase (a sign is not a spelling), and a Sum root enters in its
-    // slot spelling outright: the phase rides along for the product fold.
+      node->is_tensor() && (!op || *op == EvalOp::Sum || is_unary(*op) ||
+                            node->is_equation_boundary())) {
+    // a leaf, an Adjoint and the head of an inlined equation are tensors as
+    // written, known to the network by their labels; any other node (a Sum,
+    // a Power, a Broadcast, a KramersFlip wrapper) is the result of an
+    // operation, a tensor without symmetry that stands for its canonical form
+    bool const as_written =
+        !op || *op == EvalOp::Adjoint || node->is_equation_boundary();
+    // A leaf enters in the spelling it denotes: its stored spelling with the
+    // states its transform carries put back on (a `⁺` with the bundles
+    // exchanged, a `꙳`, the flavors of a Kramers-folded leaf), which color
+    // the graph of the network. denoted_expr() hands it over as a fresh
+    // Tensor: the caller's conj strip respells the collected factor in
+    // place, and the node still owns its own.
+    ExprPtr e = !op          ? node->denoted_expr()
+                : as_written ? node->expr()
+                             : factor_in_canonical_layout(node);
+    // the factors whose own transform can carry a conjugation an enclosing
+    // product hoists (see binarize(Product)); a unary node of the other kinds
+    // and an inlined equation (whose expr() is the node's own, not to be
+    // respelled) enter with no transform of their own
+    bool const carries_transform =
+        !node->is_equation_boundary() &&
+        (!op || *op == EvalOp::Sum || *op == EvalOp::KramersFlip);
+    // the stand-in holds the slots of the node, then the indices it places
+    std::size_t const n_layout_aux =
+        op && !as_written
+            ? e->as<Tensor>().aux_rank() - node->as_tensor().aux_rank()
+            : 0;
     collect.emplace_back(ExprWithHash{
         .expr = std::move(e),  //
-        .hash = spelled ? salted_hash(node) : node->hash_value(),
-        .transform = spelled ? node->canon_transform() : CanonTransform{},
-        .leaf = !op});
-    return 1;
+        .hash = carries_transform ? salted_hash(node) : node->hash_value(),
+        .transform =
+            carries_transform ? node->canon_transform() : CanonTransform{},
+        .leaf = !op,
+        .n_layout_aux = n_layout_aux});
+    // The sign of the factor as written relative to what stands for it in
+    // the network:
+    // - a leaf: its stored (canonical) spelling, states aside, hence
+    //   leaf_phase;
+    // - an inlined equation: the head as written, with the symmetry of the
+    //   head, by which the network accounts for the order of its slots, hence
+    //   1 (so is the expr() of an Adjoint, whose phase is 1);
+    // - any other node: a tensor without symmetry that stands for the
+    //   canonical form of the node, hence canon_phase.
+    phase *= node->is_equation_boundary() ? std::int8_t{1}
+             : op                         ? node->canon_phase()
+                                          : node->leaf_phase();
   } else if (node->op_type() == EvalOp::Product && !node.leaf() &&
              !node->is_equation_boundary()) {
     // left before right: the collected order is part of the network's
-    // identity, so the two walks are sequenced rather than left to the
-    // evaluation order of a product expression
-    auto const lhs = collect_tensor_factors(node.left(), collect);
-    auto const rhs = collect_tensor_factors(node.right(), collect);
-    return static_cast<std::int8_t>(lhs * rhs);
+    // identity
+    collect_tensor_factors(node.left(), collect, phase);
+    collect_tensor_factors(node.right(), collect, phase);
+  } else {
+    // a scalar equation is no factor of the network: only its hash stands
+    // for it in the hash of the product, hence canon_phase; likewise every
+    // other scalar-valued child that is not a product (a Re/Im projection,
+    // which carries the phase of what it projects; a closed Sum and a scalar
+    // leaf, whose phase is 1)
+    phase *= node->canon_phase();
   }
-  return node->canon_phase();
 }
 
 namespace {
@@ -961,26 +1059,36 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
       !ranges::empty(summands) && ranges::all_of(summands, [](auto&& n) {
         return hoistable(n->canon_transform());
       });
-  // a summand's phase (its hand-up is the denoted value) hoists the same
-  // way: uniform -> a whole-node phase; mixed -> no transform of the
-  // unsigned sum (A - B vs A + B), so the negated summands salt the slot
-  auto const negated = [](auto&& n) { return n->canon_phase() == -1; };
-  bool const hoist_phase =
-      !ranges::empty(summands) && ranges::all_of(summands, negated);
-  bool const mixed_phase = !hoist_phase && ranges::any_of(summands, negated);
-  auto hvals = summands | transform([hoist_conj, mixed_phase](auto&& n) {
+  // A Sum has phase 1: its value is that of its summands as written, each the
+  // canonical form its hash stands for times its phase, so the phase is part
+  // of what identifies the summand
+  // A Sum is laid out as its first summand is; where the slots of another
+  // summand go in that layout is part of what identifies the summand as well
+  auto const& layout = summands.front()->canon_indices();
+  auto hvals = summands | transform([&layout, hoist_conj](auto&& n) {
                  auto h = n->hash_value();
+                 // the conjugation and the bra-ket exchange of the summand's
+                 // transform, unless the Sum hoists the conjugation
                  auto tr = n->canon_transform();
                  if (hoist_conj) tr.conj = false;
                  if (auto salt = tr.structural_salt(); salt != 0)
                    hash::combine(h, salt);
-                 if (mixed_phase && n->canon_phase() == -1)
-                   hash::combine(h, CanonTransform::phase_salt);
+                 if (n->canon_phase() != 1) hash::combine(h, n->canon_phase());
+                 // an index that the layout lacks is given the position
+                 // past its end: such a Sum has no value, but is exported
+                 auto const& indices = n->canon_indices();
+                 if (!std::ranges::equal(indices, layout))
+                   for (Index const& ix : indices) {
+                     auto const pos = std::ranges::find(layout, ix);
+                     hash::combine(h, hash::value(static_cast<std::size_t>(
+                                          std::distance(layout.begin(), pos))));
+                   }
                  return h;
-               });
-  CanonTransform const sum_transform{
-      .phase = static_cast<std::int8_t>(hoist_phase ? -1 : 1),
-      .conj = hoist_conj};
+               }) |
+               ranges::to_vector;
+  // the phase of the Sum is 1 (see above); the conjugation is the one hoisted
+  CanonTransform const sum_transform{.conj = hoist_conj};
+
   // Every binary Sum produced by fold_left_to_node below folds the running
   // accumulator (the chain seed, or a prior chain Sum) in as the left
   // operand (see fold_left_to_node in binary_node.hpp: the accumulator is
@@ -996,32 +1104,6 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
       // the states the decoder took off, while an internal node's placeholder
       // is already its denoted spelling
       auto const t = left.denoted_expr()->as<Tensor>();
-      // The placeholder is what an enclosing tensor network sees for this
-      // (opaque) node, so spell its slots -- within each bra/ket/aux group --
-      // in the node's canonical index order, i.e. the order the value is laid
-      // out in. Sorted by label instead, two relabeled spellings of one sum
-      // (values: transposes of each other, e.g. the bra slots of a
-      // column-symmetric g projected by C's onto a_1,a_2 vs a_2,a_1) spell
-      // one identical placeholder, and an enclosing product gets one hash _and_
-      // one canonical layout for both: the cache then serves one value for
-      // the other untransposed.
-      auto const& frame = left.canon_indices();
-      auto in_canon_order = [&frame](auto const& group) {
-        // the frame holds the indices only, so an empty slot (a null index)
-        // keeps its position and the indices fill the others in frame order
-        Index::index_vector ordered(group.begin(), group.end());
-        auto slot = ordered.begin();
-        for (auto const& ix : frame) {
-          if (std::find(group.begin(), group.end(), ix) == group.end())
-            continue;
-          while (slot != ordered.end() && !slot->nonnull()) ++slot;
-          SEQUANT_ASSERT(slot != ordered.end());
-          *slot++ = ix;
-        }
-        SEQUANT_ASSERT(std::none_of(
-            slot, ordered.end(), [](auto const& ix) { return ix.nonnull(); }));
-        return ordered;
-      };
       // the layout is part of the value's identity (see layout_fingerprint):
       // the same summands led by a differently laid-out summand are another
       // slot, or a cached array would be served in the wrong mode order
@@ -1031,12 +1113,11 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
       EvalExpr result{
           EvalOp::Sum,         //
           ResultType::Tensor,  //
-          detail::make_tensor_wo_symmetries(
-              opts, bra(in_canon_order(t.bra())), ket(in_canon_order(t.ket())),
-              aux(in_canon_order(t.aux())), /*keep_order=*/true),  //
-          left.canon_indices(),                                    //
-          sum_transform,                                           //
-          h,                                                       //
+          detail::make_tensor_wo_symmetries(opts, bra(t.bra()), ket(t.ket()),
+                                            aux(t.aux())),  //
+          left.canon_indices(),                             //
+          sum_transform,                                    //
+          h,                                                //
           nullptr};
       if (left.has_identity_erasure())
         result.set_identity_indices(left.identity_indices());
@@ -1232,20 +1313,19 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
     } else if (left->is_scalar() || right->is_scalar()) {
       // scalar * tensor or tensor * scalar
       auto const& tl = left->is_tensor() ? left : right;
-      auto const& sc = left->is_tensor() ? right : left;
-      // this node inherits tl's transform and spells its placeholder from the
-      // orientation tl denotes, so the placeholder is itself already a denoted
-      // spelling. The scalar child is opaque (a scalar-valued product hands
-      // up its denoted value), so its phase multiplies in; its conjugation is
-      // either salted into the hash or, in a hoisted prefix, the one tl's
-      // transform already carries.
+      // this node inherits tl's conjugation and bra-ket exchange and spells
+      // its placeholder from the orientation tl denotes, so the placeholder
+      // is itself already a denoted spelling. The scalar child is opaque (a
+      // scalar-valued product hands up its denoted value), so the phase is
+      // that of both children; its conjugation is either salted into the hash
+      // or, in a hoisted prefix, the one tl's transform already carries.
       auto const t = tl->denoted_expr()->as<Tensor>();
       // the identity layout follows the tensor operand's (Kramers-blind
       // erased where it was)
       hash::combine(h, EvalExpr::layout_fingerprint_of(tl->identity_indices()));
       CanonTransform transform = tl->canon_transform();
       transform.phase =
-          static_cast<std::int8_t>(transform.phase * sc->canon_phase());
+          static_cast<std::int8_t>(left->canon_phase() * right->canon_phase());
       EvalExpr result{
           EvalOp::Product,     //
           ResultType::Tensor,  //
@@ -1261,12 +1341,13 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
     } else {
       // tensor * tensor
       container::svector<ExprWithHash> subfacs;
-      // the walk also hands up the phase of every scalar-valued child it
-      // steps over, which nothing in the flattened network carries
-      auto const lhs_scalar_phase = collect_tensor_factors(left, subfacs);
-      auto const rhs_scalar_phase = collect_tensor_factors(right, subfacs);
-      auto const scalar_phase =
-          static_cast<std::int8_t>(lhs_scalar_phase * rhs_scalar_phase);
+      // the canonical form of the network is that of the factors' canonical
+      // forms; the factors as written differ from those by their own phases
+      // (and so does every scalar-valued child the walk steps over, which
+      // nothing in the flattened network carries)
+      std::int8_t factor_phase = 1;
+      collect_tensor_factors(left, subfacs, factor_phase);
+      collect_tensor_factors(right, subfacs, factor_phase);
       // Each factor of a hoisted prefix carries a hoistable transform, and
       // this node's hoist takes it over: the '꙳' that transform put on the
       // factor's spelling comes off, so the flattened network hashes onto the
@@ -1328,6 +1409,35 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
       auto named_indices = tn.ext_indices();
       for (auto&& ix : uncontracted_idxs)
         named_indices.emplace(eval::erase_index(ix, erasure));
+      // The aux slots by which the tensor that stands for the result of an
+      // operation places the indices its modes depend on are no slots of that
+      // result, so which indices of the network are open must not depend on
+      // them: such an index is open if it is in at most one slot other than
+      // those, as it is where a leaf with the same modes stands in the place
+      // of that result. The network alone would take the index for a
+      // contracted one as soon as it is in two slots.
+      if (ranges::any_of(subfacs,
+                         [](auto const& f) { return f.n_layout_aux != 0; })) {
+        container::map<Index, std::size_t> n_slots;
+        for (auto const& f : subfacs) {
+          auto const& t = f.expr->template as<Tensor>();
+          for (Index const& ix : t.const_braket())
+            if (ix.nonnull()) ++n_slots[ix];
+          std::size_t slot = 0;
+          for (Index const& ix : t.aux())
+            if (slot++ < t.aux_rank() - f.n_layout_aux) ++n_slots[ix];
+        }
+        for (auto const& f : subfacs) {
+          auto const& t = f.expr->template as<Tensor>();
+          std::size_t slot = 0;
+          for (Index const& ix : t.aux()) {
+            if (slot++ < t.aux_rank() - f.n_layout_aux) continue;
+            if (auto const it = n_slots.find(ix);
+                it == n_slots.end() || it->second <= 1)
+              named_indices.emplace(eval::erase_index(ix, erasure));
+          }
+        }
+      }
 
       auto canon = tn.canonicalize_slots(
           {.cardinal_tensor_labels =
@@ -1335,28 +1445,17 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
            .named_indices = &named_indices});
       hash::combine(h, canon.hash_value());
       bool const scalar_result = canon.named_indices_canonical.empty();
-      // The network above is the _flattened_ one: every leaf (and Sum root)
-      // under this product enters in its slot spelling
-      // (collect_tensor_factors), so canon.phase already relates the value
-      // this node computes -- the contraction of those spellings, phases
-      // aside -- to the canonical network's. The one thing a spelling cannot
-      // carry is a factor's own reorder phase, so those hoist
-      // multiplicatively onto this node (A * (-B) = -(A * B)). A Product
-      // child's own phase is _not_ re-applied: its sub-network is part of the
-      // flattened one, so its reorder sign is inside canon.phase already;
-      // multiplying it again makes two spellings of one slot disagree by a
-      // sign whenever the child's canonical phase is -1 (a cache-only
-      // symptom: the slot serves -R to one of them). A scalar-valued child
-      // is opaque to the network the other way around -- it contributes no
-      // spelling, so canon.phase knows nothing of it -- and the phase the
-      // walk hands up for those seeds the product here.
-      std::int8_t factor_phase = scalar_phase;
-      for (auto const& f : subfacs)
-        factor_phase =
-            static_cast<std::int8_t>(factor_phase * f.transform.phase);
-      CanonTransform const transform{
-          .phase = static_cast<std::int8_t>(canon.phase * factor_phase),
-          .conj = hoist_conj};
+      // The network above is the _flattened_ one: every factor under this
+      // product enters as what collect_tensor_factors collected for it, so
+      // canon.phase relates the value this node computes -- the contraction
+      // of those, phases aside -- to the canonical network's. The one thing
+      // that cannot carry a factor's own sign is its spelling, so those
+      // hoist multiplicatively onto this node (A * (-B) = -(A * B)):
+      // factor_phase, which the walk accumulated. A Product child's own phase
+      // is _not_ re-applied: its sub-network is part of the flattened one, so
+      // its reorder sign is inside canon.phase already.
+      auto const phase = static_cast<std::int8_t>(canon.phase * factor_phase);
+      CanonTransform const transform{.phase = phase, .conj = hoist_conj};
       auto result_indices = canon.get_indices<Index::index_vector>();
       // the result layout is part of a tensor-valued node's identity (see
       // layout_fingerprint); under erasure the identity layout is the erased

@@ -462,13 +462,40 @@ class EvalExpr {
   /// through Tensor::kconjugate() (`꙳` set, slots in place); and a leaf
   /// whose state named an array of its own already carries it. On a Variable
   /// or Power leaf it puts the conjugation marker the constructor took off
-  /// back on. On an internal node this is the identity: such a node's
-  /// placeholder is built in the spelling it denotes and holds no state,
-  /// even where it inherits a child's transform. The phase, a scalar, is
-  /// not spelled (see to_expr for the value a leaf denotes).
+  /// back on. On every other object (the result of an operation, see
+  /// leaf_transform()) this is the identity: such a node's placeholder is
+  /// built in the spelling it denotes and holds no state, even where it
+  /// inherits a child's transform. The phase, a scalar, is not spelled (see
+  /// leaf_phase(), and to_expr for the value a leaf denotes).
   /// For a Kramers-folded leaf (see kramers_folded()) the stored spelling is
   /// the up-row partner and the Kramers flavors are flipped back here.
   [[nodiscard]] ExprPtr denoted_expr() const;
+
+  ///
+  /// \return The sign (+1 or -1) by which expr() differs from the leaf this
+  ///         object was constructed from: canon_phase() for a leaf, whose
+  ///         expr() is its stored (canonical) spelling, with the slots of its
+  ///         bundles reordered; 1 for every other object, whose expr() is as
+  ///         written (the result of an operation). The phase of
+  ///         leaf_transform().
+  /// \note Every tensor leaf is respelled, a tensor of tensors included (its
+  ///       slots are put into the order of its canonical labeling), and the
+  ///       sign includes that of the Kramers fold of a folded leaf (see
+  ///       kramers_folded()).
+  ///
+  [[nodiscard]] std::int8_t leaf_phase() const noexcept;
+
+  ///
+  /// \return The transform that maps the array a leaf evaluator serves for
+  ///         expr() to the value this object denotes: canon_transform() for
+  ///         a leaf, whose expr() is the stored spelling of what it was
+  ///         constructed from (the sign of leaf_phase(), and the conjugation
+  ///         and bra-ket exchange of the states decoded off it); the identity
+  ///         for every other object, whose expr() is as written (a node
+  ///         given an operation, or one whose operation was reset, see
+  ///         EvalOpSetter).
+  ///
+  [[nodiscard]] CanonTransform leaf_transform() const noexcept;
 
   ///
   /// \return Whether this expression has a connectivity graph
@@ -714,6 +741,11 @@ class EvalExpr {
   /// See \c root_scope.
   bool root_scope_ = false;
 
+  /// Whether expr_ is the stored (canonical) spelling of the leaf this was
+  /// constructed from, to which canon_transform_ relates the leaf as written;
+  /// see \c leaf_phase and \c leaf_transform.
+  bool respelled_ = false;
+
   ExprPtr expr_;
 
   index_vector canon_indices_;
@@ -782,7 +814,12 @@ class EvalExpr {
 };
 
 struct EvalOpSetter {
-  void set(EvalExpr& expr, EvalOp op) { expr.op_type_ = op; }
+  /// \note the result of an operation has no leaf phase (nor any other part
+  ///       of a leaf transform)
+  void set(EvalExpr& expr, EvalOp op) {
+    expr.op_type_ = op;
+    expr.respelled_ = false;
+  }
   void reset(EvalExpr& expr) { expr.op_type_ = std::nullopt; }
 };
 
@@ -1114,18 +1151,32 @@ rational power_exponent(meta::eval_node auto const& node) {
 }
 
 ///
-/// Converts an `EvalExpr` to `ExprPtr`: the expression the tree denotes.
+/// \return The sign (+1 or -1) by which the value of the EvalOp::Power node
+///         @p node differs from the power of the expression its base is read
+///         as: the spelling of a leaf (expr(), or denoted_expr() where the
+///         states are spelled), which lacks the leaf's sign (see
+///         EvalExpr::leaf_phase), and the value as written of any other base.
 ///
-/// A leaf stores the array a provider serves, with the states and the
-/// canonicalization sign the leaf constructor took off on its transform, so
-/// the leaf's contribution is its denoted spelling (EvalExpr::denoted_expr:
-/// `t⁺{i;a}` for the leaf storing `t{a;i}` under `{conj, braket_swap}`, `x꙳`
-/// for a Variable under `{conj}`) times its phase. An internal node's
-/// transform is not spelled: its placeholder is already the denoted spelling,
-/// and the value the tree denotes is the product or sum of what its leaves
-/// denote.
+std::int8_t power_phase(meta::eval_node auto const& node) {
+  SEQUANT_ASSERT(node->op_type() == EvalOp::Power);
+  auto const& base = node.left();
+  // the node carries the sign of its base to the exponent
+  return base.leaf() && base->leaf_phase() != 1 ? node->canon_phase()
+                                                : std::int8_t{1};
+}
+
 ///
-/// The expression of every terminal passes through @p leaf_map.
+/// Converts an `EvalExpr` to `ExprPtr`, passing the expression of every
+/// terminal through @p leaf_map.
+///
+/// The result is the value of @p node as written: a leaf whose expression,
+/// its stored (canonical) spelling, differs from the leaf as written by a
+/// sign (see EvalExpr::leaf_phase) contributes that sign, and it is spelled
+/// with the states its transform carries (EvalExpr::denoted_expr: `t⁺{i;a}`
+/// for the leaf storing `t{a;i}` under `{conj, braket_swap}`, `x꙳` for a
+/// Variable under `{conj}`). The transform of an internal node is not
+/// spelled: its placeholder is already the denoted spelling, and the value
+/// the tree denotes is the product or sum of what its leaves denote.
 ///
 /// An inlined equation below @p node (see EvalExpr::is_equation_boundary) is a
 /// terminal: it contributes its head, not its rhs; @p node itself, boundary or
@@ -1141,12 +1192,16 @@ ExprPtr to_expr(meta::eval_node auto const& node, LeafMap&& leaf_map) {
   auto const op = node->op_type();
   auto const& evxpr = *node;
 
-  if (node.leaf()) {
-    ExprPtr e = leaf_map(evxpr.denoted_expr());
-    if (evxpr.canon_phase() == 1) return e;
-    return ex<Product>(evxpr.canon_phase(), ExprPtrList{std::move(e)},
-                       Product::Flatten::No);
-  }
+  // the expression of @c phase times @c e
+  auto const signed_expr = [](std::int8_t phase, ExprPtr e) -> ExprPtr {
+    return phase == 1 ? e : ex<Constant>(phase) * e;
+  };
+
+  // a leaf is spelled as it denotes (the states its transform carries put
+  // back on its stored spelling); the sign, which no spelling carries, is
+  // its leaf phase
+  if (node.leaf())
+    return signed_expr(evxpr.leaf_phase(), leaf_map(evxpr.denoted_expr()));
 
   // a KramersFlip wrapper denotes its own (flipped-flavour) tensor; the
   // flip it applies to its child is not an expression
@@ -1157,7 +1212,13 @@ ExprPtr to_expr(meta::eval_node auto const& node, LeafMap&& leaf_map) {
                                      : to_expr(c, leaf_map);
   };
 
-  if (op == EvalOp::Power) return pow(child(node.left()), power_exponent(node));
+  if (op == EvalOp::Power) {
+    auto const& base = node.left();
+    return signed_expr(
+        power_phase(node),
+        pow(base.leaf() ? leaf_map(base->denoted_expr()) : child(base),
+            power_exponent(node)));
+  }
 
   // the broadcast is implied by the Sum under a head that holds the node
   if (op == EvalOp::Broadcast) return child(node.left());
@@ -1165,33 +1226,22 @@ ExprPtr to_expr(meta::eval_node auto const& node, LeafMap&& leaf_map) {
   if (op == EvalOp::Product) {
     auto prod = Product{};
 
-    // a leaf child's phase scales this product rather than nesting a signed
-    // one-factor product as an operand; an inlined equation below a child is a
-    // terminal that enters as its result tensor
-    auto append = [&prod, &leaf_map](auto const& c) {
-      if (c.leaf()) {
-        prod.scale(c->canon_phase());
-        prod.append(1, leaf_map(c->denoted_expr()), Product::Flatten::No);
-      } else if (c->is_equation_boundary()) {
-        prod.append(1, c->expr(), Product::Flatten::No);
-      } else {
-        prod.append(1, to_expr(c, leaf_map), Product::Flatten::No);
-      }
-    };
-    append(node.left());
-    append(node.right());
+    // the sign of a leaf goes into the scalar of the product
+    for (auto const* c : {&node.left(), &node.right()}) {
+      if (c->leaf())
+        prod.append((*c)->leaf_phase(), leaf_map((*c)->denoted_expr()),
+                    Product::Flatten::No);
+      else
+        prod.append(1, child(*c), Product::Flatten::No);
+    }
 
     SEQUANT_ASSERT(!prod.empty());
 
     if (prod.size() == 1 && prod.factor(0)->is<Product>()) {
-      // a product of one product (the other operand was a Constant) is that
-      // product, with both scalars
+      // a product times a scalar: one product, of both scalars
       auto const& inner = prod.factor(0)->as<Product>();
       return ex<Product>(Product{prod.scalar() * inner.scalar(), inner.begin(),
                                  inner.end(), Product::Flatten::No});
-    } else if (prod.size() == 1 && !prod.factor(0)->is<Tensor>()) {
-      return ex<Product>(Product{prod.scalar(), prod.factor(0)->begin(),
-                                 prod.factor(0)->end(), Product::Flatten::No});
     } else {
       return ex<Product>(std::move(prod));
     }

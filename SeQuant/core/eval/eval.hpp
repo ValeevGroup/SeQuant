@@ -1017,9 +1017,9 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
 /// events it carries. \p left is consumed (moved from and mutated), so the
 /// caller must have established that it is an evaluation-local buffer nobody
 /// else will read -- that provenance gate stays at the call site, since the
-/// two callers answer it differently (\c evaluate_impl from the scope
-/// chain's \c chain_holds_shared, the ordered executor from the cell
-/// registry via \c CellReadResolver::operand_drained).
+/// two callers answer it differently (\c evaluate_impl from the reference
+/// count of \p left, the ordered executor from the cell registry via
+/// \c CellReadResolver::operand_drained).
 ///
 /// \return the (mutated) accumulator, in the node's own oriented layout.
 template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
@@ -1155,10 +1155,22 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
 /// evaluator itself on a leaf operand's first touch, before recording it as
 /// that leaf's cell -- so both account for it the same way.
 ///
-/// \return the array the leaf's stored spelling names, whole (never sliced:
-///         the declared slice of a read is applied by \c
-///         CellReadResolver::fetch). That is the canonical orientation; the
-///         caller converts it to the leaf's own with the node's transform.
+/// The leaf evaluator is given the node, whose \c expr() is the stored
+/// (canonical) spelling of the leaf, and returns the array of that spelling.
+/// A leaf written in another order of an antisymmetric bundle (one whose bra
+/// or ket holds indices of several spaces), or with a state the spelling does
+/// not keep (an adjoint, a real-basis conjugation, a Kramers fold), differs
+/// from it by the node's \c leaf_transform, whose sign is its \c leaf_phase.
+/// That transform is not applied here: the array as served is the canonical
+/// orientation, which is what the cache and the cell registry hold (and a
+/// lazy or on-disk array is kept as it is), so each caller stores it as
+/// fetched and converts to the node's own oriented value once, with \c
+/// apply_canon_transform, as it does for every other value it reads.
+///
+/// \return the leaf in the canonical orientation, whole (never sliced: the
+///         declared slice of a read is applied by \c
+///         CellReadResolver::fetch); the caller converts it to the leaf's own
+///         with the node's transform.
 template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename F,
           typename N, bool FHC>
   requires meta::leaf_node_evaluator<Node, F>
@@ -1179,13 +1191,20 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename F,
               log::label(node, cache.batch_context()));
   }
   log::release_after_op();
-  // The leaf evaluator serves the CANONICAL spelling (the orientation the
-  // cache and the cell registry hold), which is what the callers store; each
-  // of them (evaluate_impl's leaf branch, the ordered executor's
-  // compute_cell) converts to the node's own denoted value ONCE on the way
-  // out (apply_canon_transform), so the fetch itself leaves the array as
-  // served.
-  return result;
+  // The evaluator's array is that of the stored (canonical) spelling in the
+  // node's expr(): the orientation the cache and the cell registry hold,
+  // which is what the callers store. Each of them (evaluate_impl's leaf
+  // branch, the ordered executor's compute_cell) converts to the node's own
+  // oriented value ONCE on the way out (apply_canon_transform: the leaf's
+  // sign, its leaf_phase, together with the conjugation and the bra-ket
+  // exchange of its transform), so the fetch leaves the array as served.
+  //
+  // A leaf that stands for the result of an operation (EvalOpSetter::reset)
+  // is the one whose expr() is as written: it has no leaf transform, the
+  // evaluator serves its own oriented value, and that is converted to the
+  // canonical orientation here, so that the callers treat every leaf alike.
+  if (node->leaf_transform() == node->canon_transform()) return result;
+  return convert_canon_orientation(node, std::move(result));
 }
 
 /// \brief The per-build event bookkeeping: the \c SEQUANT_UT_BUILD_METER
@@ -1506,6 +1525,13 @@ ResultPtr evaluate_impl(Node const& node,         //
         //    this evaluation (prod()/sum() allocate, or hand back a pending
         //    view that copies before it is written to), so only internal
         //    nodes are safe candidates.
+        //  - f.left.use_count() == 1: nobody else holds f.left. An entry that
+        //    the read of f.left drained holds it no longer, but whoever read
+        //    it before may: an operand of a node up the stack that waits for
+        //    its sibling (the subtree this Sum is in), or a result that the
+        //    caller keeps from an earlier evaluation with this cache. A cache
+        //    entry that holds f.left is another reference to it, so this
+        //    condition implies the next one.
         //  - !cache.chain_holds_shared(f.left): even an internal node's result
         //    must not be a live, shared entry on the CacheManager's scope chain
         //    -- i.e. not referenced again elsewhere in this evaluation's
@@ -1544,7 +1570,8 @@ ResultPtr evaluate_impl(Node const& node,         //
         // evaluation-local buffer.
         bool const inplace_eligible =
             f.nd()->op_type() == EvalOp::Sum && f.nd()->accumulate_in_place() &&
-            !f.nd().left().leaf() && !cache.chain_holds_shared(f.left);
+            !f.nd().left().leaf() && f.left.use_count() == 1 &&
+            !cache.chain_holds_shared(f.left);
         if (inplace_eligible) {
           // The accumulate-in-place Sum (sum_in_place_traced, above),
           // shared with the ordered executor's own compute_cell.
@@ -1705,19 +1732,16 @@ ResultPtr evaluate(Nodes const& nodes,  //
   std::size_t i = 0;
   for (auto&& n : nodes) {
     if (!result) {
-      // the add_inplace below mutates the accumulator, so the first summand's
-      // value must be a private buffer: a leaf's belongs to the leaf
-      // evaluator (a memoized amplitude, integral, ...) and a cache entry to
-      // its other readers, so those are deep-copied; a freshly computed
-      // value held by nothing else is used as it is
       result = evaluate<EvalTrace>(n, layout, leaf_evaluator, cache);
-      if (n.leaf() || cache.chain_holds(result)) result = result->clone();
       ++i;
       continue;
     }
 
     detail::require_summable_roots(*std::ranges::begin(nodes), n, i++);
     ResultPtr pre = evaluate<EvalTrace>(n, layout, leaf_evaluator, cache);
+    // the value of the first root may be held by others: \p cache, the leaf
+    // evaluator, the caller
+    if (result.use_count() != 1) result = result->clone();
     auto time =
         detail::timed_eval_inplace([&]() { result->add_inplace(*pre); });
 

@@ -991,15 +991,16 @@ TEST_CASE("kramers_leaf_slot_identity", "[eval_expr][kramers]") {
 
 TEST_CASE("sum_placeholder_is_spelled_in_its_layout", "[eval_expr][sum]") {
   auto lax_braket = sequant::tests::scoped_lax_braket_pairing();
-  // A sum hands up its FIRST summand's canonical layout, and the tensor it
-  // spells for its value (expr()) is what an enclosing network sees for the
-  // opaque node -- so that placeholder must be spelled in that layout. Two
-  // relabeled copies of one sum share a slot (their hashes are label-blind)
-  // while their values are transposes of each other: here the column
-  // symmetry of g lets a_1 and a_2 trade bra slots, and the ket slots (a_3 vs
-  // p_1) pin which column is which. Spelled label-sorted instead, the two
-  // placeholders coincide, an enclosing product gets ONE slot with ONE
-  // layout for both, and a cache serves one value for the other untransposed
+  // A sum hands up its FIRST summand's canonical layout, and the tensor that
+  // stands for it in an enclosing network has its slots in the order of that
+  // layout (factor_in_canonical_layout in eval_expr.cpp; the sum's own
+  // expr() has them sorted by label). Two relabeled copies of one sum share
+  // a slot (their hashes are label-blind) while their values are transposes
+  // of each other: here the column symmetry of g lets a_1 and a_2 trade bra
+  // slots, and the ket slots (a_3 vs p_1) pin which column is which. Were
+  // the network to see the label-sorted expr() instead, the two would
+  // coincide, an enclosing product would get ONE slot with ONE layout for
+  // both, and a cache would serve one value for the other untransposed
   // (HSeOH PNS-CCD, (vv|vv) ladder kept 4-center, 2026-09-04).
   using namespace sequant;
   auto const bracket = [](std::wstring const& cs) {
@@ -1023,14 +1024,6 @@ TEST_CASE("sum_placeholder_is_spelled_in_its_layout", "[eval_expr][sum]") {
     }
     return v;
   };
-  auto const slots = [](EvalExpr const& e) {
-    auto const& t = e.expr()->as<Tensor>();
-    Index::index_vector v;
-    for (auto const& ix : t.bra()) v.push_back(ix);
-    for (auto const& ix : t.ket()) v.push_back(ix);
-    for (auto const& ix : t.aux()) v.push_back(ix);
-    return v;
-  };
   auto const labels = [](Index::index_vector const& v) {
     std::wstring out;
     for (auto const& ix : v) out += std::wstring(ix.full_label()) + L" ";
@@ -1047,9 +1040,8 @@ TEST_CASE("sum_placeholder_is_spelled_in_its_layout", "[eval_expr][sum]") {
   // relabeled copies of one sum: one slot, transposed layouts
   REQUIRE(SA.hash_value() == SB.hash_value());
   REQUIRE(SB.canon_indices() == swap12(SA.canon_indices()));
-  // the placeholders spell the layouts
-  CHECK(slots(SB) == swap12(slots(SA)));
-  // ... so the enclosing products share a slot with transposed layouts too
+  // ... and the enclosing products share a slot with transposed layouts too,
+  // whatever order the sums' own placeholders spell their slots in
   INFO("PA layout " << labels(PA->canon_indices()));
   INFO("PB layout " << labels(PB->canon_indices()));
   REQUIRE(PA->hash_value() == PB->hash_value());
@@ -1129,6 +1121,130 @@ TEST_CASE("Sum-node hash is sensitive to every summand",
   CHECK(first_a->hash_value() != first_b->hash_value());
   // (a*b)+c and c+(a*b) are the same multiset of summands -> same hash.
   CHECK(last_a->hash_value() == first_a->hash_value());
+}
+
+TEST_CASE("a Sum factor places the proto-indices of its slots",
+          "[eval][binarize][hash]") {
+  using namespace sequant;
+
+  auto const root = [](std::wstring const& s) {
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize(
+        deserialize<ExprPtr>(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                 .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                 .def_col_symm = ColumnSymmetry::Nonsymm}));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  // the sum over the dummies a7, a8 that depend on i, contracted with T
+  auto const product = [&root](std::wstring const& i, std::wstring const& t) {
+    return root(L"(P{a1<i1,i2>;a7<" + i + L">} * Q{a7<" + i +
+                L">;a3<i1,i2>} + K{a1<i1,i2>;a8<" + i + L">} * L{a8<" + i +
+                L">;a3<i1,i2>}) * T{a3<i1,i2>;a5<" + t + L">}");
+  };
+
+  // The two sums are relabelings of each other, i1 <-> i2, yet two values: a
+  // composite spells its pair in label order, <i1,i2>, in both, so the inner
+  // tile at outer position (p,q) is the pair-(q,p) block of the one and the
+  // pair-(p,q) block of the other. The layout fingerprint in the node id
+  // keeps such twins apart (see
+  // twins_whose_composites_carry_the_swapped_externals_are_two_slots).
+  REQUIRE(product(L"i1", L"i1").left()->hash_value() !=
+          product(L"i2", L"i1").left()->hash_value());
+  // which of the two T depends on tells the products of one sum apart
+  CHECK(product(L"i1", L"i1")->hash_value() !=
+        product(L"i1", L"i2")->hash_value());
+  // as it does the products of the two sums with one T
+  CHECK(product(L"i1", L"i1")->hash_value() !=
+        product(L"i2", L"i1")->hash_value());
+  // the products that are relabelings of each other, i1 <-> i2, are two
+  // values for the reason the sums are
+  CHECK(product(L"i1", L"i1")->hash_value() !=
+        product(L"i2", L"i2")->hash_value());
+  CHECK(product(L"i1", L"i2")->hash_value() !=
+        product(L"i2", L"i1")->hash_value());
+}
+
+TEST_CASE("an index of two slots may also be a proto-index of a Sum factor",
+          "[eval][binarize]") {
+  using namespace sequant;
+
+  auto const parse = [](std::wstring const& s) {
+    return deserialize<ExprPtr>(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                    .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                    .def_col_symm = ColumnSymmetry::Nonsymm});
+  };
+  // i3 connects a slot of f with a slot of t and stays open, since the result
+  // depends on it through a4<i2,i3>. The modes of the sum depend on it too,
+  // so the tensor that stands for the sum in the network of the product
+  // carries it in an aux slot: a third slot, which is no slot of a vector
+  // space. The term that couples the pairs of a PNS-MP2 residual over
+  // localized occupied spinors has this shape.
+  auto const expr = parse(
+      L"f{i3;i1} * ((P{a1<i1,i2>;a7} * Q{a7;a3<i2,i3>} + "
+      L"K{a1<i1,i2>;a8} * L{a8;a3<i2,i3>}) * "
+      L"t{a3<i2,i3>,a4<i2,i3>;i3,i2})");
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  auto const root = binarize(expr);
+  REQUIRE(root->is_tensor());
+  auto const open = [&root](std::wstring_view label) {
+    return std::ranges::any_of(
+        root->canon_indices(),
+        [&label](Index const& ix) { return ix.label() == label; });
+  };
+  CHECK(open(L"i_1"));
+  CHECK(open(L"i_2"));
+  CHECK(open(L"i_3"));
+
+  // an open index in more than two slots of vector spaces is still refused
+  IndexSet kept;
+  kept.emplace(Index{L"i_1"});
+  REQUIRE_THROWS_WITH(
+      binarize(parse(L"T{a1;i1} * U{a2;i1} * V{a3;i1}"), kept),
+      Catch::Matchers::ContainsSubstring("hyperindices are not supported"));
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+}
+
+TEST_CASE("a Sum factor leaves the open indices of a product as a leaf does",
+          "[eval][binarize]") {
+  using namespace sequant;
+
+  // the indices of the result of a product, none if it is a scalar
+  auto const open = [](std::wstring const& s) {
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto const root = binarize(
+        deserialize<ExprPtr>(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                 .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                 .def_col_symm = ColumnSymmetry::Nonsymm}));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    std::set<std::wstring> labels;
+    if (root->is_tensor())
+      for (auto const& ix : root->canon_indices())
+        labels.emplace(ix.full_label());
+    return labels;
+  };
+
+  // i1 is in one slot, of X, and the other factor depends on it through
+  // a1<i1,i2>: i1 is open whether that factor is a leaf or a sum. The tensor
+  // that stands for the sum in the network of the product carries i1 in an
+  // aux slot, to place it, and that slot makes no contracted index of i1.
+  auto const leaf = open(L"X{i1;a1<i1,i2>} * K{a1<i1,i2>;a2<i2>}");
+  REQUIRE(leaf.contains(L"i_1"));
+  REQUIRE(leaf.contains(L"i_2"));
+  CHECK(open(L"X{i1;a1<i1,i2>} * (K{a1<i1,i2>;a2<i2>} + "
+             L"L{a1<i1,i2>;a2<i2>})") == leaf);
+
+  // likewise i1 and i2 that are in no slot at all, on which two sums depend
+  auto const pair = open(L"K{a1<i1,i2>;a2<i1,i2>} * M{a2<i1,i2>;a1<i1,i2>}");
+  REQUIRE(pair == std::set<std::wstring>{L"i_1", L"i_2"});
+  CHECK(open(L"(K{a1<i1,i2>;a2<i1,i2>} + L{a1<i1,i2>;a2<i1,i2>}) * "
+             L"(M{a2<i1,i2>;a1<i1,i2>} + N{a2<i1,i2>;a1<i1,i2>})") == pair);
+
+  // an index in a slot of each of two tensors is contracted in either form
+  auto const contracted =
+      open(L"X{i1;a1<i1,i2>} * K{a1<i1,i2>;a2<i2>} * Y{a2<i2>;i1}");
+  REQUIRE(contracted == std::set<std::wstring>{L"i_2"});
+  CHECK(open(L"X{i1;a1<i1,i2>} * (K{a1<i1,i2>;a2<i2>} + "
+             L"L{a1<i1,i2>;a2<i2>}) * Y{a2<i2>;i1}") == contracted);
 }
 
 TEST_CASE("proto-index-liveness", "[eval]") {
@@ -1495,9 +1611,9 @@ TEST_CASE("tot_leaf_canonical_spelling_and_phase", "[eval_expr][tot][phase]") {
 TEST_CASE("leaf_reorder_phase_hoists_into_parents", "[eval_expr][tot][phase]") {
   // Products and sums that differ only by the slot order of an antisymmetric
   // ToT leaf: the leaf's reorder parity is a child _transform_ (its hash is
-  // phase-blind), so the parents occupy _one_ slot. A product carries the
-  // parity in its own transform (phases hoist multiplicatively); a sum
-  // hoists a uniform parity and salts a mixed one -- otherwise one slot
+  // phase-blind). Products occupy _one_ slot and carry the parity in their
+  // own transforms (phases hoist multiplicatively); a sum has phase 1, and
+  // its hash includes the parity of each summand -- otherwise one slot
   // would hold sign-different values for the two spellings.
   using namespace sequant;
   auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
@@ -1534,12 +1650,14 @@ TEST_CASE("leaf_reorder_phase_hoists_into_parents", "[eval_expr][tot][phase]") {
   auto s23 = sum(prod(L"g", a2, a3), prod(L"h", a2, a3));
   auto s32 = sum(prod(L"g", a3, a2), prod(L"h", a3, a2));
   auto s_mixed = sum(prod(L"g", a2, a3), prod(L"h", a3, a2));
-  // uniform parity: one slot, the parity hoisted
-  REQUIRE(s23->hash_value() == s32->hash_value());
-  REQUIRE(s23->canon_phase() * s32->canon_phase() == -1);
-  // mixed parity: not a whole-node transform -> its own slot
-  REQUIRE(s_mixed->hash_value() != s23->hash_value());
+  // a sum has phase 1 whatever the parities of its summands, which are part
+  // of what identifies it: the three sums are three slots
+  REQUIRE(s23->canon_phase() == 1);
+  REQUIRE(s32->canon_phase() == 1);
   REQUIRE(s_mixed->canon_phase() == 1);
+  REQUIRE(s23->hash_value() != s32->hash_value());
+  REQUIRE(s_mixed->hash_value() != s23->hash_value());
+  REQUIRE(s_mixed->hash_value() != s32->hash_value());
 }
 
 TEST_CASE("sum_slot_identity_covers_every_summand", "[eval_expr][sum]") {
@@ -2639,11 +2757,33 @@ TEST_CASE("binarize-broadcast-sum", "[EvalExpr][broadcast]") {
   SECTION("a broadcast summand carrying a non-head index") {
     const ResultExpr res =
         deserialize<ResultExpr>(L"D{i_1;a_1} = ε{;a_1} + f{i_1,i_2;i_2}");
+    REQUIRE_FALSE(is_valid(res));
     REQUIRE_THROWS_WITH(
         binarize(res),
         Catch::Matchers::ContainsSubstring("carries index i_2") &&
             Catch::Matchers::ContainsSubstring(
                 "that is not an index of the result"));
+  }
+
+  SECTION("is_valid agrees with binarize on Hadamard products and traces") {
+    for (std::wstring_view spec : {
+             L"R{a_1;i_1} = f{a_1;i_1} g{i_1;}",
+             L"R{a_1;i_1} = f{a_1;i_1} g{i_1;} + k{a_1;}",
+             L"R{a_1;i_1} = f{a_1;i_1} g{i_1;} + k{a_1;i_2} m{i_2;}",
+             L"R{i_1;a_1} = f{i_1;a_1} + h{i_2;i_2}",
+             L"R{i_1;a_1} = f{i_1;a_1} + x h{i_2;i_2}",
+             L"R{i_1;a_1} = f{a_1;} + g{i_1;} h{i_2;i_2}",
+         }) {
+      CAPTURE(toUtf8(spec));
+      const ResultExpr res = deserialize<ResultExpr>(spec);
+      bool binarizes = true;
+      try {
+        (void)binarize(res);
+      } catch (const Exception&) {
+        binarizes = false;
+      }
+      REQUIRE(is_valid(res) == binarizes);
+    }
   }
 
   SECTION("a nested Sum broadcasts at the top level only") {
@@ -3316,4 +3456,65 @@ TEST_CASE("binarize-system-strict-braket", "[EvalExpr][inline]") {
   REQUIRE(e.size() == e_lax.size());
   REQUIRE(e.right()->is_equation_boundary());
   REQUIRE(e.right()->hash_value() == e_lax.right()->hash_value());
+}
+
+TEST_CASE("to_expr of a leaf written out of canonical order", "[EvalExpr]") {
+  using namespace sequant;
+  // the canonical order of the bra is i_3, a_1: the leaf as written is the
+  // negative of its node's expression
+  const TensorSymmetries antisymm{.perm = Symmetry::Antisymm};
+  auto const written =
+      ex<Tensor>(L"t", bra{L"a_1", L"i_3"}, ket{L"i_1", L"i_2"}, antisymm);
+  auto const sorted =
+      ex<Tensor>(L"t", bra{L"i_3", L"a_1"}, ket{L"i_1", L"i_2"}, antisymm);
+  auto const W = ex<Tensor>(L"W", bra{L"i_1", L"i_2"}, ket{L"a_1", L"i_3"},
+                            TensorSymmetries{.perm = Symmetry::Nonsymm});
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  auto const tree_of = [](ExprPtr const& expr) { return binarize(expr); };
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  auto const minus = [](ExprPtr const& expr) {
+    return ex<Constant>(-1) * expr;
+  };
+
+  REQUIRE(tree_of(written)->canon_phase() == -1);
+  REQUIRE(*tree_of(written)->expr() == *sorted);
+  REQUIRE(*to_expr(tree_of(sorted)) == *sorted);
+  REQUIRE(*to_expr(tree_of(written)) == *minus(sorted));
+
+  auto const product = to_expr(tree_of(written * W));
+  REQUIRE(product->is<Product>());
+  // the sign is in the scalar of the product
+  REQUIRE(product->as<Product>().scalar() == -1);
+  REQUIRE(product->as<Product>().size() == 2);
+  REQUIRE(*product->as<Product>().factor(0) == *sorted);
+  REQUIRE(*product->as<Product>().factor(1) == *W);
+
+  // an odd power keeps the sign, an even one does not
+  REQUIRE(*to_expr(tree_of(pow(written, rational{-1}))) ==
+          *minus(pow(sorted, rational{-1})));
+  REQUIRE(*to_expr(tree_of(pow(written, rational{2}))) ==
+          *pow(sorted, rational{2}));
+
+  // a scalar factor multiplies the sign, whatever it scales
+  REQUIRE(*to_expr(tree_of(ex<Constant>(2) * written)) ==
+          *(ex<Constant>(-2) * sorted));
+  REQUIRE(*to_expr(tree_of(ex<Constant>(2) * pow(written, rational{-1}))) ==
+          *(ex<Constant>(-2) * pow(sorted, rational{-1})));
+  REQUIRE(*to_expr(tree_of(ex<Constant>(2) * written * W)) ==
+          *(ex<Constant>(-2) * sorted * W));
+  auto const Y = ex<Tensor>(L"Y", bra{L"i_1", L"i_2"}, ket{L"a_1", L"i_3"},
+                            TensorSymmetries{.perm = Symmetry::Nonsymm});
+  auto const scaled_sum = to_expr(tree_of(ex<Constant>(2) * (W + Y)));
+  REQUIRE(scaled_sum->is<Product>());
+  REQUIRE(scaled_sum->as<Product>().scalar() == 2);
+  REQUIRE(scaled_sum->as<Product>().size() == 1);
+  REQUIRE(*scaled_sum->as<Product>().factor(0) == *(W + Y));
+
+  // a leaf under a head is wrapped in a Product node made from the head, which
+  // has no leaf phase however the head is spelled
+  auto const head = written->as<Tensor>();
+  auto const root = binarize(ResultExpr(head, written));
+  REQUIRE(root->op_type() == EvalOp::Product);
+  REQUIRE(root->leaf_phase() == 1);
+  REQUIRE(root.left()->leaf_phase() == -1);
 }

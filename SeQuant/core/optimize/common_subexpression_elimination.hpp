@@ -159,31 +159,33 @@ class SubexpressionReplacer {
     std::optional<TreeNode> intermediate_definition;
     if (label_it == end(cse_names)) {
       cse_names.emplace(tree, label);
-      cse_phases.emplace(tree, tree->canon_phase());
       // Store tree as the way to compute the current CSE (under the
       // designated name and with canonical indexing)
       // Since tree node objects are immutable, we have to disassemble
       // and reassemble the tree in order to get the desired outcome.
 
+      // The CSE holds the canonical form of the tree, which every tree it
+      // stands for is its own phase times (see below); the tree as written,
+      // which to_expr() gives, is its phase times that form.
+      ExprPtr canonical = to_expr(tree);
+      if (tree->canon_phase() != 1) {
+        canonical = ex<Constant>(tree->canon_phase()) * canonical;
+      }
       ResultExpr intermediate = [&]() {
         if (expr->is<Tensor>()) {
-          return ResultExpr(expr->as<Tensor>(), to_expr(tree));
+          return ResultExpr(expr->as<Tensor>(), std::move(canonical));
         }
 
-        return ResultExpr(expr->as<Variable>(), to_expr(tree));
+        return ResultExpr(expr->as<Variable>(), std::move(canonical));
       }();
 
       intermediate_definition = expr_to_tree(intermediate);
     }
 
-    // the intermediate is the value its defining occurrence denotes
-    // (to_expr), and every occurrence sharing the slot denotes the slot's
-    // value times its own phase, so a use is the intermediate times the
-    // product of the two phases
-    if (auto const phase =
-            static_cast<std::int8_t>(tree->canon_phase() * cse_phases.at(tree));
-        phase != 1) {
-      expr *= ex<Constant>(phase);
+    // the intermediate is the canonical form (see above), and every
+    // occurrence it stands for is that form times its own phase
+    if (tree->canon_phase() != 1) {
+      expr *= ex<Constant>(tree->canon_phase());
     }
 
     if (tree.root()) {
@@ -228,7 +230,6 @@ class SubexpressionReplacer {
       &subexpressions;
   const Transformer &expr_to_tree;
   SubexpressionNames<TreeNode, force_hash_collisions> cse_names;
-  SubexpressionPhases<TreeNode, force_hash_collisions> cse_phases;
   std::size_t name_counter = 1;
   const LabelGenerator &label_gen;
   std::vector<std::size_t> cse_definition_indices;

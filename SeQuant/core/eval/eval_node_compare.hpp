@@ -399,14 +399,6 @@ using SubexpressionNames =
                        SubexpressionHasher<TreeNode, force_hash_collisions>,
                        SubexpressionEqualityComparator<TreeNode>>;
 
-/// A map between (sub)trees and the phase of the occurrence that defines the
-/// associated intermediate (see SubexpressionReplacer)
-template <typename TreeNode, bool force_hash_collisions = false>
-using SubexpressionPhases =
-    std::unordered_map<TreeNode, std::int8_t,
-                       SubexpressionHasher<TreeNode, force_hash_collisions>,
-                       SubexpressionEqualityComparator<TreeNode>>;
-
 }  // namespace sequant
 
 #endif  // SEQUANT_EVAL_EVAL_NODE_COMPARE_HPP
