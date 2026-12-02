@@ -10,6 +10,7 @@
 
 #include <nlohmann/json_fwd.hpp>
 
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
@@ -30,6 +31,17 @@ std::unique_ptr<ExpressionFilter::Rule> parse_contains_expr(
 /// full-match regular expressions).
 std::unique_ptr<ExpressionFilter::Rule> parse_contains_label(
     const nlohmann::json &spec);
+
+/// Parses @p value, a rule or a non-empty array of rules selecting tensors,
+/// into a filter that matches if any rule does. A rule is either a label
+/// pattern (string) or an object holding "expr" (compared in block mode unless
+/// it gives "tensor_equality_mode") or "label". @p name names the option in
+/// errors.
+std::unique_ptr<ExpressionFilter> parse_tensor_filter(
+    const nlohmann::json &value, const std::string &name);
+
+/// Reads a non-negative integer from @p value, using @p what in errors
+std::size_t parse_count(const nlohmann::json &value, const std::string &what);
 
 class FilterStep : public ProcessingStep {
  public:

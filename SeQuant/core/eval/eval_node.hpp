@@ -15,6 +15,8 @@
 
 #include <range/v3/algorithm/count_if.hpp>
 
+#include <functional>
+
 namespace sequant {
 
 template <meta::eval_node Node>
@@ -258,12 +260,17 @@ AsyCost asy_cost(Node const& node, F const& cost_fn = {}) {
 ///        storage required for evaluating the node as an AsyCost object. The
 ///        minimum storage is the largest amount of storage required for
 ///        evaluating the node and its children.
+/// \param less Orders the storage of two steps. The default,
+///             AsyCost::operator<, orders by symbolic polynomial degree; at
+///             actual index-space sizes a lower-degree step can be the larger
+///             one, which a comparison of AsyCost::ops() takes into account.
 /// \return The minimum storage required for evaluating the given node.
 ///
-AsyCost min_storage(meta::eval_node auto const& node) {
+template <typename Less = std::less<>>
+AsyCost min_storage(meta::eval_node auto const& node, Less less = {}) {
   using detail::basis_counts;
   auto result = AsyCost::zero();
-  auto visitor = [&result](meta::eval_node auto const& n) {
+  auto visitor = [&result, &less](meta::eval_node auto const& n) {
     auto cost = AsyCost::zero();
     if (n.leaf() && n->is_tensor())
       cost = AsyCost{basis_counts(n->as_tensor())};
@@ -279,7 +286,7 @@ AsyCost min_storage(meta::eval_node auto const& node) {
     } else {
       // do nothing
     }
-    result = std::max(result, cost);
+    result = std::max(result, cost, less);
   };
   node.visit(visitor);
   return result;

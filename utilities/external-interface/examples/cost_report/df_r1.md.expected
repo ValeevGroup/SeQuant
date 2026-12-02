@@ -19,6 +19,7 @@ Total operations (symbolic): 2*i^2a^2Κ + 2*iaΚ^2
 | Rank | Result | Spaces | Uses | Construction | Operations |
 |---|---|---|---|---|---|
 | 1 | I(i_1,a_1,Κ_2) | OVX | 1 | (B(a_1,i_1,Κ_1) * c(Κ_1,Κ_2)) | 2*iaΚ^2 |
+| 2 | R1(a_1,a_2,i_1,i_2) | VVOO | 1 | ((B(a_1,i_1,Κ_1) * c(Κ_1,Κ_2)) * B(a_2,i_2,Κ_2)) | 2*i^2a^2Κ |
 
 ### Shape census
 
