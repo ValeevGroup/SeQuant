@@ -261,7 +261,8 @@ where the integrals and the orbitals depend on the geometry.
 being the list of the spaces of a leaf's slots. Unlike ``diff``, it is normalized as a density: the first-order change
 of ``E`` is the sum over the blocks of the derivative times the change of the leaf, summed over every element of the
 block, not only the independent ones. Blocks that a symmetry of the leaf maps onto one another hold the same elements
-and are returned once.
+and are returned once. Blocks that share only some of their elements, such as ``f{p;a}`` and ``f{i;a}``, are returned
+each with the derivative by its own leaves: the sum over the blocks still counts every leaf once.
 
 :func:`sequant::mbpt::spbasis_rotation_gradient` (``SeQuant/domain/mbpt/spbasis_rotation_gradient.hpp``) returns the
 derivative of ``E`` by a transformation :math:`1 + \kappa` of the single-particle basis, :math:`X_{qp} = \partial E /

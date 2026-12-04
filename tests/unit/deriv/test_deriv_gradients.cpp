@@ -204,6 +204,61 @@ TEST_CASE("deriv/gradients/tensors", "[deriv][gradients]") {
                 .empty());
   }
 
+  SECTION("blocks that share some of their elements") {
+    // f{i;a} is a part of f{p;a}: each is an entry, the derivative by its own
+    // leaves, whichever is met first
+    for (const auto* E : {L"f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N + "
+                          L"f{p_1;a_1}:N-N-N u{a_1;p_1}:N-N-N",
+                          L"f{p_1;a_1}:N-N-N u{a_1;p_1}:N-N-N + "
+                          L"f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N"}) {
+      const auto blocks = tensor_derivatives(T(E), L"f");
+      REQUIRE(blocks.size() == 2);
+      for (const auto& [x, G] : blocks) {
+        const auto& x_t = x->as<Tensor>();
+        const bool wide = x_t.bra()[0].space() == Index(L"p_1").space();
+        const container::map<Index, Index> to_x{
+            {Index(wide ? L"p_1" : L"i_1"), x_t.bra()[0]},
+            {Index(L"a_1"), x_t.ket()[0]}};
+        REQUIRE_THAT(
+            G, EquivalentTo(transform_expr(
+                   T(wide ? L"u{a_1;p_1}:N-N-N" : L"t{a_1;i_1}:N-N-N"), to_x)));
+      }
+      euler(T(E), L"f", 2);
+    }
+    // neither block holds the other
+    euler(T(L"f{i_1;p_1}:N-N-N t{p_1;i_1}:N-N-N + "
+            L"f{p_1;a_1}:N-N-N u{a_1;p_1}:N-N-N"),
+          L"f", 2);
+    // a block shares elements with its own images: g{i,p;a,a} and g{p,i;a,a}
+    // share g{i,i;a,a}, a block and its bra-ket exchange share g{a,a;a,a}
+    euler(T(L"W{a_1,a_2;i_1,p_1}:N-N-N g{i_1,p_1;a_1,a_2}:A-N-S + "
+            L"V{a_1,a_2;p_1,p_2}:N-N-N g{p_1,p_2;a_1,a_2}:A-N-S + "
+            L"U{a_1,a_2;i_1,i_2}:N-N-N g{i_1,i_2;a_1,a_2}:A-N-S"),
+          L"g", 3);
+    euler(T(L"W{p_1,p_2;a_1,a_2}:N-N-N g{a_1,a_2;p_1,p_2}:A-S-S"), L"g", 1);
+    euler(T(L"W{p_1,p_2;a_1,a_2}:N-N-N g{a_1,a_2;p_1,p_2}:A-S-S + "
+            L"V{a_1,a_2;p_1,p_2}:N-N-N g{p_1,p_2;a_1,a_2}:A-S-S"),
+          L"g", 1);
+    euler(T(L"g{i_1,i_2;a_1,a_2}:A-S-S g{a_1,a_2;p_1,p_2}:A-S-S "
+            L"V{p_1,p_2;i_1,i_2}:N-N-N"),
+          L"g", 2, 2);
+    // a block of a definition holds one of the function
+    const container::svector<ResultExpr> defs{
+        ResultExpr(Tensor(L"D", bra{L"p_7"}, ket{L"a_7"}, Symmetry::Nonsymm),
+                   T(L"2 f{p_7;a_7}:N-N-N"))};
+    const auto blocks =
+        tensor_derivatives(T(L"D{p_1;a_1}:N-N-N t{a_1;p_1}:N-N-N + "
+                             L"f{i_1;a_1}:N-N-N U{a_1;i_1}:N-N-N"),
+                           L"f", defs);
+    REQUIRE(blocks.size() == 2);
+    ExprPtr sum = ex<Constant>(0);
+    for (const auto& [x, G] : blocks) sum = sum + G * x;
+    deriv::test::require_same(sum,
+                              T(L"2 f{p_1;a_1}:N-N-N t{a_1;p_1}:N-N-N + "
+                                L"f{i_1;a_1}:N-N-N U{a_1;i_1}:N-N-N"),
+                              {}, {});
+  }
+
   SECTION("leaves held through a definition") {
     const container::svector<ResultExpr> defs{
         ResultExpr(Tensor(L"D", bra{L"i_7"}, ket{L"a_7"}, Symmetry::Nonsymm),
@@ -222,12 +277,6 @@ TEST_CASE("deriv/gradients/tensors", "[deriv][gradients]") {
   }
 
   SECTION("rejections") {
-    REQUIRE_THROWS_WITH(
-        tensor_derivatives(T(L"f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N + "
-                             L"f{p_1;a_1}:N-N-N u{a_1;p_1}:N-N-N"),
-                           L"f"),
-        "deriv::tensor_derivatives: two blocks overlap without being one "
-        "block");
     REQUIRE_THROWS_WITH(
         tensor_derivatives(T(L"f{i_1;a_1<i_1>}:N-N-N t{a_1<i_1>;i_1}:N-N-N"),
                            L"f"),

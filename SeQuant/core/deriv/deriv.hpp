@@ -112,15 +112,22 @@ struct TensorDerivative {
 /// expressions of @p definitions , and those spelled as the adjoint
 /// (`t⁺`) where that holds the elements of the tensor labelled @p label :
 /// pass the label of the tensor, not that of its adjoint.
-/// Each derivative is `diff(E, {variable}, definitions)` divided by the number
-/// of operations that keep the block.
+///
+/// Each derivative is that by the leaves of its own block, those of every
+/// other block held fixed. Blocks may share some of their elements, as
+/// `f{p;a}` and `f{i;a}` do, or a block and one that an operation maps it
+/// onto, as `g{i,p;a,a}` and `g{p,i;a,a}`: the sum above still counts every
+/// leaf once, and the derivative by an element that several entries hold is
+/// the sum of theirs at that element. Where no two blocks share elements,
+/// each derivative is `diff(E, {variable}, definitions)` divided by the
+/// number of operations that keep the block.
 ///
 /// This is the density that multiplies the derivative of the leaves in the
 /// derivative of @p E by a parameter the leaves depend on. Where the adjoint
 /// spelling of a leaf holds other numbers than the leaf (see diff()), its
 /// blocks are entries of their own.
-/// @throw Exception what diff() throws; for a leaf with the label that has
-/// protoindices; and for two blocks that overlap without being one block
+/// @throw Exception what diff() throws, and for a leaf with the label that
+/// has protoindices
 [[nodiscard]] container::svector<TensorDerivative> tensor_derivatives(
     const ExprPtr& E, std::wstring_view label,
     const container::svector<ResultExpr>& definitions);
