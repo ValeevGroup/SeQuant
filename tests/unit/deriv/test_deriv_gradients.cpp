@@ -259,6 +259,38 @@ TEST_CASE("deriv/gradients/tensors", "[deriv][gradients]") {
                               {}, {});
   }
 
+  SECTION("a definition used over other spaces than those of its head") {
+    const container::svector<ResultExpr> defs{
+        ResultExpr(Tensor(L"D", bra{L"p_7"}, ket{L"a_7"}, Symmetry::Nonsymm),
+                   T(L"2 f{p_7;a_7}:N-N-N")),
+        ResultExpr(Tensor(L"Q", bra{L"p_7"}, ket{L"p_8"}, Symmetry::Nonsymm),
+                   T(L"f{p_7;p_9}:N-N-N f{p_9;p_8}:N-N-N")),
+        ResultExpr(Tensor(L"Y", bra{L"p_7"}, ket{L"a_7"}, Symmetry::Nonsymm),
+                   T(L"D{p_7;a_7}:N-N-N"))};
+    // the leaves of f are those of each use: f{i;a}, f{p;a}; f{i;p}, f{p;a};
+    // f{i;a} through two definitions
+    const auto check = [&](std::wstring_view E, std::wstring_view written_out,
+                           std::size_t entries) {
+      const auto blocks = tensor_derivatives(T(E), L"f", defs);
+      REQUIRE(blocks.size() == entries);
+      ExprPtr sum = ex<Constant>(0);
+      for (const auto& [x, G] : blocks) sum = sum + projected(G) * x;
+      deriv::test::require_same(sum, T(written_out), {}, {});
+    };
+    check(L"D{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N",
+          L"2 f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N", 1);
+    check(
+        L"D{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N + "
+        L"D{p_1;a_1}:N-N-N u{a_1;p_1}:N-N-N",
+        L"2 f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N + "
+        L"2 f{p_1;a_1}:N-N-N u{a_1;p_1}:N-N-N",
+        2);
+    check(L"Q{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N",
+          L"2 f{i_1;p_9}:N-N-N f{p_9;a_1}:N-N-N t{a_1;i_1}:N-N-N", 2);
+    check(L"Y{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N",
+          L"2 f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N", 1);
+  }
+
   SECTION("leaves held through a definition") {
     const container::svector<ResultExpr> defs{
         ResultExpr(Tensor(L"D", bra{L"i_7"}, ket{L"a_7"}, Symmetry::Nonsymm),
@@ -268,11 +300,12 @@ TEST_CASE("deriv/gradients/tensors", "[deriv][gradients]") {
                              L"f{i_1;i_2}:N-N-N U{i_2;i_1}:N-N-N"),
                            L"f", defs);
     REQUIRE(blocks.size() == 2);
-    // the block met first is that of E itself, then that of the definition
-    const auto& x = blocks[1].variable->as<Tensor>();
+    // the blocks in the order their leaves are met, a definition read where
+    // it is used
+    const auto& x = blocks[0].variable->as<Tensor>();
     const container::map<Index, Index> to_x{{Index(L"i_1"), x.bra()[0]},
                                             {Index(L"a_1"), x.ket()[0]}};
-    REQUIRE_THAT(blocks[1].derivative,
+    REQUIRE_THAT(blocks[0].derivative,
                  EquivalentTo(transform_expr(T(L"2 t{a_1;i_1}:N-N-N"), to_x)));
   }
 

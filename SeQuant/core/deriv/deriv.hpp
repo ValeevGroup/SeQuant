@@ -108,8 +108,9 @@ struct TensorDerivative {
 /// that an operation of the leaves (see diff()) maps onto one another hold
 /// the same elements and are one entry, spelled as the block met first; so
 /// are a block and its bra-ket exchange where the adjoint spelling of a leaf
-/// holds the elements of the leaf. The leaves include those in the
-/// expressions of @p definitions , and those spelled as the adjoint
+/// holds the elements of the leaf. The leaves include those that @p E holds
+/// through @p definitions , over the spaces of each use of a definition and
+/// not those of its head, and those spelled as the adjoint
 /// (`t⁺`) where that holds the elements of the tensor labelled @p label :
 /// pass the label of the tensor, not that of its adjoint.
 ///

@@ -1009,7 +1009,7 @@ container::svector<TensorDerivative> tensor_derivatives(
   container::svector<ExprPtr> leaves;
   container::svector<container::svector<Block>> classes;
   container::set<std::wstring> taken;
-  const auto visit = [&](const ExprPtr& expr) {
+  const auto visit = [&](const auto& self, const ExprPtr& expr) -> void {
     auto e = expr->clone();
     expand(e);
     for (const auto& term : terms_of(e))
@@ -1017,6 +1017,16 @@ container::svector<TensorDerivative> tensor_derivatives(
         for (const auto& i : get_used_indices(f)) taken.emplace(i.label());
         auto base = f->is<TensorPower>() ? f->as<TensorPower>().base() : f;
         if (!base->is<Tensor>()) continue;
+        // the leaves that E holds through a definition are over the spaces
+        // of this use of it
+        if (const auto* def = definition_of(base->as<Tensor>(), definitions)) {
+          if (std::ranges::any_of(base->as<Tensor>().slots(),
+                                  &Index::has_proto_indices))
+            throw Exception(
+                "deriv::diff: a leaf with a definition has protoindices");
+          self(self, instantiate(*def, base->as<Tensor>(), taken));
+          continue;
+        }
         if (base->as<Tensor>().label() != label) {
           auto flipped = adjoint(base);
           if (flipped->as<Tensor>().label() != label ||
@@ -1036,10 +1046,10 @@ container::svector<TensorDerivative> tensor_derivatives(
         classes.push_back(images(t, b));
       }
   };
-  visit(E);
-  // the leaves that E holds through its definitions
-  for (const auto& d : definitions)
-    if (d.expression()) visit(d.expression());
+  // no definition depends on itself
+  check_definitions(definitions, ex<Tensor>(label, bra{}, ket{}),
+                    "deriv::diff: ");
+  visit(visit, E);
 
   container::svector<TensorDerivative> result;
   const auto unused = unused_label_validator(std::move(taken));
