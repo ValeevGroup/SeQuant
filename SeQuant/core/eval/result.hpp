@@ -44,6 +44,16 @@ namespace detail {
       std::string{"Not implemented in this derived class: "}.append(msg)};
 }
 
+/// \throw Exception if \p t carries a time reversal, which
+///        Result::apply_transform does not apply (see
+///        BackendArrayOps::time_reverse)
+inline void check_no_time_reversal(CanonTransform const& t) {
+  if (t.time_reversed)
+    throw Exception(
+        "Result::apply_transform: the time reversal of a transform is "
+        "applied through BackendArrayOps::time_reverse, not here");
+}
+
 // It is an iterator type
 template <typename It>
 struct IterPair {
@@ -294,6 +304,11 @@ class Result {
   /// transform (returns the ResultPtr unchanged, exactly as apply_phase
   /// short-circuits phase==1). Not pure: only data-bearing results
   /// implement it; the default throws.
+  /// \note The time reversal of \p t (CanonTransform::time_reversed) is not
+  ///       this method's: the caller applies it first, through
+  ///       BackendArrayOps::time_reverse (see transform_result in eval.hpp),
+  ///       and an implementation throws if \p t still carries one (see
+  ///       check_no_time_reversal).
   ///
   [[nodiscard]] virtual ResultPtr apply_transform(
       CanonTransform /*t*/, std::array<std::any, 2> const& /*ann*/) const {
@@ -573,6 +588,28 @@ class Result {
   [[nodiscard]] virtual std::size_t measured_size_in_bytes() const {
     return size_in_bytes();
   }
+
+  /// @return what stands for this value -- a slice or a time-reversal view
+  ///         of \p source, or another value read from it -- while it keeps
+  ///         \p source alive beside itself: the value its reader took over
+  ///         (the last read of a cell, CellRegistry::take; a cache entry at
+  ///         its last access; a leaf nobody else holds), which the view holds
+  ///         through the op that consumes it. Null (the default) where the
+  ///         backend accounts for that itself: TiledArray's views report their
+  ///         parent's bytes when they are its only holder
+  ///         (measured_size_in_bytes). The dry run, whose views own no bytes,
+  ///         keeps \p source (see held_value).
+  [[nodiscard]] virtual ResultPtr holding_source(
+      ResultPtr const& source) const {
+    (void)source;
+    return nullptr;
+  }
+
+  /// @return the value this result keeps alive beside itself (see
+  ///         holding_source), or null. A working-set sample counts it once,
+  ///         and not when it is counted otherwise (an operand of the same op,
+  ///         a resident value; log::working_set_given).
+  [[nodiscard]] virtual ResultPtr held_value() const { return nullptr; }
 
   /// Diagnostic (analysis-only): force any deferred/asynchronous computation
   /// backing this result to complete. Default no-op (scalars are always ready);

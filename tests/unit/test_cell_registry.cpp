@@ -154,6 +154,78 @@ TEST_CASE("cell read resolver: declared slice against the batch context",
   CHECK(res.operand_drained(77));
 }
 
+TEST_CASE("cell read resolver: a read is sliced where its source cell is",
+          "[cell_registry][time-reversal]") {
+  // The positions a fetched value is a slice along: those of the Read's own
+  // slice and those its source cell is sliced at -- a form built inside the
+  // loop (cell 1 of make_table, read whole by cell 2) or an Assemble cell
+  // inside an enclosing loop -- which the table leaves out of the Read. A
+  // read through a time reversal checks all of them.
+  using sequant::eval::LoopKey;
+  auto cm = std::make_shared<sequant::eval::dryrun::CostModel const>(
+      cell_registry_test_regime());
+  sequant::container::svector<sequant::Index> idx{sequant::Index{L"i_1"}};
+  sequant::ResultPtr const leaf =
+      std::make_shared<sequant::eval::dryrun::ResultDryRun>(idx, cm);
+  sequant::eval::BatchContext ctx;
+  ctx.push_back({sequant::Index{L"i_1"},
+                 sequant::eval::DagScopeLevel{1, L"i", 0, 0, 0},
+                 {2, 4},
+                 std::nullopt});
+  using slicing_t =
+      sequant::container::svector<std::pair<std::size_t, LoopKey>>;
+  {
+    auto const t = make_table();
+    CellRegistry reg(t);
+    reg.set(0, leaf);
+    reg.set(1, leaf->slice_mode(0, 2, 4));
+    CellReadResolver res(reg, [](std::size_t h) -> std::optional<std::size_t> {
+      if (h == 0 || h == 1) return h;
+      return std::nullopt;
+    });
+    res.begin_consumer(2);
+    REQUIRE(res.fetch(0, ctx).has_value());  // the Read slices the leaf
+    CHECK(res.last_slicing() == slicing_t{{0, LoopKey{1, 0}}});
+    REQUIRE(res.fetch(1, ctx).has_value());  // read whole, built sliced
+    CHECK(res.last_slicing() == slicing_t{{0, LoopKey{1, 0}}});
+    CHECK(res.last_sliced_positions() ==
+          sequant::container::svector<std::size_t>{0});
+  }
+  {
+    // an Assemble cell over an inner loop (2,0), inside the enclosing loop
+    // (1,0) it is sliced by, read whole by a consumer in the enclosing loop
+    CellTable t;
+    TableCell src;
+    src.value_id = 0;
+    src.production.kind = ProductionKind::Build;
+    src.scope.path = {{LoopKey{1, 0}, 0}, {LoopKey{2, 0}, 0}};
+    src.sliced = {{0, LoopKey{1, 0}}};
+    t.cells.push_back(src);
+    TableCell a;
+    a.value_id = 0;
+    a.production.kind = ProductionKind::Assemble;
+    a.production.source = 0;
+    a.scope.path = {{LoopKey{1, 0}, 0}};
+    a.sliced = {{0, LoopKey{1, 0}}};
+    t.cells.push_back(a);
+    TableCell c;
+    c.value_id = 1;
+    c.production.kind = ProductionKind::Build;
+    c.scope.path = {{LoopKey{1, 0}, 0}};
+    t.cells.push_back(c);
+    t.reads.push_back(Read{2, 0, 1, {}, {}});
+    CellRegistry reg(t);
+    reg.set(1, leaf->slice_mode(0, 2, 4));
+    CellReadResolver res(reg, [](std::size_t h) -> std::optional<std::size_t> {
+      if (h == 0) return h;
+      return std::nullopt;
+    });
+    res.begin_consumer(2);
+    REQUIRE(res.fetch(0, ctx).has_value());
+    CHECK(res.last_slicing() == slicing_t{{0, LoopKey{1, 0}}});
+  }
+}
+
 TEST_CASE("resolver-leaf-first-touch", "[cell_registry]") {
   auto const t = make_table();
   CellRegistry reg(t);

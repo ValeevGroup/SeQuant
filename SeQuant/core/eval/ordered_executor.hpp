@@ -325,6 +325,42 @@ ordered_range_of(eval::BatchContext const& ctx, LoopKey const& key) {
   return std::nullopt;
 }
 
+/// \throw SlicedTimeReversalImage if \p nd is read or stored as a
+///        time-reversal image and
+///        \p slicing slices it at a position by a loop instance of \p ctx
+///        over another loop space than \p nd's own index there. The image of
+///        a flavoured mode (entry None) is read at the partner flavour, so its
+///        slice must be the one of the loop over the reader's own flavour: a
+///        loop over the other flavour is another loop, whose block is not
+///        this reader's, unless the Kramers-blind loop fusion makes the loops
+///        over the two flavours one (see same_loop_space).
+template <typename node_t>
+void check_reversed_slicing_loops(
+    node_t const& nd,
+    container::svector<std::pair<std::size_t, LoopKey>> const& slicing,
+    eval::BatchContext const& ctx) {
+  if (!nd->canon_transform().time_reversed) return;
+  auto const& ix = nd->canon_indices();
+  for (auto const& [pos, key] : slicing) {
+    if (pos >= ix.size())
+      throw Exception(
+          "evaluate_ordered_schedule: a sliced position beyond the modes of "
+          "a node read as a time-reversal image");
+    for (auto const& e : ctx)
+      if (detail::same_key(e.level.key(), key) &&
+          !same_loop_space(e.axis, ix[pos]))
+        throw SlicedTimeReversalImage(
+            "evaluate_ordered_schedule: a value read or stored as a "
+            "time-reversal image (" +
+                nd->label() + ") is sliced at " + toUtf8(ix[pos].full_label()) +
+                " by the loop over " + toUtf8(e.axis.full_label()) +
+                ", not a loop over its own index's space (the loops over the "
+                "two Kramers flavours are one only under the Kramers-blind "
+                "loop fusion)",
+            ix[pos], SlicedTimeReversalImage::Cause::loop_over_other_flavour);
+  }
+}
+
 ///
 /// \brief Compute one cell's value, reading every operand through the cell
 /// table.
@@ -432,8 +468,31 @@ template <Trace EvalTrace, typename node_t, typename F, typename N, bool FHC>
   // left out of the prepasses' spine-unwinding.
   auto const read_operand = [&](auto&& self, node_t const& child) -> ResultPtr {
     std::size_t const key = value_key_of(child);
-    if (auto v = resolver.fetch(key, ctx))
-      return apply_canon_transform<EvalTrace>(child, std::move(*v), cache);
+    // a fetched value is a slice along the positions its source cell and its
+    // read slice it at (CellReadResolver::last_sliced_positions); a whole
+    // leaf is none
+    auto const sliced = [&resolver] {
+      auto const& at = resolver.last_sliced_positions();
+      return std::span<std::size_t const>{at.data(), at.size()};
+    };
+    ResultPtr taken;  // the value a last read takes over, if any
+    // What the read serves -- the value a last read took over, else what the
+    // registry handed out: the resident value itself, a value loaded from
+    // disk, or a slice -- stays alive beside the operand through the op when
+    // the operand is a view of it (a read through a non-trivial transform),
+    // as the TiledArray backend's view keeps its parent; the working set
+    // counts it once, and not when it is resident (log::working_set_given)
+    auto const served = [&](ResultPtr read) {
+      ResultPtr const source = taken ? taken : read;
+      return holding_source_of(
+          apply_canon_transform<EvalTrace>(child, std::move(read), cache, false,
+                                           sliced()),
+          source);
+    };
+    if (auto v = resolver.fetch(key, ctx, &taken)) {
+      check_reversed_slicing_loops(child, resolver.last_slicing(), ctx);
+      return served(std::move(*v));
+    }
     if (child.leaf()) {
       ResultPtr whole =
           fetch_leaf_traced<EvalTrace>(child, leaf_evaluator, cache);
@@ -445,9 +504,15 @@ template <Trace EvalTrace, typename node_t, typename F, typename N, bool FHC>
       // conversion away.
       resolver.record_leaf(key, whole);
       note_fresh_build(child, cache);
-      if (auto v = resolver.fetch(key, ctx))
-        return apply_canon_transform<EvalTrace>(child, std::move(*v), cache);
-      return apply_canon_transform<EvalTrace>(child, std::move(whole), cache);
+      if (auto v = resolver.fetch(key, ctx, &taken)) {
+        check_reversed_slicing_loops(child, resolver.last_slicing(), ctx);
+        return served(std::move(*v));
+      }
+      // a leaf that is no value of the table: nobody else holds it
+      return holding_source_of(
+          apply_canon_transform<EvalTrace>(child, whole, cache, false,
+                                           std::span<std::size_t const>{}),
+          whole);
     }
     // A transient of this production tree: computed in place from its own
     // operands. Its result is this leg's value directly -- a transient has no
@@ -614,6 +679,75 @@ struct OrderedRunRecorder {
   }
 };
 
+/// Makes the running results of a loop block's Assemble steps -- the summed
+/// accumulators and the scattered-into destinations the block holds until it
+/// closes, outside the registry -- count toward the peak metering for as long
+/// as this object lives: it is the hierarchy's external store
+/// (\c ExternalStore) on the chain root of the cache it is given, ahead of
+/// the one it found installed there, which it restores on destruction.
+///
+/// A result is counted once, and only if nothing else counts it already (a
+/// scope cache, the store found installed), and not while it is kept on disk.
+///
+/// \param cache a cache of the evaluation's chain
+/// \param acc, dest the block's running results, one per output (null until
+///        the output's first Assemble); may change while this object lives
+/// \param hashes the hash of each output's node, aligned with \p acc and
+///        \p dest
+template <typename N, bool FHC>
+class RunningResults {
+ public:
+  RunningResults(CacheManager<N, FHC>& cache,
+                 container::vector<ResultPtr> const& acc,
+                 container::vector<ResultPtr> const& dest,
+                 container::vector<std::size_t> const& hashes)
+      : root_{chain_root(cache)}, prev_{root_.external_store()} {
+    auto const each = [&acc, &dest, &hashes, root = &root_,
+                       prev = prev_](auto const& emit) {
+      for (auto const* vs : {&acc, &dest})
+        for (std::size_t k = 0; k != vs->size(); ++k) {
+          ResultPtr const& v = (*vs)[k];
+          if (!v || v->is_on_disk() || root->chain_holds(v) ||
+              (prev && prev->holds && prev->holds(v)))
+            continue;
+          emit(k < hashes.size() ? hashes[k] : std::size_t{0},
+               v->size_in_bytes());
+        }
+    };
+    store_.bytes = [each, prev = prev_]() -> std::size_t {
+      std::size_t bytes = prev && prev->bytes ? prev->bytes() : 0;
+      each([&bytes](std::size_t, std::size_t b) { bytes += b; });
+      return bytes;
+    };
+    store_.for_each =
+        [each, prev = prev_](
+            std::function<void(std::size_t, std::size_t)> const& emit) {
+          if (prev && prev->for_each) prev->for_each(emit);
+          each(emit);
+        };
+    store_.holds = [&acc, &dest, prev = prev_](ResultPtr const& value) {
+      return (prev && prev->holds && prev->holds(value)) ||
+             std::find(acc.begin(), acc.end(), value) != acc.end() ||
+             std::find(dest.begin(), dest.end(), value) != dest.end();
+    };
+    root_.set_external_store(&store_);
+  }
+  ~RunningResults() { root_.set_external_store(prev_); }
+  RunningResults(RunningResults const&) = delete;
+  RunningResults& operator=(RunningResults const&) = delete;
+
+ private:
+  static CacheManager<N, FHC>& chain_root(CacheManager<N, FHC>& c) {
+    CacheManager<N, FHC>* r = &c;
+    while (r->parent()) r = r->parent();
+    return *r;
+  }
+
+  CacheManager<N, FHC>& root_;
+  ExternalStore const* prev_;
+  ExternalStore store_;
+};
+
 ///
 /// \brief Realize one \c ScopeBlock's batch loop against \p parent_cache,
 /// executed entirely on the cell table.
@@ -730,14 +864,24 @@ void run_ordered_contracted_block(
   };
 
   // A cell holds the canonical orientation (see CellRegistry's own doc);
-  // compute_cell returns the node's oriented result, and the whole transform
-  // -- phase, elementwise conjugation and the bra<->ket relabeling alike -- is
-  // an involution, so a production converts by applying it back. Every reader
-  // (the resolver's fetch, and pre_results) applies it once more and so sees
-  // the oriented value again; a conjugation-bearing node converted by its
-  // phase alone would be read back conjugated.
-  auto const canonical = [](node_t const& nd, ResultPtr r) -> ResultPtr {
-    return convert_canon_orientation(nd, std::move(r));
+  // compute_cell returns the node's oriented result, so a production
+  // converts it by the inverse of the node's transform (the phase,
+  // conjugation and bra<->ket relabeling are involutions, a time reversal is
+  // not). Every reader (the resolver's fetch, and pre_results) applies the
+  // transform and so sees the oriented value again; a conjugation-bearing
+  // node converted by its phase alone would be read back conjugated.
+  // A production inside the block is a slice along the positions its cell
+  // declares (a time reversal must not exchange the halves of one of them,
+  // nor read a flavoured one through another flavour's loop).
+  auto const canonical = [aops, &registry](
+                             node_t const& nd, ResultPtr r, CellId cell,
+                             eval::BatchContext const& loops) -> ResultPtr {
+    auto const& sliced = registry.table().cells[cell].sliced;
+    check_reversed_slicing_loops(nd, sliced, loops);
+    container::svector<std::size_t> at;
+    for (auto const& [pos, key] : sliced) at.push_back(pos);
+    return convert_canon_orientation(nd, std::move(r), aops,
+                                     {at.data(), at.size()});
   };
 
   CellScope const parent_scope = current_scope(ectx);
@@ -866,6 +1010,12 @@ void run_ordered_contracted_block(
   // scattered-into destination, one per output.
   container::vector<ResultPtr> acc(block.outputs.size());
   container::vector<ResultPtr> dest(block.outputs.size());
+  // ... which are alive, and metered, until the block closes
+  container::vector<std::size_t> out_hash(block.outputs.size());
+  for (std::size_t k = 0; k != block.outputs.size(); ++k)
+    out_hash[k] = resolve(block.outputs[k].first)->hash_value();
+  RunningResults<N, FHC> const running_results{parent_cache, acc, dest,
+                                               out_hash};
 
   // Backend scope guard for this loop's batches: e.g. MPQC lowers the
   // block-sparse screening threshold by the batch count while a partial over
@@ -922,10 +1072,11 @@ void run_ordered_contracted_block(
               ") names a different value than the Assemble (value " +
               std::to_string(vid) + ")");
         node_t const& part_node = resolve(vid);
-        registry.set(src,
-                     canonical(part_node, compute_cell<EvalTrace>(
-                                              part_node, src, resolver,
-                                              leaf_evaluator, bs_cache, ctx)));
+        registry.set(src, canonical(part_node,
+                                    compute_cell<EvalTrace>(
+                                        part_node, src, resolver,
+                                        leaf_evaluator, bs_cache, ctx),
+                                    src, ctx));
         if (recorder) recorder->built(vid, registry.peek(src));
       }
       // The read the Assemble declares of its source. When the schedule has
@@ -935,6 +1086,9 @@ void run_ordered_contracted_block(
       bool const takes = release_plan.last_assemble[out_cells[k]] &&
                          !table->cells[src].persistent;
       ResultPtr part = takes ? registry.take(src) : registry.read(src);
+      // what the accumulation or the scatter below copies, or keeps alive
+      // while it copies (the dry run's pricing)
+      eval::detail::last_op_transient_bytes() = 0;
       if (a.production.assemble == AssembleKind::Sum) {
         if (!acc[k]) {
           // The first batch's partial seeds the accumulator, which every later
@@ -1006,6 +1160,12 @@ void run_ordered_contracted_block(
           dest[k]->write_into_slice(*part, pos, range->first, range->second);
         }
       }
+      // The Assemble's working set: the cells and the running results
+      // (RunningResults), the per-batch partial it read, and what it copied
+      if constexpr (::sequant::detail::trace(EvalTrace))
+        bs_cache.note_working_set(log::working_set(bs_cache, part) +
+                                      eval::detail::last_op_transient_bytes(),
+                                  resolve(vid)->hash_value());
     };
     auto const assemble_outputs_at = [&](std::size_t n_steps_done) {
       for (std::size_t k = 0; k != block.outputs.size(); ++k)
@@ -1066,7 +1226,8 @@ void run_ordered_contracted_block(
             *build_cell,
             canonical(build_node,
                       compute_cell<EvalTrace>(build_node, *build_cell, resolver,
-                                              leaf_evaluator, bs_cache, ctx)));
+                                              leaf_evaluator, bs_cache, ctx),
+                      *build_cell, ctx));
         if (recorder)
           recorder->built(build->value_id, registry.peek(*build_cell));
         // Diagnostic (SEQUANT_DUMP_ROOT_NORMS): root-scope builds by value
@@ -1382,7 +1543,7 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate_range Nodes,
     // switched off (0) while no trace is printed, and what goes to disk must
     // not depend on tracing.
     registry_hooks.stored_form = [disk_spill, &disk_eligible, &rich,
-                                  &cell_table](CellId c, ResultPtr v) {
+                                  &cell_table, &cache](CellId c, ResultPtr v) {
       if (!v || !disk_eligible[c]) return v;
       // remember the size for the evaluations to come (an on-disk form
       // measures what it holds on disk)
@@ -1392,7 +1553,15 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate_range Nodes,
           ->measured_bytes[rich.cells[cell_table.cells[c].value_id].hash] =
           bytes;
       if (v->is_on_disk() || bytes < disk_spill->min_bytes) return v;
+      // a value with time-reversal half-signs or half maps pending is
+      // materialized before its array is written: a transient copy beside
+      // the value (eval::detail::last_op_transient_bytes, priced by the dry
+      // run's on_disk())
+      eval::detail::last_op_transient_bytes() = 0;
       ResultPtr disk = v->on_disk();
+      if constexpr (::sequant::detail::trace(EvalTrace))
+        if (auto const t = eval::detail::last_op_transient_bytes(); t != 0)
+          (void)cache.note_working_set(log::working_set(cache, v) + t);
       return disk ? disk : v;
     };
     registry_hooks.on_set = [disk_spill, on_disk](CellId c,
@@ -1639,8 +1808,8 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate_range Nodes,
                                registry.peek(*root_cell)))
         continue;
       // The registry holds the canonical orientation (see CellRegistry's own
-      // doc); compute_cell returns the oriented result and the whole transform
-      // is an involution, so a production converts by applying it back.
+      // doc); compute_cell returns the oriented result, so a production
+      // converts it by the inverse of the node's transform.
       {
         ResultPtr r = compute_cell<EvalTrace>(*it->second, *root_cell, resolver,
                                               leaf_evaluator, cache, root_ectx);
@@ -1648,7 +1817,8 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate_range Nodes,
         // the diagnostic stays the "forest root was never produced" throw at
         // the combine below instead of a crash in the conversion.
         registry.set(*root_cell,
-                     convert_canon_orientation(*it->second, std::move(r)));
+                     convert_canon_orientation(*it->second, std::move(r),
+                                               cache.array_ops()));
         if (recorder) recorder->built(vid, registry.peek(*root_cell));
         // Diagnostic (SEQUANT_DUMP_ROOT_NORMS): root-scope builds by value
         // hash, for cross-schedule comparison of term values.
@@ -1777,7 +1947,8 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate_range Nodes,
                              detail::dump_norm2(ptr));
     // Orient the stored value to this root's own transform, matching the
     // canonical->orientation return convention every production uses.
-    pre_results[i] = convert_canon_orientation(*roots[i], std::move(ptr));
+    pre_results[i] =
+        read_canon_orientation(*roots[i], std::move(ptr), cache.array_ops());
     if (!pre_results[i])
       throw Exception(
           "evaluate_ordered_schedule: forest root was never produced");

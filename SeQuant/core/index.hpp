@@ -1332,6 +1332,24 @@ inline Index kramers_flipped_deep(const Index &idx,
   return idx.with_basis(partner ? *partner : idx.basis(), std::move(protos));
 }
 
+/// @brief the time-reversal image of @p idx in a network some of whose
+/// indices are their own images (the placeholders of a Kramers-blind
+/// erasure): the deep Kramers image (see kramers_flipped_deep), except that
+/// an index for which @p held returns true is kept, as a slot and as a proto
+/// index
+/// @param held callable `bool(const Index&)`
+template <typename Held>
+Index time_reversal_image(const Index &idx, const IndexBasisRegistry &isr,
+                          const Held &held) {
+  if (held(idx)) return idx;
+  auto partner = kramers_partner_basis(idx.basis(), isr);
+  if (!idx.has_proto_indices()) return partner ? idx.with_basis(*partner) : idx;
+  Index::index_vector protos;
+  for (const auto &p : idx.proto_indices())
+    protos.push_back(time_reversal_image(p, isr, held));
+  return idx.with_basis(partner ? *partner : idx.basis(), std::move(protos));
+}
+
 /// @brief replaces every index of @p ixs by its deep Kramers image (see
 /// kramers_flipped_deep) in place; ordinals and order are kept
 inline void kramers_flip_deep(Index::index_vector &ixs,

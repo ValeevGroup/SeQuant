@@ -1890,18 +1890,31 @@ TEST_CASE("kramers_block_fold", "[canonicalize][kramers]") {
     // exchange, which for such a tensor is the adjoint (consumed); the leaf
     // normalization records {conj, swap} for it. Not a symbolic respelling:
     // the two orientations are two values
+    // A Hermitian tensor with composite slots on one side only is oriented by
+    // the composite rule instead (composites in the ket, see
+    // kramers_composite_ket_exchange): the up-row exchange leaves it as it
+    // is, or it would undo that orientation
     auto C = Tensor(L"C", bra{Index(L"a↓_1")},
                     ket{Index(L"a↑_1", {Index(L"i↑_1"), Index(L"i↑_2")})},
                     Symmetry::Nonsymm, BraKetSymmetry::Conjugate,
                     ColumnSymmetry::Nonsymm, KramersSymmetry::TimeReversal);
-    const auto [exchanged, sign] = kramers_uprow_exchange(C);
+    auto const C0 = C;
+    REQUIRE(!kramers_uprow_exchange(C).first);
+    REQUIRE(C == C0);
+    REQUIRE(!kramers_composite_ket_exchange(C).first);
+    // its adjoint spelling is brought to it by the composite rule
+    auto Ca = Tensor(
+        L"C", bra{Index(L"a↑_1", {Index(L"i↑_1"), Index(L"i↑_2")})},
+        ket{Index(L"a↓_1")}, Symmetry::Nonsymm, BraKetSymmetry::Conjugate,
+        ColumnSymmetry::Nonsymm, KramersSymmetry::TimeReversal);
+    REQUIRE(!kramers_uprow_exchange(Ca).first);
+    const auto [exchanged, sign] = kramers_composite_ket_exchange(Ca);
     REQUIRE(exchanged);
     REQUIRE(sign == 1);
-    REQUIRE(!C.adjointed());
-    REQUIRE(C.bra()[0].space() == a_up);
-    REQUIRE(C.ket()[0].space() == a_dn);
+    REQUIRE(!Ca.adjointed());
+    REQUIRE(Ca == C0);
     // idempotent
-    REQUIRE(!kramers_uprow_exchange(C).first);
+    REQUIRE(!kramers_composite_ket_exchange(Ca).first);
     // an up-row bra stays as written
     auto g =
         Tensor(L"g", bra{Index(L"a↑_1")}, ket{Index(L"i↓_1")},

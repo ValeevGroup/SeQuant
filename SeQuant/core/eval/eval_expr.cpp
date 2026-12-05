@@ -143,56 +143,34 @@ std::string EvalExpr::indices_annot() const noexcept {
   return outer + (inner.empty() ? "" : (";" + inner));
 }
 
-std::size_t EvalExpr::layout_fingerprint() const noexcept {
-  if (layout_fingerprint_) return *layout_fingerprint_;
-  // A Kramers-folded leaf's slot holds the FOLDED (up-row) spelling, i.e.
-  // expr(), while canon_indices() keeps the as-written flavors (see the ctor):
-  // fingerprint the layout the slot carries, so the down-first leaf shares
-  // its up-first partner's slot (the flavor difference rides the transform).
-  if (kramers_folded_) {
-    index_vector folded = identity_indices();
-    if (const auto isr = get_default_context().index_basis_registry())
-      kramers_flip(folded, *isr);
-    layout_fingerprint_ = layout_fingerprint_of(folded);
-  } else {
-    layout_fingerprint_ = layout_fingerprint_of(identity_indices());
-  }
-  return *layout_fingerprint_;
-}
-
-std::size_t EvalExpr::layout_fingerprint_of(
-    index_vector const& modes) noexcept {
-  container::map<Index, std::size_t> ids;
-  auto id_of = [&ids](Index const& ix) {
-    return ids.try_emplace(ix, ids.size()).first->second;
-  };
-  std::size_t fp = 0;
-  // Walk the modes in the order the _result_ carries them, which is the order
-  // indices_annot() builds: the proto-free (outer) indices in canonical order,
-  // then the proto-carrying (inner) ones. Using the raw canon_indices() order
-  // instead would separate nodes whose two groups interleave differently while
-  // laying their modes out identically, and needlessly cost cache sharing.
-  auto walk = [&](bool proto) {
-    for (auto const& ix : modes) {
-      if (ix.has_proto_indices() != proto) continue;
-      hash::combine(fp, static_cast<std::int64_t>(ix.space().attr()));
-      hash::combine(fp, id_of(ix));
-      hash::combine(fp, ix.proto_indices().size());
-      for (auto const& p : ix.proto_indices()) hash::combine(fp, id_of(p));
-    }
-  };
-  walk(false);
-  walk(true);
-  return fp;
-}
-
 EvalExpr::index_vector const& EvalExpr::canon_indices() const noexcept {
   return canon_indices_;
 }
 
+EvalExpr::index_vector EvalExpr::stored_indices() const {
+  if (!kramers_folded_) return canon_indices_;
+  auto const isr = get_default_context().index_basis_registry();
+  SEQUANT_ASSERT(isr);
+  auto const keep = [this](Index const& ix) {
+    return ranges::contains(time_reversal_held_, ix);
+  };
+  index_vector result = canon_indices_;
+  for (auto& ix : result) ix = time_reversal_image(ix, *isr, keep);
+  return result;
+}
+
+std::string EvalExpr::stored_indices_annot() const {
+  using ranges::views::filter;
+  if (!is_tensor()) return {};
+  auto const stored = stored_indices();
+  auto outer =
+      csv_labels(stored | filter(ranges::not_fn(&Index::has_proto_indices)));
+  auto inner = csv_labels(stored | filter(&Index::has_proto_indices));
+  return outer + (inner.empty() ? "" : (";" + inner));
+}
+
 void EvalExpr::set_identity_indices(index_vector ixs) {
   identity_indices_ = std::move(ixs);
-  layout_fingerprint_.reset();
   refresh_identity_tensor();
 }
 
@@ -214,13 +192,6 @@ void EvalExpr::refresh_identity_tensor() {
 }
 
 namespace {
-/// maps a folded leaf's canonical indices back to the as-written flavors
-/// (the Kramers flip is an involution; ordinals and order are kept)
-void kramers_flip_indices_as_written(EvalExpr::index_vector& ixs) {
-  if (const auto isr = get_default_context().index_basis_registry())
-    kramers_flip(ixs, *isr);
-}
-
 /// the eval-leaf Kramers fold is an explicit context opt-in (see
 /// CanonicalizeOptions::fold_kramers_eval_leaves)
 bool fold_kramers_leaf() {
@@ -261,21 +232,86 @@ CanonTransform decode_leaf_states(Tensor& t) {
   return tr;
 }
 
+/// \return the indices of @p held, as a NamedIndexSet
+TensorNetwork::NamedIndexSet index_set(auto const& held) {
+  TensorNetwork::NamedIndexSet result;
+  for (Index const& ix : held) result.insert(ix);
+  return result;
+}
+
+/// \return the sign by which @p t differs from the time reversal of its
+///         image (see EvalExpr::time_reversal_sign): -1 per slot flipped from
+///         down, the slots of the indices @p held aside
+std::int8_t time_reversal_sign(AbstractTensor const& t,
+                               TensorNetwork::NamedIndexSet const& held,
+                               IndexBasisRegistry const& isr) {
+  std::int8_t sign = 1;
+  auto const visit = [&](Index const& ix) {
+    if (isr.kramers_partner(ix.space()) && !isr.kramers_canonical(ix.space()) &&
+        !held.contains(ix))
+      sign = static_cast<std::int8_t>(-sign);
+  };
+  for (Index const& ix : t._bra()) visit(ix);
+  for (Index const& ix : t._ket()) visit(ix);
+  for (Index const& ix : t._aux()) visit(ix);
+  return sign;
+}
+
+/// \return the exchange kind of each of @p modes (see
+///         EvalExpr::mode_signature): None for a flavoured index and for one
+///         without a flavour, Signed for a Kramers-union index for which
+///         @p odd is true (an odd number of slots carries it), Unsigned for
+///         any other union index
+template <typename Odd>
+container::svector<HalfExchange> mode_signature_of(
+    EvalExpr::index_vector const& modes, Odd const& odd,
+    IndexBasisRegistry const& isr) {
+  container::svector<HalfExchange> result;
+  result.reserve(modes.size());
+  for (Index const& ix : modes)
+    result.push_back(isr.kramers_partner(ix.space()) ||
+                             !kramers_union_index(ix, isr)
+                         ? HalfExchange::None
+                     : odd(ix) ? HalfExchange::Signed
+                               : HalfExchange::Unsigned);
+  return result;
+}
+
 struct LeafNormalization {
-  CanonTransform transform;    ///< maps the stored spelling to the as-written
-  bool kramers_fired = false;  ///< the Kramers fold respelled the leaf
+  /// maps the stored spelling to the as-written; the entries of a time
+  /// reversal are filled in by the constructor, once the canonical indices
+  /// are known
+  CanonTransform transform;
+  bool kramers_fired = false;  ///< the stored spelling is the image
+  bool orientable = false;     ///< the leaf has a time-reversal image
+  bool self_image = false;     ///< its image is a renaming of it
+  bool identical = false;      ///< its image is itself
+  std::int8_t sign = 1;        ///< see EvalExpr::time_reversal_sign
+  /// the sign composed into the transform for the states taken off by a
+  /// bra<->ket exchange (kramers_composite_ket_exchange,
+  /// kramers_uprow_exchange: the s of T{b;a} = s conj T{a;b}); 1 when only a
+  /// state was decoded (decode_leaf_states consumes no sign). The sign
+  /// EvalExpr::denoted_expr's re-marking consumes must equal it.
+  std::int8_t state_sign = 1;
+  /// the Kramers-blind indices, which the image keeps
+  TensorNetwork::NamedIndexSet held;
 };
 
 /// Respells a leaf tensor IN PLACE as the block-canonical array a provider
 /// serves and returns the retrieval transform, composing the channels in this
-/// order (their inverse, in reverse order, is EvalExpr::denoted_expr):
+/// order (their inverse, in reverse order, is EvalExpr::denoted_expr; the
+/// up-row bra<->ket exchange of a Hermitian leaf comes after the time
+/// reversal, see below):
 ///   1. the core states (decode_leaf_states): '⁺' -> {conj, swap}, a
 ///      real-basis '꙳' -> {conj}; a complex-basis '꙳' stays on the stored
 ///      spelling (an array of its own);
-///   2. the eval-leaf Kramers fold (explicit opt-in, T19 layer 2): a
-///      down-first leaf is respelled as its up-first partner; the served
-///      block is the elementwise conjugate of the as-written one, so the
-///      fold contributes a pure {conj} bit and its phase multiplies in;
+///   2. the eval-leaf time reversal (explicit opt-in,
+///      CanonicalizeOptions::fold_kramers_eval_leaves): a leaf is a network
+///      of one tensor and is oriented as every network is (see
+///      TensorNetworkV3::orient_time_reversal), on its Kramers-blind erased
+///      spelling, the blind indices kept; a leaf in the other orientation is
+///      respelled as its image, which the provider serves, and reads it
+///      through the time-reversal channel with the sign of its down slots;
 ///   3. block canonicalization: the antisymmetric reorder phase multiplies
 ///      in. A bra<->ket exchange that costs a sign is not folded
 ///      (`fold_signed_braket = false`), so the two orientations of such a
@@ -283,42 +319,74 @@ struct LeafNormalization {
 /// The whole transform is applied to the provider's array on retrieval, so
 /// the written spelling's value -- sign and all -- is what the engine hands
 /// up.
-LeafNormalization normalize_leaf(Tensor& t) {
+LeafNormalization normalize_leaf(Tensor& t,
+                                 eval::KramersBlindness const* blindness) {
   LeafNormalization result;
   auto& tr = result.transform;
   tr = compose(tr, decode_leaf_states(t));
-  // a leaf with a Kramers-union slot has no elementwise time-reversal image
-  // (see kramers_union_index): served as written, never folded
-  int kramers_phase = 1;
-  if (fold_kramers_leaf() && !has_kramers_union_slot(t)) {
+  auto const isr = get_default_context().index_basis_registry();
+  if (fold_kramers_leaf() && isr && kramers_foldable(t)) {
+    // a Hermitian leaf with more composite slots in its bra than in its ket
+    // is its adjoint spelling: stored with the composites in the ket and
+    // read through {conj, swap} (kramers_composite_ket_exchange), so the two
+    // spellings are one array. Decided first: the count of composite slots
+    // does not change under the time reversal, while the orientation below,
+    // and the up-row exchange after it, depend on which side is the bra.
+    if (const auto [exchanged, s] = kramers_composite_ket_exchange(t);
+        exchanged) {
+      tr = compose(tr, {.phase = s, .conj = true, .braket_swap = true});
+      result.state_sign = static_cast<std::int8_t>(result.state_sign * s);
+    }
+    // the orientation is decided on the erased spelling, the Kramers-blind
+    // indices held (their placeholders, and the blind indices of the
+    // representative flavour, which the erasure leaves as they are); the
+    // image of the real spelling keeps the blind indices
+    eval::ErasureMap erasure;
+    TensorNetwork::NamedIndexSet placeholders;
+    if (blindness && blindness->active()) {
+      auto const tensors = std::array{ExprPtr(ex<Tensor>(t))};
+      erasure = eval::erasure_map(tensors, *blindness);
+      for (Index const& ix : eval::blind_indices(tensors, *blindness)) {
+        result.held.insert(ix);
+        placeholders.insert(eval::erase_index(ix, erasure));
+      }
+    }
+    ExprPtrList tlist{erasure.empty()
+                          ? ex<Tensor>(t)
+                          : ex<Tensor>(eval::erase_indices(t, erasure))};
+    auto tn = TensorNetwork(tlist);
+    auto named = tn.ext_indices();
+    auto const orientation = tn.orient_time_reversal(
+        named, {.cardinal_tensor_labels =
+                    get_default_context_snapshot().cardinal_tensor_labels(),
+                .time_reversal_held = &placeholders});
+    result.orientable = true;
+    result.self_image = orientation.self_image;
+    result.identical = orientation.identical;
+    result.sign = time_reversal_sign(t, result.held, *isr);
+    if (orientation.reversed) {
+      TensorNetwork::time_reverse_slots(t, &result.held);
+      tr = compose(tr, {.phase = result.sign,
+                        .time_reversed = container::svector<HalfExchange>{}});
+      result.kramers_fired = true;
+    }
     // a definite hermiticity: the up-row bra is reached by the bundle
     // exchange, which for such a tensor is the adjoint (T{b;a} = s conj
     // T{a;b}, the state consumed). The stored spelling is the exchanged one
     // -- the up-row block a provider serves -- and the as-written value is
     // served through {conj, swap} and the sign (denoted_expr() undoes it with
-    // the '⁺' channel's adjoint(), which for this tensor is the exchange)
-    if (const auto [exchanged, s] = kramers_uprow_exchange(t); exchanged)
+    // the '⁺' channel's adjoint(), which for this tensor is the exchange).
+    // Decided after the time-reversal orientation, on the representative's
+    // labels, so that the two partners of a leaf end on one stored spelling
+    if (const auto [exchanged, s] = kramers_uprow_exchange(t); exchanged) {
       tr = compose(tr, {.phase = s, .conj = true, .braket_swap = true});
-    // the flavor fold is detected by the respelling of the slots (an
-    // involution on the Kramers flavors); whatever marker
-    // canonicalize_kramers leaves on the tensor's states is consumed into the
-    // transform's conj bit and the states are restored, so the stored
-    // spelling keeps the states the decoder left on it
-    const bool adjointed0 = t.adjointed();
-    const bool kconjugated0 = t.kconjugated();
-    const auto slots0 = t.const_slots() | ranges::to<container::svector<Index>>;
-    kramers_phase = canonicalize_kramers(t, /*mark=*/false);
-    result.kramers_fired = !ranges::equal(t.const_slots(), slots0);
-    if (t.adjointed() != adjointed0 || t.kconjugated() != kconjugated0) {
-      [[maybe_unused]] const auto sign = t.set_states(adjointed0, kconjugated0);
-      SEQUANT_ASSERT(sign == 1);
+      result.state_sign = static_cast<std::int8_t>(result.state_sign * s);
     }
-    if (result.kramers_fired) tr = compose(tr, {.conj = true});
   }
   const auto block_byproduct =
       TensorBlockCanonicalizer{/*fold_signed_braket=*/false}.apply(t);
-  tr = compose(tr, {.phase = static_cast<std::int8_t>(
-                        (block_byproduct ? -1 : 1) * kramers_phase)});
+  tr = compose(tr,
+               {.phase = static_cast<std::int8_t>(block_byproduct ? -1 : 1)});
   return result;
 }
 }  // namespace
@@ -333,8 +401,8 @@ EvalExpr::EvalExpr(Tensor const& tnsr, eval::KramersBlindness const* blindness)
   // retrieval. A K-conjugated leaf over a complex basis is the exception the
   // decoder names: its state stays on the stored spelling, that being an
   // array of its own. Every route to one stored spelling lands on one slot.
-  auto const [transform, kramers_fired] = normalize_leaf(expr_->as<Tensor>());
-  canon_transform_ = transform;
+  auto normalization = normalize_leaf(expr_->as<Tensor>(), blindness);
+  canon_transform_ = normalization.transform;
   // expr_ is the stored spelling from here on, in both branches below (a
   // tensor of tensors is put into the slot order of its canonical labeling):
   // the transform is this leaf's leaf transform, its phase the leaf phase
@@ -437,28 +505,49 @@ EvalExpr::EvalExpr(Tensor const& tnsr, eval::KramersBlindness const* blindness)
       hash_value_ = hash_terminal_tensor(t);
     }
   }
-  // T19 layer 2 contract: expr() keeps the FOLDED (up-row) spelling -- what
-  // a leaf provider fetches -- while canon_indices() (the parent's
+  // expr() keeps the stored spelling -- what a leaf provider fetches, the
+  // image for a reversed leaf -- while canon_indices() (the parent's
   // contraction labels; TA matches annotations, not spellings) carries the
-  // as-written flavors in the same canonical order, so the served up block
-  // + {conj, phase} denotes the as-written value
-  if (kramers_fired) kramers_flip_indices_as_written(canon_indices_);
-  kramers_folded_ = kramers_fired;
-  fold_layout_into_hash();
-}
-
-void EvalExpr::fold_layout_into_hash() noexcept {
-  // The slot identity (hash) is label-blind and orientation-blind by design,
-  // so two nodes that lay their result modes out differently -- same-space
-  // externals of an isomorphic network ordered either way (bliss breaks an
-  // automorphic orbit by input vertex order), or a Sum handing up another
-  // summand's layout -- would share it, and a cached buffer served under the
-  // other layout is a transposed value. Fold the (renaming-invariant) layout
-  // fingerprint in, so hash equality implies layout equality: the hash-keyed
-  // value maps of the ordered (DAG) executor and the equality comparator then
-  // agree on what is one value.
-  if (result_type_ == ResultType::Tensor)
-    hash::combine(hash_value_, layout_fingerprint());
+  // as-written labels in the same canonical order, so the served array read
+  // through the transform denotes the as-written value
+  if (normalization.kramers_fired) {
+    auto const isr = get_default_context().index_basis_registry();
+    SEQUANT_ASSERT(isr);
+    auto const keep = [&normalization](Index const& ix) {
+      return normalization.held.contains(ix);
+    };
+    if (identity_indices_.empty()) identity_indices_ = canon_indices_;
+    for (auto& ix : canon_indices_) ix = time_reversal_image(ix, *isr, keep);
+    time_reversal_held_.assign(normalization.held.begin(),
+                               normalization.held.end());
+  }
+  kramers_folded_ = normalization.kramers_fired;
+  if (normalization.orientable) {
+    // a union mode is exchanged with a sign iff an odd number of the leaf's
+    // slots carry it (by label: the stored spelling may be the image, whose
+    // union composites carry the partners of the pair labels)
+    auto const& t = expr_->as<Tensor>();
+    auto const odd = [&t](Index const& ix) {
+      bool result = false;
+      for (Index const& s : t.const_slots())
+        if (s.label() == ix.label()) result = !result;
+      return result;
+    };
+    auto signature = mode_signature_of(
+        canon_indices_, odd, *get_default_context().index_basis_registry());
+    if (normalization.kramers_fired) canon_transform_.time_reversed = signature;
+    set_time_reversal_identity(std::move(signature), normalization.sign,
+                               normalization.self_image,
+                               normalization.identical);
+  }
+  // the sign denoted_expr() consumes putting the states back (leaf_phase())
+  if (canon_transform_.conj) remark_sign_ = remarked_tensor().second;
+  // ... is the one the normalization composed into the transform when it
+  // took the state off: a state taken off without its sign would serve the
+  // value off by -1, with leaf_phase() absorbing the difference
+  SEQUANT_ENFORCE(remark_sign_ == normalization.state_sign,
+                  "re-marking a stored leaf consumes the sign its "
+                  "normalization composed");
 }
 
 EvalExpr::EvalExpr(Constant const& c)
@@ -563,8 +652,7 @@ bool EvalExpr::is_sum() const noexcept { return op_type() == EvalOp::Sum; }
 
 bool EvalExpr::is_unary_op() const noexcept {
   auto const op = op_type();
-  return op == EvalOp::RealPart || op == EvalOp::ImagPart ||
-         op == EvalOp::KramersFlip;
+  return op == EvalOp::RealPart || op == EvalOp::ImagPart;
 }
 
 bool EvalExpr::is_product() const noexcept {
@@ -582,7 +670,7 @@ bool EvalExpr::is_broadcast() const noexcept {
 bool is_unary(EvalOp op) noexcept {
   return op == EvalOp::Adjoint || op == EvalOp::Power ||
          op == EvalOp::Broadcast || op == EvalOp::RealPart ||
-         op == EvalOp::ImagPart || op == EvalOp::KramersFlip;
+         op == EvalOp::ImagPart;
 }
 
 Tensor const& EvalExpr::as_tensor() const { return expr().as<Tensor>(); }
@@ -636,27 +724,38 @@ ExprPtr EvalExpr::denoted_expr() const {
   // the two branches above and below are the whole domain: a node's result is
   // a scalar or a tensor, and a tensor-valued node spells one
   SEQUANT_ASSERT(is_tensor());
+  return ex<Tensor>(remarked_tensor().first);
+}
+
+std::pair<Tensor, std::int8_t> EvalExpr::remarked_tensor() const {
+  const auto tr = leaf_transform();
   auto t = expr_->as<Tensor>();
+  std::int8_t sign = 1;
   // Only a leaf's spelling names a user tensor whose states the decoder took
   // off; an internal node's placeholder is built in the denoted orientation
   // (see binarize(Product)'s scalar branch) and carries no state.
   if (respelled_) {
-    // a Kramers-folded leaf (T19 layer 2) stores the up-row partner of the
-    // as-written spelling: flip the flavors back. The fold's conj bit is
-    // consumed by that flip (the served block is the elementwise conjugate of
-    // the as-written one), so only a conj that came with a core state is
-    // re-materialized below -- the two conj toggles compose, hence the XOR.
-    if (kramers_folded_) kramers_flip_slots(static_cast<AbstractTensor&>(t));
-    if (tr.conj != kramers_folded_) {
+    // a time-reversed leaf stores the image of the as-written spelling: flip
+    // the flavors back (the Kramers-blind indices were kept). The
+    // conjugation of the time reversal is in its own channel, so only a conj
+    // that came with a core state is re-materialized below.
+    if (kramers_folded_) {
+      auto const held = index_set(time_reversal_held_);
+      TensorNetwork::time_reverse_slots(static_cast<AbstractTensor&>(t), &held);
+    }
+    if (tr.conj) {
       // the '⁺' channel came with the bundle exchange, the '꙳' channel
       // leaves the slots in place -- and the latter is produced by the
       // real-basis arm of the decoder alone
       SEQUANT_ASSERT(tr.braket_swap || t.base_field() == Field::Real);
-      const auto sign = tr.braket_swap ? t.adjoint() : t.kconjugate();
-      SEQUANT_ENFORCE(sign == 1, "re-marking a stored leaf consumes no sign");
+      // a definite (anti-)hermiticity or conjugation parity consumes the
+      // state with its sign: the stored spelling of an anti-Hermitian leaf
+      // read through {conj, swap} is the adjoint of the leaf as written up
+      // to -1, which the leaf's phase carries (leaf_phase())
+      sign = tr.braket_swap ? t.adjoint() : t.kconjugate();
     }
   }
-  return ex<Tensor>(std::move(t));
+  return {std::move(t), sign};
 }
 
 CanonTransform EvalExpr::canon_transform() const noexcept {
@@ -668,7 +767,12 @@ CanonTransform EvalExpr::leaf_transform() const noexcept {
 }
 
 std::int8_t EvalExpr::leaf_phase() const noexcept {
-  return leaf_transform().phase;
+  // denoted_expr() puts the flavours of a reversed leaf back, the sign of its
+  // down slots with them, and re-marks the states, consuming the sign of a
+  // definite (anti-)hermiticity with them
+  return static_cast<std::int8_t>(leaf_transform().phase *
+                                  (respelled_ ? remark_sign_ : 1) *
+                                  (kramers_folded_ ? time_reversal_sign_ : 1));
 }
 
 const EvalBatchInfo& EvalExpr::batch_info() const noexcept {
@@ -742,12 +846,11 @@ size_t hash_terminal_tensor(Tensor const& tnsr) noexcept {
 /// Prefix slot hashes of a range of summand hashes: element i is the hash of
 /// summands 0..i taken as a multiset, i.e. the slot of the sum node that
 /// combines them (the left fold's i-th intermediate). Order-independent: a
-/// Sum of the same summands written in another order is the same value. The
-/// layout a Sum hands up (its first summand's, see binarize(Sum)) is kept
-/// apart by the layout fingerprint every tensor-valued node folds into its
-/// hash, so two orders that lay their result out differently still get
-/// distinct slots. Computed eagerly and sequentially so that every prefix
-/// covers all the summands up to and including its own.
+/// Sum of the same summands written in another order is the same value, read
+/// by position in the layout it hands up (its first summand's, see
+/// binarize(Sum)), each Sum listing its own labels in the stored order.
+/// Computed eagerly and sequentially so that every prefix covers all the
+/// summands up to and including its own.
 template <typename Rng>
 container::svector<size_t> imed_hashes(Rng const& rng) {
   container::svector<size_t> result;
@@ -774,7 +877,26 @@ struct ExprWithHash {
   /// modes of the factor depend on (see factor_in_canonical_layout); they are
   /// no slots of the node the factor stands for
   std::size_t n_layout_aux = 0;
+  /// the node the factor is collected for
+  EvalExprNode const* node = nullptr;
+  /// whether \c expr is the tensor that stands for the result of an
+  /// operation (see factor_in_canonical_layout)
+  bool stand_in = false;
 };
+
+/// the mark by which the tensor that stands for a node in an enclosing
+/// network (see factor_in_canonical_layout) tells that the node reads its
+/// stored value as a time-reversal image
+constexpr std::wstring_view time_reversed_mark = L"~R";
+
+/// a salt for the hash of a node whose operand reads its stored value as a
+/// time-reversal image, where the node does not take the time reversal over
+constexpr std::size_t time_reversal_salt = 0x7e5a11;
+
+/// \return whether @p node reads its stored value as a time-reversal image
+bool time_reversed(EvalExprNode const& node) {
+  return node->canon_transform().time_reversed.has_value();
+}
 
 void all_indices(IndexSet& result, ExprPtr const& expr) {
   if (!expr) return;
@@ -841,9 +963,17 @@ ExprPtr factor_in_canonical_layout(EvalExprNode const& node) {
     label += L'.' + std::to_wstring(pos);
     a.push_back(ix);
   }
+  // the orientation of the node, last: its time-reversal image stands for
+  // the image of the node (see the time-reversal image of a stand-in in
+  // binarize(Product)), and the two are told apart
+  if (time_reversed(node)) label += time_reversed_mark;
+  // a node with a mode signature has a time-reversal image, and so has the
+  // tensor that stands for it
   return ex<Tensor>(std::move(label), bra(std::move(b)), ket(std::move(k)),
                     aux(std::move(a)), t.symmetry(), t.braket_symmetry(),
-                    t.column_symmetry());
+                    t.column_symmetry(),
+                    node->mode_signature() ? KramersSymmetry::TimeReversal
+                                           : KramersSymmetry::Nonsymm);
 }
 
 /// a child's structural identity: slot hash + conj/swap salt (0 for a
@@ -853,6 +983,14 @@ inline size_t salted_hash(EvalExprNode const& n) {
   if (auto salt = n->canon_transform().structural_salt(); salt != 0)
     hash::combine(h, salt);
   return h;
+}
+
+/// \return whether the scalar-valued node @p node is known to be real: a
+///         real Constant, or the real or imaginary part of something
+bool known_real(EvalExprNode const& node) {
+  if (node->is_constant()) return node->as_constant().value().imag() == 0;
+  auto const op = node->op_type();
+  return op == EvalOp::RealPart || op == EvalOp::ImagPart;
 }
 
 ///
@@ -868,13 +1006,17 @@ inline size_t salted_hash(EvalExprNode const& n) {
 ///        canonicalization phase); a scalar-valued child that is not a
 ///        product is opaque (it contributes neither a spelling nor a
 ///        network) and contributes its phase.
+/// \param[in,out] real_scalars set to false if a scalar-valued child stepped
+///        over is not known to be real (see known_real): the network then has
+///        no time-reversal image, since F(c x) = conj(c) F(x)
 ///
 template <typename Rng>
 void collect_tensor_factors(EvalExprNode const& node,  //
-                            Rng& collect, std::int8_t& phase) {
+                            Rng& collect, std::int8_t& phase,
+                            bool& real_scalars) {
   static_assert(std::is_same_v<ranges::range_value_t<Rng>, ExprWithHash>);
 
-  // Treat a unary node (Adjoint, Power, Broadcast, KramersFlip) and an
+  // Treat a unary node (Adjoint, Power, Broadcast) and an
   // inlined equation the same as Sum here: each produces a tensor result
   // that enters a parent Product as a single factor — the parent shouldn't
   // recurse past its boundary, just collect the tensor that stands for the
@@ -884,8 +1026,8 @@ void collect_tensor_factors(EvalExprNode const& node,  //
                             node->is_equation_boundary())) {
     // a leaf, an Adjoint and the head of an inlined equation are tensors as
     // written, known to the network by their labels; any other node (a Sum,
-    // a Power, a Broadcast, a KramersFlip wrapper) is the result of an
-    // operation, a tensor without symmetry that stands for its canonical form
+    // a Power, a Broadcast) is the result of an operation, a tensor without
+    // symmetry that stands for its canonical form
     bool const as_written =
         !op || *op == EvalOp::Adjoint || node->is_equation_boundary();
     // A leaf enters in the spelling it denotes: its stored spelling with the
@@ -902,8 +1044,7 @@ void collect_tensor_factors(EvalExprNode const& node,  //
     // and an inlined equation (whose expr() is the node's own, not to be
     // respelled) enter with no transform of their own
     bool const carries_transform =
-        !node->is_equation_boundary() &&
-        (!op || *op == EvalOp::Sum || *op == EvalOp::KramersFlip);
+        !node->is_equation_boundary() && (!op || *op == EvalOp::Sum);
     // the stand-in holds the slots of the node, then the indices it places
     std::size_t const n_layout_aux =
         op && !as_written
@@ -915,7 +1056,9 @@ void collect_tensor_factors(EvalExprNode const& node,  //
         .transform =
             carries_transform ? node->canon_transform() : CanonTransform{},
         .leaf = !op,
-        .n_layout_aux = n_layout_aux});
+        .n_layout_aux = n_layout_aux,
+        .node = &node,
+        .stand_in = op && !as_written});
     // The sign of the factor as written relative to what stands for it in
     // the network:
     // - a leaf: its stored (canonical) spelling, states aside, hence
@@ -932,8 +1075,8 @@ void collect_tensor_factors(EvalExprNode const& node,  //
              !node->is_equation_boundary()) {
     // left before right: the collected order is part of the network's
     // identity
-    collect_tensor_factors(node.left(), collect, phase);
-    collect_tensor_factors(node.right(), collect, phase);
+    collect_tensor_factors(node.left(), collect, phase, real_scalars);
+    collect_tensor_factors(node.right(), collect, phase, real_scalars);
   } else {
     // a scalar equation is no factor of the network: only its hash stands
     // for it in the hash of the product, hence canon_phase; likewise every
@@ -941,6 +1084,7 @@ void collect_tensor_factors(EvalExprNode const& node,  //
     // which carries the phase of what it projects; a closed Sum and a scalar
     // leaf, whose phase is 1)
     phase *= node->canon_phase();
+    if (!known_real(node)) real_scalars = false;
   }
 }
 
@@ -972,6 +1116,9 @@ EvalExprNode make_unary_node(EvalOp op, EvalExprNode operand,
                              std::int8_t phase) {
   SEQUANT_ASSERT(is_unary(op));
   auto h = operand->hash_value();
+  // the node does not take the operand's time reversal over (it has no mode
+  // signature of its own): an operand read as an image is another operand
+  if (time_reversed(operand)) hash::combine(h, time_reversal_salt);
   hash::combine(h, static_cast<size_t>(op));
   if (op == EvalOp::Power) {
     SEQUANT_ASSERT(sentinel.value().imag() == 0);
@@ -1059,35 +1206,139 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
       !ranges::empty(summands) && ranges::all_of(summands, [](auto&& n) {
         return hoistable(n->canon_transform());
       });
-  // A Sum has phase 1: its value is that of its summands as written, each the
-  // canonical form its hash stands for times its phase, so the phase is part
-  // of what identifies the summand
-  // A Sum is laid out as its first summand is; where the slots of another
-  // summand go in that layout is part of what identifies the summand as well
+  // A Sum is laid out as its first summand is
   auto const& layout = summands.front()->canon_indices();
-  auto hvals = summands | transform([&layout, hoist_conj](auto&& n) {
-                 auto h = n->hash_value();
-                 // the conjugation and the bra-ket exchange of the summand's
-                 // transform, unless the Sum hoists the conjugation
-                 auto tr = n->canon_transform();
-                 if (hoist_conj) tr.conj = false;
-                 if (auto salt = tr.structural_salt(); salt != 0)
-                   hash::combine(h, salt);
-                 if (n->canon_phase() != 1) hash::combine(h, n->canon_phase());
-                 // an index that the layout lacks is given the position
-                 // past its end: such a Sum has no value, but is exported
-                 auto const& indices = n->canon_indices();
-                 if (!std::ranges::equal(indices, layout))
-                   for (Index const& ix : indices) {
-                     auto const pos = std::ranges::find(layout, ix);
-                     hash::combine(h, hash::value(static_cast<std::size_t>(
-                                          std::distance(layout.begin(), pos))));
-                   }
-                 return h;
-               }) |
+  auto const position = [&layout](Index const& ix) {
+    return static_cast<std::size_t>(
+        std::distance(layout.begin(), std::ranges::find(layout, ix)));
+  };
+
+  // Time reversal (BinarizationOptions::kramers_fold_intermediates). A Sum has
+  // no network of its own: its image is the Sum of the images of its
+  // summands, which exists if every summand has one, all with one mode
+  // signature in the layout of the Sum and one sign (see
+  // EvalExpr::time_reversal_sign). A summand whose image is a renaming of
+  // itself but not itself would enter the image Sum in another mode order,
+  // which the alignment below cannot follow: such a Sum is not oriented (a
+  // value shared less, never a wrong one).
+  std::optional<container::svector<HalfExchange>> signature;
+  std::int8_t sign = 1;
+  bool orientable = opts.kramers_fold_intermediates && all_tensors &&
+                    get_default_context().index_basis_registry() != nullptr;
+  bool all_identical = true;
+  for (std::size_t k = 0; orientable && k != summands.size(); ++k) {
+    auto const& n = summands[k];
+    auto const& own = n->mode_signature();
+    if (!own || (n->self_image() && !n->self_image_identical())) {
+      orientable = false;
+      break;
+    }
+    container::svector<HalfExchange> aligned(layout.size(), HalfExchange::None);
+    auto const& indices = n->canon_indices();
+    for (std::size_t m = 0; orientable && m != indices.size(); ++m) {
+      auto const pos = position(indices[m]);
+      if (pos == layout.size())
+        orientable = false;
+      else
+        aligned[pos] = (*own)[m];
+    }
+    if (k == 0) {
+      signature = std::move(aligned);
+      sign = n->time_reversal_sign();
+    } else if (aligned != *signature || n->time_reversal_sign() != sign) {
+      orientable = false;
+    }
+    all_identical = all_identical && n->self_image_identical();
+  }
+  if (!orientable) signature.reset();
+  bool const odd_signed =
+      signature && CanonTransform{.time_reversed = signature}.n_signed() % 2;
+
+  // The identity of a summand in the Sum, or (image = true) that of its image
+  // in the image of the Sum. A Sum has phase 1: its value is that of its
+  // summands as written, each the canonical form its hash stands for times
+  // its phase, so the phase is part of what identifies the summand; so is a
+  // summand that reads its stored value as an image, where the Sum does not
+  // take the time reversal over (see BinarizationOptions::
+  // kramers_fold_intermediates), and where the slots of another summand go
+  // in the layout of the Sum
+  auto const contribution = [&](EvalExprNode const& n, bool image) {
+    auto h = n->hash_value();
+    // the conjugation and the bra-ket exchange of the summand's transform,
+    // unless the Sum hoists the conjugation
+    auto tr = n->canon_transform();
+    if (hoist_conj) tr.conj = false;
+    if (auto salt = tr.structural_salt(); salt != 0) hash::combine(h, salt);
+    // in the image, a summand that is not its own image turns around: value
+    // = s F(stored) for one read as an image, and the image of a
+    // representative reads it with s F, whose inverse is (-1)^n s F
+    bool const turns = image && !n->self_image_identical();
+    if (time_reversed(n) != turns) hash::combine(h, time_reversal_salt);
+    auto phase = n->canon_phase();
+    if (turns) {
+      phase = static_cast<std::int8_t>(phase * sign);
+      if (!time_reversed(n) && odd_signed)
+        phase = static_cast<std::int8_t>(-phase);
+    }
+    if (phase != 1) hash::combine(h, phase);
+    // an index that the layout lacks is given the position past its end:
+    // such a Sum has no value, but is exported
+    auto const& indices = n->canon_indices();
+    if (!std::ranges::equal(indices, layout))
+      for (Index const& ix : indices)
+        hash::combine(h, hash::value(position(ix)));
+    return h;
+  };
+  // the orientation of the Sum: fewer summands read as images, then the
+  // hash, both label-free
+  bool reverse = false;
+  bool self_image = false;
+  if (orientable) {
+    std::size_t n_reversed = 0, n_reversed_image = 0;
+    for (auto const& n : summands)
+      if (time_reversed(n))
+        ++n_reversed;
+      else if (!n->self_image_identical())
+        ++n_reversed_image;
+    if (n_reversed != n_reversed_image) {
+      reverse = n_reversed_image < n_reversed;
+    } else {
+      auto const hash_of = [&](bool image) {
+        container::svector<std::size_t> hs;
+        for (auto const& n : summands) hs.push_back(contribution(n, image));
+        return hash::range_unordered(hs.begin(), hs.end());
+      };
+      auto const hash_asis = hash_of(false), hash_image = hash_of(true);
+      if (hash_asis == hash_image)
+        self_image = true;
+      else
+        reverse = hash_image < hash_asis;
+    }
+  }
+  auto hvals = summands |
+               transform([&](auto&& n) { return contribution(n, reverse); }) |
                ranges::to_vector;
-  // the phase of the Sum is 1 (see above); the conjugation is the one hoisted
-  CanonTransform const sum_transform{.conj = hoist_conj};
+  // the phase of the Sum is 1 (see above), or the sign of its summands if it
+  // is read as the image of its stored value; the conjugation is the one
+  // hoisted
+  CanonTransform const sum_transform{
+      .phase = reverse ? sign : std::int8_t{1},
+      .conj = hoist_conj,
+      .time_reversed = reverse ? signature : std::nullopt};
+  // the identity layout of the Sum, that of a summand oriented as the Sum is
+  Index::index_vector identity;
+  if (all_tensors)
+    for (auto const& n : summands) {
+      if (time_reversed(n) != reverse && !n->self_image_identical()) continue;
+      identity = layout;
+      auto const& own = n->identity_indices();
+      auto const& indices = n->canon_indices();
+      for (std::size_t m = 0; m != indices.size(); ++m)
+        if (auto const pos = position(indices[m]); pos != layout.size())
+          identity[pos] = own[m];
+      break;
+    }
+  if (identity == layout) identity.clear();
 
   // Every binary Sum produced by fold_left_to_node below folds the running
   // accumulator (the chain seed, or a prior chain Sum) in as the left
@@ -1096,20 +1347,17 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
   // place -- see EvalExpr::accumulate_in_place.
   auto make_sum = [i = 0, sum_transform,                         //
                    hs = imed_hashes(hvals) | ranges::to_vector,  //
-                   all_tensors, &opts](EvalExpr const& left,
-                                       EvalExpr const&) mutable -> EvalExpr {
+                   all_tensors, &opts, &identity, &signature, sign, self_image,
+                   identical = orientable && all_identical](
+                      EvalExpr const& left,
+                      EvalExpr const&) mutable -> EvalExpr {
     auto h = ranges::at(hs, ++i);
     if (all_tensors) {
       // partition from the spelling the summand denotes: a leaf re-materializes
       // the states the decoder took off, while an internal node's placeholder
       // is already its denoted spelling
       auto const t = left.denoted_expr()->as<Tensor>();
-      // the layout is part of the value's identity (see layout_fingerprint):
-      // the same summands led by a differently laid-out summand are another
-      // slot, or a cached array would be served in the wrong mode order
-      // the sum hands up its first summand's layout, identity layout included
-      hash::combine(h,
-                    EvalExpr::layout_fingerprint_of(left.identity_indices()));
+      // the sum hands up its first summand's layout
       EvalExpr result{
           EvalOp::Sum,         //
           ResultType::Tensor,  //
@@ -1119,8 +1367,8 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
           sum_transform,                                    //
           h,                                                //
           nullptr};
-      if (left.has_identity_erasure())
-        result.set_identity_indices(left.identity_indices());
+      if (!identity.empty()) result.set_identity_indices(identity);
+      result.set_time_reversal_identity(signature, sign, self_image, identical);
       result.set_accumulate_in_place(true);
       return result;
     } else {
@@ -1151,32 +1399,27 @@ EvalExprNode binarize(Sum const& sum, IndexSet const& uncontract,
   // optimizer's per-summand entry counts (optimize.cpp rekey_onto)
   static const bool debug = std::getenv("SEQUANT_BATCH_AXES_DEBUG");
   std::size_t smand_idx = 0;
-  // a summand is added elementwise into the Sum's layout, so it must keep
-  // the Sum's labels: never a KramersFlip as a whole (the Sum folds as one)
-  BinarizationOptions sopts = opts;
-  sopts.kramers_fold_this = false;
-  return sum_chain(sum.summands()  //
-                       | transform([&uncontract, &opts, &sopts, &node_counter,
-                                    &smand_idx, inline_ctx](ExprPtr const& x) {
-                           std::size_t const before = node_counter;
-                           auto node = impl::binarize(x, uncontract, sopts,
-                                                      node_counter, inline_ctx);
-                           if (debug && !opts.node_batch_axes.empty())
-                             std::cerr << "[batch-axes] binarize summand "
-                                       << smand_idx << ": "
-                                       << (node_counter - before) << " nodes"
-                                       << " type="
-                                       << (x->is<Product>() ? "Product"
-                                           : x->is<Sum>()   ? "Sum"
-                                                            : "other")
-                                       << " | "
-                                       << toUtf8(x->to_latex()).substr(0, 160)
-                                       << "\n";
-                           ++smand_idx;
-                           return node;
-                         })  //
-                       | ranges::to_vector,
-                   opts);
+  return sum_chain(
+      sum.summands()  //
+          | transform([&uncontract, &opts, &node_counter, &smand_idx,
+                       inline_ctx](ExprPtr const& x) {
+              std::size_t const before = node_counter;
+              auto node =
+                  impl::binarize(x, uncontract, opts, node_counter, inline_ctx);
+              if (debug && !opts.node_batch_axes.empty())
+                std::cerr << "[batch-axes] binarize summand " << smand_idx
+                          << ": " << (node_counter - before) << " nodes"
+                          << " type="
+                          << (x->is<Product>() ? "Product"
+                              : x->is<Sum>()   ? "Sum"
+                                               : "other")
+                          << " | " << toUtf8(x->to_latex()).substr(0, 160)
+                          << "\n";
+              ++smand_idx;
+              return node;
+            })  //
+          | ranges::to_vector,
+      opts);
 }
 
 EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
@@ -1205,14 +1448,10 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
   // summand's DP nodes (mirrors optimize_impl's re-keying)
   const bool wrapper_shares_counter = ranges::all_of(
       prod.factors(), [](ExprPtr const& f) { return f->is_scalar(); });
-  // a factor is contracted through its own denoted labels, so it may fold
-  // as a whole even inside a summand that may not
-  BinarizationOptions fopts = opts;
-  fopts.kramers_fold_this = true;
   auto factors =
       prod.factors()  //
       |
-      transform([i = 0, &ltr_uncontr_idxs, &opts = fopts, &node_counter,
+      transform([i = 0, &ltr_uncontr_idxs, &opts, &node_counter,
                  wrapper_shares_counter, inline_ctx](ExprPtr const& x) mutable {
         auto const& uncontr = ltr_uncontr_idxs.children[i++];
         if (x->is<RealPart>())
@@ -1320,12 +1559,18 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
       // that of both children; its conjugation is either salted into the hash
       // or, in a hoisted prefix, the one tl's transform already carries.
       auto const t = tl->denoted_expr()->as<Tensor>();
-      // the identity layout follows the tensor operand's (Kramers-blind
-      // erased where it was)
-      hash::combine(h, EvalExpr::layout_fingerprint_of(tl->identity_indices()));
       CanonTransform transform = tl->canon_transform();
       transform.phase =
           static_cast<std::int8_t>(left->canon_phase() * right->canon_phase());
+      // the time reversal of tl is taken over only if the scalar is known to
+      // be real (F(c x) = conj(c) F(x)); otherwise this node is pinned in its
+      // own spelling, and an operand read as an image is another operand
+      auto const& sl = left->is_scalar() ? left : right;
+      bool const takes_reversal = known_real(sl);
+      if (time_reversed(tl) && !takes_reversal) {
+        hash::combine(h, time_reversal_salt);
+        transform.time_reversed.reset();
+      }
       EvalExpr result{
           EvalOp::Product,     //
           ResultType::Tensor,  //
@@ -1335,8 +1580,15 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
           transform,                                        //
           h,
           nullptr};
-      if (tl->has_identity_erasure())
-        result.set_identity_indices(tl->identity_indices());
+      if (takes_reversal) {
+        // the identity layout follows the tensor operand's (Kramers-blind
+        // erased and time-reversed where it was)
+        if (tl->has_identity_erasure())
+          result.set_identity_indices(tl->identity_indices());
+        result.set_time_reversal_identity(
+            tl->mode_signature(), tl->time_reversal_sign(), tl->self_image(),
+            tl->self_image_identical());
+      }
       return result;
     } else {
       // tensor * tensor
@@ -1346,8 +1598,9 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
       // (and so does every scalar-valued child the walk steps over, which
       // nothing in the flattened network carries)
       std::int8_t factor_phase = 1;
-      collect_tensor_factors(left, subfacs, factor_phase);
-      collect_tensor_factors(right, subfacs, factor_phase);
+      bool real_scalars = true;
+      collect_tensor_factors(left, subfacs, factor_phase, real_scalars);
+      collect_tensor_factors(right, subfacs, factor_phase, real_scalars);
       // Each factor of a hoisted prefix carries a hoistable transform, and
       // this node's hoist takes it over: the '꙳' that transform put on the
       // factor's spelling comes off, so the flattened network hashes onto the
@@ -1439,12 +1692,103 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
         }
       }
 
+      // Time-reversal identity (BinarizationOptions::
+      // kramers_fold_intermediates): the network is oriented as a whole, on
+      // its erased spelling, the placeholders of the erasure kept. It has an
+      // image if every tensor has one (a leaf that is time-reversal
+      // symmetric, the tensor that stands for a node with a mode signature),
+      // every scalar stepped over is real, its value is a tensor, and the
+      // signed half exchanges of every contracted union index cancel.
+      auto const isr = get_default_context().index_basis_registry();
+      bool orientable = opts.kramers_fold_intermediates && isr &&
+                        real_scalars && !named_indices.empty();
+      // per union index, whether an odd number of slots carry it (for the
+      // tensor that stands for a node: whether that node's own signature
+      // exchanges the mode with a sign), and the sign s of value(network) =
+      // s F(value(image)) (see EvalExpr::time_reversal_sign)
+      container::map<Index, bool> odd;
+      std::int8_t tr_sign = 1;
+      // the Kramers-blind indices of the leaves, which the image keeps: their
+      // placeholders, and those of the representative flavour, which the
+      // erasure leaves as they are
+      TensorNetwork::NamedIndexSet blind, placeholders;
+      if (orientable && opts.kramers_blindness.active()) {
+        container::svector<bool> leaf_flags;
+        for (auto const& f : subfacs) leaf_flags.push_back(f.leaf);
+        for (Index const& ix :
+             eval::blind_indices(ts, opts.kramers_blindness, leaf_flags)) {
+          blind.insert(ix);
+          placeholders.insert(eval::erase_index(ix, erasure));
+        }
+      }
+      if (orientable) {
+        for (auto const& f : subfacs) {
+          auto const& t = f.expr->as<Tensor>();
+          if (f.leaf) {
+            if (!kramers_foldable(t)) orientable = false;
+            for (Index const& ix : t.const_slots())
+              if (kramers_union_index(ix, *isr)) odd[ix] = !odd[ix];
+            tr_sign = static_cast<std::int8_t>(
+                tr_sign * time_reversal_sign(t, blind, *isr));
+          } else if (f.stand_in && (*f.node)->mode_signature()) {
+            auto const& child = *f.node;
+            auto const& signature = *child->mode_signature();
+            auto const& layout = child->canon_indices();
+            for (Index const& ix : t.const_slots()) {
+              auto const pos = std::ranges::find(layout, ix);
+              if (pos != layout.end() &&
+                  signature[std::distance(layout.begin(), pos)] ==
+                      HalfExchange::Signed)
+                odd[ix] = !odd[ix];
+            }
+            // the stand-in X of a node read as an image is F(stored), with
+            // X = F(X'), X' the stand-in of its image; that of a node read
+            // as its stored value is X = (-1)^n F(X')
+            if (!time_reversed(child) &&
+                CanonTransform{.time_reversed = signature}.n_signed() % 2)
+              tr_sign = static_cast<std::int8_t>(-tr_sign);
+          } else {
+            // an Adjoint, the head of an inlined equation, a node without a
+            // time-reversal image
+            orientable = false;
+          }
+        }
+        // the parities are keyed by the real indices, the named ones are
+        // erased (a union composite may carry an erased pair label)
+        for (auto const& [ix, is_odd] : odd)
+          if (is_odd && !named_indices.contains(eval::erase_index(ix, erasure)))
+            orientable = false;
+      }
+      // the image of the tensor that stands for a node is the one that
+      // stands for the image of the node: its slots replaced by their images,
+      // the orientation of the node turned around
+      container::set<std::wstring> stand_ins;
+      for (std::size_t k = 0; k != subfacs.size(); ++k)
+        if (subfacs[k].stand_in)
+          stand_ins.emplace(ts_id[k]->as<Tensor>().label());
+      auto const stand_in_image = [&stand_ins,
+                                   &placeholders](AbstractTensor& t) {
+        std::wstring label(t._label());
+        if (!stand_ins.contains(label)) return false;
+        TensorNetwork::time_reverse_slots(t, &placeholders);
+        if (label.ends_with(time_reversed_mark))
+          label.resize(label.size() - time_reversed_mark.size());
+        else
+          label += time_reversed_mark;
+        dynamic_cast<Tensor&>(t).set_label(std::move(label));
+        return true;
+      };
+
       auto canon = tn.canonicalize_slots(
           {.cardinal_tensor_labels =
                get_default_context_snapshot().cardinal_tensor_labels(),
-           .named_indices = &named_indices});
+           .named_indices = &named_indices,
+           .orient_time_reversal = orientable,
+           .time_reversal_held = &placeholders,
+           .time_reversal_image = stand_in_image});
       hash::combine(h, canon.hash_value());
       bool const scalar_result = canon.named_indices_canonical.empty();
+      bool const reversed = canon.time_reversed;
       // The network above is the _flattened_ one: every factor under this
       // product enters as what collect_tensor_factors collected for it, so
       // canon.phase relates the value this node computes -- the contraction
@@ -1453,25 +1797,42 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
       // hoist multiplicatively onto this node (A * (-B) = -(A * B)):
       // factor_phase, which the walk accumulated. A Product child's own phase
       // is _not_ re-applied: its sub-network is part of the flattened one, so
-      // its reorder sign is inside canon.phase already.
-      auto const phase = static_cast<std::int8_t>(canon.phase * factor_phase);
-      CanonTransform const transform{.phase = phase, .conj = hoist_conj};
+      // its reorder sign is inside canon.phase already. A network replaced by
+      // its image differs from it by the time reversal and its sign.
+      auto const phase = static_cast<std::int8_t>(canon.phase * factor_phase *
+                                                  (reversed ? tr_sign : 1));
       auto result_indices = canon.get_indices<Index::index_vector>();
-      // the result layout is part of a tensor-valued node's identity (see
-      // layout_fingerprint); under erasure the identity layout is the erased
-      // one and the node's own labels are the as-written ones
+      // under erasure or time reversal the identity layout is the canonical
+      // one, of the erased (image) network, and the node's own labels are
+      // the as-written ones in the same order
       Index::index_vector identity_indices;
-      if (!erasure.empty()) {
+      if (!erasure.empty() || reversed) {
         identity_indices = result_indices;
+        if (reversed) {
+          auto const keep = [&placeholders](Index const& ix) {
+            return placeholders.contains(ix);
+          };
+          for (auto& ix : result_indices)
+            ix = time_reversal_image(ix, *isr, keep);
+        }
         eval::ErasureMap unerase;
         for (auto const& [real, placeholder] : erasure)
           unerase.emplace(placeholder, real);
         for (auto& ix : result_indices) ix = eval::erase_index(ix, unerase);
       }
-      if (!scalar_result)
-        hash::combine(h,
-                      EvalExpr::layout_fingerprint_of(
-                          erasure.empty() ? result_indices : identity_indices));
+      std::optional<container::svector<HalfExchange>> signature;
+      if (orientable)
+        signature = mode_signature_of(
+            result_indices,
+            [&odd](Index const& ix) {
+              auto const it = odd.find(ix);
+              return it != odd.end() && it->second;
+            },
+            *isr);
+      CanonTransform const transform{
+          .phase = phase,
+          .conj = hoist_conj,
+          .time_reversed = reversed ? signature : std::nullopt};
       EvalExpr result =
           scalar_result
               ? EvalExpr{EvalOp::Product,          //
@@ -1490,8 +1851,12 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
                          transform,                  //
                          h,
                          std::move(canon.graph)};
-      if (!scalar_result && !erasure.empty())
+      if (!scalar_result && !identity_indices.empty())
         result.set_identity_indices(std::move(identity_indices));
+      if (orientable)
+        result.set_time_reversal_identity(std::move(signature), tr_sign,
+                                          canon.self_image,
+                                          canon.image_identical);
       // This is a genuine contraction (DP) node: the optimizer's
       // node_batch_axes carries one entry per such node, in the same
       // left-first post-order (children -- built by the recursive
@@ -1540,13 +1905,29 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
       if (auto salt = tr.structural_salt(); salt != 0) hash::combine(h, salt);
     }
     hash::combine(h, salted_hash(right));
-    auto result = EvalExpr{EvalOp::Product,          //
-                           type,                     //
-                           expr,                     //
-                           left->canon_indices(),    //
-                           left->canon_transform(),  //
-                           h,                        //
+    // the time reversal of the wrapped node is taken over only if the scalar
+    // is real (F(c x) = conj(c) F(x)); otherwise this node is pinned in its
+    // own spelling, and a node read as an image is another operand
+    bool const takes_reversal = prod.scalar().imag() == 0;
+    auto transform = left->canon_transform();
+    if (time_reversed(left) && !takes_reversal) {
+      hash::combine(h, time_reversal_salt);
+      transform.time_reversed.reset();
+    }
+    auto result = EvalExpr{EvalOp::Product,        //
+                           type,                   //
+                           expr,                   //
+                           left->canon_indices(),  //
+                           transform,              //
+                           h,                      //
                            nullptr};
+    if (takes_reversal && left->is_tensor()) {
+      if (left->has_identity_erasure())
+        result.set_identity_indices(left->identity_indices());
+      result.set_time_reversal_identity(
+          left->mode_signature(), left->time_reversal_sign(),
+          left->self_image(), left->self_image_identical());
+    }
 
     return EvalExprNode{std::move(result), std::move(left), std::move(right)};
   }
@@ -1604,146 +1985,6 @@ EvalExprNode binarize_re_im(ExprPtr const& inner, EvalOp op,
                       std::move(sentinel)};
 }
 
-/// slot occurrences (bra / ket / aux, not protos) of every index across the
-/// leaves of \p e; a Sum contributes its first summand (every summand has the
-/// same externals), a Re/Im wrapper nothing (scalar-valued: its indices are
-/// all contracted inside it)
-void count_slot_occurrences(ExprPtr const& e, container::map<Index, int>& cnt) {
-  if (e->is<Tensor>()) {
-    auto const& t = e->as<Tensor>();
-    for (auto const& ix : t.bra()) ++cnt[ix];
-    for (auto const& ix : t.ket()) ++cnt[ix];
-    for (auto const& ix : t.aux()) ++cnt[ix];
-  } else if (e->is<Sum>()) {
-    auto const& s = e->as<Sum>().summands();
-    if (!s.empty()) count_slot_occurrences(s.front(), cnt);
-  } else if (e->is<Product>()) {
-    for (auto const& f : e->as<Product>().factors())
-      count_slot_occurrences(f, cnt);
-  }
-}
-
-/// the flavour-blind key of an index: its full label (protos included) with
-/// the Kramers flavour marks removed, shared by the two partners of a pair
-std::wstring flavour_blind_label(Index const& ix) {
-  std::wstring s(ix.full_label());
-  std::erase_if(s, [](wchar_t c) { return c == L'↑' || c == L'↓'; });
-  return s;
-}
-
-/// Phase 2a (mpqc doc/dev/specs/2026-09-18-union-axis-time-reversal-fold.md):
-/// a Product / Sum whose flavoured externals (after the Kramers-blind erasure
-/// of the pair labels) are down-majority -- a tie resolved by the flavour
-/// string in the flavour-blind canonical order of the externals, so exactly
-/// one of two partners folds -- and whose leaves are all time-reversal
-/// symmetric is the time-reversal image of its flipped spelling: the flipped
-/// expression (the canonical partner, shared with the partner family) is
-/// binarized and wrapped in a KramersFlip over the union free legs with phase
-/// (-1)^{n_down}. Null when the fold does not apply.
-std::optional<EvalExprNode> maybe_kramers_fold(ExprPtr const& expr,
-                                               IndexSet const& uncontract,
-                                               BinarizationOptions const& opts,
-                                               std::size_t& node_counter) {
-  auto const isr = get_default_context().index_basis_registry();
-  if (!isr) return std::nullopt;
-  container::svector<ExprPtr> leaves;
-  bool all_tr = true;
-  expr->visit(
-      [&](ExprPtr const& x) {
-        if (!x->is<Tensor>()) return;
-        leaves.push_back(x);
-        all_tr = all_tr && x->as<Tensor>().kramers_symmetry() ==
-                               KramersSymmetry::TimeReversal;
-      },
-      /*atoms_only=*/true);
-  if (!all_tr || leaves.empty()) return std::nullopt;
-
-  container::map<Index, int> cnt;
-  count_slot_occurrences(expr, cnt);
-  // the blind pair labels (kramers_blind.hpp): the node's value does not
-  // depend on their flavour, so they are not flavoured externals here
-  auto const blind = opts.kramers_blindness.active()
-                         ? eval::blind_indices(leaves, opts.kramers_blindness)
-                         : container::set<Index>{};
-  auto const down = [&isr](Index const& ix) {
-    return !isr->kramers_canonical(ix.space());
-  };
-  // the flavoured externals: used once across the leaves or kept
-  // uncontracted; the union legs, the spin-free indices and the blind pair
-  // labels do not count
-  container::svector<Index> flav;
-  for (auto const& [ix, n] : cnt) {
-    if (n != 1 && !uncontract.contains(ix)) continue;
-    // a nested (proto-carrying) union axis cannot be flipped by
-    // Result::kramers_flip, which acts on the outer modes
-    if (ix.has_proto_indices() && kramers_union_index(ix, *isr))
-      return std::nullopt;
-    if (blind.contains(ix) || !isr->kramers_partner(ix.space())) continue;
-    flav.push_back(ix);
-  }
-  if (flav.empty()) return std::nullopt;
-  auto const n_down = std::count_if(flav.begin(), flav.end(), down);
-  auto const n_up = static_cast<std::ptrdiff_t>(flav.size()) - n_down;
-  bool noncanonical = n_down > n_up;
-  if (n_down == n_up) {
-    std::sort(flav.begin(), flav.end(), [](Index const& x, Index const& y) {
-      return flavour_blind_label(x) < flavour_blind_label(y);
-    });
-    std::wstring own, flipped;
-    for (auto const& ix : flav) {
-      own += down(ix) ? L'b' : L'a';
-      flipped += down(ix) ? L'a' : L'b';
-    }
-    noncanonical = flipped < own;
-  }
-  if (!noncanonical) return std::nullopt;
-
-  // the canonical partner: every flavoured index occurrence flipped, the
-  // pair labels inside unflavoured (union) composites included
-  auto flipped_expr = expr->clone();
-  flipped_expr->visit(
-      [](ExprPtr& x) {
-        if (!x->is<Tensor>()) return;
-        auto& t = x->as<Tensor>();
-        kramers_flip_slots_deep(t);
-      },
-      /*atoms_only=*/true);
-  IndexSet flipped_uncontract;
-  for (auto const& ix : uncontract)
-    flipped_uncontract.emplace(kramers_flipped_deep(ix, *isr));
-  // The optimizer's per-node batch annotations (node_batch_axes) name the
-  // family's own indices. The inner tree is binarized from the flipped
-  // spelling, so the entries it consumes -- from node_counter on, in the
-  // same left-first post-order -- follow the flip; a flavourless axis (the
-  // DF auxiliary index) is its own image. Without this the inner nodes bind
-  // none of their sliced modes under a batch loop over a flavoured space and
-  // are built whole against sliced partners.
-  BinarizationOptions fopts = opts;
-  for (std::size_t n = node_counter; n < fopts.node_batch_axes.size(); ++n) {
-    for (auto& [ix, kind] : fopts.node_batch_axes[n].axes)
-      ix = kramers_flipped_deep(ix, *isr);
-    for (auto& [ix, kind] : fopts.node_batch_axes[n].opened_here)
-      ix = kramers_flipped_deep(ix, *isr);
-  }
-  auto inner =
-      impl::binarize(flipped_expr, flipped_uncontract, fopts, node_counter);
-  SEQUANT_ASSERT(inner->is_tensor());
-  // the union free legs as OUTER mode positions (the proto-free indices in
-  // canonical order, see EvalExpr::indices_annot)
-  container::svector<std::size_t> modes;
-  std::size_t k = 0;
-  for (auto const& ix : inner->canon_indices()) {
-    if (ix.has_proto_indices()) continue;
-    if (kramers_union_index(ix, *isr)) modes.push_back(k);
-    ++k;
-  }
-  auto const phase = static_cast<std::int8_t>((n_down % 2) ? -1 : 1);
-  Tensor denoted = inner->as_tensor();
-  kramers_flip_slots_deep(denoted);
-  return make_kramers_flip_node(std::move(inner), std::move(modes), phase,
-                                std::move(denoted));
-}
-
 /// \return the left-folded chain of Sum nodes over the summands of the Sum
 ///         on the rhs of \p res, each binarized with the head's indices
 ///         \p uncontract uncontracted; a summand that does not supply every
@@ -1790,79 +2031,6 @@ EvalExprNode binarize_broadcast_sum(ResultExpr const& res,
 }
 
 }  // namespace
-
-EvalExprNode make_kramers_flip_node(EvalExprNode inner,
-                                    container::svector<std::size_t> modes,
-                                    std::int8_t phase, Tensor denoted) {
-  SEQUANT_ASSERT(inner->result_type() == ResultType::Tensor);
-  auto const isr = get_default_context().index_basis_registry();
-  auto h = inner->hash_value();
-  if (auto salt = inner->canon_transform().structural_salt(); salt != 0)
-    hash::combine(h, salt);
-  hash::combine(h, static_cast<size_t>(EvalOp::KramersFlip));
-  for (auto m : modes) hash::combine(h, m);
-  hash::combine(h, static_cast<std::int64_t>(phase));
-  // the wrapper's labels: the child's layout with every flavoured index
-  // flipped (the denoted spelling)
-  auto ixs = inner->canon_indices();
-  if (isr) kramers_flip_deep(ixs, *isr);
-  hash::combine(h, EvalExpr::layout_fingerprint_of(ixs));
-  // the child's phase / conj hoist through F (linear, commutes with conj), as
-  // the inner phase hoists through Re/Im in binarize_re_im
-  auto const& itr = inner->canon_transform();
-  EvalExpr wrap{EvalOp::KramersFlip,
-                ResultType::Tensor,
-                ex<Tensor>(std::move(denoted)),
-                std::move(ixs),
-                CanonTransform{.phase = itr.phase, .conj = itr.conj},
-                h,
-                nullptr};
-  wrap.set_kramers_flip(std::move(modes), phase);
-  if (inner->has_identity_erasure()) {
-    auto id = inner->identity_indices();
-    if (isr) kramers_flip_deep(id, *isr);
-    wrap.set_identity_indices(std::move(id));
-  }
-  // Batch annotations: the wrapper is the family's root in its own spelling.
-  // It is sliced where its operand is on the External batch axes, flipped
-  // back to that spelling, and it is the site that opens their loops (an
-  // External loop opens at the term root, which the fold moved up by one
-  // node). A Contracted axis is reduced inside the flip and stays with its
-  // node. The use count and the order-aware gate are the operand's.
-  {
-    using axes_t = container::svector<std::pair<Index, BatchModeType>>;
-    auto const image = [&](Index const& ix) {
-      return isr ? kramers_flipped_deep(ix, *isr) : ix;
-    };
-    axes_t mask, opens, inner_opens;
-    for (auto const& [ix, kind] : inner->node_slice_mask())
-      if (kind == BatchModeType::External) mask.push_back({image(ix), kind});
-    for (auto const& [ix, kind] : inner->batch_loops_opened_here()) {
-      if (kind == BatchModeType::External)
-        opens.push_back({image(ix), kind});
-      else
-        inner_opens.push_back({ix, kind});
-    }
-    if (!mask.empty()) wrap.set_node_slice_mask(std::move(mask));
-    if (!opens.empty()) {
-      wrap.set_batch_loops_opened_here(std::move(opens));
-      inner->set_batch_loops_opened_here(std::move(inner_opens));
-    }
-    wrap.set_batch_effective_count(inner->batch_effective_count());
-    wrap.set_batch_order_aware(inner->batch_order_aware());
-    // A held family (NodeBatchAnnotation::root_scope) is held as its root,
-    // the wrapper, like the loops it opens: produced at the root scope in
-    // batches of its own. The operand runs inside those loops, on their
-    // images; left root-scoped, it would drop them and be built whole into
-    // every batch of the wrapper.
-    if (inner->root_scope()) {
-      wrap.set_root_scope(true);
-      inner->set_root_scope(false);
-    }
-  }
-  EvalExprNode sentinel{EvalExpr{Constant{1}}};
-  return EvalExprNode{std::move(wrap), std::move(inner), std::move(sentinel)};
-}
 
 namespace detail {
 
@@ -2132,11 +2300,6 @@ EvalExprNode binarize(ExprPtr const& expr, IndexSet const& uncontract,
                           uncontract, opts, node_counter,
                           /*shared_counter=*/true, inline_ctx);
 
-  if (opts.kramers_fold_intermediates && opts.kramers_fold_this &&
-      (expr->is<Sum>() || expr->is<Product>()))
-    if (auto folded = maybe_kramers_fold(expr, uncontract, opts, node_counter))
-      return std::move(*folded);
-
   if (expr->is<Constant>())  //
     return binarize(expr->as<Constant>());
 
@@ -2208,15 +2371,11 @@ EvalExprNode binarize(ResultExpr const& res, const BinarizationOptions& opts,
   // the root's bra/ket would be positional (see the deprecated
   // binarize(ExprPtr)), but it is overwritten below with
   // res.result_as_tensor(), so the layout is caller-determined
-  // the root keeps the head's spelling (see kramers_fold_this)
-  BinarizationOptions root_opts = opts;
-  root_opts.kramers_fold_this = false;
-  EvalExprNode tree =
-      res.expression()->is<Sum>()
-          ? sequant::binarize_broadcast_sum(res, uncontract, root_opts,
-                                            node_counter, inline_ctx)
-          : binarize(res.expression(), uncontract, root_opts, node_counter,
-                     inline_ctx);
+  EvalExprNode tree = res.expression()->is<Sum>()
+                          ? sequant::binarize_broadcast_sum(
+                                res, uncontract, opts, node_counter, inline_ctx)
+                          : binarize(res.expression(), uncontract, opts,
+                                     node_counter, inline_ctx);
 
   const bool is_scalar =
       res.bra().empty() && res.ket().empty() && res.aux().empty();

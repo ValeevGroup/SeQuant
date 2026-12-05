@@ -140,6 +140,12 @@ struct OccurrenceRecord {
   /// (read inside the loop instance that slices it) or Assembled (read
   /// where that instance is not running)
   std::vector<PerAxisRecord> roles;
+  /// how the node at this occurrence reads the stored value: empty if it is
+  /// not read as a time-reversal image, else "conj" (every mode's entry
+  /// None: the conjugation alone), "outer" (an outer mode, one without proto
+  /// indices, has its two halves exchanged), "inner" (a mode with proto
+  /// indices has) or "both"
+  std::string time_reversal;
 };
 
 struct ValueRecord {

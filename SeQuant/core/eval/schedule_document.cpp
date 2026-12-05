@@ -183,6 +183,8 @@ json to_j(OccurrenceRecord const& o) {
   j["enclosing"] = strs_j(o.enclosing);
   j["opens"] = vec_j(o.opens);
   j["roles"] = vec_j(o.roles);
+  // absent for a read that is no time-reversal image
+  if (!o.time_reversal.empty()) j["time_reversal"] = o.time_reversal;
   return j;
 }
 
@@ -686,6 +688,16 @@ ValueRecord value_r(json const& j) {
         check_role(role, {"Lockstep", "Assembled"}, w + ".occurrences.roles");
         r.roles.push_back({get_str(p, "mode", w), std::move(role)});
       }
+    // absent for a read that is no time-reversal image, and in documents
+    // written before the time-reversal identity
+    if (o.contains("time_reversal")) {
+      r.time_reversal = get_str(o, "time_reversal", w);
+      if (r.time_reversal != "conj" && r.time_reversal != "outer" &&
+          r.time_reversal != "inner" && r.time_reversal != "both")
+        throw Exception("schedule document: " + w +
+                        ".occurrences.time_reversal: unknown kind \"" +
+                        r.time_reversal + "\"");
+    }
     v.occurrences.push_back(std::move(r));
   }
   v.siblings = get_strs(j, "siblings", w);

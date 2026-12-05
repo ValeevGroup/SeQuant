@@ -150,15 +150,13 @@ std::string bare_label(Node const& n) {
 }
 
 /// the bracket form of a unary op in `expr`: "Re[...]", "Im[...]" (the parser's
-/// spelling), "KramersFlip[...]"
+/// spelling)
 inline std::string unary_name(EvalOp op) {
   switch (op) {
     case EvalOp::RealPart:
       return "Re";
     case EvalOp::ImagPart:
       return "Im";
-    case EvalOp::KramersFlip:
-      return "KramersFlip";
     default:
       throw Exception("record_dag: not a unary op");
   }
@@ -182,6 +180,24 @@ inline std::string form_label(std::string const& label,
   for (auto const& m : slices) add(m);
   for (auto const& m : partials) add(kPartialMarker + m);
   return brackets.empty() ? label : label + "[" + brackets + "]";
+}
+
+/// the time-reversal kind of the read at node \p n (OccurrenceRecord::
+/// time_reversal): empty if \p n is not read as an image
+template <typename Node>
+std::string time_reversal_kind(Node const& n) {
+  if constexpr (requires { n->canon_transform().time_reversed; }) {
+    auto const& tr = n->canon_transform().time_reversed;
+    if (!tr) return {};
+    bool outer = false, inner = false;
+    auto const& ix = n->canon_indices();
+    for (std::size_t k = 0; k != tr->size() && k != ix.size(); ++k)
+      if ((*tr)[k] != HalfExchange::None)
+        (ix[k].has_proto_indices() ? inner : outer) = true;
+    return outer && inner ? "both" : outer ? "outer" : inner ? "inner" : "conj";
+  } else {
+    return {};
+  }
 }
 
 }  // namespace detail
@@ -665,6 +681,7 @@ DagRecord record_dag(
       OccurrenceRecord o;
       o.term = p.term;
       o.node = p.node;
+      o.time_reversal = detail::time_reversal_kind(*at_point[occ.point]);
       // the consumer's position when it is in the same term (or, for a
       // partial sum, the same root's spine); none at a root or across
       if (occ.consumer_point != occ.point) {

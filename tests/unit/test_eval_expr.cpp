@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -895,7 +896,8 @@ TEST_CASE("eval_expr_conjugation_state_identity",
 
 TEST_CASE("kramers_leaf_slot_identity", "[eval_expr][kramers]") {
   // a down-first Kramers leaf occupies the SAME eval slot as its up-first
-  // partner; the difference rides the CanonTransform as {conj, phase}
+  // partner and reads it as its time-reversal image (all modes flavoured: the
+  // conjugate, read at the partner spaces) with the sign of its down slots
   using namespace sequant;
   auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
   mbpt::add_fermi_spin(*isr);
@@ -905,6 +907,14 @@ TEST_CASE("kramers_leaf_slot_identity", "[eval_expr][kramers]") {
     return Tensor(L"C", bra{Index(b)}, ket{Index(k)}, Symmetry::Nonsymm, bks,
                   ColumnSymmetry::Nonsymm, KramersSymmetry::TimeReversal);
   };
+  // the transform taking the value of y to that of x, both read from one
+  // stored value
+  auto relation = [](EvalExpr const& x, EvalExpr const& y) {
+    return compose(x.canon_transform(), inverse(y.canon_transform()));
+  };
+  using modes = container::svector<HalfExchange>;
+  CanonTransform const flip{.time_reversed =
+                                modes{HalfExchange::None, HalfExchange::None}};
   // OFF by default: the leaf provider serves as_tensor()'s spelling and the
   // transform's labels must match the sibling's, which a flavor flip breaks
   // unless the provider itself aliases the partner block (serving-level
@@ -921,43 +931,32 @@ TEST_CASE("kramers_leaf_slot_identity", "[eval_expr][kramers]") {
                               CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
   auto resetter = set_scoped_default_context(ctx);
   for (auto bks : {BraKetSymmetry::Nonsymm, BraKetSymmetry::Conjugate}) {
-    // C(down,up) = -conj(C(up,down)): one slot flipped from down. For a
-    // Hermitian C the up-row spelling is reached by the braket move instead
-    // (C{a↓;a↑} = conj C{a↑;a↓} swapped): conj, no phase
+    // C(down,up) = -conj(C(up,down)) read at the partner spaces: one slot
+    // flipped from down. A Hermitian C reads it the same way: the
+    // time-reversal orientation comes before the up-row bra<->ket exchange
+    // (decided on the representative's labels), so the two partners are one
+    // stored spelling, related by the time reversal (C{a↓;a↑} = conj
+    // C{a↑;a↓} swapped holds as well, but is not the route taken)
     EvalExpr eu{mk(L"a↑_1", L"a↓_2", bks)};
     EvalExpr ed{mk(L"a↓_1", L"a↑_2", bks)};
-    REQUIRE(ed.canon_transform().conj != eu.canon_transform().conj);
-    if (bks == BraKetSymmetry::Nonsymm) {
-      REQUIRE(eu.hash_value() == ed.hash_value());
-      REQUIRE(ed.canon_transform().phase == -eu.canon_transform().phase);
-    } else {
-      REQUIRE(ed.canon_transform().braket_swap);
-      REQUIRE(ed.canon_transform().phase == eu.canon_transform().phase);
-    }
+    REQUIRE(eu.hash_value() == ed.hash_value());
+    REQUIRE(relation(ed, eu) == compose(CanonTransform{.phase = -1}, flip));
     // C(down,down) = +conj(C(up,up)): two slots flipped from down
     EvalExpr euu{mk(L"a↑_1", L"a↑_2", bks)};
     EvalExpr edd{mk(L"a↓_1", L"a↓_2", bks)};
     REQUIRE(euu.hash_value() == edd.hash_value());
-    REQUIRE(edd.canon_transform().conj != euu.canon_transform().conj);
-    REQUIRE(edd.canon_transform().phase == euu.canon_transform().phase);
+    REQUIRE(relation(edd, euu) == flip);
     // distinct families stay distinct
     REQUIRE(eu.hash_value() != euu.hash_value());
-    // T19 layer 2 contract: expr() is the FOLDED (up-row) spelling -- what a
-    // leaf provider fetches -- while canon_indices() carries the as-written
-    // labels (the parent contracts by label; TA matches annotations, not
-    // spellings), so the served up block + {conj, phase} denotes the
-    // as-written value. (For a Conjugate tensor the braket fold may swap
-    // bra and ket, so label SETS are the invariant, not slot positions.)
+    // expr() is the STORED spelling -- what a leaf provider fetches -- while
+    // canon_indices() carries the as-written labels (the parent contracts by
+    // label; TA matches annotations, not spellings), so the served array
+    // read through the transform denotes the as-written value. (For a
+    // Conjugate tensor the braket fold may swap bra and ket, so label SETS
+    // are the invariant, not slot positions.)
     auto const& ed_t = ed.expr()->as<Tensor>();
     REQUIRE(!ed_t.kconjugated());
     REQUIRE(!ed_t.adjointed());
-    auto has_space = [&](auto rng, std::wstring_view sp) {
-      return ranges::any_of(
-          rng, [&](Index const& i) { return i.space() == isr->retrieve(sp); });
-    };
-    REQUIRE(has_space(ed_t.const_indices(), L"a↑"));
-    // the served spelling is the Kramers-canonical one: bra slot up
-    REQUIRE(ed_t.bra()[0].space() == isr->retrieve_space(L"a↑"));
     auto has_label = [&](std::wstring_view lbl) {
       return ranges::any_of(ed.canon_indices(), [&](Index const& i) {
         return i.full_label() == lbl;
@@ -967,7 +966,7 @@ TEST_CASE("kramers_leaf_slot_identity", "[eval_expr][kramers]") {
     REQUIRE(has_label(L"a↑_2"));
   }
   // a product over a down-flavored dummy still contracts: the folded leaf
-  // shares the up-row slot while its labels keep matching the sibling
+  // shares the slot of its image while its labels keep matching the sibling
   {
     auto f_dn = Tensor(L"f", bra{Index(L"a↓_1")}, ket{Index(L"i↑_1")},
                        Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
@@ -984,7 +983,7 @@ TEST_CASE("kramers_leaf_slot_identity", "[eval_expr][kramers]") {
     auto const& f_leaf =
         root.left()->as_tensor().label() == L"f" ? root.left() : root.right();
     REQUIRE(f_leaf->hash_value() == EvalExpr{f_up}.hash_value());
-    REQUIRE(f_leaf->canon_transform().conj);
+    REQUIRE(f_leaf->canon_transform().time_reversed);
     REQUIRE(f_leaf->canon_transform().phase == -1);
   }
 }
@@ -1047,27 +1046,26 @@ TEST_CASE("sum_placeholder_is_spelled_in_its_layout", "[eval_expr][sum]") {
   REQUIRE(PA->hash_value() == PB->hash_value());
   CHECK(PB->canon_indices() == swap12(PA->canon_indices()));
   // The two products ARE one cache slot: the buffer of one, read under the
-  // other's labels, is the other's value (plain externals -- the layout
-  // fingerprint is relabeling-invariant on purpose)
+  // other's labels, is the other's value (plain externals)
   using node_t = std::remove_cvref_t<decltype(PA)>;
   TreeNodeEqualityComparator<node_t> same;
   REQUIRE(same(PA, PA));
   REQUIRE(same(PA, PB));
 }
 
-TEST_CASE("twins_whose_composites_carry_the_swapped_externals_are_two_slots",
+TEST_CASE("twins_whose_composites_carry_the_swapped_externals_are_one_value",
           "[eval_expr][cache]") {
   auto lax_braket = sequant::tests::scoped_lax_braket_pairing();
   // CSV/PNS composites carry their pair as proto indices, so the inner tile
-  // at outer position (p,q) is the pair-(p,q) block: two relabeled twins that
-  // lay the pair out as (i_1,i_2) and (i_2,i_1) are NOT value-compatible --
-  // served for each other, one gets the pair-(q,p) blocks. The layout
-  // fingerprint (ids of the externals AND of every composite's protos, in
-  // layout order) tells them apart: binarize folds it into the node id, so
-  // the twins are two slots outright, and the comparator refuses them too.
-  // Measured 2026-09-05 (HSeOH PNS-MP1, residual block 3 after the brackets
-  // were optimized): C†.(g.C) laid out (i↑_1,i↑_2;..) was served to its twin
-  // laid out (i↑_2,i↑_1;..): |R| 0.579 instead of 0.293, E 7 % off.
+  // at outer position (p,q) is the pair-(p,q) block. Two relabeled twins that
+  // lay the pair out as (i_1,i_2) and (i_2,i_1) are one value: each lists its
+  // own labels in the stored (canonical) order, position by position, so the
+  // twin reads the stored array at the positions of its own labels, and the
+  // inner tile it finds at (p,q) is the pair-(q,p) block of the other, the
+  // same block, a pair space being the same for both orders of its labels.
+  // (A measurement of 2026-09-05, HSeOH PNS-MP1, found |R| 0.579 instead of
+  // 0.293 with twins served for each other; the measurements behind the
+  // time-reversal identity, 2026-12-02, find the twins equal to 3e-17.)
   using namespace sequant;
   auto const X = binarize(ex<Product>(
       ExprPtrList{deserialize(L"f{i_1;i_3}:N-N-N"),
@@ -1080,15 +1078,33 @@ TEST_CASE("twins_whose_composites_carry_the_swapped_externals_are_two_slots",
     for (auto const& ix : v) out += std::wstring(ix.full_label()) + L" ";
     return toUtf8(out);
   };
+  // Y is X with i_1 and i_2 exchanged
+  auto const exchanged = [](Index::index_vector const& v) {
+    auto const swap = [](Index const& ix) {
+      return ix.label() == L"i_1"   ? Index(L"i_2")
+             : ix.label() == L"i_2" ? Index(L"i_1")
+                                    : ix;
+    };
+    Index::index_vector out;
+    for (auto const& ix : v) {
+      if (!ix.has_proto_indices()) {
+        out.push_back(swap(ix));
+        continue;
+      }
+      container::vector<Index> protos;
+      for (auto const& p : ix.proto_indices()) protos.push_back(swap(p));
+      out.push_back(Index(std::wstring(ix.label()), std::move(protos)));
+    }
+    return out;
+  };
   INFO("X layout " << labels(X->canon_indices()));
   INFO("Y layout " << labels(Y->canon_indices()));
-  REQUIRE(X->canon_indices() != Y->canon_indices());
-  REQUIRE(X->layout_fingerprint() != Y->layout_fingerprint());
-  REQUIRE(X->hash_value() != Y->hash_value());  // two slots
+  REQUIRE(X->hash_value() == Y->hash_value());  // one value
+  CHECK(Y->canon_indices() == exchanged(X->canon_indices()));
   using node_t = std::remove_cvref_t<decltype(X)>;
   TreeNodeEqualityComparator<node_t> same;
   REQUIRE(same(X, X));
-  REQUIRE_FALSE(same(X, Y));
+  REQUIRE(same(X, Y));
 }
 
 SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
@@ -1142,25 +1158,42 @@ TEST_CASE("a Sum factor places the proto-indices of its slots",
                 L">;a3<i1,i2>}) * T{a3<i1,i2>;a5<" + t + L">}");
   };
 
-  // The two sums are relabelings of each other, i1 <-> i2, yet two values: a
-  // composite spells its pair in label order, <i1,i2>, in both, so the inner
-  // tile at outer position (p,q) is the pair-(q,p) block of the one and the
-  // pair-(p,q) block of the other. The layout fingerprint in the node id
-  // keeps such twins apart (see
-  // twins_whose_composites_carry_the_swapped_externals_are_two_slots).
-  REQUIRE(product(L"i1", L"i1").left()->hash_value() !=
+  // the two sums are relabelings of each other, i1 <-> i2, and one value
+  REQUIRE(product(L"i1", L"i1").left()->hash_value() ==
           product(L"i2", L"i1").left()->hash_value());
+  // ... each laying out its own labels in the stored order: the second reads
+  // the stored value by position with i1 and i2 exchanged
+  {
+    auto const exchanged = [](Index::index_vector v) {
+      for (auto& ix : v) {
+        auto const swap = [](Index const& x) {
+          return x.label() == L"i_1"   ? Index(L"i_2")
+                 : x.label() == L"i_2" ? Index(L"i_1")
+                                       : x;
+        };
+        if (!ix.has_proto_indices()) {
+          ix = swap(ix);
+          continue;
+        }
+        container::vector<Index> protos;
+        for (auto const& p : ix.proto_indices()) protos.push_back(swap(p));
+        ix = Index(std::wstring(ix.label()), std::move(protos));
+      }
+      return v;
+    };
+    CHECK(product(L"i2", L"i1").left()->canon_indices() ==
+          exchanged(product(L"i1", L"i1").left()->canon_indices()));
+  }
   // which of the two T depends on tells the products of one sum apart
   CHECK(product(L"i1", L"i1")->hash_value() !=
         product(L"i1", L"i2")->hash_value());
   // as it does the products of the two sums with one T
   CHECK(product(L"i1", L"i1")->hash_value() !=
         product(L"i2", L"i1")->hash_value());
-  // the products that are relabelings of each other, i1 <-> i2, are two
-  // values for the reason the sums are
-  CHECK(product(L"i1", L"i1")->hash_value() !=
+  // the products that are relabelings of each other are one value
+  CHECK(product(L"i1", L"i1")->hash_value() ==
         product(L"i2", L"i2")->hash_value());
-  CHECK(product(L"i1", L"i2")->hash_value() !=
+  CHECK(product(L"i1", L"i2")->hash_value() ==
         product(L"i2", L"i1")->hash_value());
 }
 
@@ -1308,6 +1341,100 @@ TEST_CASE("canon_transform_algebra", "[EvalExpr][conj-transform]") {
   REQUIRE(c.structural_salt() != CanonTransform{}.structural_salt());
   REQUIRE(c.structural_salt() != s.structural_salt());
   REQUIRE(c.structural_salt() != cs.structural_salt());
+}
+
+TEST_CASE("canon_transform_time_reversal", "[EvalExpr][time-reversal]") {
+  // The time-reversal channel (mpqc
+  // doc/dev/specs/2026-12-02-time-reversal-unique-values-design.md, part B):
+  // the value a node denotes is phase * [conj] [F] of the stored array, mode
+  // by mode, where F = conj o S and S exchanges the up and the down half of
+  // every Kramers-union mode, with a sign (the down half takes -) for a
+  // Signed entry and without one for an Unsigned entry, and reads a flavoured
+  // (None) mode in place. S is real, so F commutes with the phase and the
+  // conjugation; F o F = (-1)^(number of Signed entries). The mode order is
+  // no channel: every member of a family lists its own labels in the stored
+  // order.
+  using namespace sequant;
+  using HX = HalfExchange;
+  using modes = container::svector<HalfExchange>;
+  CanonTransform const id{};
+  CanonTransform const R{.time_reversed =
+                             modes{HX::Signed, HX::Unsigned, HX::None}};
+  CanonTransform const R2{.time_reversed = modes{HX::Signed, HX::Signed}};
+  CanonTransform const R0{.time_reversed = modes{HX::Unsigned, HX::None}};
+
+  SECTION("a time reversal is a transform, and no salt of the parent's") {
+    CHECK_FALSE(R.trivial());
+    CHECK_FALSE(R0.trivial());
+    // a reversed scalar has no mode, and is still the conjugate
+    CHECK_FALSE(CanonTransform{.time_reversed = modes{}}.trivial());
+    CHECK(R != id);
+    CHECK(R != R0);
+    CHECK(R.structural_salt() == id.structural_salt());
+    CHECK(CanonTransform{.conj = true, .time_reversed = R.time_reversed}
+              .structural_salt() ==
+          CanonTransform{.conj = true}.structural_salt());
+  }
+
+  SECTION("composition with the identity") {
+    CHECK(compose(R, id) == R);
+    CHECK(compose(id, R) == R);
+  }
+
+  SECTION("F o F = -1 per mode signed in both, nothing else") {
+    CHECK(compose(R, R) == CanonTransform{.phase = -1});
+    CHECK(compose(R2, R2) == id);
+    CHECK(compose(R0, R0) == id);
+  }
+
+  SECTION("the Z2 flags and the phase compose alongside") {
+    CanonTransform const cR{
+        .phase = -1, .conj = true, .time_reversed = R.time_reversed};
+    CHECK(compose(cR, R) == CanonTransform{.phase = 1, .conj = true});
+    CHECK(compose(CanonTransform{.phase = -1, .braket_swap = true}, R) ==
+          CanonTransform{.phase = -1,
+                         .braket_swap = true,
+                         .time_reversed = R.time_reversed});
+    CHECK(compose(CanonTransform{.conj = true}, R2) ==
+          CanonTransform{.conj = true, .time_reversed = R2.time_reversed});
+  }
+
+  SECTION("inverse") {
+    CHECK(inverse(id) == id);
+    CHECK(inverse(CanonTransform{.phase = -1, .conj = true}) ==
+          CanonTransform{.phase = -1, .conj = true});
+    // F^-1 = (-1)^(number of Signed entries) F
+    CHECK(inverse(R) ==
+          CanonTransform{.phase = -1, .time_reversed = R.time_reversed});
+    CHECK(inverse(R2) == R2);
+    CHECK(inverse(R0) == R0);
+    CanonTransform const cR{
+        .phase = -1, .conj = true, .time_reversed = R.time_reversed};
+    for (auto const& t : {id, R, R2, R0, cR}) {
+      CHECK(compose(t, inverse(t)).trivial());
+      CHECK(compose(inverse(t), t).trivial());
+      CHECK(inverse(inverse(t)) == t);
+    }
+  }
+
+  SECTION("associativity") {
+    CanonTransform const c{.conj = true};
+    CanonTransform const m{.phase = -1};
+    for (auto const& a : {R, c, m})
+      for (auto const& b : {R, c, m, id})
+        for (auto const& d : {R, m})
+          CHECK(compose(a, compose(b, d)) == compose(compose(a, b), d));
+  }
+
+  SECTION("two time reversals of different mode signatures do not compose") {
+    // a mode signed by one and exchanged without a sign by the other leaves a
+    // sign on one half only, which no transform carries
+    CHECK_THROWS_AS(
+        compose(R2, CanonTransform{.time_reversed =
+                                       modes{HX::Signed, HX::Unsigned}}),
+        Exception);
+    CHECK_THROWS_AS(compose(R, R2), Exception);
+  }
 }
 
 TEST_CASE("eval_expr_carries_canon_transform", "[EvalExpr][conj-transform]") {
@@ -2220,317 +2347,23 @@ TEST_CASE("kramers_blind_guards", "[eval_expr][kramers-blind]") {
 
 #include <SeQuant/core/eval/eval_node.hpp>
 
-TEST_CASE("kramers_flip_node", "[eval_expr][kramers-flip]") {
-  auto lax_braket = sequant::tests::scoped_lax_braket_pairing();
-  // EvalOp::KramersFlip: a unary wrapper (RealPart pattern: left = the
-  // canonical ↑ node, right = the Constant(1) sentinel) denoting
-  // phase · F(inner) with F the time-reversal flip over the given union modes
-  using namespace sequant;
-  auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
-  mbpt::add_fermi_spin(*isr);
-  Context ctx = get_default_context();
-  ctx.set(isr);
-  auto resetter = set_scoped_default_context(ctx);
-  const Index i1(L"i↑_1"), i2(L"i↑_2");
-  const Index au(L"a↑_1", {i1, i2}), ad(L"a↓_1", {i1, i2});
-  const Index a1(L"a_1"), a2(L"a_2"), a3(L"a_3");
-  auto mk = [](std::wstring_view lbl, std::initializer_list<Index> b,
-               std::initializer_list<Index> k) {
-    return Tensor(lbl, bra(b), ket(k), Symmetry::Nonsymm,
-                  BraKetSymmetry::Nonsymm, ColumnSymmetry::Nonsymm,
-                  KramersSymmetry::TimeReversal);
-  };
-  // I{a_2,a_3;a↑_1<i↑_1,i↑_2>} = g{a_1;a_2,a_3} * C{a_1;a↑_1<i↑_1,i↑_2>}
-  auto inner_expr = [&] {
-    return ResultExpr{
-        mk(L"I", {a2, a3}, {au}),
-        ex<Product>(ExprPtrList{ex<Tensor>(mk(L"g", {a1}, {a2, a3})),
-                                ex<Tensor>(mk(L"C", {a1}, {au}))})};
-  };
-  auto inner = binarize(inner_expr());
-  Tensor const denoted = mk(L"I", {a2, a3}, {ad});
-  using modes_t = container::svector<std::size_t>;
-
-  auto wrap = make_kramers_flip_node(inner, modes_t{0, 1}, -1, denoted);
-  REQUIRE(wrap->op_type() == EvalOp::KramersFlip);
-  REQUIRE(wrap->result_type() == ResultType::Tensor);
-  REQUIRE(wrap->kramers_flip_modes() == modes_t{0, 1});
-  REQUIRE(wrap->kramers_flip_phase() == -1);
-  REQUIRE(wrap.left()->hash_value() == inner->hash_value());
-  REQUIRE(wrap.right()->is_constant());
-  REQUIRE(wrap->hash_value() != inner->hash_value());
-  // the wrapper denotes the flipped spelling with the child's layout
-  REQUIRE(wrap->is_tensor());
-  REQUIRE(wrap->as_tensor().label() == L"I");
-  REQUIRE(wrap->canon_indices().size() == inner->canon_indices().size());
-  REQUIRE(
-      std::any_of(wrap->canon_indices().begin(), wrap->canon_indices().end(),
-                  [&](Index const& ix) { return ix.space() == ad.space(); }));
-  REQUIRE(
-      std::none_of(wrap->canon_indices().begin(), wrap->canon_indices().end(),
-                   [&](Index const& ix) { return ix.space() == au.space(); }));
-
-  // same child, modes and phase => the same slot
-  auto wrap2 = make_kramers_flip_node(binarize(inner_expr()), modes_t{0, 1}, -1,
-                                      denoted);
-  REQUIRE(wrap->hash_value() == wrap2->hash_value());
-  using node_t = std::remove_cvref_t<decltype(wrap)>;
-  TreeNodeEqualityComparator<node_t> same;
-  REQUIRE(same(wrap, wrap2));
-
-  // a different phase or mode set is a different value
-  REQUIRE(
-      make_kramers_flip_node(inner, modes_t{0, 1}, 1, denoted)->hash_value() !=
-      wrap->hash_value());
-  REQUIRE(
-      make_kramers_flip_node(inner, modes_t{0}, -1, denoted)->hash_value() !=
-      wrap->hash_value());
-
-  // the linearized form spells the denoted (flipped) contraction
-  auto lin = linearize_eval_node(wrap);
-  REQUIRE(lin->is<Product>());
-  bool has_down = false;
-  lin->visit(
-      [&](ExprPtr const& x) {
-        if (!x->is<Tensor>()) return;
-        for (auto const& ix : x->as<Tensor>().const_indices())
-          if (ix.space() == ad.space()) has_down = true;
-      },
-      /*atoms_only=*/true);
-  REQUIRE(has_down);
-}
-
-TEST_CASE("kramers_fold_intermediates", "[eval_expr][kramers-flip]") {
-  auto lax_braket = sequant::tests::scoped_lax_braket_pairing();
-  // BinarizationOptions::kramers_fold_intermediates: a down-majority
-  // intermediate (all leaves time-reversal symmetric; the Kramers-blind pair
-  // labels do not count) binarizes as a KramersFlip over its canonical (up)
-  // partner's node, which the partner family builds: one contraction, one
-  // O(size) flip
-  using namespace sequant;
-  using namespace sequant::eval;
-  auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
-  mbpt::add_fermi_spin(*isr);
-  Context ctx = get_default_context();
-  ctx.set(isr);
-  auto resetter = set_scoped_default_context(ctx);
-  const Index i1(L"i↑_1"), i2(L"i↑_2");
-  const Index au(L"a↑_1", {i1, i2}), ad(L"a↓_1", {i1, i2});
-  const Index bu(L"a↑_2", {i1, i2}), bd(L"a↓_2", {i1, i2});
-  const Index a1(L"a_1"), a2(L"a_2"), a3(L"a_3");
-  auto mk = [](std::wstring_view lbl, std::initializer_list<Index> b,
-               std::initializer_list<Index> k,
-               KramersSymmetry ks = KramersSymmetry::TimeReversal) {
-    return ex<Tensor>(lbl, bra(b), ket(k), Symmetry::Nonsymm,
-                      BraKetSymmetry::Nonsymm, ColumnSymmetry::Nonsymm, ks);
-  };
-  // the pair labels are blind on the projector's composite slot (Phase 1)
-  BinarizationOptions opts{
-      .kramers_blindness = {
-          .blind_slot =
-              [](Tensor const& t, std::size_t slot) {
-                return t.label() == L"C" && slot == 1;
-              },
-          .erase_space =
-              [](IndexSpace const& s) {
-                if (mbpt::to_spin(s.qns()) == mbpt::Spin::any) return s;
-                return mbpt::make_spinalpha(Index(s, 1)).space();
-              }},
-      .kramers_fold_intermediates = true};
-  using modes_t = container::svector<std::size_t>;
-
-  // I{a_2,a_3;a<i↑_1,i↑_2>} = g{a_1;a_2,a_3} * C{a_1;a<i↑_1,i↑_2>}
-  auto I = [&](Index const& comp) {
-    return Tensor(L"I", bra{a2, a3}, ket{comp});
-  };
-  auto rhs = [&](Index const& comp,
-                 KramersSymmetry ks = KramersSymmetry::TimeReversal) {
-    return ex<Product>(
-        ExprPtrList{mk(L"g", {a1}, {a2, a3}, ks), mk(L"C", {a1}, {comp}, ks)});
-  };
-  // a ResultExpr root keeps the head's spelling: it never folds as a whole
-  // (its factors may); the fold decision is exercised through the internal
-  // entry a root Product's factors and a Sum's summands' factors go through
-  REQUIRE(binarize(ResultExpr{I(ad), rhs(ad)}, opts)->op_type() ==
-          EvalOp::Product);
-  auto bin = [](ExprPtr const& e, IndexSet const& ext,
-                BinarizationOptions const& o) {
-    std::size_t counter = 0;
-    return impl::binarize(e, ext, o, counter);
-  };
-  auto up = bin(rhs(au), IndexSet{au, a2, a3}, opts);
-  auto dn = bin(rhs(ad), IndexSet{ad, a2, a3}, opts);
-  REQUIRE(up->op_type() == EvalOp::Product);
-  REQUIRE(dn->op_type() == EvalOp::KramersFlip);
-  REQUIRE(dn.left()->hash_value() == up->hash_value());  // one shared family
-  REQUIRE(dn->kramers_flip_phase() == -1);               // one down composite
-  // the union legs a_2, a_3 as OUTER mode positions: the pair labels
-  // i↑_1, i↑_2 are outer (CSV pair) modes too, the composite is inner
-  REQUIRE(dn->kramers_flip_modes() == modes_t{2, 3});
-  REQUIRE(dn->as_tensor().label() == L"I");
-  REQUIRE(
-      std::any_of(dn->canon_indices().begin(), dn->canon_indices().end(),
-                  [&](Index const& ix) { return ix.space() == ad.space(); }));
-
-  // no fold without the option, or with a leaf that is not time-reversal
-  // symmetric
-  auto nofold = opts;
-  nofold.kramers_fold_intermediates = false;
-  REQUIRE(bin(rhs(ad), IndexSet{ad, a2, a3}, nofold)->op_type() ==
-          EvalOp::Product);
-  REQUIRE(bin(rhs(ad, KramersSymmetry::Nonsymm), IndexSet{ad, a2, a3}, opts)
-              ->op_type() == EvalOp::Product);
-
-  // a tie (one up, one down composite) resolves by the flavour string in the
-  // flavour-blind canonical order of the externals: (down_1, up_2) folds onto
-  // (up_1, down_2), never both ways
-  auto rhs2 = [&](Index const& x, Index const& y) {
-    return ex<Product>(ExprPtrList{mk(L"g", {a1, a2}, {a3}),
-                                   mk(L"C", {a1}, {x}), mk(L"C", {a2}, {y})});
-  };
-  auto t_ud = bin(rhs2(au, bd), IndexSet{au, bd, a3}, opts);
-  auto t_du = bin(rhs2(ad, bu), IndexSet{ad, bu, a3}, opts);
-  REQUIRE(t_ud->op_type() == EvalOp::Product);
-  REQUIRE(t_du->op_type() == EvalOp::KramersFlip);
-  REQUIRE(t_du.left()->hash_value() == t_ud->hash_value());
-  REQUIRE(t_du->kramers_flip_phase() == -1);
-  REQUIRE(t_du->kramers_flip_modes() ==
-          modes_t{2});  // a_3 after the pair modes
-
-  // a sum of down-majority terms folds as one node onto the up sum
-  auto sum_of = [&](Index const& comp) {
-    return ex<Sum>(ExprPtrList{
-        rhs(comp), ex<Product>(ExprPtrList{mk(L"h", {a1}, {a2, a3}),
-                                           mk(L"C", {a1}, {comp})})});
-  };
-  auto s_up = bin(sum_of(au), IndexSet{au, a2, a3}, opts);
-  auto s_dn = bin(sum_of(ad), IndexSet{ad, a2, a3}, opts);
-  REQUIRE(s_up->op_type() == EvalOp::Sum);
-  REQUIRE(s_dn->op_type() == EvalOp::KramersFlip);
-  REQUIRE(s_dn.left()->hash_value() == s_up->hash_value());
-  REQUIRE(s_dn.left()->op_type() == EvalOp::Sum);
-
-  // the flip is DEEP: the flavoured pair labels inside an unflavoured
-  // (Kramers-union) composite follow their plain-slot occurrences, so every
-  // leaf of the canonical partner is spelled consistently (an amplitude leaf
-  // t{a_2<i↓_1,i_2>; i↓_1, i_2} becomes t{a_2<i↑_1,i_2>; i↑_1, i_2})
-  // (X, not the blind projector C: its bra composite would carry the pair
-  // labels in a non-blind slot, which the blindness guard rejects)
-  const Index i1d(L"i↓_1"), iu2(L"i_2");
-  const Index au3(L"a_3", {i1d, iu2}), cd(L"a↓_1", {i1d, iu2});
-  auto deep = bin(ex<Product>(ExprPtrList{mk(L"X", {au3}, {cd}),
-                                          mk(L"t", {au3}, {i1d, iu2})}),
-                  IndexSet{i1d, iu2, cd}, opts);
-  REQUIRE(deep->op_type() == EvalOp::KramersFlip);
-  REQUIRE(deep->kramers_flip_phase() == 1);  // two down externals
-  auto no_down = [&](auto const& node, auto& self) -> bool {
-    if (node.leaf()) {
-      if (!node->is_tensor()) return true;
-      for (auto const& ix : node->as_tensor().const_indices()) {
-        if (ix.space() == i1d.space()) return false;
-        for (auto const& p : ix.proto_indices())
-          if (p.space() == i1d.space()) return false;
-      }
-      return true;
-    }
-    return self(node.left(), self) && self(node.right(), self);
-  };
-  REQUIRE(no_down(deep.left(), no_down));
-
-  // a Sum's direct summands keep the Sum's labels: a summand that would fold
-  // on its own (its pair labels are blind inside it) does not when another
-  // summand pins them and the Sum as a whole is canonical; nested factors
-  // still may
-  auto blind_occ = opts;
-  blind_occ.kramers_blindness.blind_slot = [isr](Tensor const& t,
-                                                 std::size_t slot) {
-    if (t.label() != L"C") return false;
-    auto const& ix = *(t.const_slots().begin() + slot);
-    return ix.has_proto_indices() || isr->is_pure_occupied(ix.space());
-  };
-  const Index cdu(L"a↓_1", {i1, i2});  // down column, up pair labels
-  auto p_pinned =
-      ex<Product>(ExprPtrList{mk(L"g", {a3}, {i1, i2}), mk(L"C", {a3}, {cdu})});
-  auto p_blind = ex<Product>(
-      ExprPtrList{mk(L"h", {a3}, {}), mk(L"C", {i1, i2, a3}, {cdu})});
-  auto head = Tensor(L"I", bra{i1, i2}, ket{cdu});
-  // alone, the blind summand is down-majority (its pair labels do not count)
-  REQUIRE(bin(p_blind, IndexSet{i1, i2, cdu}, blind_occ)->op_type() ==
-          EvalOp::KramersFlip);
-  // in the Sum the pinned pair labels make the whole canonical (1 down, 2 up)
-  auto s_mixed = binarize(
-      ResultExpr{head, ex<Sum>(ExprPtrList{p_pinned, p_blind})}, blind_occ);
-  REQUIRE(s_mixed->op_type() == EvalOp::Sum);
-  auto no_flip = [&](auto const& node, auto& self) -> bool {
-    if (node->op_type() == EvalOp::KramersFlip) return false;
-    if (node.leaf()) return true;
-    return self(node.left(), self) && self(node.right(), self);
-  };
-  REQUIRE(no_flip(s_mixed, no_flip));
-
-  // a product whose factor folds contracts THROUGH the factor's denoted
-  // (flipped-flavour) tensor: the parent's network holds the wrapper's
-  // tensor, its annotations are consistent with the wrapper's labels, and
-  // the parent's result is the head
-  auto bracket = ex<Product>(ExprPtrList{mk(L"g", {a1}, {a2, a3}),
-                                         mk(L"C", {a1}, {ad})});  // I{a2,a3;a↓}
-  const Index a4(L"a_4");
-  auto outer = ex<Product>(ExprPtrList{
-      bracket, mk(L"Y", {a2, a3}, {a4})});  // J{a4;a↓<i1,i2>} = I * Y
-  auto pj = bin(outer, IndexSet{a4, ad}, opts);
-  REQUIRE(pj->op_type() == EvalOp::KramersFlip);  // the whole (1 down) folds
-  // ... but not as a ResultExpr root
-  REQUIRE(binarize(ResultExpr{Tensor(L"J", bra{a4}, ket{ad}), outer}, opts)
-              ->op_type() == EvalOp::Product);
-  // the same product where the head is up: the bracket alone folds, the
-  // outer product stays a Product whose left child is the wrapper
-  auto bracket_u =
-      ex<Product>(ExprPtrList{mk(L"g", {a1}, {a2, a3}), mk(L"C", {a1}, {ad})});
-  auto outer_u = ex<Product>(
-      Product{1, ExprPtrList{bracket_u, mk(L"X", {i1, i2, ad}, {a2, a3, au})},
-              Product::Flatten::No});  // K{i1,i2;a↑}, the bracket kept
-  auto pk =
-      binarize(ResultExpr{Tensor(L"K", bra{i1, i2}, ket{au}), outer_u}, opts);
-  REQUIRE(pk->op_type() == EvalOp::Product);
-  bool saw_wrapper = false;
-  for (auto const& ch : {pk.left(), pk.right()}) {
-    if (ch->op_type() == EvalOp::KramersFlip) {
-      saw_wrapper = true;
-      // the wrapper's labels are the bracket's as written (a↓ column)
-      REQUIRE(std::any_of(
-          ch->canon_indices().begin(), ch->canon_indices().end(),
-          [&](Index const& ix) { return ix.space() == ad.space(); }));
-    }
-  }
-  REQUIRE(saw_wrapper);
-  // every index of the product's children is either shared or in the result
-  auto labels = [](auto const& n) {
-    container::set<std::wstring> out;
-    for (auto const& ix : n->canon_indices())
-      out.insert(std::wstring(ix.full_label()));
-    return out;
-  };
-  auto const L = labels(pk.left()), R = labels(pk.right()), T = labels(pk);
-  for (auto const& l : R) REQUIRE((L.contains(l) || T.contains(l)));
-  for (auto const& l : L) REQUIRE((R.contains(l) || T.contains(l)));
-}
-
 TEST_CASE("kramers_fold_batch_annotations",
-          "[eval_expr][kramers-flip][batched-here]") {
+          "[eval_expr][time-reversal][batched-here]") {
   auto lax_braket = sequant::tests::scoped_lax_braket_pairing();
   // The optimizer's per-node batch annotations
   // (BinarizationOptions::node_batch_axes) name the term's own indices. A
-  // folded family is binarized from its flipped spelling, so the entries its
-  // nodes consume must be flipped with it; the KramersFlip wrapper -- the
-  // family's root in the original spelling -- takes the root's External
-  // slicing and loop opens in that spelling, while a Contracted open stays at
-  // its reduction node inside the flip.
+  // member of a family that reads the shared value as its time-reversal
+  // image is binarized in its own spelling, so it consumes its annotations as
+  // given, like the representative.
   using namespace sequant;
   using namespace sequant::eval;
   auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
   mbpt::add_fermi_spin(*isr);
   Context ctx = get_default_context();
   ctx.set(isr);
+  ctx.set(
+      CanonicalizeOptions{.fold_kramers_eval_leaves =
+                              CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
   auto resetter = set_scoped_default_context(ctx);
   const Index i1(L"i↑_1"), i2(L"i↑_2");
   const Index au(L"a↑_1", {i1, i2}), ad(L"a↓_1", {i1, i2});
@@ -2575,34 +2408,1333 @@ TEST_CASE("kramers_fold_batch_annotations",
     REQUIRE(counter == o.node_batch_axes.size());
     return node;
   };
-  // the canonical (up) family keeps its annotation as given
+  // the representative keeps its annotation as given
   auto up = bin(rhs(au), IndexSet{au, a2, a3}, opts);
   REQUIRE(up->op_type() == EvalOp::Product);
+  CHECK_FALSE(up->canon_transform().time_reversed);
   CHECK(up->node_slice_mask() == ann.axes);
   CHECK(up->batch_loops_opened_here() == ann.opened_here);
 
-  // the down family: a KramersFlip over the up family's node
+  // the down member: the same value, read as its image, and the same
+  // annotation, in its own spelling
   auto dn = bin(rhs(ad), IndexSet{ad, a2, a3}, opts);
-  REQUIRE(dn->op_type() == EvalOp::KramersFlip);
-  REQUIRE(dn.left()->hash_value() == up->hash_value());
-  Index const i1_flipped = kramers_flipped_deep(i1, *isr);
-  REQUIRE(i1_flipped != i1);
-  // the inner node reads its annotation in the flipped spelling: sliced on
-  // the flipped pair label, on the unflavoured a_1 as is; the External loop
-  // is no longer opened here, the Contracted one still is
-  CHECK(dn.left()->node_slice_mask() ==
-        axes_t{{i1_flipped, BatchModeType::External},
-               {a1, BatchModeType::Contracted}});
-  CHECK(dn.left()->batch_loops_opened_here() ==
-        axes_t{{a1, BatchModeType::Contracted}});
-  CHECK(dn.left()->batch_effective_count() == 3);
-  CHECK(dn.left()->batch_order_aware());
-  // the wrapper is the family root in the original spelling: sliced on the
-  // External axis, which it opens
-  CHECK(dn->node_slice_mask() == axes_t{{i1, BatchModeType::External}});
-  CHECK(dn->batch_loops_opened_here() == axes_t{{i1, BatchModeType::External}});
+  REQUIRE(dn->op_type() == EvalOp::Product);
+  CHECK(dn->canon_transform().time_reversed);
+  CHECK(dn->hash_value() == up->hash_value());
+  CHECK(dn->node_slice_mask() == ann.axes);
+  CHECK(dn->batch_loops_opened_here() == ann.opened_here);
   CHECK(dn->batch_effective_count() == 3);
   CHECK(dn->batch_order_aware());
+}
+
+namespace {
+/// Fixtures of the time-reversal identity tests (mpqc
+/// doc/dev/specs/2026-12-02-time-reversal-unique-values-design.md, part A and
+/// test 2). The networks are those of the HSeOH PNS-CCSD diagnostic of
+/// 2026-12-02, whose measured relations (X = eps * [conj] P S Y, S the half
+/// exchanges) are the expectations here. A partner X of Y = ΘX satisfies
+/// value(X) = (-1)^n F(value(Y)), n the number of down-flavoured slots of
+/// the tensors of X (blind slots aside), F = conj o S, S signed on a union
+/// mode carried by an odd number of slots and unsigned otherwise; the
+/// transforms of two members that read one stored value therefore satisfy
+/// compose(T_X, inverse(T_Y)) == {(-1)^n, S}, whichever of the two is the
+/// representative, and so do the canonical phases of both (which the
+/// diagnostic needed to get 78 of 78 signs right).
+namespace trs_identity {
+using namespace sequant;
+using HX = HalfExchange;
+using Node = FullBinaryNode<EvalExpr>;
+using kinds_t = std::map<std::wstring, HalfExchange>;
+using renaming_t = std::map<std::wstring, std::wstring>;
+
+/// the minimal SR spaces with the spin flavours registered as Kramers
+/// partners (i↑/i↓ and a↑/a↓, whose unions are i and a) and the
+/// density-fitting space Κ, which has no flavour; leaves orient as the
+/// intermediates do
+Context context() {
+  auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
+  mbpt::add_fermi_spin(*isr);
+  mbpt::add_df_spaces(isr);
+  Context ctx = get_default_context();
+  ctx.set(isr);
+  ctx.set(
+      CanonicalizeOptions{.fold_kramers_eval_leaves =
+                              CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  return ctx;
+}
+
+/// the tensor spelled @p s, with no symmetry but the Kramers one @p ks
+ExprPtr T(std::wstring_view s,
+          KramersSymmetry ks = KramersSymmetry::TimeReversal) {
+  auto const t = deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                 .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                 .def_col_symm = ColumnSymmetry::Nonsymm})
+                     ->as<Tensor>();
+  return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                    Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
+                    ColumnSymmetry::Nonsymm, ks);
+}
+
+/// the product of the tensors spelled @p factors, time-reversal symmetric
+ExprPtr P(std::initializer_list<std::wstring_view> factors) {
+  container::svector<ExprPtr> fs;
+  for (auto f : factors) fs.push_back(T(f));
+  return ex<Product>(fs);
+}
+
+/// the head tensor spelled @p s (its symmetries do not matter)
+Tensor head(std::wstring_view s) {
+  return deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                         .def_braket_symm = BraKetSymmetry::Nonsymm,
+                         .def_col_symm = ColumnSymmetry::Nonsymm})
+      ->as<Tensor>();
+}
+
+/// the indices spelled @p specs (an index with proto indices is spelled as
+/// in a tensor, `a↑_1<i↑_1,i↑_2>`)
+IndexSet indices(std::initializer_list<std::wstring_view> specs) {
+  IndexSet result;
+  for (auto s : specs)
+    result.insert(
+        deserialize(L"X{" + std::wstring(s) + L"}")->as<Tensor>().bra()[0]);
+  return result;
+}
+
+/// the pair labels of a composite slot of a projector C are Kramers-blind
+/// (the PNS spelling C{a~;a<ij>}, see kramers_blind.hpp)
+eval::KramersBlindness pair_labels_blind() {
+  return {.blind_slot =
+              [](Tensor const& t, std::size_t slot) {
+                auto const& ix = *(t.const_slots().begin() + slot);
+                return t.label() == L"C" && ix.has_proto_indices();
+              },
+          .erase_space =
+              [](IndexSpace const& s) {
+                if ((s.qns().to_int32() & mbpt::mask_v<mbpt::Spin>) == 0)
+                  return s;
+                if (mbpt::to_spin(s.qns()) == mbpt::Spin::any) return s;
+                return mbpt::make_spinalpha(Index(s, 1)).space();
+              }};
+}
+
+/// the options of the Kramers CSV path: the time-reversal identity on, with
+/// the blindness @p kb
+BinarizationOptions options(eval::KramersBlindness kb = pair_labels_blind()) {
+  return {.kramers_blindness = std::move(kb),
+          .kramers_fold_intermediates = true};
+}
+
+/// the evaluation tree of @p e with the indices @p open kept open, as an
+/// enclosing expression binarizes its factors
+Node bin(ExprPtr const& e, IndexSet const& open,
+         BinarizationOptions const& o = options()) {
+  std::size_t counter = 0;
+  return impl::binarize(e, open, o, counter);
+}
+
+/// the expected exchange kind of each of @p ixs, looked up by its label
+container::svector<HalfExchange> kinds(Index::index_vector const& ixs,
+                                       kinds_t const& by_label) {
+  container::svector<HalfExchange> result;
+  for (auto const& ix : ixs) {
+    auto const it = by_label.find(std::wstring(ix.label()));
+    if (it == by_label.end())
+      FAIL("no expected exchange kind for " << toUtf8(ix.full_label()));
+    result.push_back(it->second);
+  }
+  return result;
+}
+
+/// @p ix with its label and those of its proto indices renamed by @p ren
+Index renamed(Index const& ix, renaming_t const& ren) {
+  std::wstring lbl(ix.label());
+  if (auto const it = ren.find(lbl); it != ren.end()) lbl = it->second;
+  if (!ix.has_proto_indices()) return Index(lbl);
+  container::vector<Index> protos;
+  for (auto const& p : ix.proto_indices()) protos.push_back(renamed(p, ren));
+  return Index(lbl, std::move(protos));
+}
+
+Index::index_vector renamed(Index::index_vector const& ixs,
+                            renaming_t const& ren) {
+  Index::index_vector result;
+  for (auto const& ix : ixs) result.push_back(renamed(ix, ren));
+  return result;
+}
+
+bool reversed(Node const& n) {
+  return n->canon_transform().time_reversed.has_value();
+}
+
+/// the transform that takes the value of @p y to the value of @p x, both
+/// read from one stored value through their own transforms
+CanonTransform relation(Node const& x, Node const& y) {
+  return compose(x->canon_transform(), inverse(y->canon_transform()));
+}
+
+/// the time reversal with phase @p phase over the modes @p ixs, whose
+/// exchange kinds @p by_label gives
+CanonTransform reversal(std::int8_t phase, Index::index_vector const& ixs,
+                        kinds_t const& by_label) {
+  return {.phase = phase, .time_reversed = kinds(ixs, by_label)};
+}
+
+std::string str(Index::index_vector const& ixs) {
+  std::wstring out;
+  for (auto const& ix : ixs) out += std::wstring(ix.full_label()) + L" ";
+  return toUtf8(out);
+}
+
+std::string str(CanonTransform const& t) {
+  std::string s = "{phase " + std::to_string(int(t.phase));
+  if (t.conj) s += ", conj";
+  if (t.braket_swap) s += ", swap";
+  if (t.time_reversed) {
+    s += ", TR [";
+    for (auto h : *t.time_reversed)
+      s += h == HX::None ? 'N' : h == HX::Unsigned ? 'U' : 'S';
+    s += "]";
+  }
+  return s + "}";
+}
+
+std::string str(Node const& n) {
+  return "layout " + str(n->canon_indices()) + "transform " +
+         str(n->canon_transform()) + " hash " + std::to_string(n->hash_value());
+}
+
+/// @p x and @p y are one value: one hash, equal for the comparator, and
+/// value(x) = @p expected (value(y))
+void check_one_value(Node const& x, Node const& y,
+                     CanonTransform const& expected) {
+  INFO("x: " << str(x));
+  INFO("y: " << str(y));
+  INFO("expected x <- y: " << str(expected));
+  CHECK(x->hash_value() == y->hash_value());
+  CHECK(TreeNodeEqualityComparator<Node>{}(x, y));
+  CHECK(relation(x, y) == expected);
+}
+
+/// the mode signature of @p n is the exchange kinds @p by_label gives
+void check_signature(Node const& n, kinds_t const& by_label) {
+  INFO(str(n));
+  REQUIRE(n->mode_signature().has_value());
+  CHECK(*n->mode_signature() == kinds(n->canon_indices(), by_label));
+}
+
+/// the flavours of the flavoured modes of @p ixs, in order
+std::wstring flavours(Index::index_vector const& ixs) {
+  std::wstring out;
+  for (auto const& ix : ixs)
+    for (wchar_t c : ix.label())
+      if (c == L'↑' || c == L'↓') out += c;
+  return out;
+}
+
+}  // namespace trs_identity
+}  // namespace
+
+TEST_CASE("trs_identity_partner_with_free_pair_index",
+          "[eval_expr][time-reversal]") {
+  // RESULTS 2, partnerUC_v224_v845: the pair-to-pair overlap with a free
+  // pair-basis (composite union) index, which the KramersFlip fold skipped.
+  // X = C{a↑_2<i↑_1,i↑_2>;a_1} C{a_1;a_3<i↑_2,i_1>} and its partner with a↓
+  // (the pair labels are blind on C, so they are not flipped): X = +conj(S Y)
+  // with a signed exchange on the inner union mode a_3 (one slot) and an
+  // unsigned one on the outer mode i_1 (a pair label, no slot); the node
+  // phases were +1, +1, the outer and inner permutations the identity.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const X = bin(P({L"C{a↑_2<i↑_1,i↑_2>;a_1}", L"C{a_1;a_3<i↑_2,i_1>}"}),
+                     indices({L"a↑_2<i↑_1,i↑_2>", L"a_3<i↑_2,i_1>"}));
+  auto const Y = bin(P({L"C{a↓_2<i↑_1,i↑_2>;a_1}", L"C{a_1;a_3<i↑_2,i_1>}"}),
+                     indices({L"a↓_2<i↑_1,i↑_2>", L"a_3<i↑_2,i_1>"}));
+  kinds_t const k{{L"i↑_1", HX::None},    {L"i↑_2", HX::None},
+                  {L"i_1", HX::Unsigned}, {L"a↑_2", HX::None},
+                  {L"a↓_2", HX::None},    {L"a_3", HX::Signed}};
+  INFO("X: " << str(X));
+  INFO("Y: " << str(Y));
+  REQUIRE(X->op_type() == EvalOp::Product);
+  REQUIRE(Y->op_type() == EvalOp::Product);
+  // the up spelling has fewer down-first tensors (0 against 1): it is the
+  // representative
+  CHECK_FALSE(reversed(X));
+  CHECK(reversed(Y));
+  // each lists its own labels in the stored order
+  CHECK(Y->canon_indices() ==
+        renamed(X->canon_indices(), {{L"a↑_2", L"a↓_2"}}));
+  check_one_value(X, Y, reversal(+1, X->canon_indices(), k));
+  check_signature(X, k);
+  check_signature(Y, k);
+  CHECK_FALSE(X->self_image());
+  CHECK_FALSE(Y->self_image());
+}
+
+TEST_CASE("trs_identity_mixed_flavours", "[eval_expr][time-reversal]") {
+  // RESULTS 2, the four-member family {v687, v688, v711, v712}: v687 = N1
+  // below, v711 its partner, v688 / v712 their KramersFlip wrappers. Today
+  // two values in transposed layouts; here one value. N1 = -conj(P S N2)
+  // with signed exchanges on the union modes i_1, i_2 (one slot each) and
+  // the measured outer permutation [0,1,3,2]: the partner lists the two
+  // flavoured modes in the other order. N3 and N4 are relabelings of N1
+  // and N2 that also exchange the roles of i_1 and i_2 (twins: X = T).
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const N1 = bin(P({L"C{a_4;a_5<i↑_1>}", L"t{a_5<i↑_1>;i↑_1}",
+                         L"g{i_1;i↓_2;Κ_1}", L"g{i_2;a_4;Κ_1}"}),
+                      indices({L"i_1", L"i_2", L"i↑_1", L"i↓_2"}));
+  auto const N2 = bin(P({L"C{a_4;a_5<i↓_1>}", L"t{a_5<i↓_1>;i↓_1}",
+                         L"g{i_1;i↑_2;Κ_1}", L"g{i_2;a_4;Κ_1}"}),
+                      indices({L"i_1", L"i_2", L"i↓_1", L"i↑_2"}));
+  auto const N3 = bin(P({L"C{a_6;a_7<i↑_3>}", L"t{a_7<i↑_3>;i↑_3}",
+                         L"g{i_2;i↓_4;Κ_2}", L"g{i_1;a_6;Κ_2}"}),
+                      indices({L"i_1", L"i_2", L"i↑_3", L"i↓_4"}));
+  auto const N4 = bin(P({L"C{a_6;a_7<i↓_3>}", L"t{a_7<i↓_3>;i↓_3}",
+                         L"g{i_2;i↑_4;Κ_2}", L"g{i_1;a_6;Κ_2}"}),
+                      indices({L"i_1", L"i_2", L"i↓_3", L"i↑_4"}));
+  kinds_t const k{{L"i_1", HX::Signed}, {L"i_2", HX::Signed},
+                  {L"i↑_1", HX::None},  {L"i↓_1", HX::None},
+                  {L"i↑_2", HX::None},  {L"i↓_2", HX::None},
+                  {L"i↑_3", HX::None},  {L"i↓_3", HX::None},
+                  {L"i↑_4", HX::None},  {L"i↓_4", HX::None}};
+  INFO("N1: " << str(N1));
+  INFO("N2: " << str(N2));
+  INFO("N3: " << str(N3));
+  INFO("N4: " << str(N4));
+  // one of the two orientations is the representative, which one the
+  // label-free rule decides
+  CHECK(reversed(N1) != reversed(N2));
+  CHECK(reversed(N3) == reversed(N1));
+  CHECK(reversed(N4) == reversed(N2));
+  // the members list their own labels position by position (the network has
+  // no automorphism, so the correspondence is unique)
+  CHECK(N2->canon_indices() ==
+        renamed(N1->canon_indices(), {{L"i↑_1", L"i↓_1"}, {L"i↓_2", L"i↑_2"}}));
+  CHECK(N3->canon_indices() ==
+        renamed(N1->canon_indices(), {{L"i_1", L"i_2"},
+                                      {L"i_2", L"i_1"},
+                                      {L"i↑_1", L"i↑_3"},
+                                      {L"i↓_2", L"i↓_4"}}));
+  CHECK(N4->canon_indices() ==
+        renamed(N1->canon_indices(), {{L"i_1", L"i_2"},
+                                      {L"i_2", L"i_1"},
+                                      {L"i↑_1", L"i↓_3"},
+                                      {L"i↓_2", L"i↑_4"}}));
+  // the partner has the two flavoured modes in the other order
+  CHECK(flavours(N1->canon_indices()) != flavours(N2->canon_indices()));
+  check_one_value(N1, N2, reversal(-1, N1->canon_indices(), k));
+  check_one_value(N3, N4, reversal(-1, N3->canon_indices(), k));
+  check_one_value(N1, N4, reversal(-1, N1->canon_indices(), k));
+  check_one_value(N1, N3, CanonTransform{});
+  check_one_value(N2, N4, CanonTransform{});
+  for (auto const* n : {&N1, &N2, &N3, &N4}) {
+    check_signature(*n, k);
+    CHECK_FALSE((*n)->self_image());
+  }
+}
+
+TEST_CASE("trs_identity_self_image", "[eval_expr][time-reversal]") {
+  // RESULTS 2, self_v659_v659: g{i_1;i↓_2;Κ_1} g{i_2;i↑_1;Κ_1} is its own
+  // partner (X = -conj(P S X), P = [1,0,3,2]): its image
+  // g{i_1;i↑_2;Κ_1} g{i_2;i↓_1;Κ_1} is a renaming of it. Marked, not
+  // reversed, one value with that spelling as a twin.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const S1 = bin(P({L"g{i_1;i↓_2;Κ_1}", L"g{i_2;i↑_1;Κ_1}"}),
+                      indices({L"i_1", L"i_2", L"i↑_1", L"i↓_2"}));
+  auto const S2 = bin(P({L"g{i_1;i↑_2;Κ_1}", L"g{i_2;i↓_1;Κ_1}"}),
+                      indices({L"i_1", L"i_2", L"i↑_2", L"i↓_1"}));
+  kinds_t const k{{L"i_1", HX::Signed}, {L"i_2", HX::Signed},
+                  {L"i↑_1", HX::None},  {L"i↓_1", HX::None},
+                  {L"i↑_2", HX::None},  {L"i↓_2", HX::None}};
+  INFO("S1: " << str(S1));
+  INFO("S2: " << str(S2));
+  CHECK(S1->self_image());
+  CHECK(S2->self_image());
+  CHECK_FALSE(reversed(S1));
+  CHECK_FALSE(reversed(S2));
+  // S2 is S1 renamed (i_1 <-> i_2, i↑_1 -> i↑_2, i↓_2 -> i↓_1)
+  CHECK(S2->canon_indices() ==
+        renamed(S1->canon_indices(), {{L"i_1", L"i_2"},
+                                      {L"i_2", L"i_1"},
+                                      {L"i↑_1", L"i↑_2"},
+                                      {L"i↓_2", L"i↓_1"}}));
+  check_one_value(S1, S2, CanonTransform{});
+  check_signature(S1, k);
+  check_signature(S2, k);
+  // a network without a flavoured index is its own image (nothing to
+  // replace)
+  auto const U =
+      bin(P({L"g{i_1;i_3;Κ_1}", L"g{i_3;i_2;Κ_1}"}), indices({L"i_1", L"i_2"}));
+  CHECK(U->self_image());
+  CHECK_FALSE(reversed(U));
+  check_signature(U, {{L"i_1", HX::Signed}, {L"i_2", HX::Signed}});
+}
+
+TEST_CASE("trs_identity_leaf_pair", "[eval_expr][time-reversal]") {
+  // RESULTS 2/3, leaf_v40_v658: X = g{i_1;i↑_1;Κ_1}, Y = g{i_1;i↓_2;Κ_1},
+  // X = +conj(S Y), signed exchange of the union slot i_1; node phases +1,
+  // +1. Leaves with a union slot were exempt from the leaf fold.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const X = bin(T(L"g{i_1;i↑_1;Κ_1}"), {});
+  auto const Y = bin(T(L"g{i_1;i↓_2;Κ_1}"), {});
+  REQUIRE(X.leaf());
+  REQUIRE(Y.leaf());
+  kinds_t const k{{L"i_1", HX::Signed},
+                  {L"i↑_1", HX::None},
+                  {L"i↓_2", HX::None},
+                  {L"Κ_1", HX::None}};
+  CHECK_FALSE(reversed(X));
+  CHECK(reversed(Y));
+  CHECK(Y->canon_indices() ==
+        renamed(X->canon_indices(), {{L"i↑_1", L"i↓_2"}}));
+  check_one_value(X, Y, reversal(+1, X->canon_indices(), k));
+  check_signature(X, k);
+  check_signature(Y, k);
+  // a reversed leaf is fetched as its image (what a leaf provider serves)
+  // and denotes itself (the spelling an enclosing network is built from)
+  CHECK(Y->expr()->as<Tensor>() == T(L"g{i_1;i↑_2;Κ_1}")->as<Tensor>());
+  CHECK(Y->denoted_expr()->as<Tensor>() == T(L"g{i_1;i↓_2;Κ_1}")->as<Tensor>());
+  // ... and names its canonical indices as the stored spelling does,
+  // position by position
+  CHECK(X->stored_indices() == X->canon_indices());
+  CHECK(Y->stored_indices() ==
+        renamed(Y->canon_indices(), {{L"i↓_2", L"i↑_2"}}));
+
+  // the nested leaf pair of RESULTS 2, leaf_v198_v773 (partner + blind:
+  // the pair labels of the projector are blind): the shape of
+  // C{a↑_1<i↑_1,i↑_2>;a_2} / C{a↓_1<i↑_1,i↑_2>;a_2}, X - conjT vanishing,
+  // a signed exchange on outer mode 2, the union slot a_2; the sign by the
+  // rule of RESULTS 3, n = 0
+  auto const M1 = bin(T(L"C{a↑_1<i↑_1,i↑_2>;a_2}"), {});
+  auto const M2 = bin(T(L"C{a↓_1<i↑_1,i↑_2>;a_2}"), {});
+  kinds_t const km{{L"i↑_1", HX::None},
+                   {L"i↑_2", HX::None},
+                   {L"a_2", HX::Signed},
+                   {L"a↑_1", HX::None},
+                   {L"a↓_1", HX::None}};
+  CHECK_FALSE(reversed(M1));
+  CHECK(reversed(M2));
+  CHECK(M2->canon_indices() ==
+        renamed(M1->canon_indices(), {{L"a↑_1", L"a↓_1"}}));
+  check_one_value(M1, M2, reversal(+1, M1->canon_indices(), km));
+  check_signature(M1, km);
+  check_signature(M2, km);
+}
+
+TEST_CASE("trs_identity_sum_and_root_down", "[eval_expr][time-reversal]") {
+  // The summands of a Sum and the root of a ResultExpr were exempt from the
+  // fold. In the down orientation every summand is reversed alike, so the
+  // reversal hoists to the Sum, and a down root is reversed: one value with
+  // the up spelling, value(down) = (-1)^1 F(value(up)) (one down composite,
+  // the phase of the KramersFlip test before), signed on the union legs a_2,
+  // a_3; the blind pair labels and the composite are read in place.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const sum = [](std::wstring const& c) {
+    return ex<Sum>(ExprPtrList{P({L"g{a_1;a_2,a_3}", L"C{a_1;" + c + L"}"}),
+                               P({L"h{a_1;a_2,a_3}", L"C{a_1;" + c + L"}"})});
+  };
+  kinds_t const k{{L"a_2", HX::Signed}, {L"a_3", HX::Signed},
+                  {L"a↑_1", HX::None},  {L"a↓_1", HX::None},
+                  {L"i↑_1", HX::None},  {L"i↑_2", HX::None}};
+  renaming_t const flip{{L"a↑_1", L"a↓_1"}};
+  SECTION("a Sum root") {
+    auto const up = binarize(ResultExpr{head(L"I{a_2,a_3;a↑_1<i↑_1,i↑_2>}"),
+                                        sum(L"a↑_1<i↑_1,i↑_2>")},
+                             options());
+    auto const dn = binarize(ResultExpr{head(L"I{a_2,a_3;a↓_1<i↑_1,i↑_2>}"),
+                                        sum(L"a↓_1<i↑_1,i↑_2>")},
+                             options());
+    INFO("up: " << str(up));
+    INFO("dn: " << str(dn));
+    REQUIRE(up->op_type() == EvalOp::Sum);
+    REQUIRE(dn->op_type() == EvalOp::Sum);
+    CHECK_FALSE(reversed(up));
+    CHECK(reversed(dn));
+    CHECK(dn->canon_indices() == renamed(up->canon_indices(), flip));
+    check_one_value(dn, up, reversal(-1, dn->canon_indices(), k));
+    check_signature(up, k);
+    check_signature(dn, k);
+    // each summand in the down orientation, a reversed member of the up one
+    for (auto const which : {0, 1}) {
+      auto const& s_up = which == 0 ? up.left() : up.right();
+      auto const& s_dn = which == 0 ? dn.left() : dn.right();
+      CHECK_FALSE(reversed(s_up));
+      CHECK(reversed(s_dn));
+      check_one_value(s_dn, s_up, reversal(-1, s_dn->canon_indices(), k));
+    }
+  }
+  SECTION("a Product root") {
+    auto const rhs = [](std::wstring const& c) {
+      return P({L"g{a_1;a_2,a_3}", L"C{a_1;" + c + L"}"});
+    };
+    auto const up = binarize(ResultExpr{head(L"I{a_2,a_3;a↑_1<i↑_1,i↑_2>}"),
+                                        rhs(L"a↑_1<i↑_1,i↑_2>")},
+                             options());
+    auto const dn = binarize(ResultExpr{head(L"I{a_2,a_3;a↓_1<i↑_1,i↑_2>}"),
+                                        rhs(L"a↓_1<i↑_1,i↑_2>")},
+                             options());
+    REQUIRE(up->op_type() == EvalOp::Product);
+    REQUIRE(dn->op_type() == EvalOp::Product);
+    CHECK_FALSE(reversed(up));
+    CHECK(reversed(dn));
+    CHECK(dn->canon_indices() == renamed(up->canon_indices(), flip));
+    check_one_value(dn, up, reversal(-1, dn->canon_indices(), k));
+  }
+}
+
+TEST_CASE("trs_identity_sum_hoist_or_salt", "[eval_expr][time-reversal]") {
+  // A Sum has no network of its own. A = f{a_2;a↑_1} k{a↑_1;a_3} and
+  // B = m{a_2;a↑_1} n{a↑_1;a_3} are representatives (no down slot), ΘA and
+  // ΘB their reversed partners (two down slots each, so value(ΘA) =
+  // +F(value(A)), signed on the union modes a_2, a_3). A + B and ΘA + ΘB
+  // are one value (the reversal hoists), and so are A + ΘB and ΘA + B (each
+  // the image of the other: the Sum takes one orientation by a label-free
+  // rule); the two families are distinct values, which a Sum that ignored
+  // the reversal of its summands would confuse.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const A = [](std::wstring const& x) {
+    return P({L"f{a_2;" + x + L"}", L"k{" + x + L";a_3}"});
+  };
+  auto const B = [](std::wstring const& x) {
+    return P({L"m{a_2;" + x + L"}", L"n{" + x + L";a_3}"});
+  };
+  auto const S = [&](std::wstring const& xa, std::wstring const& xb) {
+    return binarize(
+        ResultExpr{head(L"I{a_2;a_3}"), ex<Sum>(ExprPtrList{A(xa), B(xb)})},
+        options());
+  };
+  auto const S1 = S(L"a↑_1", L"a↑_1");
+  auto const S2 = S(L"a↑_1", L"a↓_1");
+  auto const S3 = S(L"a↓_1", L"a↑_1");
+  auto const S4 = S(L"a↓_1", L"a↓_1");
+  kinds_t const k{{L"a_2", HX::Signed}, {L"a_3", HX::Signed}};
+  INFO("S1: " << str(S1));
+  INFO("S2: " << str(S2));
+  INFO("S3: " << str(S3));
+  INFO("S4: " << str(S4));
+  for (auto const* s : {&S1, &S2, &S3, &S4})
+    REQUIRE((*s)->op_type() == EvalOp::Sum);
+  CHECK_FALSE(reversed(S1));
+  CHECK(reversed(S4));
+  CHECK(reversed(S2) != reversed(S3));
+  CHECK(S4->canon_indices() == S1->canon_indices());
+  CHECK(S3->canon_indices() == S2->canon_indices());
+  check_one_value(S4, S1, reversal(+1, S4->canon_indices(), k));
+  check_one_value(S2, S3, reversal(+1, S2->canon_indices(), k));
+  CHECK(S1->hash_value() != S2->hash_value());
+  for (auto const* s : {&S1, &S2, &S3, &S4}) check_signature(*s, k);
+}
+
+TEST_CASE("trs_identity_sum_factor_stand_in", "[eval_expr][time-reversal]") {
+  // The tensor that stands for a Sum in an enclosing network carries the
+  // Sum's orientation, and its sign under a reversal of that network follows
+  // from the Sum's orientation and exchange kinds, not from its down slots.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  SECTION("a Sum with a flavoured slot") {
+    // (g C + h C) Y and its image: value(down) = (-1)^1 F(value(up)) (the
+    // composite a↓_1; the pair labels inside it are no slots), signed on
+    // the free union leg a_4. No blindness here: the erasure of an
+    // enclosing network reads its leaves only, so pair labels that only the
+    // tensor standing for a Sum carries are not blind there, and the image
+    // flips them.
+    auto const prod = [](std::wstring const& c) {
+      auto const s =
+          ex<Sum>(ExprPtrList{P({L"g{a_1;a_2,a_3}", L"C{a_1;" + c + L"}"}),
+                              P({L"h{a_1;a_2,a_3}", L"C{a_1;" + c + L"}"})});
+      return ex<Product>(Product{1, ExprPtrList{s, T(L"Y{a_2,a_3;a_4}")},
+                                 Product::Flatten::No});
+    };
+    auto const no_blindness = options(eval::KramersBlindness{});
+    auto const up = bin(prod(L"a↑_1<i↑_1,i↑_2>"),
+                        indices({L"a_4", L"a↑_1<i↑_1,i↑_2>"}), no_blindness);
+    auto const dn = bin(prod(L"a↓_1<i↓_1,i↓_2>"),
+                        indices({L"a_4", L"a↓_1<i↓_1,i↓_2>"}), no_blindness);
+    kinds_t const k{{L"a_4", HX::Signed}, {L"a↑_1", HX::None},
+                    {L"a↓_1", HX::None},  {L"i↑_1", HX::None},
+                    {L"i↑_2", HX::None},  {L"i↓_1", HX::None},
+                    {L"i↓_2", HX::None}};
+    INFO("up: " << str(up));
+    INFO("dn: " << str(dn));
+    REQUIRE(up->op_type() == EvalOp::Product);
+    REQUIRE(dn->op_type() == EvalOp::Product);
+    CHECK_FALSE(reversed(up));
+    CHECK(reversed(dn));
+    CHECK(
+        dn->canon_indices() ==
+        renamed(up->canon_indices(),
+                {{L"a↑_1", L"a↓_1"}, {L"i↑_1", L"i↓_1"}, {L"i↑_2", L"i↓_2"}}));
+    check_one_value(dn, up, reversal(-1, dn->canon_indices(), k));
+    check_signature(up, k);
+    check_signature(dn, k);
+    // the Sums themselves: one value, the down one reversed as a whole
+    REQUIRE(up.left()->op_type() == EvalOp::Sum);
+    REQUIRE(dn.left()->op_type() == EvalOp::Sum);
+    CHECK(reversed(dn.left()));
+    check_one_value(dn.left(), up.left(),
+                    reversal(-1, dn.left()->canon_indices(),
+                             {{L"a_2", HX::Signed},
+                              {L"a_3", HX::Signed},
+                              {L"a↑_1", HX::None},
+                              {L"a↓_1", HX::None},
+                              {L"i↑_1", HX::None},
+                              {L"i↑_2", HX::None},
+                              {L"i↓_1", HX::None},
+                              {L"i↓_2", HX::None}}));
+  }
+  SECTION("a Sum without a flavoured slot") {
+    // (A + B) Y and (ΘA + ΘB) Y with A, B of trs_identity_sum_hoist_or_salt:
+    // the reversed Sum looks like the other one, slot for slot, so only the
+    // orientation its stand-in carries makes the second product the
+    // (reversed) image of the first rather than the same spelling;
+    // value((ΘA + ΘB) Y) = (-1)^2 F(value((A + B) Y)), signed on a_2, a_4.
+    // Likewise (A + ΘB) Y and (ΘA + B) Y.
+    auto const prod = [](std::wstring const& xa, std::wstring const& xb) {
+      auto const s = ex<Sum>(
+          ExprPtrList{P({L"f{a_2;" + xa + L"}", L"k{" + xa + L";a_3}"}),
+                      P({L"m{a_2;" + xb + L"}", L"n{" + xb + L";a_3}"})});
+      return bin(ex<Product>(Product{1, ExprPtrList{s, T(L"Y{a_3;a_4}")},
+                                     Product::Flatten::No}),
+                 indices({L"a_2", L"a_4"}));
+    };
+    auto const Q1 = prod(L"a↑_1", L"a↑_1");
+    auto const Q2 = prod(L"a↑_1", L"a↓_1");
+    auto const Q3 = prod(L"a↓_1", L"a↑_1");
+    auto const Q4 = prod(L"a↓_1", L"a↓_1");
+    kinds_t const k{{L"a_2", HX::Signed}, {L"a_4", HX::Signed}};
+    INFO("Q1: " << str(Q1));
+    INFO("Q2: " << str(Q2));
+    INFO("Q3: " << str(Q3));
+    INFO("Q4: " << str(Q4));
+    for (auto const* q : {&Q1, &Q2, &Q3, &Q4})
+      REQUIRE((*q)->op_type() == EvalOp::Product);
+    CHECK_FALSE(reversed(Q1));
+    CHECK(reversed(Q4));
+    CHECK(reversed(Q2) != reversed(Q3));
+    check_one_value(Q4, Q1, reversal(+1, Q4->canon_indices(), k));
+    check_one_value(Q2, Q3, reversal(+1, Q2->canon_indices(), k));
+    CHECK(Q1->hash_value() != Q2->hash_value());
+    for (auto const* q : {&Q1, &Q2, &Q3, &Q4}) check_signature(*q, k);
+  }
+}
+
+TEST_CASE("trs_identity_blind_placeholders_held",
+          "[eval_expr][time-reversal]") {
+  // The orientation is decided on the Kramers-blind (erased) network and the
+  // blind indices are their own images. With the plain occupied slots of the
+  // projector blind (the spelling of kramers_blind_product_identity), the
+  // three networks below are one value: Hd and Hd' differ in the flavour of
+  // a blind label only (one stored value already today) and both are the
+  // image of Hu. value(Hd) = (-1)^n F(value(Hu)) with n = 1 (the composite
+  // a↓_1): a blind slot carries no sign -- counting the blind i↓_2 of Hd
+  // would give +1 for Hd and -1 for Hd', which read one stored value.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto kb = pair_labels_blind();
+  kb.blind_slot = [](Tensor const& t, std::size_t slot) {
+    return t.label() == L"C" && slot < 2;
+  };
+  auto const tree = [&kb](std::wstring const& i1, std::wstring const& i2,
+                          std::wstring const& c) {
+    auto const comp = c + L"<" + i1 + L"," + i2 + L">";
+    return binarize(
+        ResultExpr{head(L"I{" + i1 + L"," + i2 + L",a_2,a_3;" + comp + L"}"),
+                   P({L"g{a_1,a_2,a_3}",
+                      L"C{" + i1 + L"," + i2 + L",a_1;" + comp + L"}"})},
+        options(kb));
+  };
+  auto const Hu = tree(L"i↑_1", L"i↓_2", L"a↑_1");
+  auto const Hd = tree(L"i↑_1", L"i↓_2", L"a↓_1");
+  auto const Hd2 = tree(L"i↑_1", L"i↑_2", L"a↓_1");
+  kinds_t const k{{L"i↑_1", HX::None},  {L"i↓_2", HX::None},
+                  {L"i↑_2", HX::None},  {L"a_2", HX::Signed},
+                  {L"a_3", HX::Signed}, {L"a↑_1", HX::None},
+                  {L"a↓_1", HX::None}};
+  INFO("Hu: " << str(Hu));
+  INFO("Hd: " << str(Hd));
+  INFO("Hd': " << str(Hd2));
+  CHECK_FALSE(reversed(Hu));
+  CHECK(reversed(Hd));
+  CHECK(reversed(Hd2));
+  CHECK(Hd->canon_indices() ==
+        renamed(Hu->canon_indices(), {{L"a↑_1", L"a↓_1"}}));
+  check_one_value(Hd, Hu, reversal(-1, Hd->canon_indices(), k));
+  check_one_value(Hd2, Hu, reversal(-1, Hd2->canon_indices(), k));
+  check_signature(Hu, k);
+  check_signature(Hd, k);
+  // the projector leaf of Hd is stored as its image, its blind indices (and
+  // the pair labels of its composite) as written
+  auto const& C = Hd.left()->is_tensor() && Hd.left().leaf() &&
+                          Hd.left()->as_tensor().label() == L"C"
+                      ? Hd.left()
+                      : Hd.right();
+  REQUIRE(C.leaf());
+  REQUIRE(C->as_tensor().label() == L"C");
+  CHECK(C->kramers_folded());
+  CHECK(C->stored_indices() ==
+        renamed(C->canon_indices(), {{L"a↓_1", L"a↑_1"}}));
+}
+
+TEST_CASE("trs_identity_pinned", "[eval_expr][time-reversal]") {
+  // No image, the node pinned in its own spelling: two values, nothing
+  // reversed, no mode signature
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const pinned = [](Node const& x, Node const& y) {
+    INFO("x: " << str(x));
+    INFO("y: " << str(y));
+    CHECK(x->hash_value() != y->hash_value());
+    CHECK_FALSE(reversed(x));
+    CHECK_FALSE(reversed(y));
+  };
+  SECTION("a leaf that is not time-reversal symmetric") {
+    auto const prod = [](std::wstring const& c) {
+      return ex<Product>(
+          ExprPtrList{T(L"g{a_1;a_2,a_3}"),
+                      T(L"C{a_1;" + c + L"}", KramersSymmetry::Nonsymm)});
+    };
+    auto const up = bin(prod(L"a↑_1<i↑_1,i↑_2>"),
+                        indices({L"a_2", L"a_3", L"a↑_1<i↑_1,i↑_2>"}));
+    auto const dn = bin(prod(L"a↓_1<i↑_1,i↑_2>"),
+                        indices({L"a_2", L"a_3", L"a↓_1<i↑_1,i↑_2>"}));
+    pinned(up, dn);
+    CHECK_FALSE(up->mode_signature().has_value());
+    CHECK_FALSE(dn->mode_signature().has_value());
+  }
+  SECTION("a contracted union index carried by an odd number of slots") {
+    // a_1 in the aux slots of three tensors: the signs of its three
+    // exchanges do not cancel
+    auto const prod = [](std::wstring const& f) {
+      return P({L"X{a" + f + L"_2;;a_1}", L"Y{a" + f + L"_3;;a_1}",
+                L"Z{a" + f + L"_4;;a_1}"});
+    };
+    auto const up = bin(prod(L"↑"), indices({L"a↑_2", L"a↑_3", L"a↑_4"}));
+    auto const dn = bin(prod(L"↓"), indices({L"a↓_2", L"a↓_3", L"a↓_4"}));
+    pinned(up, dn);
+    CHECK_FALSE(up->mode_signature().has_value());
+  }
+  SECTION("a scalar factor not known to be real") {
+    auto const gc = [](std::wstring const& c) {
+      return P({L"g{a_1;a_2,a_3}", L"C{a_1;" + c + L"}"});
+    };
+    auto const open_up = indices({L"a_2", L"a_3", L"a↑_1<i↑_1,i↑_2>"});
+    auto const open_dn = indices({L"a_2", L"a_3", L"a↓_1<i↑_1,i↑_2>"});
+    kinds_t const k{{L"a_2", HX::Signed}, {L"a_3", HX::Signed},
+                    {L"a↑_1", HX::None},  {L"a↓_1", HX::None},
+                    {L"i↑_1", HX::None},  {L"i↑_2", HX::None}};
+    // a real scalar commutes with F: still one value
+    {
+      auto const two = ex<Constant>(2);
+      auto const up = bin(two * gc(L"a↑_1<i↑_1,i↑_2>"), open_up);
+      auto const dn = bin(two * gc(L"a↓_1<i↑_1,i↑_2>"), open_dn);
+      CHECK(reversed(dn));
+      check_one_value(dn, up, reversal(-1, dn->canon_indices(), k));
+    }
+    // an imaginary one does not (F(i x) = -i F(x)): the product with the
+    // scalar is pinned, the product without it is still one value
+    {
+      auto const imag = ex<Constant>(Constant::scalar_type{0, 1});
+      auto const up = bin(imag * gc(L"a↑_1<i↑_1,i↑_2>"), open_up);
+      auto const dn = bin(imag * gc(L"a↓_1<i↑_1,i↑_2>"), open_dn);
+      pinned(up, dn);
+      REQUIRE_FALSE(up.leaf());
+      REQUIRE_FALSE(dn.leaf());
+      check_one_value(dn.left(), up.left(),
+                      reversal(-1, dn.left()->canon_indices(), k));
+    }
+    // a Variable, of unknown reality, stepped over in a contraction or
+    // multiplying a contraction
+    for (bool const first : {true, false}) {
+      auto const prod = [first](std::wstring const& c) {
+        auto const x = ex<Variable>(L"x");
+        auto const g = T(L"g{a_1;a_2,a_3}");
+        auto const C = T(L"C{a_1;" + c + L"}");
+        return first ? ex<Product>(ExprPtrList{x, g, C})
+                     : ex<Product>(ExprPtrList{g, C, x});
+      };
+      INFO("the Variable " << (first ? "first" : "last"));
+      pinned(bin(prod(L"a↑_1<i↑_1,i↑_2>"), open_up),
+             bin(prod(L"a↓_1<i↑_1,i↑_2>"), open_dn));
+    }
+  }
+  SECTION("a scalar-valued product") {
+    auto const up = bin(P({L"f{i↑_1;a_1}", L"t{a_1;i↑_1}"}), {});
+    auto const dn = bin(P({L"f{i↓_1;a_1}", L"t{a_1;i↓_1}"}), {});
+    REQUIRE(up->is_scalar());
+    pinned(up, dn);
+  }
+  SECTION("an imaginary scale below an enclosing network") {
+    // X = g C scaled by i, one and two levels below the parent: (i X) Y and
+    // ((i X) Y) Z, both orientations. Every network that steps over the
+    // scale is pinned (two values); X itself is still one value.
+    auto const keep = Product::Flatten::No;
+    Constant::scalar_type const i{0, 1};
+    auto const X = [](std::wstring const& c) {
+      return P({L"g{a_1;a_2,a_3}", L"C{a_1;" + c + L"}"});
+    };
+    auto const iX = [&](std::wstring const& c) {
+      return ex<Product>(Product{i, ExprPtrList{X(c)}, keep});
+    };
+    auto const iXY = [&](std::wstring const& c) {
+      return ex<Product>(
+          Product{1, ExprPtrList{iX(c), T(L"Y{a_3;a_4}")}, keep});
+    };
+    auto const iXYZ = [&](std::wstring const& c) {
+      return ex<Product>(
+          Product{1, ExprPtrList{iXY(c), T(L"Z{a_4;a_5}")}, keep});
+    };
+    kinds_t const k{{L"a_2", HX::Signed}, {L"a_3", HX::Signed},
+                    {L"a↑_1", HX::None},  {L"a↓_1", HX::None},
+                    {L"i↑_1", HX::None},  {L"i↑_2", HX::None}};
+    std::wstring const cu = L"a↑_1<i↑_1,i↑_2>", cd = L"a↓_1<i↑_1,i↑_2>";
+    {
+      INFO("(i X) Y");
+      auto const up = bin(iXY(cu), indices({L"a_2", L"a_4", cu}));
+      auto const dn = bin(iXY(cd), indices({L"a_2", L"a_4", cd}));
+      REQUIRE(up->op_type() == EvalOp::Product);
+      pinned(up, dn);
+      // the scaled node
+      REQUIRE_FALSE(up.left().leaf());
+      pinned(up.left(), dn.left());
+      // X
+      REQUIRE(up.left().left()->op_type() == EvalOp::Product);
+      CHECK(reversed(dn.left().left()));
+      check_one_value(dn.left().left(), up.left().left(),
+                      reversal(-1, dn.left().left()->canon_indices(), k));
+    }
+    {
+      INFO("((i X) Y) Z");
+      auto const up = bin(iXYZ(cu), indices({L"a_2", L"a_5", cu}));
+      auto const dn = bin(iXYZ(cd), indices({L"a_2", L"a_5", cd}));
+      pinned(up, dn);
+      pinned(up.left(), dn.left());
+      pinned(up.left().left(), dn.left().left());
+      check_one_value(
+          dn.left().left().left(), up.left().left().left(),
+          reversal(-1, dn.left().left().left()->canon_indices(), k));
+    }
+    {
+      // i g C Y: the scale prefixes a product of three tensors, whose
+      // contractions are still one value
+      INFO("i g C Y");
+      auto const prod = [&](std::wstring const& c) {
+        return ex<Product>(
+            Product{i, ExprPtrList{T(L"g{a_1;a_2,a_3}"),
+                                   T(L"C{a_1;" + c + L"}"), T(L"Y{a_3;a_4}")}});
+      };
+      auto const up = bin(prod(cu), indices({L"a_2", L"a_4", cu}));
+      auto const dn = bin(prod(cd), indices({L"a_2", L"a_4", cd}));
+      pinned(up, dn);
+      REQUIRE(up.left()->op_type() == EvalOp::Product);
+      CHECK(reversed(dn.left()));
+      CHECK(dn.left()->hash_value() == up.left()->hash_value());
+      CHECK(TreeNodeEqualityComparator<Node>{}(dn.left(), up.left()));
+    }
+  }
+}
+
+TEST_CASE("trs_identity_free_union_composite_with_erased_pair_label",
+          "[eval_expr][time-reversal]") {
+  // RESULTS 1, v315 / v1123 / v1358: a free union composite a_3 whose pair
+  // labels are blind on the projector. In v1358 one pair label, i↓_1, is
+  // erased (its blind placeholder is of the ↑ space), so the network's named
+  // composite carries the placeholder; the parity of its slots must still be
+  // found. X = +conj(S Y), signed on the inner union mode a_3 (one slot);
+  // node phases +1, +1.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const net = [](std::wstring const& c, std::wstring const& pair) {
+    return bin(
+        P({L"C{" + c + L"<" + pair + L">;a_1}", L"C{a_1;a_4<i_1>}",
+           L"t{a_4<i_1>;i_1}", L"C{a_2;a_3<" + pair + L">}", L"f{i_1;a_2}"}),
+        indices({c + L"<" + pair + L">", L"a_3<" + pair + L">"}));
+  };
+  auto const v315 = net(L"a↑_1", L"i↑_1,i↑_2");
+  auto const v1123 = net(L"a↓_1", L"i↑_1,i↑_2");
+  auto const v1358 = net(L"a↓_1", L"i↑_2,i↓_1");
+  kinds_t const k{{L"a↑_1", HX::None},  {L"a↓_1", HX::None},
+                  {L"a_3", HX::Signed}, {L"i↑_1", HX::None},
+                  {L"i↑_2", HX::None},  {L"i↓_1", HX::None}};
+  INFO("v315: " << str(v315));
+  INFO("v1123: " << str(v1123));
+  INFO("v1358: " << str(v1358));
+  CHECK_FALSE(reversed(v315));
+  CHECK(reversed(v1123));
+  CHECK(reversed(v1358));
+  check_one_value(v315, v1123, reversal(+1, v315->canon_indices(), k));
+  check_one_value(v315, v1358, reversal(+1, v315->canon_indices(), k));
+  check_signature(v315, k);
+  check_signature(v1358, k);
+}
+
+TEST_CASE("trs_identity_hermitian_leaf_partners",
+          "[eval_expr][time-reversal]") {
+  // The two partners of a Hermitian leaf end on ONE stored spelling: the
+  // time-reversal orientation is decided before the up-row bra<->ket
+  // exchange, so the exchange (when it fires) sees the representative's
+  // labels for both. With the exchange first, f{i↓_1;a_2} was stored as
+  // f{a_2;i↑_1} and its partner f{i↑_1;a_2} as written: two leaves, and
+  // every product holding one missed its partner (the C of the family
+  // v315 / v1123 of RESULTS 1, measured as two values in the HSeOH run).
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  // a time-reversal symmetric Hermitian tensor (BraKetSymmetry::Conjugate)
+  auto const H = [](std::wstring_view s) {
+    auto const t = T(s)->as<Tensor>();
+    return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                      Symmetry::Nonsymm, BraKetSymmetry::Conjugate,
+                      ColumnSymmetry::Nonsymm, KramersSymmetry::TimeReversal);
+  };
+  // the Fock leaf, its flavoured slot in the bra and in the ket (RESULTS 1,
+  // v118 / v195 is the ket case): X = +conj(S Y), S signed on the union slot
+  kinds_t const kf{
+      {L"i↑_1", HX::None}, {L"i↓_1", HX::None}, {L"a_2", HX::Signed}};
+  for (auto const& [up, dn] : {std::pair{L"f{i↑_1;a_2}", L"f{i↓_1;a_2}"},
+                               std::pair{L"f{a_2;i↑_1}", L"f{a_2;i↓_1}"}}) {
+    auto const X = bin(H(up), {});
+    auto const Y = bin(H(dn), {});
+    INFO(toUtf8(up) << " / " << toUtf8(dn));
+    REQUIRE(X.leaf());
+    REQUIRE(Y.leaf());
+    CHECK_FALSE(reversed(X));
+    CHECK(reversed(Y));
+    CHECK(Y->expr()->as<Tensor>() == X->expr()->as<Tensor>());
+    check_one_value(X, Y, reversal(+1, X->canon_indices(), kf));
+  }
+  // the projector C{a f_1<i↑_1,i↑_2>;a_1}, its pair labels blind: the ↓
+  // composite is the image of the ↑ one, signed on the union slot a_1
+  kinds_t const kc{{L"i↑_1", HX::None},
+                   {L"i↑_2", HX::None},
+                   {L"a_1", HX::Signed},
+                   {L"a↑_1", HX::None},
+                   {L"a↓_1", HX::None}};
+  auto const M1 = bin(H(L"C{a↑_1<i↑_1,i↑_2>;a_1}"), {});
+  auto const M2 = bin(H(L"C{a↓_1<i↑_1,i↑_2>;a_1}"), {});
+  CHECK_FALSE(reversed(M1));
+  CHECK(reversed(M2));
+  CHECK(M2->expr()->as<Tensor>() == M1->expr()->as<Tensor>());
+  check_one_value(M1, M2, reversal(+1, M1->canon_indices(), kc));
+}
+
+namespace {
+namespace trs_identity {
+/// a time-reversal symmetric tensor spelled @p s with the bra<->ket symmetry
+/// @p bks and no other symmetry
+ExprPtr TB(std::wstring_view s, BraKetSymmetry bks) {
+  auto const t = T(s)->as<Tensor>();
+  return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                    Symmetry::Nonsymm, bks, ColumnSymmetry::Nonsymm,
+                    KramersSymmetry::TimeReversal);
+}
+}  // namespace trs_identity
+}  // namespace
+
+TEST_CASE("trs_identity_hermitian_adjoint_leaf_pair",
+          "[eval_expr][time-reversal]") {
+  // A Hermitian leaf (BraKetSymmetry::Conjugate) with its composite
+  // (proto-carrying) slot in the ket, and its adjoint spelling with the
+  // composite in the bra, are one array: C{a<ij>;a} = conj C{a;a<ij>}
+  // element by element (the uranyl plan's 0/7#5 and 0/7#7, 73.3 GB each).
+  // The adjoint is stored in the ket spelling and read through {conj, swap}:
+  // one hash, the layouts (i,j,a,a<ij>), and the as-written spelling back
+  // from denoted_expr().
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const H = [](std::wstring_view s) {
+    return TB(s, BraKetSymmetry::Conjugate);
+  };
+  auto const x_written = H(L"C{a_9;a_10<i_1,i_2>}");
+  auto const y_written = H(L"C{a_10<i_1,i_2>;a_7}");
+  auto const X = bin(x_written, {});
+  auto const Y = bin(y_written, {});
+  REQUIRE(X.leaf());
+  REQUIRE(Y.leaf());
+  INFO("X: " << str(X));
+  INFO("Y: " << str(Y));
+  CHECK(X->hash_value() == Y->hash_value());
+  CHECK(X->canon_transform().trivial());
+  CHECK(Y->canon_transform() ==
+        CanonTransform{.conj = true, .braket_swap = true});
+  CHECK_FALSE(reversed(Y));
+  Index const i1(L"i_1"), i2(L"i_2"), pns(L"a_10", {i1, i2});
+  CHECK(X->canon_indices() == Index::index_vector{i1, i2, Index(L"a_9"), pns});
+  CHECK(Y->canon_indices() == Index::index_vector{i1, i2, Index(L"a_7"), pns});
+  // the stored spelling has the composite in the ket
+  auto const& ys = Y->expr()->as<Tensor>();
+  REQUIRE(ys.bra_rank() == 1);
+  CHECK_FALSE(ys.bra().at(0).has_proto_indices());
+  CHECK(ys.ket().at(0).has_proto_indices());
+  CHECK(*Y->denoted_expr() == *y_written);
+  CHECK(*X->denoted_expr() == *x_written);
+}
+
+TEST_CASE("trs_identity_hermitian_adjoint_leaf_pair_flavoured_orbit",
+          "[eval_expr][time-reversal]") {
+  // The flavoured spellings of the adjoint pair: the ↑ composite, its
+  // adjoint, their time-reversal images (↓ composite, ↑ plain row). All
+  // four land on one stored spelling, related by the adjoint (ADJ), the time
+  // reversal (TR) and both.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const H = [](std::wstring_view s) {
+    return TB(s, BraKetSymmetry::Conjugate);
+  };
+  auto const X0 = bin(H(L"C{a↓_1;a↑_2<i↑_1>}"), {});
+  auto const X1 = bin(H(L"C{a↑_2<i↑_1>;a↓_1}"), {});
+  auto const X2 = bin(H(L"C{a↑_1;a↓_2<i↓_1>}"), {});
+  auto const X3 = bin(H(L"C{a↓_2<i↓_1>;a↑_1}"), {});
+  INFO("X0: " << str(X0));
+  INFO("X1: " << str(X1));
+  INFO("X2: " << str(X2));
+  INFO("X3: " << str(X3));
+  CHECK(X0->hash_value() == X1->hash_value());
+  CHECK(X0->hash_value() == X2->hash_value());
+  CHECK(X0->hash_value() == X3->hash_value());
+  // the relative transforms: X1 the adjoint of X0, X2 its image, X3 both
+  auto const r1 = relation(X1, X0), r2 = relation(X2, X0),
+             r3 = relation(X3, X0);
+  INFO("X1 <- X0: " << str(r1));
+  INFO("X2 <- X0: " << str(r2));
+  INFO("X3 <- X0: " << str(r3));
+  CHECK((r1.conj && r1.braket_swap && !r1.time_reversed));
+  CHECK((!r2.conj && !r2.braket_swap && r2.time_reversed));
+  CHECK((r3.conj && r3.braket_swap && r3.time_reversed));
+}
+
+TEST_CASE("trs_identity_hermitian_adjoint_leaf_pair_rule_scope",
+          "[eval_expr][time-reversal]") {
+  // The scope of the adjoint rule (green before it, a guard): it fires on a
+  // Hermitian leaf whose bra carries more composite slots than its ket, and
+  // on nothing else. Each tensor below keeps its as-written spelling and no
+  // conj/swap transform: a non-Hermitian amplitude with its composite in the
+  // bra, a non-Hermitian pair-basis g, a Hermitian tensor with a composite
+  // on both sides, an anti-Hermitian composite-in-bra tensor, a flat
+  // Hermitian f and a flat g.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  for (auto const& [s, bks] :
+       {std::pair{std::wstring(L"t{a_1<i_1>;i_1}"), BraKetSymmetry::Nonsymm},
+        std::pair{std::wstring(L"g{a_1<i_1,i_2>;a_2<i_1,i_2>;Κ_1}"),
+                  BraKetSymmetry::Nonsymm},
+        std::pair{std::wstring(L"C{a_1<i_1>;a_2<i_1,i_2>}"),
+                  BraKetSymmetry::Conjugate},
+        std::pair{std::wstring(L"C{a_1<i_1,i_2>;a_2}"),
+                  BraKetSymmetry::AntiConjugate},
+        std::pair{std::wstring(L"f{i_1;a_2}"), BraKetSymmetry::Conjugate},
+        std::pair{std::wstring(L"g{i_1;a_2;Κ_1}"), BraKetSymmetry::Nonsymm}}) {
+    INFO(toUtf8(s));
+    auto const written = TB(s, bks);
+    auto const N = bin(written, {});
+    REQUIRE(N.leaf());
+    INFO(str(N));
+    CHECK_FALSE(N->canon_transform().conj);
+    CHECK_FALSE(N->canon_transform().braket_swap);
+    CHECK(*N->denoted_expr() == *written);
+  }
+}
+
+TEST_CASE("trs_identity_antihermitian_uprow_partner",
+          "[eval_expr][time-reversal]") {
+  // An anti-Hermitian Kramers leaf (BraKetSymmetry::AntiConjugate) whose bra
+  // carries a down-flavoured plain slot and whose ket carries a composite,
+  // and its up-row partner (the bundles exchanged), are one value: the up-row
+  // exchange brings the one onto the other through {-1, conj, swap},
+  // whatever the composite counts. The composite rule is for Hermitian
+  // leaves only, so its guard on the up-row exchange must be too. And the
+  // leaf as written comes back from its stored spelling (denoted_expr(),
+  // to_expr): re-marking the stored spelling consumes the -1 of the
+  // anti-Hermitian adjoint, which is the leaf's own sign.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const A = [](std::wstring_view s) {
+    return TB(s, BraKetSymmetry::AntiConjugate);
+  };
+  auto const X = bin(A(L"C{a↓_1;a↑_2<i↑_1>}"), {});
+  auto const Y = bin(A(L"C{a↑_2<i↑_1>;a↓_1}"), {});
+  REQUIRE(X.leaf());
+  REQUIRE(Y.leaf());
+  INFO("X: " << str(X));
+  INFO("Y: " << str(Y));
+  CHECK(X->hash_value() == Y->hash_value());
+  auto const r = relation(X, Y);
+  INFO("X <- Y: " << str(r));
+  CHECK((r.conj && r.braket_swap));
+  CHECK(r.phase == -1);
+  for (auto const& [n, written] : {std::pair{&X, A(L"C{a↓_1;a↑_2<i↑_1>}")},
+                                   std::pair{&Y, A(L"C{a↑_2<i↑_1>;a↓_1}")}}) {
+    INFO("written " << toUtf8(to_latex(written)));
+    ExprPtr denoted;
+    REQUIRE_NOTHROW(denoted = (*n)->denoted_expr());
+    INFO("denoted " << toUtf8(to_latex(denoted)) << ", leaf phase "
+                    << int((*n)->leaf_phase()));
+    CHECK(*to_expr(*n) == *written);
+  }
+}
+
+TEST_CASE("trs_identity_hermitian_family_v315", "[eval_expr][time-reversal]") {
+  // RESULTS 1, v315 / v1123 / v1358 with the symmetries MPQC gives the
+  // tensors (C and f Hermitian, `N-H-S-E-T` / `A-H-S-E-T`; t `A-N-S-E-T`),
+  // in the tree shape of the HSeOH run, (C·(C t))·(C f), and flat: one hash
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const D = [](std::wstring const& s) { return deserialize(s); };
+  auto const C = [&](std::wstring const& s) { return D(s + L":N-H-S-E-T"); };
+  auto const f = D(L"f{i_1;a_2}:A-H-S-E-T");
+  auto const t = D(L"t{a_4<i_1>;i_1}:A-N-S-E-T");
+  auto const keep = Product::Flatten::No;
+  auto const nested = [&](std::wstring const& c, std::wstring const& pair) {
+    auto const Ct = ex<Product>(ExprPtrList{C(L"C{a_1;a_4<i_1>}"), t}, keep);
+    auto const CCt = ex<Product>(
+        ExprPtrList{C(L"C{" + c + L"<" + pair + L">;a_1}"), Ct}, keep);
+    auto const Cf =
+        ex<Product>(ExprPtrList{C(L"C{a_2;a_3<" + pair + L">}"), f}, keep);
+    return bin(ex<Product>(ExprPtrList{CCt, Cf}, keep),
+               indices({c + L"<" + pair + L">", L"a_3<" + pair + L">"}));
+  };
+  auto const flat = [&](std::wstring const& c, std::wstring const& pair) {
+    return bin(ex<Product>(ExprPtrList{C(L"C{" + c + L"<" + pair + L">;a_1}"),
+                                       C(L"C{a_1;a_4<i_1>}"), t,
+                                       C(L"C{a_2;a_3<" + pair + L">}"), f}),
+               indices({c + L"<" + pair + L">", L"a_3<" + pair + L">"}));
+  };
+  using shape_t = std::function<Node(std::wstring const&, std::wstring const&)>;
+  for (shape_t const& shape : {shape_t{nested}, shape_t{flat}}) {
+    auto const v315 = shape(L"a↑_1", L"i↑_1,i↑_2");
+    auto const v1123 = shape(L"a↓_1", L"i↑_1,i↑_2");
+    auto const v1358 = shape(L"a↓_1", L"i↑_2,i↓_1");
+    INFO("v315: " << str(v315));
+    INFO("v1123: " << str(v1123));
+    INFO("v1358: " << str(v1358));
+    CHECK(v315->hash_value() == v1123->hash_value());
+    CHECK(v315->hash_value() == v1358->hash_value());
+    CHECK(reversed(v315) != reversed(v1123));
+    // and so is the left factor of each (in the nested shape C·(C t), the
+    // node that split the family in the run)
+    REQUIRE(!v315.leaf());
+    CHECK(v315.left()->hash_value() == v1123.left()->hash_value());
+    CHECK(v315.left()->hash_value() == v1358.left()->hash_value());
+  }
+}
+
+TEST_CASE("trs_identity_image_is_a_bijection", "[eval_expr][time-reversal]") {
+  // The image of a network renames its indices; two indices that it would
+  // map onto one label (here the blind, held i↑_1 of the projector and the
+  // image of the non-blind i↓_1 of g) make no network: refused
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  CHECK_THROWS_AS(bin(P({L"g{i↓_1;a_1}", L"C{a_1;a↑_2<i↑_1>}"}),
+                      indices({L"i↓_1", L"a↑_2<i↑_1>"})),
+                  sequant::Exception);
+  // without the clash the network is oriented as usual
+  CHECK_NOTHROW(bin(P({L"g{i↓_3;a_1}", L"C{a_1;a↑_2<i↑_1>}"}),
+                    indices({L"i↓_3", L"a↑_2<i↑_1>"})));
+}
+
+TEST_CASE("trs_identity_subexpression_identity", "[eval_expr][time-reversal]") {
+  // A symbolic common subexpression is the spelling it denotes: a node read
+  // as the time-reversal image of the value it shares with its
+  // representative is another intermediate (as a conjugated one is)
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const X = bin(P({L"C{a↑_2<i↑_1,i↑_2>;a_1}", L"C{a_1;a_3<i↑_2,i_1>}"}),
+                     indices({L"a↑_2<i↑_1,i↑_2>", L"a_3<i↑_2,i_1>"}));
+  auto const Y = bin(P({L"C{a↓_2<i↑_1,i↑_2>;a_1}", L"C{a_1;a_3<i↑_2,i_1>}"}),
+                     indices({L"a↓_2<i↑_1,i↑_2>", L"a_3<i↑_2,i_1>"}));
+  REQUIRE(reversed(Y));
+  REQUIRE(TreeNodeHasher<Node>{}(X) == TreeNodeHasher<Node>{}(Y));
+  REQUIRE(TreeNodeEqualityComparator<Node>{}(X, Y));
+  CHECK(SubexpressionHasher<Node>{}(X) != SubexpressionHasher<Node>{}(Y));
+  CHECK_FALSE(SubexpressionEqualityComparator<Node>{}(X, Y));
+  CHECK(SubexpressionEqualityComparator<Node>{}(X, X));
+}
+
+namespace {
+/// the tensor spelled @p s, antisymmetric in its bra and in its ket, with the
+/// time-reversal symmetry
+sequant::ExprPtr TA(std::wstring_view s) {
+  using namespace sequant;
+  auto const t = deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                 .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                 .def_col_symm = ColumnSymmetry::Nonsymm})
+                     ->as<Tensor>();
+  return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                    Symmetry::Antisymm, BraKetSymmetry::Nonsymm,
+                    ColumnSymmetry::Symm, KramersSymmetry::TimeReversal);
+}
+
+/// the sign of the permutation that takes @p from to @p to (two orderings of
+/// one set), or 0 if they are not
+int permutation_parity(sequant::Index::index_vector const& from,
+                       sequant::Index::index_vector const& to) {
+  if (from.size() != to.size()) return 0;
+  std::vector<std::size_t> p;
+  for (auto const& ix : to) {
+    auto const it = std::ranges::find(from, ix);
+    if (it == from.end()) return 0;
+    p.push_back(static_cast<std::size_t>(std::distance(from.begin(), it)));
+  }
+  int sign = 1;
+  for (std::size_t a = 0; a != p.size(); ++a)
+    for (std::size_t b = a + 1; b != p.size(); ++b)
+      if (p[a] > p[b]) sign = -sign;
+  return sign;
+}
+}  // namespace
+
+TEST_CASE("trs_identity_canonical_path_families",
+          "[eval_expr][time-reversal]") {
+  // The canonical Kramers-traced path (dense CCk, no CSV): every index
+  // flavoured, no union index, no blindness. A network and its image, both
+  // as written, are one value, the down-majority one reversed, every entry of
+  // the signature None, and value(image) = s p F(value(network)) with s =
+  // (-1)^(down slots of the image, each tensor counted) and p the parity of
+  // the antisymmetric slot reorder by which the image is spelled; a
+  // relabeling is the same value read in its own labels. The relation is
+  // composed from the two nodes' canonical transforms, so both canonical
+  // phases are in it.
+  using namespace trs_identity;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = set_scoped_default_context(context());
+  auto const PA = [](std::initializer_list<std::wstring_view> factors) {
+    container::svector<ExprPtr> fs;
+    for (auto f : factors) fs.push_back(TA(f));
+    return ex<Product>(fs);
+  };
+  auto const none = [](Node const& n) {
+    INFO(str(n));
+    REQUIRE(n->mode_signature().has_value());
+    CHECK(std::ranges::all_of(*n->mode_signature(),
+                              [](HX h) { return h == HX::None; }));
+  };
+  // value(y) = phase F(value(x)) read position by position, the labels of y
+  // the images of those of x under @p image, up to a permutation of
+  // antisymmetric positions, whose parity the phase takes
+  auto const family = [&](Node const& x, Node const& y, int s,
+                          renaming_t const& image) {
+    INFO("x: " << str(x));
+    INFO("y: " << str(y));
+    CHECK_FALSE(reversed(x));
+    CHECK(reversed(y));
+    auto const p = permutation_parity(renamed(x->canon_indices(), image),
+                                      y->canon_indices());
+    REQUIRE(p != 0);
+    container::svector<HX> nones(x->canon_indices().size(), HX::None);
+    check_one_value(y, x,
+                    CanonTransform{.phase = static_cast<std::int8_t>(s * p),
+                                   .time_reversed = nones});
+    none(x);
+    none(y);
+  };
+  // y is x relabeled by @p ren and multiplied by @p sign (the parity of the
+  // slot reorders by which it is spelled)
+  auto const relabeling = [&](Node const& x, Node const& y,
+                              renaming_t const& ren, int sign) {
+    INFO("x: " << str(x));
+    INFO("y: " << str(y));
+    CHECK(reversed(x) == reversed(y));
+    auto const p = permutation_parity(renamed(x->canon_indices(), ren),
+                                      y->canon_indices());
+    REQUIRE(p != 0);
+    check_one_value(
+        y, x, CanonTransform{.phase = static_cast<std::int8_t>(sign * p)});
+  };
+  renaming_t const flip_ext{{L"a↑_1", L"a↓_1"}, {L"a↑_2", L"a↓_2"},
+                            {L"a↓_2", L"a↑_2"}, {L"i↑_1", L"i↓_1"},
+                            {L"i↑_2", L"i↓_2"}, {L"i↓_2", L"i↑_2"}};
+  SECTION("g t, four down externals in the image") {
+    // the particle-particle ladder of a doubles residual block
+    auto const open = indices({L"a↑_1", L"a↑_2", L"i↑_1", L"i↑_2"});
+    auto const open_d = indices({L"a↓_1", L"a↓_2", L"i↓_1", L"i↓_2"});
+    auto const X =
+        bin(PA({L"g{a↑_1,a↑_2;a↑_3,a↓_4}", L"t{a↑_3,a↓_4;i↑_1,i↑_2}"}), open);
+    // its image as written, s = (-1)^(3 + 3)
+    auto const Y =
+        bin(PA({L"g{a↓_1,a↓_2;a↓_3,a↑_4}", L"t{a↓_3,a↑_4;i↓_1,i↓_2}"}), open_d);
+    // the image with the bra of g reordered, p = -1
+    auto const Y2 =
+        bin(PA({L"g{a↓_2,a↓_1;a↓_3,a↑_4}", L"t{a↓_3,a↑_4;i↓_1,i↓_2}"}), open_d);
+    family(X, Y, +1, flip_ext);
+    family(X, Y2, -1, flip_ext);
+    // relabelings: the externals and the dummies renamed, the dummies of
+    // the second also reordered in both tensors (+1)
+    auto const Xr =
+        bin(PA({L"g{a↑_5,a↑_6;a↑_7,a↓_8}", L"t{a↑_7,a↓_8;i↑_5,i↑_6}"}),
+            indices({L"a↑_5", L"a↑_6", L"i↑_5", L"i↑_6"}));
+    auto const Yr =
+        bin(PA({L"g{a↓_5,a↓_6;a↑_8,a↓_7}", L"t{a↑_8,a↓_7;i↓_5,i↓_6}"}),
+            indices({L"a↓_5", L"a↓_6", L"i↓_5", L"i↓_6"}));
+    renaming_t const r{{L"a↑_1", L"a↑_5"},
+                       {L"a↑_2", L"a↑_6"},
+                       {L"i↑_1", L"i↑_5"},
+                       {L"i↑_2", L"i↑_6"}};
+    renaming_t const rd{{L"a↓_1", L"a↓_5"},
+                        {L"a↓_2", L"a↓_6"},
+                        {L"i↓_1", L"i↓_5"},
+                        {L"i↓_2", L"i↓_6"}};
+    relabeling(X, Xr, r, +1);
+    relabeling(Y, Yr, rd, +1);
+    renaming_t flip_r;
+    for (auto const& [from, to] : flip_ext)
+      flip_r.emplace(r.contains(from) ? r.at(from) : from,
+                     rd.contains(to) ? rd.at(to) : to);
+    family(Xr, Yr, +1, flip_r);
+  }
+  SECTION("g t, three down externals in the image") {
+    auto const X =
+        bin(PA({L"g{a↑_1,a↓_2;a↑_3,a↓_4}", L"t{a↑_3,a↓_4;i↑_1,i↑_2}"}),
+            indices({L"a↑_1", L"a↓_2", L"i↑_1", L"i↑_2"}));
+    auto const Y =
+        bin(PA({L"g{a↓_1,a↑_2;a↓_3,a↑_4}", L"t{a↓_3,a↑_4;i↓_1,i↓_2}"}),
+            indices({L"a↓_1", L"a↑_2", L"i↓_1", L"i↓_2"}));
+    auto const Y2 =
+        bin(PA({L"g{a↑_2,a↓_1;a↓_3,a↑_4}", L"t{a↓_3,a↑_4;i↓_2,i↓_1}"}),
+            indices({L"a↓_1", L"a↑_2", L"i↓_1", L"i↓_2"}));
+    family(X, Y, -1, flip_ext);
+    family(X, Y2, -1, flip_ext);  // two reorders, p = +1
+  }
+  SECTION("g t t, three down externals in the image") {
+    // a quadratic (hole-hole ladder) term
+    auto const X = bin(PA({L"g{i↑_3,i↓_4;a↑_5,a↓_6}", L"t{a↑_5,a↓_6;i↑_1,i↓_2}",
+                           L"t{a↑_1,a↑_2;i↑_3,i↓_4}"}),
+                       indices({L"a↑_1", L"a↑_2", L"i↑_1", L"i↓_2"}));
+    auto const Y = bin(PA({L"g{i↓_3,i↑_4;a↓_5,a↑_6}", L"t{a↓_5,a↑_6;i↓_1,i↑_2}",
+                           L"t{a↓_1,a↓_2;i↓_3,i↑_4}"}),
+                       indices({L"a↓_1", L"a↓_2", L"i↓_1", L"i↑_2"}));
+    family(X, Y, -1, flip_ext);
+    auto const Xr =
+        bin(PA({L"g{i↑_7,i↓_8;a↑_9,a↓_10}", L"t{a↑_9,a↓_10;i↑_5,i↓_6}",
+                L"t{a↑_6,a↑_5;i↑_7,i↓_8}"}),
+            indices({L"a↑_5", L"a↑_6", L"i↑_5", L"i↓_6"}));
+    // the amplitude's bra reordered: -1
+    relabeling(X, Xr,
+               {{L"a↑_1", L"a↑_5"},
+                {L"a↑_2", L"a↑_6"},
+                {L"i↑_1", L"i↑_5"},
+                {L"i↓_2", L"i↓_6"}},
+               -1);
+  }
 }
 
 TEST_CASE("binarize-broadcast-sum", "[EvalExpr][broadcast]") {

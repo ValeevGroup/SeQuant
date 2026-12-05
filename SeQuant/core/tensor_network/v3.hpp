@@ -336,6 +336,24 @@ class TensorNetworkV3 {
     /// component its canonical orientation; the accumulated phase is folded
     /// into `phase`
     container::svector<std::size_t> kramers_flipped_tensors;
+
+    /// CanonicalizeSlotsOptions::orient_time_reversal: whether the network
+    /// was replaced by its time-reversal image to reach its canonical
+    /// orientation; the graph, the named indices and their canonical order
+    /// are then those of the image (`phase` is the slot-order parity of the
+    /// image; the sign by which the value of the network as given differs
+    /// from the time reversal of the value of the image is the caller's)
+    bool time_reversed = false;
+
+    /// CanonicalizeSlotsOptions::orient_time_reversal: whether the image of
+    /// the network is a renaming of the network itself (its value is its own
+    /// image)
+    bool self_image = false;
+
+    /// CanonicalizeSlotsOptions::orient_time_reversal: whether the image of
+    /// the network IS the network (nothing in it has a flavour to replace);
+    /// implies self_image
+    bool image_identical = false;
   };
 
   /// Like canonicalize(), but only use graph-based canonicalization to
@@ -405,6 +423,23 @@ class TensorNetworkV3 {
     /// nothing is permuted.) Column-symmetric Nonsymm tensors and the
     /// bra<->ket orientation are _not_ touched.
     bool apply_slot_order = false;
+    /// if true, the network AS A WHOLE is given its canonical orientation
+    /// under time reversal before it is canonicalized (see
+    /// orient_time_reversal()); reported via
+    /// SlotCanonicalizationMetadata::time_reversed, self_image and
+    /// image_identical. For the evaluator's binarizer, which records the
+    /// reversal as a transform of the value: no conjugation is spelled. Not
+    /// to be combined with fold_kramers or named_index_colors.
+    bool orient_time_reversal = false;
+    /// with orient_time_reversal: the indices that are their own
+    /// time-reversal images (the placeholders of a Kramers-blind erasure, see
+    /// eval/kramers_blind.hpp); nullptr = none
+    const NamedIndexSet *time_reversal_held = nullptr;
+    /// with orient_time_reversal: replaces a tensor by its time-reversal
+    /// image where the default (every index that is not held replaced by its
+    /// time_reversal_image()) is not the image, returning true; returns false
+    /// to leave the tensor to the default
+    std::function<bool(AbstractTensor &)> time_reversal_image = {};
   };
 
   /// @sa canonicalize_slots(const container::vector<std::wstring>&, const
@@ -594,6 +629,45 @@ class TensorNetworkV3 {
   std::pair<int, container::svector<std::size_t>> kramers_orient(
       const NamedIndexSet &named_indices);
 
+ public:
+  /// result of orient_time_reversal()
+  struct TimeReversalOrientation {
+    bool reversed = false;    ///< the network was replaced by its image
+    bool self_image = false;  ///< the image is a renaming of the network
+    bool identical = false;   ///< the image is the network itself
+  };
+
+  /// @brief gives the network AS A WHOLE its canonical orientation under
+  /// time reversal: it is replaced by its image (every tensor by
+  /// CanonicalizeSlotsOptions::time_reversal_image, by default every index
+  /// that is not held by its time_reversal_image(); no conjugation is
+  /// spelled) iff the image has fewer down-first tensors (see
+  /// kramers_noncanonical()), ties broken by the sorted flavour keys of the
+  /// tensors (see kramers_flavor_key()) and then by the canonical hash of the
+  /// network with the named indices named. The rule reads no index label, so
+  /// a network and its image, however their indices are named, land on one
+  /// orientation.
+  ///
+  /// The whole network, not the components kramers_orient() treats one by
+  /// one: a Kramers-union index joins tensors that share no flavoured index,
+  /// and the signs of its half exchanges cancel only if both are reversed.
+  /// Whether the tensors have time-reversal images at all is the caller's
+  /// concern (see kramers_foldable()).
+  /// @param[in,out] named_indices the indices whose labels are meaningful;
+  ///        replaced by their images if the network is
+  /// @param options supplies the held indices, the image of a tensor, the
+  ///        cardinal tensor labels and the named-index comparison of the
+  ///        tie-break
+  /// @note invalidates the edges if the network was replaced
+  TimeReversalOrientation orient_time_reversal(
+      NamedIndexSet &named_indices, const CanonicalizeSlotsOptions &options);
+
+  /// @brief replaces every slot index of @p t but those in @p held (nullptr:
+  /// none) by its time_reversal_image()
+  /// @return whether any slot changed
+  static bool time_reverse_slots(AbstractTensor &t, const NamedIndexSet *held);
+
+ private:
   /// Canonicalizes the network graph representation using colored graph
   /// canonicalization
   /// @param named_indices named indices

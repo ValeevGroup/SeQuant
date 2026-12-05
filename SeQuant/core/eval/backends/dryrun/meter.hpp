@@ -7,6 +7,7 @@
 #include <SeQuant/core/eval/backends/dryrun/size_regime.hpp>
 #include <SeQuant/core/eval/cache_manager.hpp>
 #include <SeQuant/core/eval/disk_spill.hpp>
+#include <SeQuant/core/eval/op_counts.hpp>
 #include <SeQuant/core/eval/ordered_executor.hpp>
 #include <SeQuant/core/eval/peak_monitor.hpp>
 #include <SeQuant/core/eval/peak_profile.hpp>
@@ -150,6 +151,11 @@ struct MeterReport {
   /// High-water of the values charged as kept on disk (\c DiskSpill), over
   /// the evaluations metered; zero without \c MeterOptions::disk.
   double disk_peak_bytes = 0;
+  /// The copies the evaluation makes to give a value an array of its own
+  /// (eval::detail::PricedCopies): of the first evaluation, and of the
+  /// second if \c MeterOptions::steady_iteration asked for it
+  eval::detail::PricedCopies copies_first;
+  std::optional<eval::detail::PricedCopies> copies_steady;
 
   std::vector<HomeFidelity> home_fidelity;  ///< sorted: builds desc
 
@@ -173,6 +179,10 @@ struct MeterOptions {
   /// \c RooflineParams so a replay of a DP-chosen tree prices each op the way
   /// the DP did.
   RooflineParams roofline = {};
+  /// what a backend's leaf server holds beside a leaf while it serves it
+  /// (see DryRunLeafEvaluator::fetch_transient); none if empty
+  std::function<std::size_t(EvalNodeDryRun const&, std::size_t)>
+      leaf_fetch_transient;
 };
 
 ///
@@ -410,7 +420,7 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
                          CacheConfig const& cfg, std::ostream* trace = nullptr,
                          MeterOptions const& opts = {}) {
   auto cm = std::make_shared<CostModel const>(regime, opts.roofline);
-  DryRunLeafEvaluator yield{cm};
+  DryRunLeafEvaluator yield{cm, opts.leaf_fetch_transient};
 
   // Default is_volatile the same way build_dryrun_cache does (an empty
   // cfg.is_volatile means nothing is volatile) -- but keep the defaulted
@@ -518,18 +528,22 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
 
   // The roots are evaluated but not summed: they are the results of
   // different equations, of different shapes.
+  eval::detail::priced_copies() = {};
   (void)sequant::evaluate_each<Trace::On>(forest, policy, yield, cache, {},
                                           sequant::make_no_scope_guard{});
 
   MeterReport report =
       assemble_report(cache, mon, rich, forest, is_volatile, policy.scheduler);
+  report.copies_first = eval::detail::priced_copies();
   if (opts.steady_iteration) {
     // persistent values stay; the volatile ones are built again
     cache.reset();
     mon.hwmark_bytes = 0;
+    eval::detail::priced_copies() = {};
     (void)sequant::evaluate_each<Trace::On>(forest, policy, yield, cache, {},
                                             sequant::make_no_scope_guard{});
     report.peak_bytes_steady = static_cast<double>(mon.hwmark_bytes);
+    report.copies_steady = eval::detail::priced_copies();
   }
   if (opts.disk)
     report.disk_peak_bytes = static_cast<double>(opts.disk->peak_bytes_on_disk);

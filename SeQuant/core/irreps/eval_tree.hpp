@@ -29,9 +29,6 @@ struct IrrepNodeTraits<FullBinaryNode<T>> {
       case EvalOp::RealPart:
       case EvalOp::ImagPart:
         return IrrepNodeKind::Projection;
-      case EvalOp::KramersFlip:
-        // the wrapper denotes its own (flipped-flavour) tensor (see to_expr)
-        return IrrepNodeKind::Leaf;
       case EvalOp::Adjoint:
         return IrrepNodeKind::Adjoint;
       case EvalOp::Power:

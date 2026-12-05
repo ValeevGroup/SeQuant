@@ -330,6 +330,38 @@ template <typename T, typename Annot>
   return result;
 }
 
+/// calls @p f (ordinal in the whole tensor, ordinal in the slice) for every
+/// element of the `[lo, hi)` slice of mode @p mode of a row-major tensor of
+/// extents @p ext (every other mode whole), in the slice's row-major order
+template <typename F>
+void for_each_in_mode_slice(container::svector<std::size_t> const& ext,
+                            std::size_t mode, std::size_t lo, std::size_t hi,
+                            F&& f) {
+  auto sext = ext;
+  sext[mode] = hi - lo;
+  std::size_t total = 1;
+  for (auto e : sext) total *= e;
+  container::svector<std::size_t> x(ext.size(), 0);
+  for (std::size_t s = 0; s != total; ++s) {
+    std::size_t whole = 0;
+    for (std::size_t m = 0; m != ext.size(); ++m)
+      whole = whole * ext[m] + (m == mode ? x[m] + lo : x[m]);
+    f(whole, s);
+    for (std::size_t m = ext.size(); m-- != 0;) {
+      if (++x[m] != sext[m]) break;
+      x[m] = 0;
+    }
+  }
+}
+
+/// the extents of @p t
+template <typename T>
+container::svector<std::size_t> btas_extents(T const& t) {
+  container::svector<std::size_t> ext(t.rank());
+  for (std::size_t m = 0; m != ext.size(); ++m) ext[m] = t.range().extent(m);
+  return ext;
+}
+
 }  // namespace detail
 
 ///
@@ -448,6 +480,7 @@ class ResultTensorBTAS final : public Result {
 
   [[nodiscard]] ResultPtr apply_transform(
       CanonTransform t, std::array<std::any, 2> const& ann) const override {
+    detail::check_no_time_reversal(t);
     // phase * (elementwise conj) * permute in one pass; conj elided for a
     // real numeric_type (equal annots => the permute is a copy)
     auto const pre_annot = std::any_cast<annot_t>(ann[0]);
@@ -507,6 +540,48 @@ class ResultTensorBTAS final : public Result {
     detail::log_btas(ann, " += ", ann, "\n");
 
     t += o;
+  }
+
+  /// \throw Exception if the slice is not within mode \p mode
+  [[nodiscard]] ResultPtr slice_mode(std::size_t mode, std::size_t elem_lo,
+                                     std::size_t elem_hi) const override {
+    auto const& t = get<T>();
+    auto const ext = detail::btas_extents(t);
+    if (mode >= ext.size() || elem_lo > elem_hi || elem_hi > ext[mode])
+      throw Exception("ResultTensorBTAS::slice_mode: [" +
+                      std::to_string(elem_lo) + ", " + std::to_string(elem_hi) +
+                      ") is not within mode " + std::to_string(mode));
+    auto sext = ext;
+    sext[mode] = elem_hi - elem_lo;
+    T out{btas::Range{std::vector<std::size_t>(sext.begin(), sext.end())}};
+    auto const* src = t.data();
+    auto* dst = out.data();
+    detail::for_each_in_mode_slice(
+        ext, mode, elem_lo, elem_hi,
+        [src, dst](std::size_t whole, std::size_t s) { dst[s] = src[whole]; });
+    return eval_result<ResultTensorBTAS<T>>(std::move(out));
+  }
+
+  /// \throw Exception if \p block is not this tensor's
+  ///        `[block_lo, block_hi)` slice of mode \p mode in shape
+  void write_into_slice(Result const& block, std::size_t mode,
+                        std::size_t block_lo, std::size_t block_hi) override {
+    auto& t = get<T>();
+    auto const& b = block.get<T>();
+    auto const ext = detail::btas_extents(t);
+    auto sext = ext;
+    if (mode < ext.size()) sext[mode] = block_hi - block_lo;
+    if (mode >= ext.size() || block_lo > block_hi || block_hi > ext[mode] ||
+        detail::btas_extents(b) != sext)
+      throw Exception(
+          "ResultTensorBTAS::write_into_slice: the block is not the slice [" +
+          std::to_string(block_lo) + ", " + std::to_string(block_hi) +
+          ") of mode " + std::to_string(mode));
+    auto const* src = b.data();
+    auto* dst = t.data();
+    detail::for_each_in_mode_slice(
+        ext, mode, block_lo, block_hi,
+        [src, dst](std::size_t whole, std::size_t s) { dst[whole] = src[s]; });
   }
 
   [[nodiscard]] ResultPtr symmetrize() const override {

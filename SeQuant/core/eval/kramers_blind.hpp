@@ -168,10 +168,9 @@ container::set<Index> blind_indices(
 /// being the newest temporaries they sort after every index already in the
 /// network and among themselves in occurrence order, hence two networks that
 /// differ only in the flavours of erasable indices get the same erased
-/// spelling up to a renaming that keeps the occurrence order (what the layout
-/// fingerprint keys on), and a placeholder never collides with an index
-/// already present. A composite's proto list is rewritten through the same
-/// map (Index::transform).
+/// spelling up to a renaming that keeps the occurrence order, and a
+/// placeholder never collides with an index already present. A composite's
+/// proto list is rewritten through the same map (Index::transform).
 using ErasureMap = container::map<Index, Index>;
 
 template <std::ranges::input_range Rng>

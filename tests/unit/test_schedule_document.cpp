@@ -277,6 +277,8 @@ Document make_dag_doc() {
     o.enclosing = {"a_1"};
     o.opens = {{"i_1", ModeKind::External}};
     o.roles = {{"i_1", "Lockstep"}};
+    // v1 is read as a time-reversal image with an exchanged outer union mode
+    if (id == "v1") o.time_reversal = "outer";
     v.occurrences = {o};
     v.siblings = {id == "v0" ? "v1" : "v0"};
     dag.values.push_back(std::move(v));
@@ -326,6 +328,17 @@ TEST_CASE("schedule document round-trips the dag and run sections",
   REQUIRE(back.dag->values[0].occurrences[0].consumer == 1);
   REQUIRE(back.dag->values[0].occurrences[0].roles.size() == 1);
   REQUIRE(back.dag->values[0].occurrences[0].roles[0].role == "Lockstep");
+  // the time-reversal kind of a read: absent when the read is no image
+  REQUIRE(back.dag->values[0].occurrences[0].time_reversal.empty());
+  REQUIRE(back.dag->values[1].occurrences[0].time_reversal == "outer");
+  REQUIRE(to_json(d).find("\"outer\"") != std::string::npos);
+  REQUIRE_THROWS_WITH(from_json(mutate(d, "\"outer\"", "\"sideways\"")),
+                      Catch::Matchers::ContainsSubstring("time_reversal"));
+  {
+    auto d3 = d;
+    d3.dag->values[1].occurrences[0].time_reversal = "inner";
+    REQUIRE_FALSE(compare(d, d3).empty());
+  }
   // a role is one of the names the writer produces
   REQUIRE_THROWS_WITH(from_json(mutate(d, "\"Lockstep\"", "\"Sideways\"")),
                       Catch::Matchers::ContainsSubstring("unknown role"));
@@ -1802,6 +1815,41 @@ TEST_CASE("record_dag names an adjoint factor like any other leaf",
     if (id.starts_with(adj + "#") && (id.ends_with("/0") || id.ends_with("/1")))
       ++nsub;
   REQUIRE(nsub == 0);
+}
+
+TEST_CASE("record_dag: an adjoint leaf pair is one leaf value",
+          "[schedule-document][time-reversal]") {
+  // A Hermitian leaf C{a_1;a_2<i_1,i_2>} and its adjoint spelling
+  // C{a_2<i_1,i_2>;a_4} are one array (stored once, the adjoint read through
+  // {conj, swap}): the document has one leaf value for them, carrying the
+  // occurrences of both terms
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto ctx = sequant::get_default_context_snapshot();
+  auto isr =
+      sequant::mbpt::make_min_sr_spaces(sequant::mbpt::SpinConvention::None);
+  sequant::mbpt::add_fermi_spin(*isr);
+  ctx.set(isr);
+  ctx.set(sequant::CanonicalizeOptions{
+      .fold_kramers_eval_leaves =
+          sequant::CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto const scope = sequant::set_scoped_default_context(std::move(ctx));
+  auto const fx =
+      dag_fixture({{"R1", session_sum({L"C{a_1;a_2<i_1,i_2>}:N-H-S-E-T * "
+                                       L"F{a_1;i_3}:N-N-S-E-T"})},
+                   {"R2", session_sum({L"C{a_2<i_1,i_2>;a_4}:N-H-S-E-T * "
+                                       L"G{a_4;i_4}:N-N-S-E-T"})}},
+                  session_opts().batch_policy);
+  DagRecord dag;
+  REQUIRE_NOTHROW(
+      dag = record_dag(fx.rich, fx.legality, fx.ordered, fx.forest, fx.roots));
+  std::vector<ValueRecord> cs;
+  for (auto const& v : dag.values)
+    if (v.leaf && rhs_of(v) == "C") cs.push_back(v);
+  REQUIRE(cs.size() == 1);
+  std::set<std::string> terms;
+  for (auto const& o : cs.front().occurrences) terms.insert(o.term);
+  CHECK(terms == std::set<std::string>{fx.roots[0].terms.at(0).key,
+                                       fx.roots[1].terms.at(0).key});
 }
 
 TEST_CASE("record-dag-power-factor", "[schedule-document][tensor-power]") {

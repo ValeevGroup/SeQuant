@@ -956,8 +956,28 @@ TensorNetworkV3::canonicalize_slots(CanonicalizeSlotsOptions options) {
   }
 
   // initialize named_indices by default to all external indices
-  const auto &named_indices =
-      named_indices_ptr == nullptr ? this->ext_indices() : *named_indices_ptr;
+  const NamedIndexSet *oriented_named_indices_ptr =
+      named_indices_ptr == nullptr ? &this->ext_indices() : named_indices_ptr;
+  // the images of the named indices, if the network is replaced by its
+  // time-reversal image
+  NamedIndexSet reversed_named_indices;
+  if (options.orient_time_reversal) {
+    SEQUANT_ASSERT(!options.fold_kramers);
+    SEQUANT_ASSERT(named_index_colors == nullptr);
+    reversed_named_indices = *oriented_named_indices_ptr;
+    // (the comparison was moved out of the options above)
+    options.named_index_compare = named_index_compare;
+    const auto orientation =
+        orient_time_reversal(reversed_named_indices, options);
+    metadata.time_reversed = orientation.reversed;
+    metadata.self_image = orientation.self_image;
+    metadata.image_identical = orientation.identical;
+    if (orientation.reversed) {
+      oriented_named_indices_ptr = &reversed_named_indices;
+      init_edges();
+    }
+  }
+  const auto &named_indices = *oriented_named_indices_ptr;
   metadata.named_indices = named_indices;
 
   int kramers_phase = 1;
@@ -1373,6 +1393,140 @@ std::pair<int, container::svector<std::size_t>> TensorNetworkV3::kramers_orient(
     sequant::wprintf(oss.str());
   }
   return {phase, flipped};
+}
+
+bool TensorNetworkV3::time_reverse_slots(AbstractTensor &t,
+                                         const NamedIndexSet *held) {
+  const auto isr = get_default_context().index_basis_registry();
+  if (!isr) return false;
+  const auto keep = [held](const Index &idx) {
+    return held != nullptr && held->find(idx) != held->end();
+  };
+  bool changed = false;
+  const auto flip = [&](auto &&slots) {
+    for (auto &idx : slots) {
+      auto image = time_reversal_image(idx, *isr, keep);
+      if (image == idx) continue;
+      idx = std::move(image);
+      changed = true;
+    }
+  };
+  flip(t._bra_mutable());
+  flip(t._ket_mutable());
+  flip(t._aux_mutable());
+  return changed;
+}
+
+TensorNetworkV3::TimeReversalOrientation TensorNetworkV3::orient_time_reversal(
+    NamedIndexSet &named_indices, const CanonicalizeSlotsOptions &options) {
+  TimeReversalOrientation result;
+  const auto isr = get_default_context().index_basis_registry();
+  const NamedIndexSet *held = options.time_reversal_held;
+  const auto keep = [held](const Index &idx) {
+    return held != nullptr && held->find(idx) != held->end();
+  };
+  // the image of every tensor, and whether the image is the network itself
+  container::svector<AbstractTensorPtr> images;
+  bool identical = true;
+  for (const auto &t : tensors_) {
+    auto image = t->_clone_shared();
+    if (isr &&
+        !(options.time_reversal_image && options.time_reversal_image(*image)))
+      time_reverse_slots(*image, held);
+    const auto e = std::dynamic_pointer_cast<Expr>(t);
+    const auto ie = std::dynamic_pointer_cast<Expr>(image);
+    SEQUANT_ASSERT(e && ie);
+    identical = identical && *e == *ie;
+    images.emplace_back(std::move(image));
+  }
+  if (identical) {
+    result.self_image = result.identical = true;
+    return result;
+  }
+  // the image renames the indices of the network: it must not map two of
+  // them (a held index and the image of another, say) onto one label
+  {
+    container::set<Index> indices, images;
+    const auto add = [&](const Index &idx) {
+      if (!indices.insert(idx).second) return;
+      images.insert(time_reversal_image(idx, *isr, keep));
+    };
+    const auto add_slots = [&](auto &&slots) {
+      for (const Index &idx : slots) {
+        add(idx);
+        for (const Index &p : idx.proto_indices()) add(p);
+      }
+    };
+    for (const auto &t : tensors_) {
+      add_slots(t->_bra());
+      add_slots(t->_ket());
+      add_slots(t->_aux());
+    }
+    if (images.size() != indices.size())
+      throw Exception(
+          "TensorNetworkV3::orient_time_reversal: the time-reversal image "
+          "maps two indices of the network onto one");
+  }
+  const auto image_of = [&](const NamedIndexSet &indices) {
+    NamedIndexSet image;
+    for (const auto &idx : indices)
+      image.emplace(time_reversal_image(idx, *isr, keep));
+    return image;
+  };
+
+  // the label-free rule of kramers_orient(), over the whole network: fewer
+  // down-first tensors, then the sorted flavour keys of the tensors, then the
+  // canonical hash of the network with the named indices named
+  int n_down_first_asis = 0, n_down_first_image = 0;
+  container::svector<std::wstring> keys_asis, keys_image;
+  for (std::size_t k = 0; k != tensors_.size(); ++k) {
+    if (kramers_noncanonical(*tensors_[k])) ++n_down_first_asis;
+    if (kramers_noncanonical(*images[k])) ++n_down_first_image;
+    keys_asis.push_back(kramers_flavor_key(*tensors_[k]));
+    keys_image.push_back(kramers_flavor_key(*images[k]));
+  }
+  std::ranges::sort(keys_asis);
+  std::ranges::sort(keys_image);
+  bool reverse;
+  if (n_down_first_image != n_down_first_asis) {
+    reverse = n_down_first_image < n_down_first_asis;
+  } else if (keys_image != keys_asis) {
+    reverse = keys_image < keys_asis;
+  } else {
+    const auto hash = [&options](
+                          const container::svector<AbstractTensorPtr> &ts,
+                          const NamedIndexSet &named) {
+      container::svector<ExprPtr> exprs;
+      for (const auto &t : ts)
+        exprs.emplace_back(std::dynamic_pointer_cast<Expr>(t->_clone_shared()));
+      TensorNetworkV3 tn(exprs);
+      return tn
+          .canonicalize_slots(CanonicalizeSlotsOptions{
+              .cardinal_tensor_labels = options.cardinal_tensor_labels,
+              .named_indices = &named,
+              .named_index_compare = options.named_index_compare})
+          .hash_value();
+    };
+    const auto hash_asis = hash(tensors_, named_indices);
+    const auto hash_image = hash(images, image_of(named_indices));
+    if (hash_asis == hash_image) {
+      // the image is a renaming of the network
+      result.self_image = true;
+      return result;
+    }
+    reverse = hash_image < hash_asis;
+  }
+  if (!reverse) return result;
+  for (std::size_t k = 0; k != tensors_.size(); ++k)
+    tensors_[k] = std::move(images[k]);
+  named_indices = image_of(named_indices);
+  edges_.clear();
+  have_edges_ = false;
+  result.reversed = true;
+  if (Logger::instance().canonicalize)
+    sequant::wprintf(
+        L"TensorNetworkV3::orient_time_reversal: replaced by the image\n");
+  return result;
 }
 
 TensorNetworkV3::Graph TensorNetworkV3::create_graph(

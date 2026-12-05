@@ -104,9 +104,12 @@ by the phase of each occurrence, so that occurrences differing by a sign are one
 ``CanonTransform`` (``EvalExpr::canon_transform``), which also carries an elementwise conjugation and a bra-ket exchange (see
 :doc:`conjugation`); a cache or a cell of the ordered executor is converted by the whole transform. A leaf evaluator is the
 exception to "as written": it is given the stored (canonical) spelling of a leaf (the node's ``expr()``) and returns the array of
-that spelling, which is the canonical value; what relates the two is the leaf's transform (``EvalExpr::leaf_transform``, whose sign
-is ``EvalExpr::leaf_phase``), and it is applied once to what the evaluator returns, by the reader (``evaluate_impl``'s leaf branch,
-the ordered executor's operand read), after the array as returned is stored. Every tensor leaf is respelled, a tensor of tensors
+that spelling, which is the canonical value; what relates the two is the leaf's transform (``EvalExpr::leaf_transform``, the
+leaf's ``canon_transform``, whose sign is its ``canon_phase``), and it is applied once to what the evaluator returns, by the reader
+(``evaluate_impl``'s leaf branch, the ordered executor's operand read), after the array as returned is stored. The leaf phase
+(``EvalExpr::leaf_phase``) is another sign: the one by which the leaf's denoted spelling (``EvalExpr::denoted_expr``) differs from
+the leaf as written, which the product network below uses. The two differ for a time-reversed leaf (the sign of its down slots)
+and for an anti-Hermitian leaf read through a conjugation and a bra-ket exchange (the -1 its re-marking consumes). Every tensor leaf is respelled, a tensor of tensors
 included.
 
 The phase of a product is that of canonicalizing the network of its factors times the sign of each factor as written relative
@@ -116,7 +119,7 @@ to what represents it in that network, which depends on the kind of the factor:
   its leaf phase;
 - an inlined tensor equation is its head as written, with the symmetry of the head, through which the network itself accounts
   for the order of the head's slots; it contributes no sign (nor does an ``Adjoint`` node, likewise a tensor as written);
-- any other node (``Sum``, ``Power``, ``Broadcast``, ``KramersFlip``) is a tensor without symmetry that stands for the node's
+- any other node (``Sum``, ``Power``, ``Broadcast``) is a tensor without symmetry that stands for the node's
   canonical value, and contributes its phase. That tensor is not the node's ``expr()``, which is shared by every intermediate of its shape and has
   its slots ordered by label: its label carries the hash of the node, and its slots follow the node's canonical indices, so
   that two such factors of a network, or two layouts of one, are not mistaken for each other. The canonical indices that are

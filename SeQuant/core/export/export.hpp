@@ -330,7 +330,14 @@ class GenerationVisitor {
     // operands denote, so the sign of its own operands is already in its
     // emitted computation.
     const auto leaf_phase = [](const ExportNode<NodeData> &operand) {
-      return operand.leaf() ? operand->leaf_phase() : std::int8_t{1};
+      if (!operand.leaf()) return std::int8_t{1};
+      // the stored spelling of a reversed leaf is its time-reversal image,
+      // which the exported IR cannot read back (it has no conjugation)
+      if (operand->canon_transform().time_reversed)
+        throw Exception(
+            "export: a leaf read as its time-reversal image has no exported "
+            "form");
+      return operand->leaf_phase();
     };
     const auto add = [&expressions](ExprPtr expr, std::int8_t phase) {
       expressions.push_back(phase == 1 ? std::move(expr)
@@ -346,9 +353,7 @@ class GenerationVisitor {
         break;
       case EvalOp::RealPart:
       case EvalOp::ImagPart:
-      case EvalOp::KramersFlip:
-        throw Exception(
-            "export: a Re/Im/KramersFlip eval node has no exported form");
+        throw Exception("export: a Re/Im eval node has no exported form");
       case EvalOp::Adjoint:
         // Unary IR op. The adjoint result (node->expr(), the marker-bearing
         // tensor) is the assignment target node->as_tensor(); the right child

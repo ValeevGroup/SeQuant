@@ -73,6 +73,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -4447,6 +4448,1196 @@ TEST_CASE("ordered-leaf-first-touch-read", "[ordered][cell_registry]") {
   // consumer has no read of that value left.
   CHECK_THROWS(resolver.fetch(x_hash, bctx));
 }
+
+// ===========================================================================
+// The last read of a cell takes its value over (CellRegistry::take); what it
+// reads -- a slice, a time-reversal image -- is a view that keeps the whole
+// value alive through the op that consumes it, as the TiledArray backend's
+// view holds its parent. The working set of that op counts the whole value:
+// P = X' * Y, X' the last read of X, flat and nested, whole and sliced.
+// ===========================================================================
+namespace {
+struct DrainedRead {
+  std::size_t sample = 0;    // the consuming product's working-set sample
+  std::size_t expected = 0;  // the whole of X + Y + the result
+};
+
+// P = node = X' * Y computed for its cell by compute_cell, X' the last read
+// of the non-persistent Leaf cell of X (sliced at X's canon position
+// `slice_at` by the loop (1,0) over [2,4) on `axis`, if given), Y a
+// transient leaf evaluated in place
+DrainedRead drained_read(
+    sequant::eval::dryrun::EvalNodeDryRun const& node, bool x_left,
+    std::optional<std::size_t> slice_at, sequant::Index const& axis,
+    std::shared_ptr<sequant::eval::dryrun::CostModel const> const& cm,
+    bool x_in_table = true) {
+  using namespace sequant::eval;
+  auto const& x = x_left ? node.left() : node.right();
+  auto const& y = x_left ? node.right() : node.left();
+  std::size_t const x_hash = x->hash_value();
+  CellTable table;
+  {
+    TableCell leaf;
+    leaf.value_id = 0;
+    leaf.production.kind = ProductionKind::Leaf;
+    table.cells.push_back(leaf);
+    TableCell build;
+    build.value_id = 1;
+    build.production.kind = ProductionKind::Build;
+    if (slice_at) {
+      std::optional<std::size_t> at;
+      for (std::size_t p = 0; p < node->canon_indices().size(); ++p)
+        if (node->canon_indices()[p] == axis) at = p;
+      REQUIRE(at.has_value());
+      build.scope.path = {{LoopKey{1, 0}, 0}};
+      build.sliced = {{*at, LoopKey{1, 0}}};
+    }
+    table.cells.push_back(build);
+    Read r{1, 0, 0, {}, {}};
+    if (slice_at) r.slice = {{*slice_at, LoopKey{1, 0}}};
+    table.reads.push_back(r);
+  }
+  CellRegistry registry(table);
+  CellReadResolver resolver(
+      registry,
+      [x_hash, x_in_table](std::size_t h) -> std::optional<std::size_t> {
+        if (h == x_hash && x_in_table) return std::size_t{0};
+        return std::nullopt;  // Y (and X if not x_in_table): a transient
+      });
+  // the one Read is the last of its source: it takes the value over
+  sequant::container::vector<char> const last_reads{1};
+  resolver.set_last_reads(&last_reads);
+  auto cache = sequant::CacheManager<dryrun::EvalNodeDryRun>::empty();
+  auto aops = dryrun::make_dryrun_array_ops(cm);
+  cache.set_array_ops(&aops);
+  BatchContext bctx;
+  if (slice_at)
+    bctx.push_back(
+        {axis,
+         DagScopeLevel{1, std::wstring(axis.space().base_key()), 0, 0, 0},
+         {2, 4},
+         std::nullopt});
+  cache.set_batch_context(bctx);
+  PeakMonitor mon;
+  std::size_t sample = 0;
+  mon.on_sample = [&](std::size_t total, std::size_t op,
+                      std::vector<PeakLiveEntry> const&) {
+    if (op == node->hash_value()) sample = std::max(sample, total);
+  };
+  cache.set_peak_monitor(&mon);
+  auto& logger = sequant::Logger::instance();
+  auto const prev_level = logger.eval.level;
+  auto* const prev_stream = logger.eval.stream;
+  std::ostringstream trace_os;
+  logger.eval.level = 1;  // arms the per-op working-set samples
+  logger.eval.stream = &trace_os;
+  dryrun::DryRunLeafEvaluator const yield{cm};
+  sequant::ResultPtr got;
+  std::size_t transient = 0;  // a copy the product made of an operand
+  try {
+    got = detail::compute_cell<sequant::Trace::On>(node, 1, resolver, yield,
+                                                   cache, bctx);
+    transient = detail::last_op_transient_bytes();
+  } catch (...) {
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    throw;
+  }
+  logger.eval.level = prev_level;
+  logger.eval.stream = prev_stream;
+  REQUIRE(got);
+  // the read took X over, or X is no value of the table
+  CHECK(resolver.operand_drained(x_hash));
+  return {sample, yield(x)->size_in_bytes() + yield(y)->size_in_bytes() +
+                      got->size_in_bytes() + transient};
+}
+
+// a tensor spelled `s`, time-reversal symmetric, with no other symmetry
+sequant::ExprPtr trs_tensor(std::wstring_view s) {
+  using namespace sequant;
+  auto const t = deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                 .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                 .def_col_symm = ColumnSymmetry::Nonsymm})
+                     ->as<Tensor>();
+  return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                    Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
+                    ColumnSymmetry::Nonsymm, KramersSymmetry::TimeReversal);
+}
+}  // namespace
+
+TEST_CASE("ordered: a last read keeps its whole source in the working set",
+          "[ordered][cell_registry][time-reversal]") {
+  using sequant::Index;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  auto const carries = [](EvalNodeDryRun const& n, std::wstring const& l) {
+    for (auto const& ix : n->canon_indices())
+      if (ix.label() == l) return true;
+    return false;
+  };
+
+  SECTION("sliced, flat and nested") {
+    auto ctx0 = sequant::get_default_context_snapshot();
+    ctx0.set_first_dummy_index_ordinal(1000000);
+    auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx0));
+    auto real_basis = sequant::tests::scoped_real_basis();
+    sequant::eval::dryrun::SizeRegime regime;
+    regime.space_extent = {{L"i", 8}, {L"a", 4}};
+    regime.csv_osv_moment.fill(3.0);  // a<i> domains of 3
+    auto const cm =
+        std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+    auto const mk = [](std::wstring const& label, sequant::Index const& b,
+                       sequant::Index const& k) {
+      return sequant::ex<sequant::Tensor>(
+          label, sequant::bra(sequant::container::svector<sequant::Index>{b}),
+          sequant::ket(sequant::container::svector<sequant::Index>{k}),
+          sequant::Symmetry::Nonsymm, sequant::BraKetSymmetry::Nonsymm,
+          sequant::ColumnSymmetry::Nonsymm);
+    };
+    Index const i1(L"i_1"), a1(L"a_1");
+    for (bool const nested : {false, true}) {
+      INFO("nested " << nested);
+      // C = X(a_1, i_1) * Y(i_2, i_3), X nested over a_1<i_1> if `nested`
+      Index const xa = nested ? Index(L"a_1", {i1}) : a1;
+      auto const prod = sequant::ex<sequant::Product>(
+          1,
+          sequant::ExprPtrList{mk(L"X", xa, i1),
+                               mk(L"Y", Index(L"i_2"), Index(L"i_3"))},
+          sequant::Product::Flatten::No);
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+      auto const node = sequant::binarize<EvalExprDryRun>(prod);
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+      REQUIRE_FALSE(node.leaf());
+      bool const x_left = carries(node.left(), L"i_1");
+      REQUIRE(x_left != carries(node.right(), L"i_1"));
+      auto const& x = x_left ? node.left() : node.right();
+      std::optional<std::size_t> at;
+      for (std::size_t p = 0; p < x->canon_indices().size(); ++p)
+        if (x->canon_indices()[p] == i1) at = p;
+      REQUIRE(at.has_value());
+      auto const r = drained_read(node, x_left, at, i1, cm);
+      CHECK(r.sample == r.expected);
+    }
+  }
+
+  SECTION("whole, through a time reversal, flat and nested") {
+    auto lax = sequant::tests::scoped_lax_braket_pairing();
+    auto ctx0 = sequant::get_default_context_snapshot();
+    ctx0.set_first_dummy_index_ordinal(1000000);
+    auto isr =
+        sequant::mbpt::make_min_sr_spaces(sequant::mbpt::SpinConvention::None);
+    sequant::mbpt::add_fermi_spin(*isr);
+    sequant::mbpt::add_df_spaces(isr);
+    ctx0.set(isr);
+    ctx0.set(sequant::CanonicalizeOptions{
+        .fold_kramers_eval_leaves =
+            sequant::CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+    auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx0));
+    sequant::eval::dryrun::SizeRegime regime;
+    regime.space_extent = {{L"i↑", 4}, {L"i↓", 4}, {L"i", 8}, {L"a↑", 3},
+                           {L"a↓", 3}, {L"a", 6},  {L"Κ", 5}};
+    regime.csv_osv_moment.fill(3.0);  // a<i> domains of 3
+    auto const cm =
+        std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+    sequant::BinarizationOptions const fold{.kramers_fold_intermediates = true};
+    // X' = the leaf spelled with ↓ flavours, read as the time-reversal image
+    // of its ↑ spelling: flat, the union mode i_1 exchanged with a sign;
+    // nested, the union inner mode a_1<i↓_1> exchanged (a map), and with
+    // flavoured modes only (a relabeling, which the dry run prices as an
+    // array of its own, as it does any relabeling). Y = h over the DF space
+    // alone.
+    Index const id1(L"i↓_1");
+    for (auto const& [xs, open] :
+         {std::pair{std::wstring(L"g{i_1;i↓_2;Κ_1}"),
+                    sequant::IndexSet{Index(L"i_1"), Index(L"i↓_2")}},
+          std::pair{std::wstring(L"t{a_1<i↓_1>;i↓_1;Κ_1}"),
+                    sequant::IndexSet{Index(L"a_1", {id1}), id1}},
+          std::pair{std::wstring(L"t{a↓_1<i↓_1>;i↓_1;Κ_1}"),
+                    sequant::IndexSet{Index(L"a↓_1", {id1}), id1}}}) {
+      INFO(sequant::toUtf8(xs));
+      auto const prod = sequant::ex<sequant::Product>(
+          1, sequant::ExprPtrList{trs_tensor(xs), trs_tensor(L"h{;;Κ_1}")},
+          sequant::Product::Flatten::No);
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+      auto const node = sequant::binarize<EvalExprDryRun>(prod, open, fold);
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+      REQUIRE_FALSE(node.leaf());
+      bool const x_left =
+          node.left()->canon_transform().time_reversed.has_value();
+      auto const& x = x_left ? node.left() : node.right();
+      REQUIRE(x->canon_transform().time_reversed.has_value());
+      for (bool const in_table : {true, false}) {
+        // X a value of the table, read last; or a leaf that is no table
+        // value (fetched for this read alone, held by nobody else)
+        INFO("X a value of the table: " << in_table);
+        auto const r = drained_read(node, x_left, std::nullopt, Index(L"i_1"),
+                                    cm, in_table);
+        CHECK(r.sample == r.expected);
+      }
+    }
+  }
+}
+
+namespace {
+/// what a read through a non-trivial transform keeps beside itself
+struct TransformedRead {
+  std::size_t sample = 0;  // the consuming product's working-set sample
+  std::size_t x = 0, x_read = 0, y = 0, p = 0;  // the bytes of the buffers
+};
+
+// P = node = X' * Y computed for its cell by compute_cell, X' a read of X's
+// Leaf cell that is NOT its last read (so it takes nothing over), sliced at
+// X's canon position `slice_at` by the loop (1,0) over [2,4) on `axis` if
+// given; X counted as resident (the registry's value in the working set, as
+// a cell kept in memory) or not (as a cell charged to disk); Y a transient
+// leaf evaluated in place
+TransformedRead transformed_read(
+    sequant::eval::dryrun::EvalNodeDryRun const& node, bool x_left,
+    std::optional<std::size_t> slice_at, sequant::Index const& axis,
+    std::shared_ptr<sequant::eval::dryrun::CostModel const> const& cm,
+    bool resident) {
+  using namespace sequant::eval;
+  auto const& x = x_left ? node.left() : node.right();
+  auto const& y = x_left ? node.right() : node.left();
+  std::size_t const x_hash = x->hash_value();
+  CellTable table;
+  std::optional<std::size_t> p_at;
+  {
+    TableCell leaf;
+    leaf.value_id = 0;
+    leaf.production.kind = ProductionKind::Leaf;
+    table.cells.push_back(leaf);
+    TableCell build;
+    build.value_id = 1;
+    build.production.kind = ProductionKind::Build;
+    if (slice_at) {
+      for (std::size_t p = 0; p < node->canon_indices().size(); ++p)
+        if (node->canon_indices()[p] == axis) p_at = p;
+      REQUIRE(p_at.has_value());
+      build.scope.path = {{LoopKey{1, 0}, 0}};
+      build.sliced = {{*p_at, LoopKey{1, 0}}};
+    }
+    table.cells.push_back(build);
+    Read r{1, 0, 0, {}, {}};
+    if (slice_at) r.slice = {{*slice_at, LoopKey{1, 0}}};
+    table.reads.push_back(r);
+  }
+  CellRegistry registry(table);
+  CellReadResolver resolver(
+      registry, [x_hash](std::size_t h) -> std::optional<std::size_t> {
+        if (h == x_hash) return std::size_t{0};
+        return std::nullopt;  // Y: a transient
+      });
+  // the one Read is not the last of its source: the registry keeps X
+  sequant::container::vector<char> const last_reads{0};
+  resolver.set_last_reads(&last_reads);
+  auto cache = sequant::CacheManager<dryrun::EvalNodeDryRun>::empty();
+  auto aops = dryrun::make_dryrun_array_ops(cm);
+  cache.set_array_ops(&aops);
+  // the registry's live values, resident or not
+  sequant::eval::ExternalStore const store{
+      .bytes = [&registry, resident]() -> std::size_t {
+        std::size_t b = 0;
+        if (resident)
+          registry.for_each_live([&](CellId, sequant::ResultPtr const& v) {
+            b += v->size_in_bytes();
+          });
+        return b;
+      },
+      .for_each =
+          [&registry, resident](
+              std::function<void(std::size_t, std::size_t)> const& emit) {
+            if (resident)
+              registry.for_each_live(
+                  [&](CellId c, sequant::ResultPtr const& v) {
+                    emit(c, v->size_in_bytes());
+                  });
+          },
+      .holds =
+          [&registry, resident](sequant::ResultPtr const& v) {
+            return resident && registry.holds(v);
+          }};
+  cache.set_external_store(&store);
+  BatchContext bctx;
+  if (slice_at)
+    bctx.push_back(
+        {axis,
+         DagScopeLevel{1, std::wstring(axis.space().base_key()), 0, 0, 0},
+         {2, 4},
+         std::nullopt});
+  cache.set_batch_context(bctx);
+  PeakMonitor mon;
+  std::size_t sample = 0;
+  mon.on_sample = [&](std::size_t total, std::size_t op,
+                      std::vector<PeakLiveEntry> const&) {
+    if (op == node->hash_value()) sample = std::max(sample, total);
+  };
+  cache.set_peak_monitor(&mon);
+  auto& logger = sequant::Logger::instance();
+  auto const prev_level = logger.eval.level;
+  auto* const prev_stream = logger.eval.stream;
+  std::ostringstream trace_os;
+  logger.eval.level = 1;  // arms the per-op working-set samples
+  logger.eval.stream = &trace_os;
+  dryrun::DryRunLeafEvaluator const yield{cm};
+  sequant::ResultPtr got;
+  try {
+    got = detail::compute_cell<sequant::Trace::On>(node, 1, resolver, yield,
+                                                   cache, bctx);
+  } catch (...) {
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    cache.set_external_store(nullptr);
+    throw;
+  }
+  logger.eval.level = prev_level;
+  logger.eval.stream = prev_stream;
+  cache.set_external_store(nullptr);
+  REQUIRE(got);
+  // the read took nothing over: X is still the registry's
+  CHECK_FALSE(resolver.operand_drained(x_hash));
+  auto const whole = yield(x);
+  auto const read =
+      slice_at ? whole->slice_mode(*slice_at, 2, 4) : sequant::ResultPtr{};
+  return {sample, whole->size_in_bytes(), read ? read->size_in_bytes() : 0,
+          yield(y)->size_in_bytes(), got->size_in_bytes()};
+}
+}  // namespace
+
+TEST_CASE("ordered: a read through a transform keeps what it reads",
+          "[ordered][cell_registry][time-reversal]") {
+  // A read through a non-trivial transform ({conj, swap} here: the adjoint
+  // spelling C{a_2<i_1,i_2>;a_4} of the Hermitian leaf C{a_4;a_2<i_1,i_2>})
+  // is a view of what the read serves. When the read is not the cell's last
+  // it takes nothing over, and what it serves must still be in the op's
+  // working set, as the TiledArray backend's view keeps it alive through the
+  // op: the value loaded from disk (a cell not resident), or the slice of a
+  // sliced read (which the dry run prices as an array of its own, as it does
+  // the same read with no transform); a resident value is counted once.
+  // Each case is priced exactly as the as-written spelling, whose read has
+  // no transform. P = C' * G{a_4}, a_2<i_1,i_2> open.
+  using sequant::Index;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto ctx0 = sequant::get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr =
+      sequant::mbpt::make_min_sr_spaces(sequant::mbpt::SpinConvention::None);
+  sequant::mbpt::add_fermi_spin(*isr);
+  ctx0.set(isr);
+  ctx0.set(sequant::CanonicalizeOptions{
+      .fold_kramers_eval_leaves =
+          sequant::CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx0));
+  sequant::eval::dryrun::SizeRegime regime;
+  regime.space_extent = {{L"i", 8}, {L"a", 6}};
+  regime.csv_pno_moment.fill(3.0);  // a<ij> domains of 3
+  auto const cm =
+      std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+  auto const tensor = [](std::wstring_view s, sequant::BraKetSymmetry bks) {
+    auto const t = sequant::deserialize(
+                       s, {.def_perm_symm = sequant::Symmetry::Nonsymm,
+                           .def_braket_symm = sequant::BraKetSymmetry::Nonsymm,
+                           .def_col_symm = sequant::ColumnSymmetry::Nonsymm})
+                       ->as<sequant::Tensor>();
+    return sequant::ex<sequant::Tensor>(
+        t.label(), sequant::bra(t.bra()), sequant::ket(t.ket()),
+        sequant::aux(t.aux()), sequant::Symmetry::Nonsymm, bks,
+        sequant::ColumnSymmetry::Nonsymm,
+        sequant::KramersSymmetry::TimeReversal);
+  };
+  Index const i1(L"i_1"), i2(L"i_2"), pns(L"a_2", {i1, i2});
+  sequant::BinarizationOptions const fold{.kramers_fold_intermediates = true};
+  for (auto const* c : {L"C{a_2<i_1,i_2>;a_4}", L"C{a_4;a_2<i_1,i_2>}"}) {
+    bool const adjoint = std::wstring_view(c).starts_with(L"C{a_2");
+    INFO((adjoint ? "the adjoint spelling" : "the as-written spelling"));
+    auto const prod = sequant::ex<sequant::Product>(
+        1,
+        sequant::ExprPtrList{
+            tensor(c, sequant::BraKetSymmetry::Conjugate),
+            tensor(L"G{a_4;}", sequant::BraKetSymmetry::Nonsymm)},
+        sequant::Product::Flatten::No);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto const node =
+        sequant::binarize<EvalExprDryRun>(prod, sequant::IndexSet{pns}, fold);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    REQUIRE_FALSE(node.leaf());
+    bool const x_left =
+        node.left()->is_tensor() && node.left()->as_tensor().label() == L"C";
+    auto const& x = x_left ? node.left() : node.right();
+    REQUIRE(x->canon_transform().conj == adjoint);
+    REQUIRE(x->canon_transform().braket_swap == adjoint);
+    std::optional<std::size_t> at;
+    for (std::size_t p = 0; p < x->canon_indices().size(); ++p)
+      if (x->canon_indices()[p] == i1) at = p;
+    REQUIRE(at.has_value());
+    for (bool const resident : {false, true}) {
+      INFO("C resident: " << resident);
+      {
+        INFO("whole");
+        auto const r =
+            transformed_read(node, x_left, std::nullopt, i1, cm, resident);
+        // |C| = 8 * 8 * 6 * 3 elements, |G| = 6, |P| = 8 * 8 * 3, 16 bytes
+        CHECK(r.x == 18432);
+        CHECK(r.y == 96);
+        CHECK(r.p == 3072);
+        // C once: loaded beside the op, or resident
+        CHECK(r.sample == 18432 + 96 + 3072);
+      }
+      {
+        INFO("sliced on i_1 to [2,4)");
+        auto const r = transformed_read(node, x_left, at, i1, cm, resident);
+        CHECK(r.x_read == 4608);  // 2 * 8 * 6 * 3 elements
+        CHECK(r.p == 768);        // 2 * 8 * 3
+        // the slice read beside the op, and the whole C if it is resident
+        CHECK(r.sample == (resident ? 18432 : 0) + 4608 + 96 + 768);
+      }
+    }
+  }
+}
+
+TEST_CASE("ordered: a last read through a transform is priced as one with none",
+          "[ordered][cell_registry][time-reversal]") {
+  // E3 of review round 8: a last read (it takes its value over), whole or
+  // sliced, and a read of a leaf that is no table value (fetched for this
+  // read alone), through {conj, swap} -- the adjoint spelling
+  // C{a_2<i_1,i_2>;a_4} of the Hermitian leaf -- and with no transform (C as
+  // written). The value taken over is kept alive through the op; what is
+  // read of it, the value or its slice (a lazy block of it), owns nothing
+  // beside it, on both spellings. P = C' * G{a_4}, a_2<i_1,i_2> open.
+  using sequant::Index;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto ctx0 = sequant::get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr =
+      sequant::mbpt::make_min_sr_spaces(sequant::mbpt::SpinConvention::None);
+  sequant::mbpt::add_fermi_spin(*isr);
+  ctx0.set(isr);
+  ctx0.set(sequant::CanonicalizeOptions{
+      .fold_kramers_eval_leaves =
+          sequant::CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx0));
+  sequant::eval::dryrun::SizeRegime regime;
+  regime.space_extent = {{L"i", 8}, {L"a", 6}};
+  regime.csv_pno_moment.fill(3.0);  // a<ij> domains of 3
+  auto const cm =
+      std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+  auto const tensor = [](std::wstring_view s, sequant::BraKetSymmetry bks) {
+    auto const t = sequant::deserialize(
+                       s, {.def_perm_symm = sequant::Symmetry::Nonsymm,
+                           .def_braket_symm = sequant::BraKetSymmetry::Nonsymm,
+                           .def_col_symm = sequant::ColumnSymmetry::Nonsymm})
+                       ->as<sequant::Tensor>();
+    return sequant::ex<sequant::Tensor>(
+        t.label(), sequant::bra(t.bra()), sequant::ket(t.ket()),
+        sequant::aux(t.aux()), sequant::Symmetry::Nonsymm, bks,
+        sequant::ColumnSymmetry::Nonsymm,
+        sequant::KramersSymmetry::TimeReversal);
+  };
+  Index const i1(L"i_1"), i2(L"i_2"), pns(L"a_2", {i1, i2});
+  sequant::BinarizationOptions const fold{.kramers_fold_intermediates = true};
+  for (auto const* c : {L"C{a_2<i_1,i_2>;a_4}", L"C{a_4;a_2<i_1,i_2>}"}) {
+    bool const adjoint = std::wstring_view(c).starts_with(L"C{a_2");
+    INFO((adjoint ? "the adjoint spelling" : "the as-written spelling"));
+    auto const prod = sequant::ex<sequant::Product>(
+        1,
+        sequant::ExprPtrList{
+            tensor(c, sequant::BraKetSymmetry::Conjugate),
+            tensor(L"G{a_4;}", sequant::BraKetSymmetry::Nonsymm)},
+        sequant::Product::Flatten::No);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto const node =
+        sequant::binarize<EvalExprDryRun>(prod, sequant::IndexSet{pns}, fold);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    REQUIRE_FALSE(node.leaf());
+    bool const x_left =
+        node.left()->is_tensor() && node.left()->as_tensor().label() == L"C";
+    auto const& x = x_left ? node.left() : node.right();
+    REQUIRE(x->canon_transform().conj == adjoint);
+    std::optional<std::size_t> at;
+    for (std::size_t p = 0; p < x->canon_indices().size(); ++p)
+      if (x->canon_indices()[p] == i1) at = p;
+    REQUIRE(at.has_value());
+    {
+      INFO("the last read, whole");
+      auto const r = drained_read(node, x_left, std::nullopt, i1, cm);
+      // C (8 * 8 * 6 * 3 elements of 16 bytes) + G (6) + P (8 * 8 * 3)
+      CHECK(r.sample == 18432 + 96 + 3072);
+      CHECK(r.sample == r.expected);
+    }
+    {
+      INFO("the last read, sliced on i_1 to [2,4)");
+      auto const r = drained_read(node, x_left, at, i1, cm);
+      // C, kept alive by its slice + G + P's block (2 * 8 * 3)
+      CHECK(r.sample == 18432 + 96 + 768);
+      CHECK(r.sample == r.expected);
+    }
+    {
+      INFO("C no table value, whole");
+      auto const r = drained_read(node, x_left, std::nullopt, i1, cm,
+                                  /*x_in_table=*/false);
+      CHECK(r.sample == 18432 + 96 + 3072);
+      CHECK(r.sample == r.expected);
+    }
+  }
+}
+
+TEST_CASE(
+    "forest: a sliced read of a value nobody holds is priced alike through a "
+    "transform",
+    "[eval][cache][time-reversal]") {
+  // E3 of review round 8, the forest path (hold_read, its first branch): a
+  // leaf no cache holds, read sliced to the block [2,4) of i_1 (an exact
+  // axis), through {conj, swap} or with no transform: the leaf is kept alive
+  // by what is read of it, which owns nothing beside it, on both spellings.
+  // P = C' * G{a_4}.
+  using sequant::Index;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto ctx0 = sequant::get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr =
+      sequant::mbpt::make_min_sr_spaces(sequant::mbpt::SpinConvention::None);
+  sequant::mbpt::add_fermi_spin(*isr);
+  ctx0.set(isr);
+  ctx0.set(sequant::CanonicalizeOptions{
+      .fold_kramers_eval_leaves =
+          sequant::CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx0));
+  sequant::eval::dryrun::SizeRegime regime;
+  regime.space_extent = {{L"i", 8}, {L"a", 6}};
+  regime.csv_pno_moment.fill(3.0);
+  auto const cm =
+      std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+  auto const tensor = [](std::wstring_view s, sequant::BraKetSymmetry bks) {
+    auto const t = sequant::deserialize(
+                       s, {.def_perm_symm = sequant::Symmetry::Nonsymm,
+                           .def_braket_symm = sequant::BraKetSymmetry::Nonsymm,
+                           .def_col_symm = sequant::ColumnSymmetry::Nonsymm})
+                       ->as<sequant::Tensor>();
+    return sequant::ex<sequant::Tensor>(
+        t.label(), sequant::bra(t.bra()), sequant::ket(t.ket()),
+        sequant::aux(t.aux()), sequant::Symmetry::Nonsymm, bks,
+        sequant::ColumnSymmetry::Nonsymm,
+        sequant::KramersSymmetry::TimeReversal);
+  };
+  Index const i1(L"i_1"), i2(L"i_2"), pns(L"a_2", {i1, i2});
+  sequant::BinarizationOptions const fold{.kramers_fold_intermediates = true};
+  sequant::eval::dryrun::DryRunLeafEvaluator const yield{cm};
+  for (auto const* c : {L"C{a_2<i_1,i_2>;a_4}", L"C{a_4;a_2<i_1,i_2>}"}) {
+    bool const adjoint = std::wstring_view(c).starts_with(L"C{a_2");
+    INFO((adjoint ? "the adjoint spelling" : "the as-written spelling"));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto const p = sequant::binarize<EvalExprDryRun>(
+        sequant::ex<sequant::Product>(
+            1,
+            sequant::ExprPtrList{
+                tensor(c, sequant::BraKetSymmetry::Conjugate),
+                tensor(L"G{a_4;}", sequant::BraKetSymmetry::Nonsymm)},
+            sequant::Product::Flatten::No),
+        sequant::IndexSet{pns}, fold);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    REQUIRE_FALSE(p.leaf());
+    bool const x_left =
+        p.left()->is_tensor() && p.left()->as_tensor().label() == L"C";
+    REQUIRE((x_left ? p.left() : p.right())->canon_transform().conj == adjoint);
+    auto cache =
+        sequant::CacheManager<sequant::eval::dryrun::EvalNodeDryRun>::empty();
+    auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+    cache.set_array_ops(&aops);
+    sequant::eval::BatchContext bctx;
+    bctx.push_back({i1,
+                    sequant::eval::DagScopeLevel{
+                        1, std::wstring(i1.space().base_key()), 0, 0, 0},
+                    {2, 4},
+                    i1});
+    cache.set_batch_context(bctx);
+    sequant::eval::PeakMonitor mon;
+    std::optional<std::size_t> sample;
+    mon.on_sample = [&](std::size_t total, std::size_t h,
+                        std::vector<sequant::eval::PeakLiveEntry> const&) {
+      if (h == p->hash_value() && !sample) sample = total;
+    };
+    cache.set_peak_monitor(&mon);
+    auto& logger = sequant::Logger::instance();
+    auto const prev_level = logger.eval.level;
+    auto* const prev_stream = logger.eval.stream;
+    std::ostringstream trace_os;
+    logger.eval.level = 1;
+    logger.eval.stream = &trace_os;
+    try {
+      (void)sequant::evaluate<sequant::Trace::On>(p, p->annot(), yield, cache);
+    } catch (...) {
+      logger.eval.level = prev_level;
+      logger.eval.stream = prev_stream;
+      throw;
+    }
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    REQUIRE(sample.has_value());
+    // C (8 * 8 * 6 * 3 elements of 16 bytes), kept alive by its slice + G (6)
+    // + P's block (2 * 8 * 3)
+    CHECK(*sample == 18432 + 96 + 768);
+  }
+}
+
+namespace {
+/// (A * B)^+ * C with the adjoint an EvalOp::Adjoint node over the product
+/// A * B, a computed transient (binarize mints no Adjoint node: an adjoint
+/// leaf carries its state on its leaf transform), built by hand: A{i_1;a_1},
+/// B{a_1;a_2}, C{a_2;i_3}; the node A * B under the adjoint read through
+/// @p ab_read (its canon transform; the value of A * B is one hash either
+/// way)
+struct AdjointOverProduct {
+  sequant::eval::dryrun::EvalNodeDryRun root, ab;
+};
+AdjointOverProduct adjoint_over_product(
+    sequant::CanonTransform const& ab_read = {}) {
+  using namespace sequant;
+  using eval::dryrun::EvalExprDryRun;
+  using eval::dryrun::EvalNodeDryRun;
+  auto const mk = [](std::wstring const& label, Index const& b,
+                     Index const& k) {
+    return ex<Tensor>(label, bra(container::svector<Index>{b}),
+                      ket(container::svector<Index>{k}), Symmetry::Nonsymm,
+                      BraKetSymmetry::Nonsymm, ColumnSymmetry::Nonsymm);
+  };
+  Index const i1(L"i_1"), i3(L"i_3"), a1(L"a_1"), a2(L"a_2");
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  auto ab = binarize<EvalExprDryRun>(
+      ex<Product>(1, ExprPtrList{mk(L"A", i1, a1), mk(L"B", a1, a2)},
+                  Product::Flatten::No));
+  auto c = binarize<EvalExprDryRun>(mk(L"C", a2, i3));
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  EvalNodeDryRun const sentinel{EvalExprDryRun{Constant{1}}};
+  REQUIRE_FALSE(ab.leaf());
+  REQUIRE(c.leaf());
+  if (!ab_read.trivial())
+    ab = EvalNodeDryRun{
+        EvalExprDryRun{EvalOp::Product, ResultType::Tensor, ab->expr(),
+                       ab->canon_indices(), ab_read, ab->hash_value(), nullptr},
+        ab.left(), ab.right()};
+  auto const ab_ixs = ab->canon_indices();
+  EvalNodeDryRun adj{
+      EvalExprDryRun{EvalOp::Adjoint, ResultType::Tensor, ab->expr(), ab_ixs,
+                     CanonTransform{}, ab->hash_value() ^ 0x5bd1e995u, nullptr},
+      ab, sentinel};
+  EvalExpr::index_vector const p_ixs{i1, i3};
+  EvalNodeDryRun root{
+      EvalExprDryRun{EvalOp::Product, ResultType::Tensor,
+                     ex<Tensor>(L"I", bra(container::svector<Index>{i1}),
+                                ket(container::svector<Index>{i3})),
+                     p_ixs, CanonTransform{}, adj->hash_value() ^ 0x27d4eb2du,
+                     nullptr},
+      adj, c};
+  return {std::move(root), std::move(ab)};
+}
+}  // namespace
+
+TEST_CASE("an adjoint of a computed transient keeps it through its consumer",
+          "[eval][ordered][cache]") {
+  // E2 of review round 8: an EvalOp::Adjoint node over a computed transient
+  // (A * B) is a view of it (Result::apply_transform), which the TiledArray
+  // backend keeps alive through the op that consumes the view. The working
+  // set of that op, P = (A * B)^+ * C, counts A * B: on the forest path and on
+  // the ordered one (P a cell computed by compute_cell, every operand a
+  // transient of its production tree). Extents i 8, a 5, 16-byte elements:
+  // A * B (i_1, a_2) 640 B, C 640 B, P (i_1, i_3) 1024 B.
+  using namespace sequant::eval;
+  auto ctx0 = sequant::get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx0));
+  dryrun::SizeRegime regime;
+  regime.space_extent = {{L"i", 8}, {L"a", 5}};
+  auto const cm = std::make_shared<dryrun::CostModel const>(regime);
+  dryrun::DryRunLeafEvaluator const yield{cm};
+  auto const aop = adjoint_over_product();
+  auto const& root = aop.root;
+  auto const& ab = aop.ab;
+  REQUIRE(root.left()->op_type() == sequant::EvalOp::Adjoint);
+  std::size_t const ab_bytes =
+      dryrun::make_dryrun_result(
+          sequant::container::svector<sequant::Index>(
+              ab->canon_indices().begin(), ab->canon_indices().end()),
+          cm)
+          ->size_in_bytes();
+  REQUIRE(ab_bytes == 640);
+  auto const sampled = [&](auto&& run) {
+    auto cache = sequant::CacheManager<dryrun::EvalNodeDryRun>::empty();
+    auto aops = dryrun::make_dryrun_array_ops(cm);
+    cache.set_array_ops(&aops);
+    PeakMonitor mon;
+    std::optional<std::size_t> sample;
+    mon.on_sample = [&](std::size_t total, std::size_t h,
+                        std::vector<PeakLiveEntry> const&) {
+      if (h == root->hash_value() && !sample) sample = total;
+    };
+    cache.set_peak_monitor(&mon);
+    auto& logger = sequant::Logger::instance();
+    auto const prev_level = logger.eval.level;
+    auto* const prev_stream = logger.eval.stream;
+    std::ostringstream trace_os;
+    logger.eval.level = 1;
+    logger.eval.stream = &trace_os;
+    try {
+      run(cache);
+    } catch (...) {
+      logger.eval.level = prev_level;
+      logger.eval.stream = prev_stream;
+      throw;
+    }
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    REQUIRE(sample.has_value());
+    return *sample;
+  };
+  SECTION("forest") {
+    // evaluate without a layout: the layout overload traces the term through
+    // to_expr, which spells no Adjoint node (none is minted)
+    auto const s = sampled([&](auto& cache) {
+      (void)sequant::evaluate<sequant::Trace::On>(root, yield, cache);
+    });
+    // A * B + C + P
+    CHECK(s == 640 + 640 + 1024);
+  }
+  SECTION("ordered") {
+    auto const s = sampled([&](auto& cache) {
+      CellTable table;
+      TableCell build;
+      build.value_id = 0;
+      build.production.kind = ProductionKind::Build;
+      table.cells.push_back(build);
+      CellRegistry registry(table);
+      CellReadResolver resolver(
+          registry, [](std::size_t) -> std::optional<std::size_t> {
+            return std::nullopt;  // every operand a transient
+          });
+      sequant::container::vector<char> const last_reads{};
+      resolver.set_last_reads(&last_reads);
+      BatchContext bctx;
+      cache.set_batch_context(bctx);
+      auto const got = detail::compute_cell<sequant::Trace::On>(
+          root, 0, resolver, yield, cache, bctx);
+      REQUIRE(got);
+    });
+    CHECK(s == 640 + 640 + 1024);
+  }
+}
+
+TEST_CASE("an adjoint of a value read through a holder keeps the value",
+          "[eval][ordered][cache]") {
+  // F1 of review round 9: the operand of an EvalOp::Adjoint node is itself
+  // a holder -- a read through a non-trivial transform, which keeps what it
+  // read; a sliced last read, which keeps the value it took over; or a read
+  // of a stored value that is itself a holder (a view kept with its source).
+  // The adjoint is a view of that operand, and through the op that consumes
+  // it what the operand holds -- the value of A * B -- must stay counted, not
+  // the operand's own 0 bytes. P = (A * B)^+ * C computed for its cell by
+  // compute_cell, A * B a value of the table (cell 0) read by P's cell
+  // (cell 1). Extents i 8, a 5, 16-byte elements: A * B (i_1, a_2) 640 B, C
+  // 640 B, P (i_1, i_3) 1024 B, P's block [2,4) of i_1 256 B.
+  using namespace sequant::eval;
+  auto ctx0 = sequant::get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx0));
+  dryrun::SizeRegime regime;
+  regime.space_extent = {{L"i", 8}, {L"a", 5}};
+  auto const cm = std::make_shared<dryrun::CostModel const>(regime);
+  dryrun::DryRunLeafEvaluator const yield{cm};
+  sequant::Index const i1(L"i_1");
+  // the working-set sample of P's op: A * B read (through @p read) by the
+  // non-last or last Read of P's cell, sliced to [2,4) of i_1 if @p sliced,
+  // the cell holding @p stored (the value, or a holder of it)
+  auto const sample = [&](sequant::CanonTransform const& read, bool last,
+                          bool sliced, bool stored_is_holder) {
+    auto const aop = adjoint_over_product(read);
+    auto const& root = aop.root;
+    auto const& ab = aop.ab;
+    auto const ab_annot = ab->annot();
+    sequant::ResultPtr const value = dryrun::make_dryrun_result(
+        sequant::container::svector<sequant::Index>(ab->canon_indices().begin(),
+                                                    ab->canon_indices().end()),
+        cm);
+    REQUIRE(value->size_in_bytes() == 640);
+    sequant::ResultPtr stored = value;
+    if (stored_is_holder) {
+      // a view of the value, keeping it (as a cell does that stores a view)
+      std::array<std::any, 2> const ann{std::any{ab_annot}, std::any{ab_annot}};
+      stored = sequant::holding_source_of(
+          value->apply_transform(
+              sequant::CanonTransform{.conj = true, .braket_swap = true}, ann),
+          value);
+      REQUIRE(stored->size_in_bytes() == 0);
+      REQUIRE(stored->held_value() == value);
+    }
+    CellTable table;
+    std::optional<std::size_t> p_at, ab_at;
+    for (std::size_t p = 0; p < root->canon_indices().size(); ++p)
+      if (root->canon_indices()[p] == i1) p_at = p;
+    for (std::size_t p = 0; p < ab->canon_indices().size(); ++p)
+      if (ab->canon_indices()[p] == i1) ab_at = p;
+    REQUIRE(p_at.has_value());
+    REQUIRE(ab_at.has_value());
+    {
+      TableCell abc;
+      abc.value_id = 0;
+      abc.production.kind = ProductionKind::Build;
+      table.cells.push_back(abc);
+      TableCell pc;
+      pc.value_id = 1;
+      pc.production.kind = ProductionKind::Build;
+      if (sliced) {
+        pc.scope.path = {{LoopKey{1, 0}, 0}};
+        pc.sliced = {{*p_at, LoopKey{1, 0}}};
+      }
+      table.cells.push_back(pc);
+      Read r{1, 0, 0, {}, {}};
+      if (sliced) r.slice = {{*ab_at, LoopKey{1, 0}}};
+      table.reads.push_back(r);
+    }
+    CellRegistry registry(table);
+    registry.set(0, stored);
+    std::size_t const ab_hash = ab->hash_value();
+    CellReadResolver resolver(
+        registry, [ab_hash](std::size_t h) -> std::optional<std::size_t> {
+          if (h == ab_hash) return std::size_t{0};
+          return std::nullopt;
+        });
+    sequant::container::vector<char> const last_reads{last ? char{1} : char{0}};
+    resolver.set_last_reads(&last_reads);
+    auto cache = sequant::CacheManager<dryrun::EvalNodeDryRun>::empty();
+    auto aops = dryrun::make_dryrun_array_ops(cm);
+    cache.set_array_ops(&aops);
+    BatchContext bctx;
+    if (sliced)
+      bctx.push_back(
+          {i1,
+           DagScopeLevel{1, std::wstring(i1.space().base_key()), 0, 0, 0},
+           {2, 4},
+           std::nullopt});
+    cache.set_batch_context(bctx);
+    PeakMonitor mon;
+    std::optional<std::size_t> s;
+    mon.on_sample = [&](std::size_t total, std::size_t h,
+                        std::vector<PeakLiveEntry> const&) {
+      if (h == root->hash_value() && !s) s = total;
+    };
+    cache.set_peak_monitor(&mon);
+    auto& logger = sequant::Logger::instance();
+    auto const prev_level = logger.eval.level;
+    auto* const prev_stream = logger.eval.stream;
+    std::ostringstream trace_os;
+    logger.eval.level = 1;
+    logger.eval.stream = &trace_os;
+    sequant::ResultPtr got;
+    try {
+      got = detail::compute_cell<sequant::Trace::On>(root, 1, resolver, yield,
+                                                     cache, bctx);
+    } catch (...) {
+      logger.eval.level = prev_level;
+      logger.eval.stream = prev_stream;
+      throw;
+    }
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    REQUIRE(got);
+    REQUIRE(s.has_value());
+    return *s;
+  };
+  sequant::CanonTransform const adjoint_read{.conj = true, .braket_swap = true};
+  SECTION("a non-last read through {conj, swap}") {
+    // A * B (the registry's, kept by the read) + C + P
+    CHECK(sample(adjoint_read, false, false, false) == 640 + 640 + 1024);
+  }
+  SECTION("a sliced last read") {
+    // A * B, taken over and kept by its slice + C + P's block
+    CHECK(sample({}, true, true, false) == 640 + 640 + 256);
+  }
+  SECTION("a non-last read of a stored holder, through {conj, swap}") {
+    // A * B, which the stored view keeps + C + P
+    CHECK(sample(adjoint_read, false, false, true) == 640 + 640 + 1024);
+  }
+}
+TEST_CASE("forest: a sliced read through a transform keeps its slice",
+          "[eval][cache][time-reversal]") {
+  // The forest path (evaluate_impl) reads a cached value through its
+  // transform and then slices it to the enclosing batch block (slice_to_use
+  // after apply_phase) when the value was found up the scope chain. The dry
+  // run prices the slice of a value as an array of its own; read through a
+  // non-trivial transform the slice is that of a view, and it must be priced
+  // as the same slice read with no transform is. P = C' * G, C' the adjoint
+  // spelling C{a_2<i_1,i_2>;a_4} of the Hermitian leaf C (or C as written),
+  // evaluated on a scratch cache in the batch block [2,4) of i_1 (an exact
+  // axis), the leaf held persistent by the scratch's parent cache (so it is
+  // read one scope up and sliced). P's sample: C resident (the parent's
+  // entry) + its slice + G + P's block.
+  using sequant::Index;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto ctx0 = sequant::get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr =
+      sequant::mbpt::make_min_sr_spaces(sequant::mbpt::SpinConvention::None);
+  sequant::mbpt::add_fermi_spin(*isr);
+  ctx0.set(isr);
+  ctx0.set(sequant::CanonicalizeOptions{
+      .fold_kramers_eval_leaves =
+          sequant::CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx0));
+  sequant::eval::dryrun::SizeRegime regime;
+  regime.space_extent = {{L"i", 8}, {L"a", 6}};
+  regime.csv_pno_moment.fill(3.0);
+  auto const cm =
+      std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+  auto const tensor = [](std::wstring_view s, sequant::BraKetSymmetry bks) {
+    auto const t = sequant::deserialize(
+                       s, {.def_perm_symm = sequant::Symmetry::Nonsymm,
+                           .def_braket_symm = sequant::BraKetSymmetry::Nonsymm,
+                           .def_col_symm = sequant::ColumnSymmetry::Nonsymm})
+                       ->as<sequant::Tensor>();
+    return sequant::ex<sequant::Tensor>(
+        t.label(), sequant::bra(t.bra()), sequant::ket(t.ket()),
+        sequant::aux(t.aux()), sequant::Symmetry::Nonsymm, bks,
+        sequant::ColumnSymmetry::Nonsymm,
+        sequant::KramersSymmetry::TimeReversal);
+  };
+  Index const i1(L"i_1"), i2(L"i_2"), pns(L"a_2", {i1, i2});
+  sequant::BinarizationOptions const fold{.kramers_fold_intermediates = true};
+  sequant::eval::dryrun::DryRunLeafEvaluator const yield{cm};
+  for (auto const* c : {L"C{a_2<i_1,i_2>;a_4}", L"C{a_4;a_2<i_1,i_2>}"}) {
+    bool const adjoint = std::wstring_view(c).starts_with(L"C{a_2");
+    INFO((adjoint ? "the adjoint spelling" : "the as-written spelling"));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto const p = sequant::binarize<EvalExprDryRun>(
+        sequant::ex<sequant::Product>(
+            1,
+            sequant::ExprPtrList{
+                tensor(c, sequant::BraKetSymmetry::Conjugate),
+                tensor(L"G{a_4;}", sequant::BraKetSymmetry::Nonsymm)},
+            sequant::Product::Flatten::No),
+        sequant::IndexSet{pns}, fold);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    REQUIRE_FALSE(p.leaf());
+    bool const x_left =
+        p.left()->is_tensor() && p.left()->as_tensor().label() == L"C";
+    auto const& x = x_left ? p.left() : p.right();
+    REQUIRE(x->canon_transform().conj == adjoint);
+    // the parent: C, persistent
+    using hasher_t = sequant::TreeNodeHasher<EvalNodeDryRun>;
+    using comp_t = sequant::TreeNodeEqualityComparator<EvalNodeDryRun>;
+    std::unordered_map<EvalNodeDryRun, std::size_t, hasher_t, comp_t> reg;
+    reg.emplace(x, std::numeric_limits<std::size_t>::max());
+    sequant::CacheManager<EvalNodeDryRun> outer(
+        std::move(reg), [](EvalNodeDryRun const&) { return true; });
+    sequant::ResultPtr const value = yield(x);
+    (void)outer.store_and_access(x, value);
+    REQUIRE(outer.current_residency() == 18432);
+    // the scratch, one batch loop in
+    auto scratch = sequant::CacheManager<EvalNodeDryRun>::empty();
+    scratch.set_parent(&outer);
+    auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+    scratch.set_array_ops(&aops);
+    sequant::eval::BatchContext bctx;
+    bctx.push_back({i1,
+                    sequant::eval::DagScopeLevel{
+                        1, std::wstring(i1.space().base_key()), 0, 0, 0},
+                    {2, 4},
+                    i1});
+    scratch.set_batch_context(bctx);
+    sequant::eval::PeakMonitor mon;
+    std::optional<std::size_t> sample;
+    mon.on_sample = [&](std::size_t total, std::size_t h,
+                        std::vector<sequant::eval::PeakLiveEntry> const&) {
+      if (h == p->hash_value() && !sample) sample = total;
+    };
+    scratch.set_peak_monitor(&mon);
+    auto& logger = sequant::Logger::instance();
+    auto const prev_level = logger.eval.level;
+    auto* const prev_stream = logger.eval.stream;
+    std::ostringstream trace_os;
+    logger.eval.level = 1;
+    logger.eval.stream = &trace_os;
+    sequant::ResultPtr got;
+    try {
+      got =
+          sequant::evaluate<sequant::Trace::On>(p, p->annot(), yield, scratch);
+    } catch (...) {
+      logger.eval.level = prev_level;
+      logger.eval.stream = prev_stream;
+      throw;
+    }
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    REQUIRE(got);
+    REQUIRE(sample.has_value());
+    // C (the parent's, 8 * 8 * 6 * 3 elements of 16 bytes) + its slice [2,4)
+    // of i_1 (2 * 8 * 6 * 3) + G (6) + P's block (2 * 8 * 3)
+    CHECK(*sample == 18432 + 4608 + 96 + 768);
+    // the entry is still the parent's: nothing of the read stays
+    CHECK(outer.alive(x));
+  }
+}
+
+TEST_CASE(
+    "forest: a last cached read keeps its whole source in the working set",
+    "[eval][cache][time-reversal]") {
+  // The forest path (evaluate_impl) as the ordered one: a cache entry read at
+  // its last access is released, and what is served from it -- here the
+  // time-reversal view of the stored value -- keeps it alive through the op
+  // that consumes it. The leaf X = g{i_1;i↑_2;Κ_1} is one value with its image
+  // X' = g{i_3;i↓_4;Κ_1}: cached for its two uses, released at the second.
+  // (1) Two roots, X * h then X' * k: the second product's sample must hold
+  // |X|. (2) One root X * X': the image's source is the other operand, counted
+  // once.
+  using sequant::Index;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto ctx0 = sequant::get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr =
+      sequant::mbpt::make_min_sr_spaces(sequant::mbpt::SpinConvention::None);
+  sequant::mbpt::add_fermi_spin(*isr);
+  sequant::mbpt::add_df_spaces(isr);
+  ctx0.set(isr);
+  ctx0.set(sequant::CanonicalizeOptions{
+      .fold_kramers_eval_leaves =
+          sequant::CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx0));
+  sequant::eval::dryrun::SizeRegime regime;
+  regime.space_extent = {{L"i↑", 4}, {L"i↓", 4}, {L"i", 8}, {L"a↑", 3},
+                         {L"a↓", 3}, {L"a", 6},  {L"Κ", 5}};
+  auto const cm =
+      std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+  sequant::BinarizationOptions const fold{.kramers_fold_intermediates = true};
+  auto const tree = [&](std::wstring_view l, std::wstring_view r,
+                        sequant::IndexSet const& open) {
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return sequant::binarize<EvalExprDryRun>(
+        sequant::ex<sequant::Product>(
+            1, sequant::ExprPtrList{trs_tensor(l), trs_tensor(r)},
+            sequant::Product::Flatten::No),
+        open, fold);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  sequant::eval::dryrun::DryRunLeafEvaluator const yield{cm};
+  auto const bytes_of = [&](EvalNodeDryRun const& n) {
+    auto const& ix = n->canon_indices();
+    return sequant::eval::dryrun::make_dryrun_result(
+               sequant::container::svector<Index>(ix.begin(), ix.end()), cm)
+        ->size_in_bytes();
+  };
+  // the forest evaluated root by root through one cache: the working-set
+  // sample of the op of interest (its first: the product's own, before the
+  // root is laid out), and the op's transient copy
+  auto const run = [&](std::vector<EvalNodeDryRun> const& forest,
+                       std::size_t op) {
+    auto cache = sequant::cache_manager(forest);
+    auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+    cache.set_array_ops(&aops);
+    sequant::eval::PeakMonitor mon;
+    std::optional<std::size_t> sample;
+    mon.on_sample = [&](std::size_t total, std::size_t h,
+                        std::vector<sequant::eval::PeakLiveEntry> const&) {
+      if (h == op && !sample) sample = total;
+    };
+    cache.set_peak_monitor(&mon);
+    auto& logger = sequant::Logger::instance();
+    auto const prev_level = logger.eval.level;
+    auto* const prev_stream = logger.eval.stream;
+    std::ostringstream trace_os;
+    logger.eval.level = 1;
+    logger.eval.stream = &trace_os;
+    std::size_t transient = 0;
+    try {
+      for (auto const& root : forest) {
+        (void)sequant::evaluate<sequant::Trace::On>(root, root->annot(), yield,
+                                                    cache);
+        if (root->hash_value() == op)
+          transient = sequant::eval::detail::last_op_transient_bytes();
+      }
+    } catch (...) {
+      logger.eval.level = prev_level;
+      logger.eval.stream = prev_stream;
+      throw;
+    }
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    REQUIRE(sample.has_value());
+    return std::pair{*sample, transient};
+  };
+  Index const i1(L"i_1"), iu2(L"i↑_2"), i3(L"i_3"), id4(L"i↓_4");
+
+  SECTION("the image read last in another op") {
+    auto const p1 =
+        tree(L"g{i_1;i↑_2;Κ_1}", L"h{;;Κ_1}", sequant::IndexSet{i1, iu2});
+    auto const p2 =
+        tree(L"g{i_3;i↓_4;Κ_1}", L"k{;;Κ_1}", sequant::IndexSet{i3, id4});
+    REQUIRE_FALSE(p2.leaf());
+    bool const x_left = p2.left()->canon_transform().time_reversed.has_value();
+    auto const& xp = x_left ? p2.left() : p2.right();
+    auto const& k = x_left ? p2.right() : p2.left();
+    REQUIRE(xp->canon_transform().time_reversed.has_value());
+    auto const& x =
+        p1.left()->hash_value() == xp->hash_value() ? p1.left() : p1.right();
+    REQUIRE(x->hash_value() == xp->hash_value());
+    auto const [sample, transient] = run({p1, p2}, p2->hash_value());
+    CHECK(sample == bytes_of(x) + bytes_of(k) + bytes_of(p2) + transient);
+  }
+  SECTION("a held value is counted once in a working set") {
+    // log::working_set_given counts the value a buffer keeps alive
+    // (Result::held_value) once: not again when it is one of the op's
+    // buffers itself (a product of a value with its own image), nor when two
+    // buffers hold it. (Whether such an operand reaches the op as the value
+    // itself or as the dry run's relabeling of it -- priced as an array of
+    // its own, as every relabeling is -- is the executor's business.)
+    auto const p = tree(L"g{i_1;i↑_2;Κ_1}", L"g{i_3;i↓_4;Κ_1}",
+                        sequant::IndexSet{i1, iu2, i3, id4});
+    REQUIRE_FALSE(p.leaf());
+    bool const x_left = !p.left()->canon_transform().time_reversed.has_value();
+    auto const& xn = x_left ? p.left() : p.right();
+    auto const& xpn = x_left ? p.right() : p.left();
+    REQUIRE(xpn->canon_transform().time_reversed.has_value());
+    sequant::ResultPtr const x = yield(xn);
+    auto cache = sequant::CacheManager<EvalNodeDryRun>::empty();
+    auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+    cache.set_array_ops(&aops);
+    sequant::ResultPtr const view =
+        sequant::apply_canon_transform<sequant::Trace::Off>(xpn, x, cache);
+    REQUIRE(view->size_in_bytes() == 0);
+    sequant::ResultPtr const held = sequant::holding_source_of(view, x);
+    REQUIRE(held->held_value() == x);
+    sequant::ResultPtr const res = sequant::eval::dryrun::make_dryrun_result(
+        sequant::container::svector<Index>(p->canon_indices().begin(),
+                                           p->canon_indices().end()),
+        cm);
+    sequant::ResultPtr const other = yield(p.left());
+    auto& logger = sequant::Logger::instance();
+    auto const prev_level = logger.eval.level;
+    auto* const prev_stream = logger.eval.stream;
+    std::ostringstream trace_os;
+    logger.eval.level = 1;  // working_set_given counts under the trace only
+    logger.eval.stream = &trace_os;
+    auto const ws = [&](sequant::ResultPtr const& a,
+                        sequant::ResultPtr const& b,
+                        sequant::ResultPtr const& c) {
+      return sequant::log::working_set_given(cache, 0, a, b, c);
+    };
+    std::size_t const with_x = ws(x, held, res), alone = ws(res, held, {}),
+                      twice = ws(held, held, res),
+                      copy = ws(held, held->clone(), res);
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    std::size_t const bx = x->size_in_bytes(), br = res->size_in_bytes();
+    CHECK(with_x == bx + br);    // the value itself one of the buffers
+    CHECK(alone == bx + br);     // held only: counted through the view
+    CHECK(twice == bx + br);     // one buffer twice
+    CHECK(copy == 2 * bx + br);  // a clone owns its array, and holds nothing
+    (void)other;
+  }
+}
 // ===========================================================================
 // An Assemble step's destination is sized from ITS OWN CELL'S FORM (the
 // table), never inferred from where the escaped axis happens to sit on the
@@ -5852,17 +7043,18 @@ TEST_CASE(
 
 // ===========================================================================
 // A Kramers-folded family under an external occupied loop. The time-reversal
-// fold (BinarizationOptions::kramers_fold_intermediates) binarizes a
-// down-majority bracket from its flipped spelling -- the ↑ family's node,
-// shared -- and wraps it in a KramersFlip. The optimizer's batch annotations
-// name the family's own (↓) indices, and the lifetime / home / peak-profile
-// walks propagate the loops opened above a node by Index equality. Under the
-// Kramers-blind loop fusion the ↑ and ↓ loops are one loop, so the folded
-// subtree is sliced on the same batches as its partner iff its annotations
-// and the propagated loop labels follow the flip; otherwise its nodes bind no
-// sliced mode, are built whole, and the strict dry run throws "a whole operand
-// against a sliced partner" at the first product reading them beside a sliced
-// leaf (HSeOH and uranyl-size PPL with occ batching, 2026-10-22).
+// identity (BinarizationOptions::kramers_fold_intermediates, with the leaves
+// oriented too) makes a down-majority term a member of the family of its
+// image (the ↑ family of the pair-flavour block flipped) that reads the
+// shared value as its time-reversal image, in its own spelling. The
+// optimizer's batch annotations name the family's own (↓) indices, and the
+// lifetime / home / peak-profile walks propagate the loops opened above a
+// node by Index equality. Under the Kramers-blind loop fusion the ↑ and ↓
+// loops are one loop, so the member is sliced on the same batches as its
+// partner; otherwise its nodes bind no sliced mode, are built whole, and the
+// strict dry run throws "a whole operand against a sliced partner" at the
+// first product reading them beside a sliced leaf (HSeOH and uranyl-size PPL
+// with occ batching, 2026-10-22, when the member was a KramersFlip wrapper).
 // ===========================================================================
 TEST_CASE(
     "ordered executor: a Kramers-folded family under an external occupied "
@@ -5884,6 +7076,11 @@ TEST_CASE(
   sequant::mbpt::add_fermi_spin(*isr);
   sequant::mbpt::add_df_spaces(isr);
   ctx.set(isr);
+  // the leaves are oriented as the intermediates are, as on MPQC's Kramers
+  // path: the members of a family then share their operands' values too
+  ctx.set(sequant::CanonicalizeOptions{
+      .fold_kramers_eval_leaves =
+          sequant::CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
   auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx));
 
   // MPQC's projector blindness (expression/sequant.cpp): C's pure-occupied
@@ -5995,20 +7192,17 @@ TEST_CASE(
       forest.push_back(sequant::binarize<EvalExprDryRun>(res, bopts));
     }
   REQUIRE(forest.size() == 8);
-  auto const has_flip = [](Node const& root) {
-    bool found = false;
-    auto walk = [&](auto&& self, Node const& n) -> void {
-      if (n.leaf()) return;
-      found = found || n->op_type() == sequant::EvalOp::KramersFlip;
-      self(self, n.left());
-      if (!n->is_unary_op()) self(self, n.right());
-    };
-    walk(walk, root);
-    return found;
-  };
-  for (std::size_t k = 0; k < forest.size(); ++k) {
-    INFO("root " << k);
-    REQUIRE(has_flip(forest[k]) == (k % 2 == 1));
+  // the ↓ family of a pair-flavour block is the time-reversal image of the ↑
+  // family of the block with both pair flavours flipped (the pair labels are
+  // in the amplitude's slots too, where they are not blind): one value, one
+  // of the two roots reading it as its image
+  for (std::size_t b = 0; b != 4; ++b) {
+    auto const& dn = forest[2 * b + 1];
+    auto const& up = forest[2 * (3 - b)];
+    INFO("block " << b);
+    REQUIRE(dn->hash_value() == up->hash_value());
+    REQUIRE(dn->canon_transform().time_reversed.has_value() !=
+            up->canon_transform().time_reversed.has_value());
   }
 
   sequant::eval::dryrun::SizeRegime regime;
@@ -6053,22 +7247,25 @@ TEST_CASE(
         INFO("value " << c.value_id << " position " << p);
         REQUIRE(sequant::eval::same_loop_space(o.carried[p], c.carried[p]));
       }
-  // every KramersFlip value is sliced on both pair positions in every
-  // occurrence, like the family it flips
-  std::size_t flips = 0;
+  // every value of a root is sliced on both pair positions in every
+  // occurrence, the ↓ family's occurrences as the ↑ family's
+  std::size_t roots = 0;
   for (auto const& c : rich.cells) {
     auto const it = vmap.find(sequant::eval::value_key_of(c));
     REQUIRE(it != vmap.end());
-    if ((*it->second)->op_type() != sequant::EvalOp::KramersFlip) continue;
-    ++flips;
+    if (std::ranges::none_of(forest, [&](Node const& r) {
+          return r->hash_value() == (*it->second)->hash_value();
+        }))
+      continue;
+    ++roots;
     for (auto const& o : c.occurrences) {
       std::size_t bound = 0;
       for (auto const s : o.loop_slot) bound += (s >= 0);
-      INFO("KramersFlip value " << c.value_id);
+      INFO("root value " << c.value_id);
       CHECK(bound == 2);
     }
   }
-  REQUIRE(flips >= 1);
+  REQUIRE(roots >= 1);
 
   // end to end: the schedule builds, its cell table validates, and the strict
   // dry-run walk (shared-label range check in every prod) completes
@@ -6134,12 +7331,11 @@ TEST_CASE(
 
 // ===========================================================================
 // The same family with the bracket g C C held (BatchPolicy::hold): it is
-// produced at the root scope, in batches of its own. A folded bracket is a
-// KramersFlip of the ↑ family's node, whose operand carries the flipped pair
-// labels; each batch of the held value must slice that operand on the
-// images of the loops the KramersFlip opens (DCH 6-31G PNS-CCD with
-// batch:disk:hold, 2026-11-15: the operand was read whole, 22 wide, into an
-// 8-wide slice).
+// produced at the root scope, in batches of its own. A folded bracket reads
+// the ↑ family's value as its image; each batch of the held value must slice
+// its operands on the loops it opens (DCH 6-31G PNS-CCD with
+// batch:disk:hold, 2026-11-15, when the bracket was a KramersFlip wrapper:
+// the operand was read whole, 22 wide, into an 8-wide slice).
 // ===========================================================================
 TEST_CASE(
     "ordered executor: a held Kramers-folded bracket is built in batches of "
@@ -6161,6 +7357,11 @@ TEST_CASE(
   sequant::mbpt::add_fermi_spin(*isr);
   sequant::mbpt::add_df_spaces(isr);
   ctx.set(isr);
+  // the leaves are oriented as the intermediates are, as on MPQC's Kramers
+  // path: the members of a family then share their operands' values too
+  ctx.set(sequant::CanonicalizeOptions{
+      .fold_kramers_eval_leaves =
+          sequant::CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
   auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx));
 
   // MPQC's projector blindness (expression/sequant.cpp): C's pure-occupied
@@ -6277,20 +7478,17 @@ TEST_CASE(
       forest.push_back(sequant::binarize<EvalExprDryRun>(res, bopts));
     }
   REQUIRE(forest.size() == 8);
-  auto const has_flip = [](Node const& root) {
-    bool found = false;
-    auto walk = [&](auto&& self, Node const& n) -> void {
-      if (n.leaf()) return;
-      found = found || n->op_type() == sequant::EvalOp::KramersFlip;
-      self(self, n.left());
-      if (!n->is_unary_op()) self(self, n.right());
-    };
-    walk(walk, root);
-    return found;
-  };
-  for (std::size_t k = 0; k < forest.size(); ++k) {
-    INFO("root " << k);
-    REQUIRE(has_flip(forest[k]) == (k % 2 == 1));
+  // the ↓ family of a pair-flavour block is the time-reversal image of the ↑
+  // family of the block with both pair flavours flipped (the pair labels are
+  // in the amplitude's slots too, where they are not blind): one value, one
+  // of the two roots reading it as its image
+  for (std::size_t b = 0; b != 4; ++b) {
+    auto const& dn = forest[2 * b + 1];
+    auto const& up = forest[2 * (3 - b)];
+    INFO("block " << b);
+    REQUIRE(dn->hash_value() == up->hash_value());
+    REQUIRE(dn->canon_transform().time_reversed.has_value() !=
+            up->canon_transform().time_reversed.has_value());
   }
 
   sequant::eval::dryrun::SizeRegime regime;
@@ -6566,9 +7764,56 @@ TEST_CASE("ordered-lockstep-vs-whole-escape",
   auto cache = sequant::cache_manager(forest);
   auto const aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
   cache.set_array_ops(&aops);
-  REQUIRE_NOTHROW((void)sequant::eval::evaluate_ordered_multiroot(
-      forest, ordered, rich, {""},
-      sequant::eval::dryrun::DryRunLeafEvaluator{cm}, cache, target));
+  // While the a block runs, the destination W is scattered into (made at the
+  // block's first Assemble, full size: W's whole occurrence has no enclosing
+  // loop) is alive outside the registry until the block closes, so the
+  // working set of every op of the block's later batches holds it: a sample
+  // at a build of W's lockstep reader (built only inside the block) lists W
+  // at its full size beside the cells (the per-batch W cells are half of it).
+  // The block's own scratch cache has no custom evaluator of its own, so the
+  // samples (PeakMonitor::on_sample, under the trace) are the probe.
+  auto const vmap = sequant::eval::build_value_node_map(forest);
+  auto const w_node = vmap.find(sequant::eval::value_key_of(w_cell));
+  REQUIRE(w_node != vmap.end());
+  auto const& w_ix = (*w_node->second)->canon_indices();
+  std::size_t const w_full =
+      sequant::eval::dryrun::make_dryrun_result(
+          sequant::container::svector<Index>(w_ix.begin(), w_ix.end()), cm)
+          ->size_in_bytes();
+  std::size_t const w_hash = w_cell.hash;
+  std::size_t const reader_hash = rich.cells[*lockstep_reader].hash;
+  std::size_t n_reader_samples = 0, n_with_w_whole = 0;
+  sequant::eval::PeakMonitor mon;
+  mon.on_sample = [&](std::size_t, std::size_t op,
+                      std::vector<sequant::eval::PeakLiveEntry> const& live) {
+    if (op != reader_hash) return;
+    ++n_reader_samples;
+    for (auto const& e : live)
+      if (e.hash == w_hash && e.bytes == w_full) {
+        ++n_with_w_whole;
+        break;
+      }
+  };
+  cache.set_peak_monitor(&mon);
+  auto& logger = sequant::Logger::instance();
+  auto const prev_level = logger.eval.level;
+  auto* const prev_stream = logger.eval.stream;
+  std::ostringstream trace_os;
+  logger.eval.level = 1;  // arms the per-op working-set samples
+  logger.eval.stream = &trace_os;
+  try {
+    (void)sequant::eval::evaluate_ordered_multiroot<sequant::Trace::On>(
+        forest, ordered, rich, {""},
+        sequant::eval::dryrun::DryRunLeafEvaluator{cm}, cache, target);
+  } catch (...) {
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    throw;
+  }
+  logger.eval.level = prev_level;
+  logger.eval.stream = prev_stream;
+  REQUIRE(n_reader_samples > 0);
+  CHECK(n_with_w_whole > 0);
 }
 
 // Two roots sharing the leaf D: root 1 reads it, root 2 raises it element-wise
@@ -6652,7 +7897,10 @@ TEST_CASE("ordered-multiroot-batched-power",
     auto const ref = sequant::evaluate(forest[r], dry);
     REQUIRE(ref);
     REQUIRE(ref->size_in_bytes() == 10 * 10 * 8);  // E{i_3;i_2}
-    CHECK(res[r]->size_in_bytes() == ref->size_in_bytes());
+    // a root read through its transform is a view of the stored value (as
+    // on the TiledArray backend); evaluate() hands up an array of its own
+    CHECK(sequant::eval::dryrun::detail::owned_bytes_of(*res[r]) ==
+          ref->size_in_bytes());
   }
 }
 

@@ -59,15 +59,6 @@ enum class EvalOp : std::uint8_t {
   /// \brief The imaginary part of a scalar-valued EvalExpr; see RealPart.
   ImagPart,
 
-  ///
-  /// \brief The time-reversal flip of a tensor-valued EvalExpr over its
-  ///        Kramers-union modes: a unary node over the canonical ↑ partner
-  ///        (the right child is a Constant{1} sentinel) denoting
-  ///        kramers_flip_phase() · F(left), with F per union mode
-  ///        out[⇑] = +conj in[⇓], out[⇓] = −conj in[⇑]. F∘F = −1, so like
-  ///        Re/Im it is an IR node and not a CanonTransform channel.
-  KramersFlip,
-
   /// \brief Represents the adjoint (conjugate transpose) of one EvalExpr
   ///        object. The result equals the bra/ket-swapped, complex-conjugated
   ///        operand. The IR representation is "structurally binary, lexically
@@ -159,7 +150,7 @@ class EvalExpr {
   ///        are served through the transform on retrieval.
   ///
   /// \param blindness optional Kramers blindness (kramers_blind.hpp): the
-  ///        leaf's identity (hash, connectivity graph, layout fingerprint,
+  ///        leaf's identity (hash, connectivity graph, identity layout,
   ///        block comparison) is then read from its flavour-erased spelling;
   ///        null or inactive => identity exactly as without the hook
   explicit EvalExpr(Tensor const& tnsr,
@@ -290,8 +281,8 @@ class EvalExpr {
   [[nodiscard]] bool is_sum() const noexcept;
 
   ///
-  /// \return whether this is a unary IR op (RealPart / ImagPart /
-  ///         KramersFlip): only the left child is an operand; the right child
+  /// \return whether this is a unary IR op (RealPart / ImagPart): only the
+  ///         left child is an operand; the right child
   ///         is the Constant(1) sentinel that keeps FullBinaryNode's
   ///         two-children invariant and is never evaluated, scheduled or
   ///         counted as an operand
@@ -355,9 +346,12 @@ class EvalExpr {
   ///
   [[nodiscard]] index_vector const& canon_indices() const noexcept;
 
-  /// \return the canonical indices the IDENTITY (layout fingerprint) is read
-  ///         from: canon_indices() with Kramers-blind erasure applied, or
-  ///         canon_indices() itself when nothing was erased
+  /// \return the canonical indices the IDENTITY is read from: the labels of
+  ///         canon_indices() in the spelling the stored value is the value
+  ///         of, i.e. with the Kramers-blind erasure applied and, for a node
+  ///         that reads its stored value as a time-reversal image (see
+  ///         CanonTransform::time_reversed), every flavour replaced by its
+  ///         partner; canon_indices() itself when neither applies
   [[nodiscard]] index_vector const& identity_indices() const noexcept {
     return identity_indices_.empty() ? canon_indices_ : identity_indices_;
   }
@@ -368,16 +362,16 @@ class EvalExpr {
     return identity_tensor_ ? &*identity_tensor_ : nullptr;
   }
 
-  /// \return whether Kramers blindness erased something in this node's
-  ///         identity (identity_indices() then differs from canon_indices())
+  /// \return whether this node's identity differs from its own spelling
+  ///         (identity_indices() then differs from canon_indices())
   [[nodiscard]] bool has_identity_erasure() const noexcept {
     return !identity_indices_.empty();
   }
 
   /// sets identity_indices() (product / sum node construction under Kramers
-  /// blindness) and, for a tensor-valued node, derives identity_tensor() from
-  /// expr() by the positional canon->identity index correspondence; an empty
-  /// vector means "same as canon_indices()"
+  /// blindness or time reversal) and, for a tensor-valued node, derives
+  /// identity_tensor() from expr() by the positional canon->identity index
+  /// correspondence; an empty vector means "same as canon_indices()"
   void set_identity_indices(index_vector ixs);
 
   /// re-derives identity_tensor() from the current expr() (call after expr()
@@ -385,62 +379,79 @@ class EvalExpr {
   /// no-op without identity erasure
   void refresh_identity_tensor();
 
-  /// \return for an EvalOp::KramersFlip node, the positions (in the left
-  ///         child's canon_indices()) of the Kramers-union modes F acts on
-  [[nodiscard]] container::svector<std::size_t> const& kramers_flip_modes()
-      const noexcept {
-    return kramers_flip_modes_;
+  ///
+  /// \brief How time reversal acts on each mode of this node's value: one
+  ///        entry per canonical index (see HalfExchange), the "mode
+  ///        signature" of the node, whether the node is reversed or not.
+  ///
+  /// \details A Kramers-union mode is exchanged with a sign iff an odd number
+  ///          of tensor slots of the node's flattened network carry its
+  ///          label, and without one otherwise (a pair label carried by no
+  ///          slot, an index kept open between two slots); a flavoured mode
+  ///          and a mode without a flavour are read in place. A parent needs
+  ///          it for the modes of a factor that stands for this node.
+  ///
+  /// \return the entries; disengaged if the value has no time-reversal image
+  ///         (the node is pinned in its own spelling) or the time-reversal
+  ///         identity is off
+  ///
+  [[nodiscard]] std::optional<container::svector<HalfExchange>> const&
+  mode_signature() const noexcept {
+    return mode_signature_;
   }
 
-  /// \return for an EvalOp::KramersFlip node, the phase multiplying F(left)
-  [[nodiscard]] std::int8_t kramers_flip_phase() const noexcept {
-    return kramers_flip_phase_;
+  /// \return whether the value of this node is its own time-reversal image:
+  ///         the image of its network is a renaming of the network
+  [[nodiscard]] bool self_image() const noexcept { return self_image_; }
+
+  /// \return whether the image of this node's network IS the network (it has
+  ///         no flavour to replace); implies self_image()
+  [[nodiscard]] bool self_image_identical() const noexcept {
+    return image_identical_;
   }
 
-  /// sets the flip modes and phase (EvalOp::KramersFlip node construction)
-  void set_kramers_flip(container::svector<std::size_t> modes,
-                        std::int8_t phase) {
-    kramers_flip_modes_ = std::move(modes);
-    kramers_flip_phase_ = phase;
+  /// \return for a node with a mode signature, the sign s of
+  ///         `value(node) = s F(value(image))`, the image being the network
+  ///         of the node with every flavour replaced by its partner and F the
+  ///         time reversal of the mode signature: one factor -1 per slot of a
+  ///         tensor flipped from down (Kramers-blind slots aside), and for a
+  ///         factor that stands for a node (a Sum) the sign of that node's
+  ///         occurrence; 1 otherwise
+  [[nodiscard]] std::int8_t time_reversal_sign() const noexcept {
+    return time_reversal_sign_;
   }
 
-  ///
-  /// \brief Rename-invariant fingerprint of this node's result _layout_: which
-  ///        canonical slot each result mode holds, and how the proto bundles
-  ///        of the (nested / CSV) modes refer back to those slots.
-  ///
-  /// \details Two nodes may share an evaluation-cache slot only if the value
-  ///          stored for one is, mode for mode, the value the other denotes.
-  ///          The node hash and the graph comparison deliberately identify
-  ///          nodes across index _renamings_ (that is what makes common
-  ///          subexpressions shareable) and across bra<->ket orientation, and
-  ///          CanonTransform carries the leftover phase / conjugation /
-  ///          bra-ket swap. What none of them carries is a _permutation_ of the
-  ///          result modes, so a shared slot whose two users order their modes
-  ///          differently hands one of them transposed data -- silently, since
-  ///          annotations are just labels.
-  ///
-  ///          The fingerprint numbers the indices by first occurrence in
-  ///          canon_indices() order and hashes (space, id, proto ids) per
-  ///          mode, so it is invariant under a consistent renaming but changes
-  ///          under any reordering of the modes or of a proto bundle.
-  ///
-  /// \return the layout fingerprint (computed once, then memoized)
-  ///
-  [[nodiscard]] std::size_t layout_fingerprint() const noexcept;
+  /// sets mode_signature(), time_reversal_sign(), self_image() and
+  /// self_image_identical() (node construction)
+  void set_time_reversal_identity(
+      std::optional<container::svector<HalfExchange>> signature,
+      std::int8_t sign, bool self_image, bool image_identical) {
+    mode_signature_ = std::move(signature);
+    time_reversal_sign_ = sign;
+    self_image_ = self_image;
+    image_identical_ = image_identical;
+  }
 
-  /// the layout fingerprint of a result carrying @p modes (see
-  /// layout_fingerprint()); binarize folds it into the node id of every
-  /// tensor-valued internal node it builds
-  [[nodiscard]] static std::size_t layout_fingerprint_of(
-      index_vector const& modes) noexcept;
-
-  /// @return whether this leaf's stored spelling is its Kramers-folded
-  ///         (up-row) partner of the as-written one (T19 layer 2): expr()
-  ///         is what a provider fetches, canon_indices() carries the
-  ///         as-written labels, and the {conj, phase} of the transform maps
-  ///         the served block to the as-written value
+  /// @return whether this leaf's stored spelling is the time-reversal image
+  ///         of the as-written one: expr() is what a provider fetches,
+  ///         canon_indices() carries the as-written labels in the order of the
+  ///         stored spelling, and the time reversal and the phase of the
+  ///         transform map the served array to the as-written value
   [[nodiscard]] bool kramers_folded() const noexcept { return kramers_folded_; }
+
+  /// @return the canonical indices as the stored spelling labels them
+  ///         (expr(), what a leaf provider is asked for), position by
+  ///         position: canon_indices() for every object but a leaf read as
+  ///         its time-reversal image (kramers_folded()), whose stored
+  ///         spelling is the image, every flavoured index replaced by its
+  ///         partner and the Kramers-blind ones kept
+  [[nodiscard]] index_vector stored_indices() const;
+
+  /// @return the annotation of stored_indices(), as indices_annot() is that
+  ///         of canon_indices(): a provider lays the stored array out by it,
+  ///         and it names the modes of the node's annotation position by
+  ///         position
+  [[nodiscard]] std::string stored_indices_annot() const;
 
   ///
   /// \return The canonicalization phase (+1 or -1).
@@ -467,21 +478,31 @@ class EvalExpr {
   /// built in the spelling it denotes and holds no state, even where it
   /// inherits a child's transform. The phase, a scalar, is not spelled (see
   /// leaf_phase(), and to_expr for the value a leaf denotes).
-  /// For a Kramers-folded leaf (see kramers_folded()) the stored spelling is
-  /// the up-row partner and the Kramers flavors are flipped back here.
+  /// For a time-reversed leaf (see kramers_folded()) the stored spelling is
+  /// the image and the Kramers flavors are flipped back here.
   [[nodiscard]] ExprPtr denoted_expr() const;
 
+ private:
+  /// the tensor denoted_expr() spells, and the sign its re-marking consumes:
+  /// -1 where the stored spelling's adjoint (or, over a real basis, its
+  /// K-conjugate) normalizes to the spelling as written with a sign, 1
+  /// otherwise
+  [[nodiscard]] std::pair<Tensor, std::int8_t> remarked_tensor() const;
+
+ public:
   ///
-  /// \return The sign (+1 or -1) by which expr() differs from the leaf this
-  ///         object was constructed from: canon_phase() for a leaf, whose
-  ///         expr() is its stored (canonical) spelling, with the slots of its
-  ///         bundles reordered; 1 for every other object, whose expr() is as
-  ///         written (the result of an operation). The phase of
-  ///         leaf_transform().
+  /// \return The sign (+1 or -1) by which denoted_expr() differs from the leaf
+  ///         this object was constructed from: for a leaf, whose expr() is its
+  ///         stored (canonical) spelling, with the slots of its bundles
+  ///         reordered, the phase of leaf_transform(), less the
+  ///         time-reversal sign of a reversed leaf (see kramers_folded()),
+  ///         whose flavours denoted_expr() puts back, and less the sign its
+  ///         re-marking consumes (the -1 of an anti-Hermitian leaf read
+  ///         through `{conj, braket_swap}`, whose adjoint is the leaf as
+  ///         written up to that sign); 1 for every other object, whose expr()
+  ///         is as written (the result of an operation).
   /// \note Every tensor leaf is respelled, a tensor of tensors included (its
-  ///       slots are put into the order of its canonical labeling), and the
-  ///       sign includes that of the Kramers fold of a folded leaf (see
-  ///       kramers_folded()).
+  ///       slots are put into the order of its canonical labeling).
   ///
   [[nodiscard]] std::int8_t leaf_phase() const noexcept;
 
@@ -716,21 +737,29 @@ class EvalExpr {
 
   ResultType result_type_;
 
-  /// see identity_indices(): empty unless Kramers blindness erased something
+  /// see identity_indices(): empty unless the Kramers-blind erasure or a
+  /// time reversal changed something
   index_vector identity_indices_;
   /// see identity_tensor(): leaves only, set iff erasure changed the spelling
   std::optional<Tensor> identity_tensor_;
-  mutable std::optional<std::size_t> layout_fingerprint_;
-  /// see kramers_flip_modes() / kramers_flip_phase(): EvalOp::KramersFlip only
-  container::svector<std::size_t> kramers_flip_modes_;
-  std::int8_t kramers_flip_phase_ = 1;
-
-  /// folds layout_fingerprint() into hash_value_ for a tensor-valued node;
-  /// called once canon_indices_ is final (see the definition)
-  void fold_layout_into_hash() noexcept;
 
   CanonTransform canon_transform_{};
+  /// see kramers_folded()
   bool kramers_folded_ = false;
+  /// a time-reversed leaf: the indices its image keeps (Kramers-blind ones),
+  /// see denoted_expr()
+  container::svector<Index> time_reversal_held_;
+  /// see mode_signature()
+  std::optional<container::svector<HalfExchange>> mode_signature_;
+  /// see time_reversal_sign()
+  std::int8_t time_reversal_sign_ = 1;
+  /// the sign denoted_expr() consumes re-marking the stored spelling of a
+  /// leaf with the states of its transform (see leaf_phase())
+  std::int8_t remark_sign_ = 1;
+  /// see self_image()
+  bool self_image_ = false;
+  /// see self_image_identical()
+  bool image_identical_ = false;
 
   /// See \c accumulate_in_place.
   bool accumulate_in_place_ = false;
@@ -841,24 +870,22 @@ struct BinarizationOptions {
   /// in which case node identities are exactly those of a hook-less
   /// binarization.
   eval::KramersBlindness kramers_blindness = {};
-  /// Phase 2a of the union-axis time-reversal fold (mpqc
-  /// doc/dev/specs/2026-09-18-union-axis-time-reversal-fold.md): a Product /
-  /// Sum whose flavoured externals (after the Kramers-blind erasure) are
-  /// down-majority and whose leaves are all time-reversal symmetric is
-  /// binarized as an EvalOp::KramersFlip over its flipped (canonical) spelling,
-  /// so the two Kramers-partner families share one contraction and differ by
-  /// an O(size) flip. Off by default.
+  /// The time-reversal identity (mpqc
+  /// doc/dev/specs/2026-12-02-time-reversal-unique-values-design.md): the
+  /// identity of a tensor-valued Product or Sum, the summands of a Sum and
+  /// the root of a ResultExpr included, is the canonical form of its network
+  /// under renaming AND time reversal. A node whose network is the image of
+  /// the canonical one shares its slot and reads it through the time-reversal
+  /// channel of its transform (CanonTransform::time_reversed), so the members
+  /// of a Kramers-partner family are one stored value. Applies to every node
+  /// whose tensors are all time-reversal symmetric, see
+  /// EvalExpr::mode_signature() for the nodes that have no image. An
+  /// evaluation of such trees needs BackendArrayOps::time_reverse. Off by
+  /// default. (The leaves follow
+  /// CanonicalizeOptions::fold_kramers_eval_leaves; with that fold off the
+  /// partner leaves are two values, and the identity of a node is built from
+  /// those of its leaves, so partner products never share.)
   bool kramers_fold_intermediates = false;
-  /// Internal to the fold: whether the expression handed to binarize may
-  /// itself be folded as a whole. A Sum's direct summands are added
-  /// elementwise and must keep the Sum's index labels, so binarize(Sum)
-  /// clears it for them (the Sum folds as one, or not at all); binarize(
-  /// Product) restores it for the factors, which are contracted through
-  /// their own denoted labels; binarize(ResultExpr) clears it for the root,
-  /// whose spelling is the head's (a folded root would respell a residual
-  /// block's terms and lose their t-dependent intermediates' sharing with
-  /// the other blocks of the same pair). Callers leave it at its default.
-  bool kramers_fold_this = true;
 };
 
 namespace meta {
@@ -984,20 +1011,6 @@ container::svector<FullBinaryNode<EvalExpr>> binarize_system(
     std::span<const ResultExpr> system, const BinarizationOptions& opts,
     container::svector<bool>& consumed);
 }  // namespace impl
-
-///
-/// \brief An EvalOp::KramersFlip wrapper over \p inner: denotes
-///        \p phase · F(inner) with F the time-reversal flip over the
-///        Kramers-union modes \p modes (positions in inner->canon_indices());
-///        \p denoted is the wrapper's own result tensor (the flipped-flavour
-///        spelling). Identity = the child's salted hash, the op, the modes,
-///        the phase and the flipped layout; the child's phase / conj channels
-///        hoist into the wrapper's transform (F is linear and commutes with
-///        conjugation), as for Re/Im.
-///
-FullBinaryNode<EvalExpr> make_kramers_flip_node(
-    FullBinaryNode<EvalExpr> inner, container::svector<std::size_t> modes,
-    std::int8_t phase, Tensor denoted);
 
 ///
 /// \brief A type alias for the types that satisfy the eval_node concept.
@@ -1202,10 +1215,6 @@ ExprPtr to_expr(meta::eval_node auto const& node, LeafMap&& leaf_map) {
   // its leaf phase
   if (node.leaf())
     return signed_expr(evxpr.leaf_phase(), leaf_map(evxpr.denoted_expr()));
-
-  // a KramersFlip wrapper denotes its own (flipped-flavour) tensor; the
-  // flip it applies to its child is not an expression
-  if (op == EvalOp::KramersFlip) return leaf_map(evxpr.expr());
 
   auto const child = [&leaf_map](auto const& c) {
     return c->is_equation_boundary() ? leaf_map(c->expr())

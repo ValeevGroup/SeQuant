@@ -112,6 +112,15 @@ template <typename FlatArray, typename ToTArray = FlatArray>
       }
     };
   }
+  // the time reversal of a value (a node read as a time-reversal image):
+  // not implemented for this backend yet; the half exchange of a union mode
+  // and its sign are tile operations (detail::signed_copy has the signs)
+  aops.time_reverse = [](Result const&, Index::index_vector const&,
+                         container::svector<HalfExchange> const&) -> ResultPtr {
+    throw Exception(
+        "make_ta_array_ops: time_reverse is not implemented for the "
+        "TiledArray backend");
+  };
   return aops;
 }
 

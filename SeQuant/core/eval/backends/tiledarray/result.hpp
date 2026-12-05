@@ -145,6 +145,116 @@ inline bool ta_drain_after_op() {
   return detail::drain_after_op_flag().load(std::memory_order_relaxed);
 }
 
+/// What the TiledArray backend copies to give a value an array of its own
+/// (see ta_copy_counts()), by kind:
+enum class TACopyKind : std::size_t {
+  /// a pending view with time-reversal half-signs or inner half maps (no
+  /// expression spells them)
+  image = 0,
+  /// any other pending view: a block, a relabeling, a conjugation, a factor
+  view = 1,
+  /// a held value, deep-copied (Result::clone)
+  clone = 2
+};
+
+/// The copies of ta_copy_counts(), by TACopyKind
+struct TACopyCounts {
+  /// arrays made
+  std::array<std::size_t, 3> count{};
+  /// their payload: elements (the inner cells' elements, for a nested
+  /// value) times the size of the scalar
+  std::array<std::size_t, 3> bytes{};
+
+  [[nodiscard]] std::size_t total_count() const noexcept {
+    return count[0] + count[1] + count[2];
+  }
+  [[nodiscard]] std::size_t total_bytes() const noexcept {
+    return bytes[0] + bytes[1] + bytes[2];
+  }
+};
+
+namespace detail {
+
+/// the copy counter's slots (see note_copy()); this rank's
+struct TACopySlots {
+  std::array<std::atomic<std::size_t>, 3> count{};
+  std::array<std::atomic<std::size_t>, 3> bytes{};
+};
+inline TACopySlots& ta_copy_slots() {
+  static TACopySlots s;
+  return s;
+}
+
+/// \return the payload of the tile \p t: its elements, or its inner cells'
+///         elements for a nested tile, times the size of the scalar
+template <typename Tile>
+[[nodiscard]] std::size_t payload_bytes(Tile const& t) {
+  using value_type = typename Tile::value_type;
+  if constexpr (TA::detail::is_tensor_of_tensor_v<Tile>) {
+    std::size_t n = 0;
+    for (std::size_t c = 0; c != t.range().volume(); ++c)
+      n += t.data()[c].size();
+    return n * sizeof(typename value_type::value_type);
+  } else {
+    return t.size() * sizeof(value_type);
+  }
+}
+
+/// Counts \p arr, an array the backend just made as a copy, as a copy of
+/// kind \p kind: once (on every rank), and its local tiles' payload, added by
+/// a task as each tile is computed. Nothing waits for the tiles.
+template <typename ArrayT>
+void note_copy(ArrayT const& arr, TACopyKind kind) {
+  using value_type = typename ArrayT::value_type;
+  auto const k = static_cast<std::size_t>(kind);
+  auto& s = ta_copy_slots();
+  s.count[k].fetch_add(1, std::memory_order_relaxed);
+  for (auto it = arr.pmap()->begin(); it != arr.pmap()->end(); ++it) {
+    auto const ord = *it;
+    if (arr.is_zero(ord)) continue;
+    arr.world().taskq.add(
+        [k](value_type const& t) {
+          ta_copy_slots().bytes[k].fetch_add(payload_bytes(t),
+                                             std::memory_order_relaxed);
+        },
+        arr.find(ord));
+  }
+}
+
+}  // namespace detail
+
+/// Restarts the count of the copies the TiledArray backend makes (see
+/// ta_copy_counts()), after the copies counted so far have finished counting
+/// their tiles. Collective: fences \p world.
+inline void reset_ta_copy_counts(madness::World& world) {
+  world.gop.fence();
+  auto& s = detail::ta_copy_slots();
+  for (std::size_t k = 0; k != 3; ++k) {
+    s.count[k].store(0, std::memory_order_relaxed);
+    s.bytes[k].store(0, std::memory_order_relaxed);
+  }
+}
+
+/// \return the copies the TiledArray backend made since the last
+///         reset_ta_copy_counts(): every array it makes to give a pending
+///         view (a time-reversal image, a block, a relabeling, a
+///         conjugation, a factor) or a held value (a clone) an array of its
+///         own, whether into the value's own result or as a transient
+///         operand of one operation. The count is per operation (every rank
+///         makes the copy, of its own tiles), the bytes are summed over the
+///         ranks. Collective: fences \p world.
+[[nodiscard]] inline TACopyCounts ta_copy_counts(madness::World& world) {
+  world.gop.fence();
+  auto& s = detail::ta_copy_slots();
+  TACopyCounts c;
+  for (std::size_t k = 0; k != 3; ++k) {
+    c.count[k] = s.count[k].load(std::memory_order_relaxed);
+    c.bytes[k] = s.bytes[k].load(std::memory_order_relaxed);
+  }
+  world.gop.sum(c.bytes.data(), c.bytes.size());
+  return c;
+}
+
 namespace detail {
 // Wire PhaseTimer's boundary barrier to a TA world fence so per-region phase
 // timers cannot misattribute async (deferred) work across regions. Runs only
@@ -1013,6 +1123,227 @@ ArrayT signed_copy(ArrayT const& arr, typename ArrayT::numeric_type factor,
   return dst;
 }
 
+/// The half maps \p maps (one per mode of \p cell, identity allowed) applied
+/// to \p cell IN PLACE: the element at coordinate x takes ±the element at its
+/// source coordinate, mode by mode. Every mode a map swaps has an even
+/// extent [⇑ | ⇓]. A signed permutation of halves pairs every element with
+/// its source (an involution), so the elements are exchanged pairwise and no
+/// second buffer is needed.
+template <typename Cell>
+void apply_half_maps(Cell& cell, container::svector<HalfMap> const& maps) {
+  auto const& r = cell.range();
+  std::size_t const rank = r.rank();
+  SEQUANT_ASSERT(maps.size() == rank &&
+                 "apply_half_maps: one half map per mode of the cell");
+  container::svector<std::size_t> ext(rank), stride(rank);
+  for (std::size_t m = 0; m != rank; ++m) {
+    ext[m] = r.extent(m);
+    if (!maps[m].identity() && ext[m] % 2 != 0)
+      throw Exception(
+          "apply_half_maps: a Kramers-union mode of a cell has an odd extent");
+  }
+  for (std::size_t m = rank, st = 1; m-- != 0;) {
+    stride[m] = st;
+    st *= ext[m];
+  }
+  // the source of the element at ordinal o, and its sign
+  auto const source = [&](std::size_t o) {
+    std::size_t from = 0;
+    int sgn = 1;
+    for (std::size_t m = 0; m != rank; ++m) {
+      std::size_t x = (o / stride[m]) % ext[m];
+      auto const& mp = maps[m];
+      std::size_t const h = ext[m] / 2;
+      if (x < h) {
+        if (mp.a != 0)
+          sgn *= mp.a;
+        else {
+          sgn *= mp.b;
+          x += h;
+        }
+      } else {
+        if (mp.d != 0)
+          sgn *= mp.d;
+        else {
+          sgn *= mp.c;
+          x -= h;
+        }
+      }
+      from += x * stride[m];
+    }
+    return std::pair{from, sgn};
+  };
+  auto* data = cell.data();
+  std::size_t const n = cell.size();
+  for (std::size_t o = 0; o != n; ++o) {
+    auto const [p, so] = source(o);
+    if (p < o) continue;  // exchanged with o when p was visited
+    if (p == o) {
+      if (so < 0) data[o] = -data[o];
+      continue;
+    }
+    auto const sp = source(p).second;
+    auto const tmp = data[o];
+    data[o] = so < 0 ? -data[p] : data[p];
+    data[p] = sp < 0 ? -tmp : tmp;
+  }
+}
+
+/// whether the tile of \p arr at tile index \p idx lies in the ⇓ half of an
+/// odd number of the modes \p modes (boundaries \p bounds, see signed_copy)
+template <typename ArrayT, typename Idx>
+[[nodiscard]] bool negated_tile(
+    ArrayT const& arr, Idx const& idx,
+    container::svector<std::size_t> const& modes,
+    container::svector<std::int64_t> const& bounds) {
+  auto const& tr = arr.trange();
+  bool negate = false;
+  for (std::size_t k = 0; k < modes.size(); ++k)
+    if (static_cast<std::int64_t>(tr.dim(modes[k]).tile(idx[modes[k]]).first) >=
+        bounds[k])
+      negate = !negate;
+  return negate;
+}
+
+/// \p tile changed IN PLACE: negated if \p negate, and, for a nested tile,
+/// the half maps \p inner (one per inner mode, see apply_half_maps) applied
+/// to every cell. A tile's data are shared by its shallow copies.
+template <typename Tile>
+void change_tile(Tile& tile, bool negate,
+                 container::svector<HalfMap> const& inner) {
+  if constexpr (TA::detail::is_tensor_of_tensor_v<Tile>) {
+    for (std::size_t c = 0; c != tile.range().volume(); ++c) {
+      auto& cell = tile.data()[c];
+      if (cell.empty()) continue;
+      if (any_half_map(inner)) apply_half_maps(cell, inner);
+      if (negate)
+        for (std::size_t e = 0; e != cell.size(); ++e)
+          cell.data()[e] = -cell.data()[e];
+    }
+  } else {
+    SEQUANT_ASSERT(inner.empty() && "a flat array has no inner modes");
+    if (negate)
+      for (std::size_t e = 0; e != tile.size(); ++e)
+        tile.data()[e] = -tile.data()[e];
+  }
+}
+
+/// Applies to the freshly built array \p arr IN PLACE, tile by tile: the
+/// factor -1 on every tile whose element lobound along mode \p modes[k] is at
+/// or past \p bounds[k] (the ⇓ half of a Kramers-union axis, see
+/// signed_copy), and, for a nested array, the half maps \p inner (one per
+/// inner mode, see apply_half_maps) to every cell. The tiles keep their
+/// norms. \p arr's tiles must be its own (a product's result): a tile shared
+/// with another array would be changed there too. Collective; fences.
+template <typename ArrayT>
+void apply_in_place(ArrayT& arr, container::svector<std::size_t> const& modes,
+                    container::svector<std::int64_t> const& bounds,
+                    container::svector<HalfMap> const& inner) {
+  using value_type = typename ArrayT::value_type;
+  SEQUANT_ASSERT(modes.size() == bounds.size());
+  if (modes.empty() && !any_half_map(inner)) return;
+  auto& world = arr.world();
+  auto const& tiles = arr.trange().tiles_range();
+  for (auto it = arr.pmap()->begin(); it != arr.pmap()->end(); ++it) {
+    auto const ord = *it;
+    if (arr.is_zero(ord)) continue;
+    bool const negate = negated_tile(arr, tiles.idx(ord), modes, bounds);
+    // a task holds a shallow copy of the tile: its data are the array's
+    world.taskq.add(
+        [negate, inner](value_type tile) { change_tile(tile, negate, inner); },
+        arr.find(ord));
+  }
+  world.gop.fence();
+}
+
+/// \p arr, an array just made whose tiles nothing else shares (the result of
+/// a TiledArray assignment, which never shares an operand's tile), with the
+/// half-signs and the half maps of apply_in_place: a new handle over the same
+/// tiles, each changed in place by a task once it is computed. No copy and no
+/// fence; \p arr itself must not be read again.
+template <typename ArrayT>
+[[nodiscard]] ArrayT changed_in_place(
+    ArrayT const& arr, container::svector<std::size_t> const& modes,
+    container::svector<std::int64_t> const& bounds,
+    container::svector<HalfMap> const& inner) {
+  using value_type = typename ArrayT::value_type;
+  SEQUANT_ASSERT(modes.size() == bounds.size());
+  if (modes.empty() && !any_half_map(inner)) return arr;
+  auto& world = arr.world();
+  auto const& tiles = arr.trange().tiles_range();
+  ArrayT dst(world, arr.trange(), arr.shape(), arr.pmap());
+  for (auto it = dst.pmap()->begin(); it != dst.pmap()->end(); ++it) {
+    auto const ord = *it;
+    if (dst.is_zero(ord)) continue;
+    bool const negate = negated_tile(arr, tiles.idx(ord), modes, bounds);
+    dst.set(ord, world.taskq.add(
+                     [negate, inner](value_type tile) -> value_type {
+                       change_tile(tile, negate, inner);
+                       return tile;
+                     },
+                     arr.find(ord)));
+  }
+  return dst;
+}
+
+/// `result(annot) = expr`, the result's shape \p *shape imposed on the
+/// expression if given (TiledArray's set_shape: the result computed and
+/// stored only over it), for a result whose expressions take that shape
+template <typename ArrayT, typename E, typename Shape>
+void assign_product(ArrayT& result, std::string const& annot, E&& expr,
+                    Shape const* shape) {
+  if constexpr (requires { expr.set_shape(*shape); }) {
+    if (shape) {
+      result(annot) = expr.set_shape(*shape);
+      return;
+    }
+  }
+  result(annot) = expr;
+}
+
+/// A copy of the nested array \p arr with a pending transform applied: as
+/// signed_copy, and the half maps \p inner (one per inner mode) applied to
+/// every cell of the copy. Tile by tile; a deep copy.
+template <typename ArrayT>
+ArrayT mapped_copy(ArrayT const& arr, typename ArrayT::numeric_type factor,
+                   bool conj, container::svector<std::size_t> const& modes,
+                   container::svector<std::int64_t> const& bounds,
+                   container::svector<HalfMap> const& inner) {
+  using value_type = typename ArrayT::value_type;
+  using numeric_type = typename ArrayT::numeric_type;
+  static_assert(TA::detail::is_tensor_of_tensor_v<value_type>);
+  SEQUANT_ASSERT(modes.size() == bounds.size());
+  auto& world = arr.world();
+  auto const& tr = arr.trange();
+  auto const& tiles = tr.tiles_range();
+  ArrayT dst(world, tr, arr.shape(), arr.pmap());
+  for (auto it = dst.pmap()->begin(); it != dst.pmap()->end(); ++it) {
+    auto const ord = *it;
+    if (dst.is_zero(ord)) continue;
+    auto const idx = tiles.idx(ord);
+    numeric_type f = factor;
+    for (std::size_t k = 0; k < modes.size(); ++k)
+      if (static_cast<std::int64_t>(
+              tr.dim(modes[k]).tile(idx[modes[k]]).first) >= bounds[k])
+        f = -f;
+    dst.set(ord, world.taskq.add(
+                     [f, conj, inner](value_type const& src) -> value_type {
+                       value_type out = [&] {
+                         if constexpr (TA::detail::is_complex_v<numeric_type>)
+                           if (conj) return src.conj(f);
+                         return src.scale(f);
+                       }();
+                       if (any_half_map(inner))
+                         for (std::size_t c = 0; c != out.range().volume(); ++c)
+                           if (!out.data()[c].empty())
+                             apply_half_maps(out.data()[c], inner);
+                       return out;
+                     },
+                     arr.find(ord)));
+  }
+  return dst;
+}
+
 /// the stored mode that holds logical mode \p logical under \p perm (stored
 /// mode s holds logical mode perm[s]; empty = identity)
 [[nodiscard]] inline std::size_t stored_mode_of(
@@ -1118,65 +1449,11 @@ inline void to_stored_order(container::svector<std::string>& toks,
   return semi == std::string::npos ? annot : annot.substr(0, semi);
 }
 
-/// Where the half-signs of a product operand go. A sign on a mode that the
-/// other operand shares (contracted or Hadamard) moves onto that operand:
-/// sum_k (s_k A_k) B_k = sum_k A_k (s_k B_k); a sign on a mode only the
-/// result carries moves onto the result; a mode only the signed operand
-/// carries cannot move (nothing is planned then).
-struct SignMovePlan {
-  bool moved = false;
-  /// STORED modes of the other operand that take a sign, and its boundary
-  container::svector<std::size_t> y_modes;
-  container::svector<std::int64_t> y_bounds;
-  /// logical modes of the result that take a sign, and its boundary
-  container::svector<std::size_t> result_modes;
-  container::svector<std::int64_t> result_bounds;
-};
-
-/// \param x_modes,x_bounds the signed STORED modes of the signed operand
-/// \param x_stored its (outer) labels in stored order
-/// \param y_logical the other operand's (outer) labels in logical order
-/// \param y_perm the other operand's relabeling (stored mode s holds logical
-///        mode y_perm[s]); empty = identity
-/// \param c_logical the result's (outer) labels
-[[nodiscard]] inline SignMovePlan plan_sign_move(
-    container::svector<std::size_t> const& x_modes,
-    container::svector<std::int64_t> const& x_bounds,
-    container::svector<std::string> const& x_stored,
-    container::svector<std::string> const& y_logical,
-    container::svector<std::size_t> const& y_perm,
-    container::svector<std::string> const& c_logical) {
-  SEQUANT_ASSERT(x_modes.size() == x_bounds.size());
-  SignMovePlan p;
-  for (std::size_t k = 0; k < x_modes.size(); ++k) {
-    auto const s = x_modes[k];
-    if (s >= x_stored.size()) return SignMovePlan{};
-    auto const& label = x_stored[s];
-    if (auto it = std::find(y_logical.begin(), y_logical.end(), label);
-        it != y_logical.end()) {
-      auto const ylog = static_cast<std::size_t>(it - y_logical.begin());
-      p.y_modes.push_back(stored_mode_of(y_perm, ylog));
-      p.y_bounds.push_back(x_bounds[k]);
-    } else if (auto jt = std::find(c_logical.begin(), c_logical.end(), label);
-               jt != c_logical.end()) {
-      p.result_modes.push_back(
-          static_cast<std::size_t>(jt - c_logical.begin()));
-      p.result_bounds.push_back(x_bounds[k]);
-    } else {
-      return SignMovePlan{};
-    }
-  }
-  p.moved = true;
-  return p;
-}
-
-/// The two operands of a product with the half-signs of the larger signed
-/// one moved (see plan_sign_move): onto the smaller operand, which then
-/// materializes with them (detail::signed_copy) in place of the larger one,
-/// and onto the result. Null pointers = nothing moved (each operand applies
-/// its own signs). \p X and \p Y are result classes exposing outer_signed(),
-/// outer_stored_labels(annot), outer_perm(), logical_volume() and
-/// with_signs()/without_signs().
+/// The two operands of a product with their half-signs placed (see
+/// move_signs), and the signs the result takes in place. Null pointers = that
+/// operand unchanged. \p X and \p Y are result classes exposing
+/// outer_signed(), signed_modes(), signed_bounds(),
+/// outer_stored_labels(annot), outer_perm() and with_signs()/without_signs().
 template <typename X, typename Y>
 struct SignMove {
   ResultPtr x, y;
@@ -1184,31 +1461,319 @@ struct SignMove {
   container::svector<std::int64_t> result_bounds;
 };
 
+/// The labels on which both operands of a product carry a half-sign over
+/// the same boundary: the product pairs equal coordinates of a label both
+/// operands carry (contracted or Hadamard), so the two signs multiply to 1
+/// there and both are dropped. \return the signed STORED modes of \p x and
+/// of \p y that cancel, position by position
+template <typename X, typename Y>
+[[nodiscard]] std::pair<container::svector<std::size_t>,
+                        container::svector<std::size_t>>
+cancelling_signs(X const& x, std::string const& xannot, Y const& y,
+                 std::string const& yannot) {
+  std::pair<container::svector<std::size_t>, container::svector<std::size_t>>
+      out;
+  if (!x.outer_signed() || !y.outer_signed()) return out;
+  auto const xl = x.outer_stored_labels(xannot);
+  auto const yl = y.outer_stored_labels(yannot);
+  auto const& xm = x.signed_modes();
+  auto const& ym = y.signed_modes();
+  auto const& xb = x.signed_bounds();
+  auto const& yb = y.signed_bounds();
+  for (std::size_t kx = 0; kx != xm.size(); ++kx)
+    for (std::size_t ky = 0; ky != ym.size(); ++ky) {
+      if (xm[kx] >= xl.size() || ym[ky] >= yl.size()) continue;
+      if (xl[xm[kx]] != yl[ym[ky]]) continue;
+      // the same boundary (a view's are filled when it is built)
+      if (kx >= xb.size() || ky >= yb.size() || xb[kx] != yb[ky]) continue;
+      if (std::ranges::find(out.second, ym[ky]) != out.second.end()) continue;
+      out.first.push_back(xm[kx]);
+      out.second.push_back(ym[ky]);
+      break;
+    }
+  return out;
+}
+
+/// \p r's view with the signs on the STORED modes \p drop removed, as a
+/// result (a view's boundaries are filled when it is built: one per mode)
+template <typename R>
+[[nodiscard]] ResultPtr dropping_signs(
+    R const& r, container::svector<std::size_t> const& drop) {
+  container::svector<std::size_t> modes;
+  container::svector<std::int64_t> bounds;
+  auto const& m = r.signed_modes();
+  auto const& b = r.signed_bounds();
+  SEQUANT_ASSERT(b.size() == m.size());
+  for (std::size_t k = 0; k != m.size(); ++k) {
+    if (std::ranges::find(drop, m[k]) != drop.end()) continue;
+    modes.push_back(m[k]);
+    bounds.push_back(b[k]);
+  }
+  auto const bare = r.without_signs();
+  if (modes.empty()) return bare;
+  return static_cast<R const&>(*bare).with_signs(modes, bounds);
+}
+
+/// \return the size a placement compares two operands by: the elements of a
+///         nested value with its inner cells (collective), the outer
+///         elements of a flat one
+template <typename R>
+[[nodiscard]] double placement_size(R const& r) {
+  if constexpr (requires { r.element_count(); })
+    return r.element_count();
+  else
+    return static_cast<double>(r.logical_volume());
+}
+
+/// Places the half-signs of the operands \p x and \p y of a product with the
+/// annotations \p xannot, \p yannot, \p cannot, label by label (doc/dev/specs/
+/// 2026-12-02-time-reversal-unique-values-design.md, part C): a sign both
+/// operands carry on one label over one boundary cancels (cancelling_signs);
+/// a sign on a label the result carries goes to the result, applied in place
+/// once it is built ((s A) B = s (A B) for a kept label, (s A) ∘ B =
+/// s (A ∘ B) for a Hadamard one); a sign on a label the two operands contract
+/// goes onto the smaller operand (sum_k (s_k A_k) B_k = sum_k A_k (s_k B_k)),
+/// which materializes with it, as does an operand left with a sign on a label
+/// only it carries (summed within it).
+///
+/// \param x_size,y_size the operands' sizes (placement_size()), asked for
+///        only when a sign has to go onto one of them
+template <typename X, typename Y, typename SizeX, typename SizeY>
+[[nodiscard]] SignMove<X, Y> move_signs(X const& x, std::string const& xannot,
+                                        Y const& y, std::string const& yannot,
+                                        std::string const& cannot,
+                                        SizeX&& x_size, SizeY&& y_size) {
+  SignMove<X, Y> out;
+  if (!x.outer_signed() && !y.outer_signed()) return out;
+  auto const [xc, yc] = cancelling_signs(x, xannot, y, yannot);
+  ResultPtr const xp = xc.empty() ? ResultPtr{} : dropping_signs(x, xc);
+  ResultPtr const yp = yc.empty() ? ResultPtr{} : dropping_signs(y, yc);
+  X const& x1 = xp ? static_cast<X const&>(*xp) : x;
+  Y const& y1 = yp ? static_cast<Y const&>(*yp) : y;
+  auto const cl = split_labels(outer_part(cannot));
+  auto const find = [](container::svector<std::string> const& ls,
+                       std::string const& l) -> std::optional<std::size_t> {
+    auto const it = std::ranges::find(ls, l);
+    if (it == ls.end()) return std::nullopt;
+    return static_cast<std::size_t>(it - ls.begin());
+  };
+  // a sign's label and boundary
+  using Signs = container::svector<std::pair<std::string, std::int64_t>>;
+  struct Split {
+    container::svector<std::size_t> stay_modes;
+    container::svector<std::int64_t> stay_bounds;
+    Signs contracted;
+  };
+  auto const split = [&](auto const& r, std::string const& rannot,
+                         std::string const& oannot) {
+    Split sp;
+    if (!r.outer_signed()) return sp;
+    auto const rl = r.outer_stored_labels(rannot);
+    auto const ol = split_labels(outer_part(oannot));
+    auto const& m = r.signed_modes();
+    auto const& b = r.signed_bounds();
+    SEQUANT_ASSERT(m.size() == b.size());
+    for (std::size_t k = 0; k != m.size(); ++k) {
+      SEQUANT_ASSERT(m[k] < rl.size());
+      auto const& l = rl[m[k]];
+      if (auto const c = find(cl, l)) {
+        out.result_modes.push_back(*c);
+        out.result_bounds.push_back(b[k]);
+      } else if (find(ol, l)) {
+        sp.contracted.emplace_back(l, b[k]);
+      } else {
+        sp.stay_modes.push_back(m[k]);
+        sp.stay_bounds.push_back(b[k]);
+      }
+    }
+    return sp;
+  };
+  auto sx = split(x1, xannot, yannot);
+  auto sy = split(y1, yannot, xannot);
+  if (!sx.contracted.empty() || !sy.contracted.empty()) {
+    bool const x_smaller = x_size() < y_size();
+    auto& target = x_smaller ? sx : sy;
+    std::string const& tannot = x_smaller ? xannot : yannot;
+    auto const tperm = x_smaller ? x1.outer_perm() : y1.outer_perm();
+    auto const tl = split_labels(outer_part(tannot));
+    for (auto const* from : {&sx.contracted, &sy.contracted})
+      for (auto const& [l, bound] : *from) {
+        auto const pos = find(tl, l);
+        SEQUANT_ASSERT(pos.has_value());
+        target.stay_modes.push_back(stored_mode_of(tperm, *pos));
+        target.stay_bounds.push_back(bound);
+      }
+  }
+  auto const rebuild = [](auto const& r, Split const& sp) -> ResultPtr {
+    using R = std::remove_cvref_t<decltype(r)>;
+    auto bare = r.without_signs();
+    if (sp.stay_modes.empty()) return bare;
+    return static_cast<R const&>(*bare).with_signs(sp.stay_modes,
+                                                   sp.stay_bounds);
+  };
+  out.x = rebuild(x1, sx);
+  out.y = rebuild(y1, sy);
+  return out;
+}
+
+/// move_signs() with the operands' sizes asked for when needed
 template <typename X, typename Y>
 [[nodiscard]] SignMove<X, Y> move_signs(X const& x, std::string const& xannot,
                                         Y const& y, std::string const& yannot,
                                         std::string const& cannot) {
-  SignMove<X, Y> out;
-  auto try_move = [&](auto const& big, std::string const& bannot,
-                      auto const& small, std::string const& sannot,
-                      bool big_is_x) -> bool {
-    if (!big.outer_signed() || small.outer_signed()) return false;
-    if (big.logical_volume() <= small.logical_volume()) return false;
-    auto const plan = plan_sign_move(
-        big.signed_modes(), big.signed_bounds(),
-        big.outer_stored_labels(bannot), split_labels(outer_part(sannot)),
-        small.outer_perm(), split_labels(outer_part(cannot)));
-    if (!plan.moved) return false;
-    auto bp = big.without_signs();
-    auto sp = small.with_signs(plan.y_modes, plan.y_bounds);
-    out.x = big_is_x ? bp : sp;
-    out.y = big_is_x ? sp : bp;
-    out.result_modes = plan.result_modes;
-    out.result_bounds = plan.result_bounds;
-    return true;
+  return move_signs(
+      x, xannot, y, yannot, cannot, [&] { return placement_size(x); },
+      [&] { return placement_size(y); });
+}
+
+/// The sizes of the two operands of one product that the placements of its
+/// half-signs and half maps compare (placement_size()), each asked for once,
+/// when first needed (it may be collective)
+template <typename X, typename Y>
+class PlacementSizes {
+ public:
+  PlacementSizes(X const& x, Y const& y) : x_(x), y_(y) {}
+  [[nodiscard]] double x() {
+    if (!xs_) xs_ = placement_size(x_);
+    return *xs_;
+  }
+  [[nodiscard]] double y() {
+    if (!ys_) ys_ = placement_size(y_);
+    return *ys_;
+  }
+
+ private:
+  X const& x_;
+  Y const& y_;
+  std::optional<double> xs_, ys_;
+};
+
+/// The inner half maps of a product's operands placed (doc/dev/specs/
+/// 2026-12-02-time-reversal-unique-values-design.md, part C): what stays on
+/// each operand (a view whose remaining maps materialize it, the copy of that
+/// operand being the only one the placement makes), what the result takes in
+/// place, and the factor ±1 the placement leaves.
+struct InnerMapPlacement {
+  bool placed = false;  ///< nothing to place if false
+  ResultPtr x, y;
+  /// one per inner mode of the result, in the result's annotation order
+  container::svector<HalfMap> result;
+  int factor = 1;
+  /// which operand keeps a map and is copied: 0 none, 1 x, 2 y
+  int copied = 0;
+};
+
+/// \return the inner labels of a nested annotation `outer;inner`
+[[nodiscard]] inline container::svector<std::string> inner_labels(
+    std::string const& annot) {
+  auto const semi = annot.find(';');
+  if (semi == std::string::npos) return {};
+  return split_labels(annot.substr(semi + 1));
+}
+
+/// Places the inner half maps of the operands \p x (nested) and \p y (nested
+/// or flat) of a product with the annotations \p xannot, \p yannot,
+/// \p cannot, label by label (a Kramers-union inner label carries the time
+/// reversal's half exchange on an operand read as an image):
+///   - a label both operands carry and the result does not (contracted):
+///     sum_k (M A)_k (N B)_k = sum_k A_k (M^T N B)_k, so both maps go onto one
+///     operand as one map, which is the identity -- they cancel -- when the
+///     two are one exchange (Signed or Unsigned); else onto the smaller
+///     operand;
+///   - a label one operand carries and the result too (kept): the map goes
+///     to the result, applied in place to it once it is built;
+///   - a label both operands and the result carry (Hadamard): with M = D P
+///     (signs after the exchange) the bigger operand's map and N the
+///     smaller's, (M A) ∘ (N B) = P (A ∘ (M^T N) B): the exchange P goes to
+///     the result, M^T N onto the smaller operand (nothing when the two maps
+///     are equal);
+///   - a label only one operand carries (summed within it): its map stays.
+/// The signs the maps leave combine into the factor. An operand left with a
+/// map is materialized when the product is built: the copy of the smaller
+/// operand, or of an operand whose map cannot move.
+/// \param x_size,y_size the operands' sizes, asked for only when a map has to
+///        go onto one of them
+template <typename X, typename Y, typename SizeX, typename SizeY>
+[[nodiscard]] InnerMapPlacement place_inner_maps(
+    X const& x, std::string const& xannot, Y const& y,
+    std::string const& yannot, std::string const& cannot, SizeX&& x_size,
+    SizeY&& y_size) {
+  InnerMapPlacement out;
+  constexpr bool y_nested = requires { y.inner_maps(); };
+  auto const xl = x.inner_stored_labels(xannot);
+  auto xm = x.inner_maps();
+  if (xm.empty()) xm.assign(xl.size(), HalfMap{});
+  container::svector<std::string> yl;
+  container::svector<HalfMap> ym;
+  if constexpr (y_nested) {
+    yl = y.inner_stored_labels(yannot);
+    ym = y.inner_maps();
+    if (ym.empty()) ym.assign(yl.size(), HalfMap{});
+  }
+  if (!any_half_map(xm) && !any_half_map(ym)) return out;
+  out.placed = true;
+  auto const cl = inner_labels(cannot);
+  out.result.assign(cl.size(), HalfMap{});
+  auto const pos = [](container::svector<std::string> const& ls,
+                      std::string const& l) -> std::optional<std::size_t> {
+    auto const it = std::ranges::find(ls, l);
+    if (it == ls.end()) return std::nullopt;
+    return static_cast<std::size_t>(it - ls.begin());
   };
-  if (!try_move(x, xannot, y, yannot, true))
-    try_move(y, yannot, x, xannot, false);
+  // which operand is the smaller: decided once, when first needed (the
+  // sizes may be collective)
+  std::optional<bool> x_smaller;
+  auto const smaller_is_x = [&] {
+    if (!x_smaller) x_smaller = x_size() < y_size();
+    return *x_smaller;
+  };
+  auto const absorb = [&](HalfMap const& m) {
+    auto const [g, n] = split_sign(m);
+    out.factor *= g;
+    return n;
+  };
+  container::svector<std::string> labels = xl;
+  for (auto const& l : yl)
+    if (!pos(labels, l)) labels.push_back(l);
+  for (auto const& l : labels) {
+    auto const px = pos(xl, l), py = pos(yl, l), pc = pos(cl, l);
+    HalfMap const mx = px ? xm[*px] : HalfMap{};
+    HalfMap const my = py ? ym[*py] : HalfMap{};
+    if (mx.identity() && my.identity()) continue;
+    if (px && py) {
+      if (!pc) {
+        // contracted: (M A)·(N B) = A·(M^T N B) = (N^T M A)·B
+        auto const [gy, onto_y] = split_sign(mx.transposed() * my);
+        if (onto_y.identity()) {
+          out.factor *= gy;
+          xm[*px] = ym[*py] = HalfMap{};
+        } else if (smaller_is_x()) {
+          xm[*px] = absorb(my.transposed() * mx);
+          ym[*py] = HalfMap{};
+        } else {
+          out.factor *= gy;
+          ym[*py] = onto_y;
+          xm[*px] = HalfMap{};
+        }
+      } else {
+        // Hadamard: the bigger operand's exchange to the result
+        bool const xs = smaller_is_x();
+        HalfMap const big = xs ? my : mx, small = xs ? mx : my;
+        out.result[*pc] = big.unsigned_part();
+        auto const k = absorb(big.transposed() * small);
+        (xs ? xm[*px] : ym[*py]) = k;
+        (xs ? ym[*py] : xm[*px]) = HalfMap{};
+      }
+    } else if (pc) {
+      // kept: the result takes it
+      out.result[*pc] = px ? mx : my;
+      (px ? xm[*px] : ym[*py]) = HalfMap{};
+    }
+    // else: summed within one operand, the map stays on it
+  }
+  out.x = x.with_inner_maps(xm, typename X::numeric_type(out.factor));
+  if constexpr (y_nested) out.y = y.with_inner_maps(ym);
+  out.copied = any_half_map(xm) ? 1 : (any_half_map(ym) ? 2 : 0);
   return out;
 }
 
@@ -1255,10 +1820,19 @@ struct ArrayView {
   /// the element coordinate at which the ⇓ half begins, per entry of
   /// signed_halves; filled from the parent's tiling when left empty
   container::svector<std::int64_t> signed_bounds;
+  /// the half maps of a nested value's inner modes (the half exchanges of a
+  /// time reversal over its Kramers-union inner modes, see HalfMap), one per
+  /// STORED inner mode; empty = none
+  container::svector<HalfMap> inner_maps;
 
   [[nodiscard]] bool trivial() const noexcept {
     return scale == Scalar(1) && !conj && perm.empty() && iperm.empty() &&
-           blk_lo.empty() && signed_halves.empty();
+           blk_lo.empty() && signed_halves.empty() && !any_half_map(inner_maps);
+  }
+  /// whether a consumer that is a TiledArray expression has to materialize
+  /// the view first: no expression spells a sign per half or a half map
+  [[nodiscard]] bool needs_copy() const noexcept {
+    return !signed_halves.empty() || any_half_map(inner_maps);
   }
   [[nodiscard]] bool relabeled() const noexcept {
     return !perm.empty() || !iperm.empty();
@@ -1268,6 +1842,57 @@ struct ArrayView {
     return stored_mode_of(perm, logical);
   }
 };
+
+/// Composes the time reversal whose half exchanges are \p outer (one per
+/// logical outer mode) and \p inner (one per logical inner mode; empty for a
+/// flat value) onto the pending view \p v of a value: the conjugation, the
+/// sign of every Signed outer mode's ⇓ half and the half map of every
+/// exchanged inner mode; a sign \p v already carries on the ⇓ half of an
+/// exchanged mode lands on the ⇑ half, which is -1 times the sign on the ⇓
+/// half, and two signs on one half cancel. The exchanged outer modes are
+/// whole axes (the caller checks it), so a block of the view along other
+/// modes stays.
+/// \return the STORED outer modes whose halves are exchanged: the caller
+///         reads the parent through an alias that swaps their partner tiles
+template <typename Scalar>
+container::svector<std::size_t> compose_time_reversal(
+    ArrayView<Scalar>& v, container::svector<HalfExchange> const& outer,
+    container::svector<HalfExchange> const& inner) {
+  container::svector<std::size_t> swapped;
+  for (std::size_t m = 0; m != outer.size(); ++m) {
+    if (outer[m] == HalfExchange::None) continue;
+    auto const st = v.stored_mode(m);
+    swapped.push_back(st);
+    for (auto const s : v.signed_halves)
+      if (s == st) v.scale = -v.scale;
+    if (outer[m] == HalfExchange::Signed) v.signed_halves.push_back(st);
+  }
+  // two signs on the ⇓ half of one mode cancel; the bounds are the whole
+  // axes', filled from the parent's tiling when the view is built
+  container::svector<std::size_t> kept;
+  for (auto const s : v.signed_halves) {
+    auto const n = std::ranges::count(v.signed_halves, s);
+    if (n % 2 == 1 && std::ranges::find(kept, s) == kept.end())
+      kept.push_back(s);
+  }
+  v.signed_halves = std::move(kept);
+  v.signed_bounds.clear();
+  if (std::ranges::any_of(
+          inner, [](HalfExchange x) { return x != HalfExchange::None; })) {
+    if (v.inner_maps.empty()) v.inner_maps.assign(inner.size(), HalfMap{});
+    SEQUANT_ASSERT(v.inner_maps.size() == inner.size());
+    for (std::size_t st = 0; st != inner.size(); ++st) {
+      auto const k = v.iperm.empty() ? st : v.iperm[st];
+      auto const [g, n] = split_sign(half_map(inner[k]) * v.inner_maps[st]);
+      if (g < 0) v.scale = -v.scale;
+      v.inner_maps[st] = n;
+    }
+    if (!any_half_map(v.inner_maps)) v.inner_maps.clear();
+  }
+  v.conj = !v.conj;
+  if constexpr (TA::detail::is_complex_v<Scalar>) v.scale = std::conj(v.scale);
+  return swapped;
+}
 
 /// Hands \p f the factor of a product of two flat operands, \p l and \p r
 /// (results that may be scaled pending views), and their unscaled
@@ -1426,22 +2051,7 @@ class ResultTensorTA final : public Result {
   decltype(auto) with_unscaled_expr(std::string const& annot, F&& f) const {
     if (!has_value() && !view_.signed_halves.empty()) ensure_materialized();
     if (has_value()) return std::forward<F>(f)(Result::get<ArrayT>()(annot));
-    auto const& parent = std::as_const(parent_);
-    auto const stored = detail::stored_annot(annot, view_.perm);
-    bool const conj = TA::detail::is_complex_v<numeric_type> && view_.conj;
-    auto apply = [&](auto&& e) -> decltype(auto) {
-      if constexpr (TA::detail::is_complex_v<numeric_type>)
-        if (conj) return std::forward<F>(f)(e.conj());
-      return std::forward<F>(f)(e);
-    };
-    if (view_.blk_lo.empty()) return apply(parent(stored));
-    // The block keeps every mode's element coordinates (TA's
-    // preserve_lobound), like the eager slice did, so a spectator mode with a
-    // nonzero lobound still matches the operand it is contracted against;
-    // the expressions derived from the block (conj(), scaling, negation)
-    // carry the lobound along.
-    return apply(
-        parent(stored).block(view_.blk_lo, view_.blk_hi, TA::preserve_lobound));
+    return view_expr(annot, std::forward<F>(f));
   }
 
   // --- the half-sign move protocol (detail::move_signs) ---
@@ -1485,6 +2095,21 @@ class ResultTensorTA final : public Result {
     return with_view(std::move(v));
   }
 
+  /// \brief The time reversal of this value as a view, composed with this
+  ///        result's own pending view, nothing copied (see the nested
+  ///        result's time_reversed()).
+  /// \param outer the half exchanges of the logical modes; the view's own
+  ///        half-signs compose with them (detail::compose_time_reversal)
+  template <typename Alias>
+  [[nodiscard]] ResultPtr time_reversed(
+      container::svector<HalfExchange> const& outer, Alias&& alias) const {
+    view_type v = base_view();
+    auto const swapped = detail::compose_time_reversal(v, outer, {});
+    ArrayT const& par = view_base();
+    ArrayT p = swapped.empty() ? par : alias(par, swapped);
+    return eval_result<this_type>(std::move(p), std::move(v));
+  }
+
  private:
   using this_type = ResultTensorTA<ArrayT>;
   using annot_wrap = Annot<std::string>;
@@ -1518,6 +2143,30 @@ class ResultTensorTA final : public Result {
     return eval_result<this_type>(view_base(), std::move(v));
   }
 
+  /// Hands \p f the TiledArray expression of the pending view without its
+  /// factor and its half-signs: the parent, as a const array, its block cut,
+  /// its modes relabeled for the logical annotation \p annot, conjugated.
+  /// Never materializes.
+  template <typename F>
+  decltype(auto) view_expr(std::string const& annot, F&& f) const {
+    auto const& parent = std::as_const(parent_);
+    auto const stored = detail::stored_annot(annot, view_.perm);
+    bool const conj = TA::detail::is_complex_v<numeric_type> && view_.conj;
+    auto apply = [&](auto&& e) -> decltype(auto) {
+      if constexpr (TA::detail::is_complex_v<numeric_type>)
+        if (conj) return std::forward<F>(f)(e.conj());
+      return std::forward<F>(f)(e);
+    };
+    if (view_.blk_lo.empty()) return apply(parent(stored));
+    // The block keeps every mode's element coordinates (TA's
+    // preserve_lobound), like the eager slice did, so a spectator mode with a
+    // nonzero lobound still matches the operand it is contracted against;
+    // the expressions derived from the block (conj(), scaling, negation)
+    // carry the lobound along.
+    return apply(
+        parent(stored).block(view_.blk_lo, view_.blk_hi, TA::preserve_lobound));
+  }
+
   [[nodiscard]] std::size_t logical_rank() const {
     return view_base().trange().rank();
   }
@@ -1526,32 +2175,36 @@ class ResultTensorTA final : public Result {
         static_cast<unsigned int>(logical_rank()));
   }
 
-  /// the value this result stands for, as a fresh array: the pending view
-  /// applied in one pass (or a deep copy of the held value). A signed view
-  /// takes the block, the signed copy, and the relabel, in turn.
+  /// the value this result stands for, as a fresh array, in ONE copy: the
+  /// block, the relabeling, the conjugation and the factor of the pending
+  /// view in one TiledArray assignment (which never shares an operand's
+  /// tile), the half-signs then applied to that array's own tiles in place
+  /// (detail::changed_in_place); or a deep copy of the held value
   [[nodiscard]] ArrayT materialize() const {
-    if (has_value()) return TA::clone(Result::get<ArrayT>());
+    if (has_value()) {
+      auto c = TA::clone(Result::get<ArrayT>());
+      detail::note_copy(c, TACopyKind::clone);
+      return c;
+    }
     auto const ann = dummy_annot();
     auto const t0 = std::chrono::steady_clock::now();
     ArrayT out;
+    auto const factor = view_.scale;
+    view_expr(ann, [&](auto&& e) {
+      if (factor == numeric_type(1))
+        out(ann) = e;
+      else
+        out(ann) = factor * e;
+    });
     if (!view_.signed_halves.empty()) {
-      auto const stored = detail::stored_annot(ann, view_.perm);
-      ArrayT blk;
-      if (view_.blk_lo.empty())
-        blk = parent_;
-      else
-        blk(stored) = parent_(stored).block(view_.blk_lo, view_.blk_hi,
-                                            TA::preserve_lobound);
-      auto const s =
-          detail::signed_copy(blk, view_.scale, view_.conj, view_.signed_halves,
-                              view_.signed_bounds);
-      if (view_.perm.empty())
-        out = s;
-      else
-        out(ann) = s(stored);
-    } else {
-      with_expr(ann, [&](auto&& e) { out(ann) = e; });
+      // the signed STORED modes, as the logical modes of the copy
+      container::svector<std::size_t> modes;
+      for (auto const s : view_.signed_halves)
+        modes.push_back(view_.perm.empty() ? s : view_.perm[s]);
+      out = detail::changed_in_place(out, modes, view_.signed_bounds, {});
     }
+    detail::note_copy(out, view_.signed_halves.empty() ? TACopyKind::view
+                                                       : TACopyKind::image);
     ::sequant::detail::drain_lazy_cleanup(out);
     detail::log_batch_op("Materialize", std::chrono::steady_clock::now() - t0,
                          out, ann);
@@ -1674,14 +2327,17 @@ class ResultTensorTA final : public Result {
     return eval_result<this_type>(base, std::move(view));
   }
 
+  /// The norm of the pending view is its expression's, without the
+  /// half-signs (they change no element's modulus), times the modulus of its
+  /// factor: nothing is materialized.
   [[nodiscard]] double norm2() const override {
     if (has_value()) return detail::ta_norm2(Result::get<ArrayT>());
     if constexpr (requires(ArrayT const& a) {
                     { TA::squared_norm(a) } -> std::convertible_to<double>;
                   })
-      return with_expr(dummy_annot(), [](auto&& e) {
-        return static_cast<double>(e.norm().get());
-      });
+      return std::abs(view_.scale) * view_expr(dummy_annot(), [](auto&& e) {
+               return static_cast<double>(e.norm().get());
+             });
     else
       return -1.0;
   }
@@ -1753,9 +2409,17 @@ class ResultTensorTA final : public Result {
       // pending transforms: neither operand's view is materialized; the
       // operands' factors multiply the number
       SEQUANT_ASSERT(other.is<this_type>());
-      auto const& od = static_cast<this_type const&>(other);
+      // half-signs: every label is contracted, so they cancel or go onto
+      // the smaller operand (detail::move_signs)
+      auto const& od0 = static_cast<this_type const&>(other);
+      detail::PlacementSizes<this_type, this_type> sz(*this, od0);
+      auto const mv = detail::move_signs(
+          *this, a.lannot, od0, a.rannot, a.this_annot, [&] { return sz.x(); },
+          [&] { return sz.y(); });
+      this_type const& lx = mv.x ? static_cast<this_type const&>(*mv.x) : *this;
+      this_type const& od = mv.y ? static_cast<this_type const&>(*mv.y) : od0;
       numeric_type const d = detail::with_flat_product_operands(
-          *this, a.lannot, od, a.rannot,
+          lx, a.lannot, od, a.rannot,
           [](numeric_type factor, auto&& le, auto&& re) -> numeric_type {
             numeric_type const v = TA::dot(le, re);
             return factor * v;
@@ -1778,12 +2442,18 @@ class ResultTensorTA final : public Result {
 
     auto const& o = static_cast<this_type const&>(other);
     detail::log_ta(a.lannot, " * ", a.rannot, " = ", a.this_annot, "\n");
+    return product(o, a, nullptr);
+  }
 
-    // The product is a TiledArray expression -- the expression layer
-    // handles contractions, Hadamard and general products natively -- so an
-    // operand that is a pending view (block, relabel, conjugation, phase) is
-    // taken as is. The half-signs of the larger signed operand move onto the
-    // smaller one and the result (detail::move_signs).
+  /// The product of this and \p o (flat, \p a naming a result), the
+  /// result's shape \p *shape imposed if given. The product is a TiledArray
+  /// expression -- the expression layer handles contractions, Hadamard and
+  /// general products natively -- so an operand that is a pending view
+  /// (block, relabel, conjugation, phase) is taken as is. The half-signs of
+  /// the larger signed operand move onto the smaller one and the result
+  /// (detail::move_signs).
+  [[nodiscard]] ResultPtr product(this_type const& o, annot_wrap const& a,
+                                  TA::SparseShape<float> const* shape) const {
     auto const mv =
         detail::move_signs(*this, a.lannot, o, a.rannot, a.this_annot);
     this_type const& lx = mv.x ? static_cast<this_type const&>(*mv.x) : *this;
@@ -1793,7 +2463,8 @@ class ResultTensorTA final : public Result {
       detail::with_flat_product_operands(
           lx, a.lannot, ly, a.rannot,
           [&](numeric_type factor, auto&& le, auto&& re) {
-            result(a.this_annot) = factor * (le * re);
+            detail::assign_product(result, a.this_annot, factor * (le * re),
+                                   shape);
           });
     } catch (std::exception const& ex) {
       throw std::runtime_error("TA product failed: " + std::string(ex.what()) +
@@ -1801,14 +2472,31 @@ class ResultTensorTA final : public Result {
                                a.this_annot + " | A extents " + extents() +
                                " B extents " + o.extents());
     }
-    if (!mv.result_modes.empty())
-      result = detail::signed_copy(result, numeric_type(1), false,
-                                   mv.result_modes, mv.result_bounds);
+    // the signs moved onto the result: in place, on its own fresh tiles
+    detail::apply_in_place(result, mv.result_modes, mv.result_bounds, {});
     ::sequant::detail::drain_lazy_cleanup(result);
     log_ta_tensor_host_memory_use();
     return eval_result<this_type>(std::move(result));
   }
 
+ public:
+  /// The product with the flat \p other, \p annot naming a result, with the
+  /// result's shape \p shape imposed (the result computed and stored only
+  /// over it, see apply_shaped_product): the half-signs placed as by prod(),
+  /// the shape imposed on the TiledArray expression. Null for any other
+  /// operand (a nested one takes a shaped product with this as its flat
+  /// operand).
+  [[nodiscard]] ResultPtr shaped_prod(
+      Result const& other, std::array<std::any, 3> const& annot,
+      TA::SparseShape<float> const& shape) const {
+    annot_wrap const a{annot};
+    if (a.this_annot.empty() || !other.is<this_type>()) return nullptr;
+    detail::log_ta(a.lannot, " * ", a.rannot, " = ", a.this_annot,
+                   " (shaped)\n");
+    return product(static_cast<this_type const&>(other), a, &shape);
+  }
+
+ private:
   /// A phase is a pending view: the factor rides on the view; a consumer
   /// folds it in through with_expr() or hoists it (with_unscaled_expr()).
   [[nodiscard]] ResultPtr mult_by_phase(std::int8_t factor) const override {
@@ -1842,6 +2530,7 @@ class ResultTensorTA final : public Result {
 
   [[nodiscard]] ResultPtr apply_transform(
       CanonTransform t, std::array<std::any, 2> const& ann) const override {
+    detail::check_no_time_reversal(t);
     auto const pre_annot = std::any_cast<std::string>(ann[0]);
     auto const post_annot = std::any_cast<std::string>(ann[1]);
 
@@ -2083,7 +2772,7 @@ class ResultTensorOfTensorTA final : public Result {
 
   /// the factor of the pending view (see ResultTensorTA::scale)
   [[nodiscard]] numeric_type scale() const {
-    if (!has_value() && !view_.signed_halves.empty()) ensure_materialized();
+    if (!has_value() && view_.needs_copy()) ensure_materialized();
     return has_value() ? numeric_type(1) : view_.scale;
   }
 
@@ -2092,19 +2781,9 @@ class ResultTensorOfTensorTA final : public Result {
   /// in TiledArray (see ResultTensorTA::with_unscaled_expr).
   template <typename F>
   decltype(auto) with_unscaled_expr(std::string const& annot, F&& f) const {
-    if (!has_value() && !view_.signed_halves.empty()) ensure_materialized();
+    if (!has_value() && view_.needs_copy()) ensure_materialized();
     if (has_value()) return std::forward<F>(f)(Result::get<ArrayT>()(annot));
-    auto const& parent = std::as_const(parent_);
-    auto const stored = translate(annot);
-    bool const conj = TA::detail::is_complex_v<numeric_type> && view_.conj;
-    auto apply = [&](auto&& e) -> decltype(auto) {
-      if constexpr (TA::detail::is_complex_v<numeric_type>)
-        if (conj) return std::forward<F>(f)(e.conj());
-      return std::forward<F>(f)(e);
-    };
-    if (view_.blk_lo.empty()) return apply(parent(stored));
-    return apply(
-        parent(stored).block(view_.blk_lo, view_.blk_hi, TA::preserve_lobound));
+    return view_expr(annot, std::forward<F>(f));
   }
 
   // --- the half-sign move protocol (detail::move_signs) ---
@@ -2144,6 +2823,85 @@ class ResultTensorOfTensorTA final : public Result {
     v.signed_halves.clear();
     v.signed_bounds.clear();
     return with_view(std::move(v));
+  }
+
+  // --- the inner half maps (detail::place_inner_maps) ---
+  /// the pending half maps of the inner modes, one per STORED inner mode
+  /// (empty = none)
+  [[nodiscard]] container::svector<detail::HalfMap> inner_maps() const {
+    return base_view().inner_maps;
+  }
+  /// the inner labels of the STORED array for the logical annotation
+  /// \p annot
+  [[nodiscard]] container::svector<std::string> inner_stored_labels(
+      std::string const& annot) const {
+    auto const stored = translate(annot);
+    auto const semi = stored.find(';');
+    if (semi == std::string::npos) return {};
+    return detail::split_labels(stored.substr(semi + 1));
+  }
+  /// this result's view with the inner half maps \p maps (one per STORED
+  /// inner mode; empty = none) in place of its own, and its factor times
+  /// \p factor, as a result
+  [[nodiscard]] ResultPtr with_inner_maps(
+      container::svector<detail::HalfMap> maps,
+      numeric_type factor = numeric_type(1)) const {
+    view_type v = base_view();
+    v.inner_maps = detail::any_half_map(maps)
+                       ? std::move(maps)
+                       : container::svector<detail::HalfMap>{};
+    v.scale *= factor;
+    return with_view(std::move(v));
+  }
+  /// \return the number of elements of the value, inner cells counted
+  ///         (collective: a sum over the ranks); the size a placement of half
+  ///         maps compares
+  [[nodiscard]] double element_count() const {
+    auto const& arr = view_base();
+    auto const& tiles = arr.trange().tiles_range();
+    auto const& vw = base_view();
+    double n = 0;
+    for (auto it = arr.pmap()->begin(); it != arr.pmap()->end(); ++it) {
+      auto const ord = *it;
+      if (arr.is_zero(ord)) continue;
+      if (!vw.blk_lo.empty()) {
+        auto const idx = tiles.idx(ord);
+        bool inside = true;
+        for (std::size_t m = 0; m < vw.blk_lo.size(); ++m)
+          inside = inside && static_cast<std::size_t>(idx[m]) >= vw.blk_lo[m] &&
+                   static_cast<std::size_t>(idx[m]) < vw.blk_hi[m];
+        if (!inside) continue;
+      }
+      auto const tile = arr.find(ord).get();
+      for (std::size_t c = 0; c != tile.range().volume(); ++c)
+        n += static_cast<double>(tile.data()[c].size());
+    }
+    arr.world().gop.sum(n);
+    return n;
+  }
+
+  /// \brief The time reversal of this value as a view, composed with this
+  ///        result's own pending view, nothing copied.
+  ///
+  /// \p alias `(parent, stored modes) -> array` shares the parent's partner
+  /// tiles along the exchanged outer modes (MPQC's kramers_swap_alias_array);
+  /// the conjugation, the sign of every Signed outer mode's ⇓ half and the
+  /// half exchange of every exchanged inner mode pend on the view (see
+  /// ArrayView). A block of the pending view stays: it cuts no exchanged mode
+  /// (the caller checks that the exchanged modes are whole).
+  /// \param outer,inner the half exchanges of the logical outer and inner
+  ///        modes; the view's own half-signs and half maps compose with them
+  ///        (detail::compose_time_reversal)
+  template <typename Alias>
+  [[nodiscard]] ResultPtr time_reversed(
+      container::svector<HalfExchange> const& outer,
+      container::svector<HalfExchange> const& inner, Alias&& alias) const {
+    view_type v = base_view();
+    auto const swapped = detail::compose_time_reversal(v, outer, inner);
+    ArrayT const& par = view_base();
+    ArrayT p = swapped.empty() ? par : alias(par, swapped);
+    return noted(eval_result<this_type>(std::move(p), std::move(v)),
+                 inner_rank_);
   }
 
  private:
@@ -2196,18 +2954,45 @@ class ResultTensorOfTensorTA final : public Result {
                  inner_rank_);
   }
 
+  /// Hands \p f the TiledArray expression of the pending view without its
+  /// factor, its half-signs and its half maps: the parent, as a const array,
+  /// its outer block cut, its outer and inner modes relabeled for the
+  /// logical annotation \p annot, conjugated (see the flat result's).
+  /// Never materializes.
+  template <typename F>
+  decltype(auto) view_expr(std::string const& annot, F&& f) const {
+    auto const& parent = std::as_const(parent_);
+    auto const stored = translate(annot);
+    bool const conj = TA::detail::is_complex_v<numeric_type> && view_.conj;
+    auto apply = [&](auto&& e) -> decltype(auto) {
+      if constexpr (TA::detail::is_complex_v<numeric_type>)
+        if (conj) return std::forward<F>(f)(e.conj());
+      return std::forward<F>(f)(e);
+    };
+    if (view_.blk_lo.empty()) return apply(parent(stored));
+    return apply(
+        parent(stored).block(view_.blk_lo, view_.blk_hi, TA::preserve_lobound));
+  }
+
   [[nodiscard]] std::string dummy_annot(std::size_t inner) const {
     return TA::detail::dummy_annotation(
         static_cast<unsigned int>(view_base().trange().rank()),
         static_cast<unsigned int>(inner));
   }
 
-  /// the value this result stands for, as a fresh array: the pending block
-  /// applied in one pass (or a deep copy of the held value). A view of an
-  /// array whose inner tiles are all empty has no inner rank to annotate a
-  /// block with; the slice of zero is zero.
+  /// the value this result stands for, as a fresh array, in ONE copy (see
+  /// the flat result's): the block, the outer and inner relabeling, the
+  /// conjugation and the factor in one TiledArray assignment, the half-signs
+  /// and the half maps then applied to that array's own tiles in place; or a
+  /// deep copy of the held value. A view of an array whose inner tiles are
+  /// all empty has no inner rank to annotate a block with; the slice of zero
+  /// is zero.
   [[nodiscard]] ArrayT materialize() const {
-    if (has_value()) return TA::clone(Result::get<ArrayT>());
+    if (has_value()) {
+      auto c = TA::clone(Result::get<ArrayT>());
+      detail::note_copy(c, TACopyKind::clone);
+      return c;
+    }
     auto const inner = inner_rank();
     if (inner == 0)
       return detail::make_zero_array<ArrayT>(view_base().world(),
@@ -2215,24 +3000,30 @@ class ResultTensorOfTensorTA final : public Result {
     auto const ann = dummy_annot(inner);
     auto const t0 = std::chrono::steady_clock::now();
     ArrayT out;
-    if (!view_.signed_halves.empty()) {
-      auto const stored = translate(ann);
-      ArrayT blk;
-      if (view_.blk_lo.empty())
-        blk = parent_;
+    auto const factor = view_.scale;
+    view_expr(ann, [&](auto&& e) {
+      if (factor == numeric_type(1))
+        out(ann) = e;
       else
-        blk(stored) = parent_(stored).block(view_.blk_lo, view_.blk_hi,
-                                            TA::preserve_lobound);
-      auto const s =
-          detail::signed_copy(blk, view_.scale, view_.conj, view_.signed_halves,
-                              view_.signed_bounds);
-      if (view_.relabeled())
-        out(ann) = s(stored);
-      else
-        out = s;
-    } else {
-      with_expr(ann, [&](auto&& e) { out(ann) = e; });
+        out(ann) = factor * e;
+    });
+    if (view_.needs_copy()) {
+      // the signed STORED outer modes and the maps of the STORED inner
+      // modes, as the logical modes of the copy
+      container::svector<std::size_t> modes;
+      for (auto const s : view_.signed_halves)
+        modes.push_back(view_.perm.empty() ? s : view_.perm[s]);
+      container::svector<detail::HalfMap> maps;
+      if (detail::any_half_map(view_.inner_maps)) {
+        maps.assign(view_.inner_maps.size(), detail::HalfMap{});
+        for (std::size_t st = 0; st != view_.inner_maps.size(); ++st)
+          maps[view_.iperm.empty() ? st : view_.iperm[st]] =
+              view_.inner_maps[st];
+      }
+      out = detail::changed_in_place(out, modes, view_.signed_bounds, maps);
     }
+    detail::note_copy(
+        out, view_.needs_copy() ? TACopyKind::image : TACopyKind::view);
     ::sequant::detail::drain_lazy_cleanup(out);
     detail::log_batch_op("Materialize", std::chrono::steady_clock::now() - t0,
                          out, ann);
@@ -2413,8 +3204,13 @@ class ResultTensorOfTensorTA final : public Result {
         return -1.0;
       }
     }();
-    // -1 flags a tile type without a norm (see ta_norm2)
-    return unscaled < 0 ? unscaled : std::abs(scale()) * unscaled;
+    // -1 flags a tile type without a norm (see ta_norm2); the half-signs
+    // and the half maps change no element's modulus, and the factor is the
+    // view's (scale() would materialize a view that carries them)
+    return unscaled < 0
+               ? unscaled
+               : std::abs(has_value() ? numeric_type(1) : view_.scale) *
+                     unscaled;
   }
   [[nodiscard]] std::string layout_desc() const override {
     return detail::ta_trange_string(logical_trange());
@@ -2498,19 +3294,62 @@ class ResultTensorOfTensorTA final : public Result {
     return noted(eval_result<this_type>(std::move(dest)), std::size_t{0});
   }
 
+  /// The inner half maps of a product of two nested operands placed
+  /// (detail::place_inner_maps), after the outer half-signs moved
+  /// (detail::move_signs, \p mv)
+  [[nodiscard]] detail::InnerMapPlacement place_maps(
+      detail::SignMove<this_type, this_type> const& mv, this_type const& o,
+      annot_wrap const& a,
+      detail::PlacementSizes<this_type, this_type>& sz) const {
+    this_type const& x = mv.x ? static_cast<this_type const&>(*mv.x) : *this;
+    this_type const& y = mv.y ? static_cast<this_type const&>(*mv.y) : o;
+    return detail::place_inner_maps(
+        x, a.lannot, y, a.rannot, a.this_annot, [&] { return sz.x(); },
+        [&] { return sz.y(); });
+  }
+  /// detail::move_signs() of a product of this and \p o, with the sizes
+  /// \p sz
+  template <typename O>
+  [[nodiscard]] detail::SignMove<this_type, O> signs_of(
+      O const& o, annot_wrap const& a,
+      detail::PlacementSizes<this_type, O>& sz) const {
+    return detail::move_signs(
+        *this, a.lannot, o, a.rannot, a.this_annot, [&] { return sz.x(); },
+        [&] { return sz.y(); });
+  }
+  /// the left operand of a product, its signs and half maps placed
+  [[nodiscard]] this_type const& operand_x(
+      detail::SignMove<this_type, this_type> const& mv,
+      detail::InnerMapPlacement const& ip) const {
+    if (ip.placed) return static_cast<this_type const&>(*ip.x);
+    return mv.x ? static_cast<this_type const&>(*mv.x) : *this;
+  }
+  /// the right operand of a product, its signs and half maps placed
+  [[nodiscard]] static this_type const& operand_y(
+      detail::SignMove<this_type, this_type> const& mv,
+      detail::InnerMapPlacement const& ip, this_type const& o) {
+    if (ip.placed) return static_cast<this_type const&>(*ip.y);
+    return mv.y ? static_cast<this_type const&>(*mv.y) : o;
+  }
+
   /// Emit the general product `le * re` into \p result for the annotations
   /// \p a. TiledArray's contraction engine produces the result's inner modes
   /// in their natural order (the left operand's surviving inner labels in
   /// left order, then the right's); a result wanting another inner order is
   /// produced in the natural one and permuted into place.
+  /// With a result shape \p shape the product is assigned with it imposed;
+  /// a product that needs an inner reorder takes no shape (the caller
+  /// declines it before).
   template <typename ResultArrayT, typename L, typename R>
   static void emit_product(ResultArrayT& result, L&& le, R&& re,
-                           annot_wrap const& a) {
+                           annot_wrap const& a,
+                           TA::SparseShape<float> const* shape) {
     if (!detail::tot_product_needs_inner_reorder(a.lannot, a.rannot,
                                                  a.this_annot)) {
-      result(a.this_annot) = le * re;
+      detail::assign_product(result, a.this_annot, le * re, shape);
       return;
     }
+    SEQUANT_ASSERT(!shape && "a shaped product with an inner reorder");
     auto const natural =
         detail::tot_product_natural_annot(a.lannot, a.rannot, a.this_annot);
     ResultArrayT tmp;
@@ -2538,9 +3377,15 @@ class ResultTensorOfTensorTA final : public Result {
       // DOT product: the two expressions are reduced, views taken as is; the
       // operands' factors multiply the number
       SEQUANT_ASSERT(other.is<this_type>());
-      auto const& o = static_cast<this_type const&>(other);
+      // every label contracted: the half-signs and the half maps cancel or
+      // go onto the smaller operand
+      auto const& o0 = static_cast<this_type const&>(other);
+      detail::PlacementSizes<this_type, this_type> sz(*this, o0);
+      auto const mv = signs_of(o0, a, sz);
+      auto const ip = place_maps(mv, o0, a, sz);
+      auto const& o = operand_y(mv, ip, o0);
       numeric_type const d = detail::with_flat_product_operands(
-          *this, a.lannot, o, a.rannot,
+          operand_x(mv, ip), a.lannot, o, a.rannot,
           [](numeric_type factor, auto&& le, auto&& re) -> numeric_type {
             numeric_type const v = TA::dot(le, re);
             return factor * v;
@@ -2555,6 +3400,42 @@ class ResultTensorOfTensorTA final : public Result {
     }
 
     detail::log_ta(a.lannot, " * ", a.rannot, " = ", a.this_annot, "\n");
+    return product(other, a, DeNestFlag, nullptr);
+  }
+
+ public:
+  /// The product with \p other (flat or nested; \p annot naming a result)
+  /// with the result's shape \p shape imposed (the result computed and
+  /// stored only over it, see apply_shaped_product): the half-signs and the
+  /// inner half maps placed as by prod(), the shape imposed on the
+  /// TiledArray expression. Null for any other operand, and for a general
+  /// product whose result needs an inner reorder (TiledArray's expression
+  /// layer emits none): the caller takes prod() then.
+  [[nodiscard]] ResultPtr shaped_prod(
+      Result const& other, std::array<std::any, 3> const& annot,
+      DeNest DeNestFlag, TA::SparseShape<float> const& shape) const {
+    annot_wrap const a{annot};
+    if (a.this_annot.empty() ||
+        !(other.is<that_type>() || other.is<this_type>()))
+      return nullptr;
+    detail::log_ta(a.lannot, " * ", a.rannot, " = ", a.this_annot,
+                   " (shaped)\n");
+    return product(other, a, DeNestFlag, &shape);
+  }
+
+ private:
+  /// The product of this and \p other (\p a naming a result), the result's
+  /// shape \p *shape imposed if given (null for a general product whose
+  /// result needs an inner reorder, which takes none)
+  [[nodiscard]] ResultPtr product(Result const& other, annot_wrap const& a,
+                                  DeNest DeNestFlag,
+                                  TA::SparseShape<float> const* shape) const {
+    bool const general = other.is<that_type>() ||
+                         (other.is<this_type>() && DeNestFlag == DeNest::False);
+    if (shape && general &&
+        detail::tot_product_needs_inner_reorder(a.lannot, a.rannot,
+                                                a.this_annot))
+      return nullptr;
 
     auto const describe = [&](std::string const& what) {
       return "TA ToT product failed: " + what + " | " + a.lannot + " * " +
@@ -2569,21 +3450,30 @@ class ResultTensorOfTensorTA final : public Result {
     if (other.is<that_type>()) {
       // ToT * T -> ToT
       auto const& o = static_cast<that_type const&>(other);
-      auto const mv =
-          detail::move_signs(*this, a.lannot, o, a.rannot, a.this_annot);
-      this_type const& lx = mv.x ? static_cast<this_type const&>(*mv.x) : *this;
+      detail::PlacementSizes<this_type, that_type> sz(*this, o);
+      auto const mv = signs_of(o, a, sz);
+      this_type const& lx0 =
+          mv.x ? static_cast<this_type const&>(*mv.x) : *this;
       that_type const& ly = mv.y ? static_cast<that_type const&>(*mv.y) : o;
+      // every inner label of a nested times a flat operand is kept: its half
+      // maps go to the result
+      auto const ip = detail::place_inner_maps(
+          lx0, a.lannot, ly, a.rannot, a.this_annot, [&] { return sz.x(); },
+          [&] { return sz.y(); });
+      this_type const& lx =
+          ip.placed ? static_cast<this_type const&>(*ip.x) : lx0;
       ArrayT result;
       try {
         detail::with_nested_product_operands(
-            lx, a.lannot, ly, a.rannot,
-            [&](auto&& le, auto&& re) { emit_product(result, le, re, a); });
+            lx, a.lannot, ly, a.rannot, [&](auto&& le, auto&& re) {
+              emit_product(result, le, re, a, shape);
+            });
       } catch (std::exception const& ex) {
         throw std::runtime_error(describe(ex.what()));
       }
-      if (!mv.result_modes.empty())
-        result = detail::signed_copy(result, numeric_type(1), false,
-                                     mv.result_modes, mv.result_bounds);
+      // the signs and half maps moved onto the result: in place
+      detail::apply_in_place(result, mv.result_modes, mv.result_bounds,
+                             ip.result);
       ::sequant::detail::drain_lazy_cleanup(result);
       log_ta_tensor_host_memory_use();
       return noted(eval_result<this_type>(std::move(result)),
@@ -2592,22 +3482,24 @@ class ResultTensorOfTensorTA final : public Result {
     } else if (other.is<this_type>() && DeNestFlag == DeNest::True) {
       // ToT * ToT -> T: the inner tensors contracted away
       auto const& o = static_cast<this_type const&>(other);
-      auto const mv =
-          detail::move_signs(*this, a.lannot, o, a.rannot, a.this_annot);
-      this_type const& lx = mv.x ? static_cast<this_type const&>(*mv.x) : *this;
-      this_type const& ly = mv.y ? static_cast<this_type const&>(*mv.y) : o;
+      detail::PlacementSizes<this_type, this_type> sz(*this, o);
+      auto const mv = signs_of(o, a, sz);
+      auto const ip = place_maps(mv, o, a, sz);
+      this_type const& lx = operand_x(mv, ip);
+      this_type const& ly = operand_y(mv, ip, o);
       compatible_regular_distarray_type result;
       try {
         detail::with_nested_product_operands(
             lx, a.lannot, ly, a.rannot, [&](auto&& le, auto&& re) {
-              result(a.this_annot) = le.dot_inner(re);
+              detail::assign_product(result, a.this_annot, le.dot_inner(re),
+                                     shape);
             });
       } catch (std::exception const& ex) {
         throw std::runtime_error(describe(ex.what()));
       }
-      if (!mv.result_modes.empty())
-        result = detail::signed_copy(result, numeric_type(1), false,
-                                     mv.result_modes, mv.result_bounds);
+      // every inner label is contracted away: only outer signs reach the
+      // result, in place
+      detail::apply_in_place(result, mv.result_modes, mv.result_bounds, {});
       ::sequant::detail::drain_lazy_cleanup(result);
       log_ta_tensor_host_memory_use();
       return eval_result<that_type>(std::move(result));
@@ -2615,21 +3507,23 @@ class ResultTensorOfTensorTA final : public Result {
     } else if (other.is<this_type>() && DeNestFlag == DeNest::False) {
       // ToT * ToT -> ToT
       auto const& o = static_cast<this_type const&>(other);
-      auto const mv =
-          detail::move_signs(*this, a.lannot, o, a.rannot, a.this_annot);
-      this_type const& lx = mv.x ? static_cast<this_type const&>(*mv.x) : *this;
-      this_type const& ly = mv.y ? static_cast<this_type const&>(*mv.y) : o;
+      detail::PlacementSizes<this_type, this_type> sz(*this, o);
+      auto const mv = signs_of(o, a, sz);
+      auto const ip = place_maps(mv, o, a, sz);
+      this_type const& lx = operand_x(mv, ip);
+      this_type const& ly = operand_y(mv, ip, o);
       ArrayT result;
       try {
         detail::with_nested_product_operands(
-            lx, a.lannot, ly, a.rannot,
-            [&](auto&& le, auto&& re) { emit_product(result, le, re, a); });
+            lx, a.lannot, ly, a.rannot, [&](auto&& le, auto&& re) {
+              emit_product(result, le, re, a, shape);
+            });
       } catch (std::exception const& ex) {
         throw std::runtime_error(describe(ex.what()));
       }
-      if (!mv.result_modes.empty())
-        result = detail::signed_copy(result, numeric_type(1), false,
-                                     mv.result_modes, mv.result_bounds);
+      // the signs and half maps moved onto the result: in place
+      detail::apply_in_place(result, mv.result_modes, mv.result_bounds,
+                             ip.result);
       ::sequant::detail::drain_lazy_cleanup(result);
       log_ta_tensor_host_memory_use();
       return noted(eval_result<this_type>(std::move(result)),
@@ -2670,6 +3564,7 @@ class ResultTensorOfTensorTA final : public Result {
 
   [[nodiscard]] ResultPtr apply_transform(
       CanonTransform t, std::array<std::any, 2> const& ann) const override {
+    detail::check_no_time_reversal(t);
     auto const pre_annot = std::any_cast<std::string>(ann[0]);
     auto const post_annot = std::any_cast<std::string>(ann[1]);
 
@@ -3270,7 +4165,10 @@ template <typename NumericT, typename PolicyT,
 /// emits the product as `out(ca) = (lhs(la) * rhs(ra)).set_shape(s)` (general
 /// product) or `out(ca) = lhs(la).dot_inner(rhs(ra)).set_shape(s)` (the
 /// DeNest::True ToT*ToT->flat path), so the result is computed/stored only over
-/// the kept region.
+/// the kept region. The product is the results' own (ResultTensorTA::
+/// shaped_prod, ResultTensorOfTensorTA::shaped_prod): the time-reversal
+/// half-signs and inner half maps of its operands are placed as by prod(),
+/// and only the assignment imposes the shape.
 ///
 /// Operand/result nesting determines which `ResultTensor*TA` wraps the output:
 ///   - both operands flat (T * T)           -> flat result
@@ -3299,8 +4197,6 @@ template <typename NumericT, typename PolicyT,
   using FlatResult = ResultTensorTA<FlatArray>;
   using ToTResult = ResultTensorOfTensorTA<ToTArray>;
 
-  auto const a = Annot<std::string>{annot};
-
   bool const l_tot = left.is<ToTResult>();
   bool const r_tot = right.is<ToTResult>();
   bool const l_flat = left.is<FlatResult>();
@@ -3312,80 +4208,25 @@ template <typename NumericT, typename PolicyT,
   // outlive it; a per-product fence would only serialize the asynchronous
   // tile work against the executor's bookkeeping.
 
-  // A flat operand may be a pending view (a batch slice, a permutation, a
-  // conjugation, a scaling): with_expr() folds it into the expression, so it
-  // is not materialized here.
-
   // T * T -> T
-  if (l_flat && r_flat) {
-    FlatArray out;
-    detail::with_flat_product_operands(
-        left.as<FlatResult>(), a.lannot, right.as<FlatResult>(), a.rannot,
-        [&](NumericT factor, auto&& le, auto&& re) {
-          out(a.this_annot) = (factor * (le * re)).set_shape(shape);
-        });
-    ::sequant::detail::drain_lazy_cleanup(out);
-    return eval_result<FlatResult>(std::move(out));
+  if (l_flat && r_flat)
+    return left.as<FlatResult>().shaped_prod(right, annot, shape);
+  // ToT * T -> ToT, ToT * ToT -> ToT (general product), ToT * ToT -> flat T
+  // (inner contraction / denest). A general product whose result needs an
+  // inner reorder TiledArray's expression layer cannot emit is declined
+  // (null): the caller falls through to the unshaped einsum prod(), and the
+  // shape is simply not imposed on this node -- lossless, just less
+  // aggressive.
+  if (l_tot && (r_flat || r_tot))
+    return left.as<ToTResult>().shaped_prod(
+        right, annot, de_nest ? DeNest::True : DeNest::False, shape);
+  // T * ToT -> ToT: the nested operand takes the product, as in prod()
+  if (l_flat && r_tot) {
+    auto swapped = annot;
+    std::swap(swapped[0], swapped[1]);
+    return right.as<ToTResult>().shaped_prod(left, swapped, DeNest::False,
+                                             shape);
   }
-
-  // T * ToT -> ToT  and  ToT * T -> ToT (general product)
-  if ((l_flat && r_tot) || (l_tot && r_flat)) {
-    // Same inner-reorder limitation as the ToT*ToT branch: decline if the
-    // result's inner annotation needs a non-identity permutation TA can't emit.
-    if (detail::tot_product_needs_inner_reorder(a.lannot, a.rannot,
-                                                a.this_annot))
-      return nullptr;
-    ToTArray out;
-    if (l_flat) {
-      detail::with_nested_product_operands(
-          left.as<FlatResult>(), a.lannot, right.as<ToTResult>(), a.rannot,
-          [&](auto&& le, auto&& re) {
-            out(a.this_annot) = (le * re).set_shape(shape);
-          });
-    } else {
-      detail::with_nested_product_operands(
-          left.as<ToTResult>(), a.lannot, right.as<FlatResult>(), a.rannot,
-          [&](auto&& le, auto&& re) {
-            out(a.this_annot) = (le * re).set_shape(shape);
-          });
-    }
-    ::sequant::detail::drain_lazy_cleanup(out);
-    return eval_result<ToTResult>(std::move(out));
-  }
-
-  // ToT * ToT
-  if (l_tot && r_tot) {
-    if (de_nest) {
-      // ToT * ToT -> flat T (inner contraction / denest)
-      FlatArray out;
-      detail::with_nested_product_operands(
-          left.as<ToTResult>(), a.lannot, right.as<ToTResult>(), a.rannot,
-          [&](auto&& le, auto&& re) {
-            out(a.this_annot) = le.dot_inner(re).set_shape(shape);
-          });
-      ::sequant::detail::drain_lazy_cleanup(out);
-      return eval_result<FlatResult>(std::move(out));
-    } else {
-      // ToT * ToT -> ToT (general product). TiledArray's expression-layer
-      // general ToT product cannot emit a result whose INNER annotation needs a
-      // non-identity permutation (cont_engine throws). When the result requires
-      // such an inner reorder, decline so the caller falls through to the
-      // unshaped einsum prod() (which handles it); the shape is simply not
-      // imposed on this node -- lossless, just less aggressive.
-      if (detail::tot_product_needs_inner_reorder(a.lannot, a.rannot,
-                                                  a.this_annot))
-        return nullptr;
-      ToTArray out;
-      detail::with_nested_product_operands(
-          left.as<ToTResult>(), a.lannot, right.as<ToTResult>(), a.rannot,
-          [&](auto&& le, auto&& re) {
-            out(a.this_annot) = (le * re).set_shape(shape);
-          });
-      ::sequant::detail::drain_lazy_cleanup(out);
-      return eval_result<ToTResult>(std::move(out));
-    }
-  }
-
   // Unsupported operand kinds for a shaped product (e.g. a scalar operand):
   // decline so the caller falls through to the unshaped prod().
   return nullptr;

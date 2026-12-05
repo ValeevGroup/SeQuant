@@ -127,9 +127,27 @@ bool kramers_orientation_free(const AbstractTensor& t);
 /// records `{conj, braket_swap, s}` as the retrieval transform. Not a
 /// symbolic respelling: the two orientations of such a tensor are two values.
 /// No-op for any other tensor (kramers_foldable() false, no definite
-/// hermiticity, or a bra with no more down slots than the ket).
+/// hermiticity, a bra with no more down slots than the ket, or a Hermitian
+/// tensor whose bra and ket carry different numbers of composite slots,
+/// which kramers_composite_ket_exchange() orients).
 /// @return {whether the exchange was made, the sign it consumed}
 std::pair<bool, std::int8_t> kramers_uprow_exchange(AbstractTensor& t);
+
+/// @brief eval-boundary respelling of a Hermitian Kramers tensor
+/// (BraKetSymmetry::Conjugate) whose bra carries more composite
+/// (proto-carrying) slots than its ket: the bundles are exchanged through
+/// adjoint(), which the hermiticity consumes (`T{b;a} = conj T{a;b}`), so the
+/// tensor left behind has its composites in the ket, and the as-written
+/// value is that spelling conjugated and transposed -- the caller records
+/// `{conj, braket_swap}` (and the returned sign, +1) as the retrieval
+/// transform. The adjoint spellings of such a tensor (a coefficient leaf
+/// C{a;a<ij>} and C{a<ij>;a} = conj C{a;a<ij>}) are then one stored array.
+/// Conjugate only: an anti-Hermitian tensor's exchange costs a sign, which
+/// the leaf's re-marking (EvalExpr::denoted_expr) does not take.
+/// No-op for any other tensor (kramers_foldable() false, another bra<->ket
+/// symmetry, or a bra with no more composite slots than the ket).
+/// @return {whether the exchange was made, the sign it consumed}
+std::pair<bool, std::int8_t> kramers_composite_ket_exchange(AbstractTensor& t);
 
 /// @return whether the Kramers (time-reversal) fold applies to @p t:
 ///         KramersSymmetry::TimeReversal, a c-number, and not
@@ -160,8 +178,7 @@ bool kramers_flip_slots(AbstractTensor& t);
 /// @brief the DEEP variant of kramers_flip_slots: every slot index is replaced
 /// by its kramers_flipped_deep image, so the flavoured proto indices of an
 /// unflavoured (e.g. Kramers-union) composite are flipped too -- the
-/// whole-expression time-reversal flip the KramersFlip fold builds its
-/// canonical partner with (eval_expr.cpp); no marker or phase bookkeeping
+/// whole-expression time-reversal flip; no marker or phase bookkeeping
 /// @return whether any slot changed
 bool kramers_flip_slots_deep(AbstractTensor& t);
 

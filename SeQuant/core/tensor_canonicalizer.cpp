@@ -271,6 +271,18 @@ bool kramers_orientation_free(const AbstractTensor& t) {
          bks == BraKetSymmetry::AntiConjugate;
 }
 
+namespace {
+/// the number of composite (proto-carrying) slots in @p slots (a view,
+/// taken by value: an any_view is iterated through a non-const begin())
+template <typename Slots>
+std::size_t n_composite(Slots slots) {
+  std::size_t n = 0;
+  for (const Index& idx : slots)
+    if (idx.has_proto_indices()) ++n;
+  return n;
+}
+}  // namespace
+
 std::pair<bool, std::int8_t> kramers_uprow_exchange(AbstractTensor& t) {
   if (!kramers_foldable(t)) return {false, 1};
   const auto bks = t._braket_symmetry();
@@ -287,10 +299,30 @@ std::pair<bool, std::int8_t> kramers_uprow_exchange(AbstractTensor& t) {
     return n;
   };
   if (n_down(t._bra()) <= n_down(t._ket())) return {false, 1};
+  // a Hermitian tensor whose bra and ket carry different numbers of
+  // composite slots is oriented by kramers_composite_ket_exchange (composites
+  // in the ket), which this rule must not undo; an anti-Hermitian one is not
+  // (that rule is for Conjugate only) and is exchanged here as always
+  if (bks == BraKetSymmetry::Conjugate &&
+      n_composite(t._bra()) != n_composite(t._ket()))
+    return {false, 1};
   auto* e = dynamic_cast<Expr*>(&t);
   if (!e) return {false, 1};
   // the definite hermiticity consumes the state: a bundle exchange at this
   // sign, the spelling of s conj T{a;b}
+  const auto sign = e->adjoint();
+  SEQUANT_ASSERT(!dynamic_cast<Tensor&>(t).adjointed());
+  return {true, sign};
+}
+
+std::pair<bool, std::int8_t> kramers_composite_ket_exchange(AbstractTensor& t) {
+  if (!kramers_foldable(t)) return {false, 1};
+  if (t._braket_symmetry() != BraKetSymmetry::Conjugate) return {false, 1};
+  if (n_composite(t._bra()) <= n_composite(t._ket())) return {false, 1};
+  auto* e = dynamic_cast<Expr*>(&t);
+  if (!e) return {false, 1};
+  // the hermiticity consumes the state: a bundle exchange, the spelling of
+  // conj T{a;b}
   const auto sign = e->adjoint();
   SEQUANT_ASSERT(!dynamic_cast<Tensor&>(t).adjointed());
   return {true, sign};

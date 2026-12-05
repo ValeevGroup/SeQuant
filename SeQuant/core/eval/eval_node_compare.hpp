@@ -205,19 +205,10 @@ struct TreeNodeEqualityComparator {
       // and the hash-keyed value maps of the ordered (DAG) executor must
       // agree with this comparator on what is one value.
 
-      // The two nodes must lay their result modes out the same way.
-      //
-      // The hash and the connectivity comparison identify nodes across index
-      // renamings and across bra<->ket orientation -- that is what makes a
-      // subexpression shareable -- and CanonTransform carries the residual
-      // phase / conjugation / bra-ket swap, but nothing carries a permutation
-      // of the result modes. Two same-space external indices of an isomorphic
-      // network can be ordered either way, since bliss breaks an automorphic
-      // orbit by input vertex order, and a cached buffer served under the
-      // other ordering is a transposed value.
-      if (lhs->layout_fingerprint() != rhs->layout_fingerprint()) {
-        return false;
-      }
+      // The two nodes lay their result modes out the same way: equal
+      // canonical forms list corresponding indices position by position
+      // (every member of a family lists its own labels in the stored order),
+      // so a cached buffer is read by position.
 
       if (lhs->is_constant() || lhs->is_variable() || lhs->is_power()) {
         if (*lhs->expr() != *rhs->expr()) {
@@ -320,7 +311,8 @@ struct TreeNodeEqualityComparator {
 };
 
 /// \brief The identity of a symbolic common subexpression: the slot identity
-///        (TreeNodeHasher) plus the conjugation the node's transform carries.
+///        (TreeNodeHasher) plus the conjugation and the time reversal the
+///        node's transform carries.
 ///
 /// \details A uniformly conjugated product or sum hashes onto its
 /// unconjugated twin's slot (the hoisted conjugation is stripped from the
@@ -328,9 +320,11 @@ struct TreeNodeEqualityComparator {
 /// A symbolic intermediate is different: it is defined by the spelling it
 /// denotes (to_expr) and used by name, and no generator applies a conjugation
 /// to an intermediate it computed, so the conjugated node and its twin are
-/// two intermediates here. The phase stays outside the identity, as in the
-/// slot identity: it is a scalar the use multiplies in. A bra<->ket exchange
-/// already salts the slot hash and needs no term.
+/// two intermediates here; so are a node read as the time-reversal image of
+/// the value it shares with its representative and the representative. The
+/// phase stays outside the identity, as in the slot identity: it is a scalar
+/// the use multiplies in. A bra<->ket exchange already salts the slot hash
+/// and needs no term.
 template <typename TreeNode, bool force_hash_collisions = false>
 struct SubexpressionHasher {
   using is_transparent = void;
@@ -343,12 +337,13 @@ struct SubexpressionHasher {
     }
     std::size_t h = TreeNodeHasher<TreeNode, force_hash_collisions>{}(node);
     if (node->canon_transform().conj) hash::combine(h, std::size_t{1});
+    if (node->canon_transform().time_reversed) hash::combine(h, std::size_t{2});
     return h;
   }
 };
 
 /// Equality for SubexpressionHasher: the slot equality with the conjugation
-/// bit compared as well
+/// and the time reversal compared as well
 template <typename TreeNode>
 struct SubexpressionEqualityComparator {
   using is_transparent = void;
@@ -368,6 +363,8 @@ struct SubexpressionEqualityComparator {
   }
   bool operator()(const TreeNode &lhs, const TreeNode &rhs) const {
     return lhs->canon_transform().conj == rhs->canon_transform().conj &&
+           lhs->canon_transform().time_reversed.has_value() ==
+               rhs->canon_transform().time_reversed.has_value() &&
            slot_(lhs, rhs);
   }
 

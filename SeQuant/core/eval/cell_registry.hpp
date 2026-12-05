@@ -559,8 +559,16 @@ class CellReadResolver {
   /// \c level.key() equals \c key. Throws when the consumer has no remaining
   /// Read of that value at all (table/tree disagreement), or when a declared
   /// slice names a loop instance absent from \p ctx.
-  [[nodiscard]] std::optional<ResultPtr> fetch(std::size_t operand_node_hash,
-                                               BatchContext const& ctx) {
+  /// \param taken_over if given, set to the value the read took over from
+  ///        its source cell when it was the cell's last read (before any
+  ///        slice), unless the value is kept on disk or evaluated lazily (only
+  ///        what is read of it is loaded); left alone otherwise. What the read
+  ///        serves -- the value, a slice or a time-reversal view of it -- keeps
+  ///        that value alive through the op that consumes it
+  ///        (Result::holding_source).
+  [[nodiscard]] std::optional<ResultPtr> fetch(
+      std::size_t operand_node_hash, BatchContext const& ctx,
+      ResultPtr* taken_over = nullptr) {
     auto const vid = vid_of_hash_(operand_node_hash);
     if (!vid) return std::nullopt;  // not a value of the table: a transient
     auto it = cursor_.find(*vid);
@@ -580,6 +588,16 @@ class CellReadResolver {
                       std::to_string(*vid) + ") has no current result");
     }
     it->second.erase(it->second.begin());
+    // the value is a slice along the positions its source cell is sliced at
+    // (a form built inside a loop; the table leaves those out of the Read's
+    // own slice) and along those the Read slices it at
+    last_slicing_.clear();
+    for (auto const& [pos, key] : src_cell.sliced)
+      last_slicing_.push_back({pos, key});
+    for (auto const& [pos, key] : r.slice) last_slicing_.push_back({pos, key});
+    last_sliced_positions_.clear();
+    for (auto const& [pos, key] : last_slicing_)
+      last_sliced_positions_.push_back(pos);
     // Record which cell this vid's read was most recently served
     // from -- operand_drained() below asks the registry whether that cell
     // still holds its value instead of caching a bool, so it can never drift
@@ -597,6 +615,10 @@ class CellReadResolver {
         last_reads_ && read_at < last_reads_->size() && (*last_reads_)[read_at];
     ResultPtr v = last ? reg_->take(r.source) : reg_->read(r.source);
     reg_->note_read(r.source, v);
+    // a read that took the value over (see taken_over)
+    if (taken_over && last && reg_->drained(r.source) && !v->is_on_disk() &&
+        !v->is_lazy())
+      *taken_over = v;
     for (auto const& [pos, key] : r.slice) {
       std::optional<std::pair<std::size_t, std::size_t>> range;
       for (auto const& e : ctx)
@@ -614,6 +636,21 @@ class CellReadResolver {
     if (v->is_on_disk() || v->is_lazy()) v = v->in_memory();
     ++served_;
     return v;
+  }
+
+  /// \return the positions of the modes along which the value the last
+  ///         successful fetch() served is a slice: those its source cell is
+  ///         sliced at (\c TableCell::sliced) and those its Read slices
+  ///         (\c Read::slice)
+  [[nodiscard]] container::svector<std::size_t> const& last_sliced_positions()
+      const noexcept {
+    return last_sliced_positions_;
+  }
+
+  /// \return last_sliced_positions() with the loop instance of each
+  [[nodiscard]] container::svector<std::pair<std::size_t, LoopKey>> const&
+  last_slicing() const noexcept {
+    return last_slicing_;
   }
 
   /// Records a leaf's freshly evaluated result in the registry (called after
@@ -688,6 +725,10 @@ class CellReadResolver {
   /// alone): "most recent" is global across the whole resolver's lifetime,
   /// not scoped to one consumer's reads.
   std::unordered_map<std::size_t, CellId> last_served_source_;
+  /// the positions of the last fetch()'s slice (see last_sliced_positions)
+  container::svector<std::size_t> last_sliced_positions_;
+  /// the same with their loop instances (see last_slicing)
+  container::svector<std::pair<std::size_t, LoopKey>> last_slicing_;
 };
 
 }  // namespace sequant::eval

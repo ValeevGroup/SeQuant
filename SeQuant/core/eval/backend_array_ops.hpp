@@ -2,6 +2,7 @@
 #define SEQUANT_EVAL_BACKEND_ARRAY_OPS_HPP
 
 #include <SeQuant/core/container.hpp>
+#include <SeQuant/core/eval/canon_transform.hpp>
 #include <SeQuant/core/eval/result.hpp>
 #include <SeQuant/core/index.hpp>
 
@@ -50,23 +51,29 @@ struct BackendArrayOps {
   std::function<ResultPtr(container::vector<Index> const& descriptor)>
       make_zeros_on_disk;
 
-  /// The realization of an \c EvalOp::KramersFlip node: \p phase times the
-  /// time-reversal flip of \p operand over its OUTER modes \p modes, each a
-  /// Kramers-union axis blocked [⇑ half | ⇓ half]: per mode out[⇑] = +conj
-  /// in[⇓], out[⇓] = −conj in[⇑] (the sign is that of the target half; the
-  /// signs multiply over modes, the conjugation is applied once; no union
-  /// mode = the conjugation alone). What a union axis IS (its blocking,
-  /// tiling and half-swap) is the backend's ("user's") knowledge, so the
-  /// operation lives here and not in the eval layer's array backends.
-  /// Required by any run whose trees hold a KramersFlip node
-  /// (\c BinarizationOptions::kramers_fold_intermediates).
+  /// The time reversal of a value (CanonTransform::time_reversed): the
+  /// elementwise conjugate of \p operand with the halves of its modes
+  /// exchanged as \p exchange says, one entry per index of \p indices (the
+  /// operand's modes, in the order of the canonical indices of its node,
+  /// EvalExpr::canon_indices; a backend that lays outer modes out before
+  /// inner ones maps them as it maps those indices). A Kramers-union mode is
+  /// blocked [up half | down half]; per mode out[up] = in[down] and
+  /// out[down] = -in[up] (HalfExchange::Signed) or out[down] = in[up]
+  /// (HalfExchange::Unsigned); a mode with HalfExchange::None is left as it
+  /// is (a flavoured mode reads the same block of its partner space). What a
+  /// union axis IS (its blocking, tiling and half exchange) is the backend's
+  /// ("user's") knowledge, so the operation lives here and not in the eval
+  /// layer's array backends. Required by any run whose trees hold a node read
+  /// as a time-reversal image (BinarizationOptions::
+  /// kramers_fold_intermediates, CanonicalizeOptions::
+  /// fold_kramers_eval_leaves).
   std::function<ResultPtr(Result const& operand,
-                          container::svector<std::size_t> const& modes,
-                          std::int8_t phase)>
-      kramers_flip;
+                          Index::index_vector const& indices,
+                          container::svector<HalfExchange> const& exchange)>
+      time_reverse;
 
   /// True iff the two batching closures are installed (a batched run requires
-  /// them); \c make_zeros_on_disk and \c kramers_flip are optional.
+  /// them); \c make_zeros_on_disk and \c time_reverse are optional.
   explicit operator bool() const noexcept {
     return static_cast<bool>(make_zeros) && static_cast<bool>(axis_batches);
   }

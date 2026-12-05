@@ -57,26 +57,6 @@ namespace detail {
 using BatchContext =
     container::svector<std::pair<Index, std::pair<std::size_t, std::size_t>>>;
 
-/// Flips every Kramers-flavoured loop axis of \p ectx to its partner in place
-/// (deep; a partnerless axis is its own image): the context an
-/// \c EvalOp::KramersFlip node's operand sees, since that operand is binarized
-/// from the flipped spelling. Under the Kramers-blind loop fusion a flipped
-/// axis names the same loop (same \c loop_space_key, same batches).
-inline void kramers_flip_loop_axes(BatchContext& ectx) {
-  auto const isr = get_default_context().index_basis_registry();
-  if (!isr) return;
-  for (auto& [axis, block] : ectx) axis = kramers_flipped_deep(axis, *isr);
-}
-
-/// The deep Kramers image of \p ix (\c kramers_flipped_deep), or \p ix itself
-/// without a registry or a partner: the label under which the operand of an
-/// \c EvalOp::KramersFlip node carries, and sees, a mode its parent spells as
-/// \p ix.
-[[nodiscard]] inline Index kramers_image(Index const& ix) {
-  auto const isr = get_default_context().index_basis_registry();
-  return isr ? kramers_flipped_deep(ix, *isr) : ix;
-}
-
 ///
 /// \brief Resolve a residency mode-set to an enclosing-batch-context loop
 /// depth.
@@ -499,10 +479,7 @@ using LoopInstance = std::pair<std::wstring, int>;
 [[nodiscard]] inline std::optional<LoopInstance> opened_instance(
     OccurrenceRec const& opener, Index const& ix, BatchModeType kind) {
   std::wstring const bk{loop_space_key(ix)};
-  // below a KramersFlip the loop is seen under its flipped label; the opener
-  // spells it unflipped (detail::kramers_image)
-  Index const img = detail::kramers_image(ix);
-  auto const is_mode = [&](Index const& m) { return m == ix || m == img; };
+  auto const is_mode = [&](Index const& m) { return m == ix; };
   if (kind == BatchModeType::Contracted) {
     for (auto const& [rm, rs] : opener.reduced_slot)
       if (is_mode(rm)) return LoopInstance{bk, rs};
@@ -546,12 +523,9 @@ using LoopInstance = std::pair<std::wstring, int>;
           std::to_string(occ.ectx_opener_point[k]) + ") is not an occurrence");
     OccurrenceRec const& opener = *pit->second.occ;
     Index const& L = occ.ectx[k].first;
-    // below a KramersFlip the enclosing loop is seen under its flipped label;
-    // the opener spells it unflipped
-    Index const L_img = detail::kramers_image(L);
     std::optional<LoopInstance> inst;
     for (auto const& [oix, okind] : opener.opens)
-      if (oix == L || oix == L_img) {
+      if (oix == L) {
         inst = opened_instance(opener, oix, okind);
         break;
       }
@@ -791,14 +765,8 @@ RichSchedule compute_dag_boulevard(R const& forest,
       if (stage == 0) {
         // `enter` copies the two context arguments before it grows the stack,
         // so reading them out of stack[top] here is safe.
-        if (!n.leaf()) {
-          // a KramersFlip's operand sees the enclosing loops under their
-          // flipped axes (it is binarized from the flipped spelling)
-          detail::BatchContext child_ectx = stack[top].child_ectx;
-          if (n->op_type() == EvalOp::KramersFlip)
-            detail::kramers_flip_loop_axes(child_ectx);
-          enter(n.left(), std::move(child_ectx), stack[top].child_opener);
-        }
+        if (!n.leaf())
+          enter(n.left(), stack[top].child_ectx, stack[top].child_opener);
         continue;
       }
       if (stage == 1) {
@@ -1023,13 +991,6 @@ RichSchedule compute_dag_boulevard(R const& forest,
       // not joined.
       if (!r.is_leaf && (*r.node)->root_scope()) continue;
       auto pj = std::find(par->carried.begin(), par->carried.end(), m);
-      // a KramersFlip parent carries the child's modes as their Kramers
-      // images (the child is binarized from the flipped spelling): the same
-      // physical loop, under the parent's label
-      if (pj == par->carried.end() && par->node &&
-          (*par->node)->op_type() == EvalOp::KramersFlip)
-        pj = std::find(par->carried.begin(), par->carried.end(),
-                       detail::kramers_image(m));
       if (pj == par->carried.end()) {
         std::size_t const rn = reduction_node(par_idx, m);
         if (try_unite(encode(i, pV), rn))
@@ -1094,11 +1055,7 @@ RichSchedule compute_dag_boulevard(R const& forest,
           }
         return std::nullopt;
       };
-      if (auto const nd = match(ix)) return nd;
-      // below a KramersFlip the enclosing loop is seen under its flipped
-      // label; the opener spells it unflipped
-      Index const img = detail::kramers_image(ix);
-      return img == ix ? std::nullopt : match(img);
+      return match(ix);
     };
     for (std::size_t i = 0; i < nrec; ++i) {
       NodeRec const& o = recs[i];
@@ -1147,11 +1104,7 @@ RichSchedule compute_dag_boulevard(R const& forest,
           }
         return std::nullopt;
       };
-      if (auto const nd = match(ix)) return nd;
-      // below a KramersFlip the enclosing loop is seen under its flipped
-      // label; the opener spells it unflipped
-      Index const img = detail::kramers_image(ix);
-      return img == ix ? std::nullopt : match(img);
+      return match(ix);
     };
     for (std::size_t i = 0; i < nrec; ++i) {
       NodeRec const& o = recs[i];

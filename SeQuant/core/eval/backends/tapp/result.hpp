@@ -303,6 +303,7 @@ class ResultTensorTAPP final : public Result {
 
   [[nodiscard]] ResultPtr apply_transform(
       CanonTransform t, std::array<std::any, 2> const& ann) const override {
+    detail::check_no_time_reversal(t);
     // phase * (elementwise conj) * permute in one pass; conj elided for a
     // real numeric_type (equal annots => the permute is a copy)
     auto const pre_annot = std::any_cast<annot_t>(ann[0]);

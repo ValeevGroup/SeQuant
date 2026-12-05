@@ -602,7 +602,8 @@ std::size_t eval_node_fingerprint(const dr::EvalNodeDryRun& root) {
   root.visit(
       [&fp](const dr::EvalNodeDryRun& n) {
         hash::combine(fp, n->hash_value());
-        hash::combine(fp, n->layout_fingerprint());
+        for (auto const& ix : n->canon_indices())
+          hash::combine(fp, hash::value(ix.full_label()));
         hash::combine(fp, static_cast<int>(n->canon_phase()));
         hash::combine(fp, n.leaf());
       },

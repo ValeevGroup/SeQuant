@@ -1346,12 +1346,26 @@ TEST_CASE("dryrun result applies a canon transform as a relabel",
   container::svector<Index> post{Index{L"i_1"}, Index{L"a_3"}};
   ResultDryRun res{pre, cm};
   Result const& base = res;  // the hooks are the Result interface's
+  // read (the engine's leaf fetch), the result is a view of the value read,
+  // as the TiledArray backend's is: no bytes of its own; stored, an array of
+  // its own
   auto out = base.apply_transform(
       CanonTransform{}, std::array<std::any, 2>{std::any{pre}, std::any{post}});
   REQUIRE(out);
-  REQUIRE(out->size_in_bytes() == base.size_in_bytes());
+  REQUIRE(out->size_in_bytes() == 0);
+  REQUIRE(out->is_buffer_alias());
   REQUIRE(out->is<ResultDryRun>());
+  REQUIRE(out->as<ResultDryRun>().owned_bytes() == base.size_in_bytes());
   REQUIRE(out->as<ResultDryRun>().indices() == post);
+  ResultPtr stored;
+  {
+    sequant::eval::detail::TransformStoreScope const store{true};
+    stored = base.apply_transform(
+        CanonTransform{},
+        std::array<std::any, 2>{std::any{pre}, std::any{post}});
+  }
+  REQUIRE(stored->size_in_bytes() == base.size_in_bytes());
+  REQUIRE(stored->as<ResultDryRun>().indices() == post);
 }
 
 TEST_CASE("dryrun cost model memsize honors an extent override",
@@ -1513,6 +1527,451 @@ TEST_CASE("dryrun flat result full contraction yields a scalar",
   CHECK(is_scalar);
 }
 
+TEST_CASE("dryrun prices a time-reversal image as a view and its copies",
+          "[dryrun-result][time-reversal]") {
+  // The TiledArray backend reads an image as a view (an alias of the
+  // partner tiles with the conjugation, the half-signs and the inner half
+  // maps pending) and copies at most the operand a product leaves a sign or a
+  // map on. The dry run prices the same: an image read owns no bytes, an
+  // image stored owns its own, and a product (or a sum) reports the bytes of
+  // the operand it copies (eval::detail::last_op_transient_bytes).
+  using sequant::eval::detail::last_op_transient_bytes;
+  using sequant::eval::detail::TransformStoreScope;
+  using HX = HalfExchange;
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  auto const aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+  Index const i1{L"i_1"}, i2{L"i_2"}, a1{L"a_1"}, a2{L"a_2"};
+  auto const tok = [&](container::svector<Index> ix) {
+    return make_dryrun_result(std::move(ix), cm);
+  };
+  auto const image = [&](ResultPtr const& t, container::svector<HX> x) {
+    auto const& ix = t->as<ResultDryRun>().indices();
+    return aops.time_reverse(*t, Index::index_vector(ix.begin(), ix.end()), x);
+  };
+  auto const bytes = [&](container::svector<Index> ix) {
+    return cm->memsize(ix);
+  };
+  auto const copies = [&](ResultPtr const& l, ResultPtr const& rr,
+                          container::svector<Index> res) {
+    last_op_transient_bytes() = 0;
+    auto const& li = l->as<ResultDryRun>().indices();
+    auto const& ri = rr->as<ResultDryRun>().indices();
+    (void)l->prod(*rr, annot3(li, ri, std::move(res)), DeNest::False);
+    return last_op_transient_bytes();
+  };
+  auto const A = tok({i1, a1});        // 200 elements
+  auto const B = tok({a1, i2});        // 200 elements
+  auto const v = tok({a1});            // 20 elements
+  auto const big = tok({i1, a1, a2});  // 4000 elements
+
+  SECTION("a read is a view, a store owns its bytes") {
+    auto const read = image(A, {HX::Signed, HX::None});
+    CHECK(read->size_in_bytes() == 0);
+    CHECK(read->is_buffer_alias());
+    CHECK(read->as<ResultDryRun>().owned_bytes() == bytes({i1, a1}));
+    ResultPtr stored;
+    {
+      TransformStoreScope const store{true};
+      stored = image(A, {HX::Signed, HX::None});
+    }
+    CHECK(stored->size_in_bytes() == bytes({i1, a1}));
+    CHECK_FALSE(stored->is_buffer_alias());
+    // the phase and the conjugation of the time reversal keep it a view
+    CHECK(read->mult_by_phase(-1)->size_in_bytes() == 0);
+  }
+  SECTION("an unsigned exchange is a tile alias: no copy") {
+    CHECK(copies(image(A, {HX::Unsigned, HX::None}), v, {i1}) == 0);
+  }
+  SECTION("a sign on a contracted label goes onto the smaller operand") {
+    CHECK(copies(image(A, {HX::None, HX::Signed}), v, {i1}) == bytes({a1}));
+    CHECK(copies(image(big, {HX::None, HX::Signed, HX::None}), A, {i1, a2}) ==
+          0 + bytes({i1, a1}));
+    // the image the smaller: it is the one copied
+    CHECK(copies(image(v, {HX::Signed}), big, {i1, a2}) == bytes({a1}));
+  }
+  SECTION("a sign on a label the result carries goes to the result") {
+    CHECK(copies(image(A, {HX::Signed, HX::None}), v, {i1}) == 0);
+  }
+  SECTION("signs both operands carry on a label cancel") {
+    CHECK(copies(image(A, {HX::None, HX::Signed}),
+                 image(B, {HX::Signed, HX::None}), {i1, i2}) == 0);
+  }
+  SECTION("a sign on a label only its operand carries stays: a copy of it") {
+    CHECK(copies(image(A, {HX::Signed, HX::None}), v, {}) == bytes({i1, a1}));
+  }
+  SECTION("a sum copies the operand that carries a sign") {
+    last_op_transient_bytes() = 0;
+    auto const s = image(A, {HX::Signed, HX::None});
+    (void)s->sum(*A, annot3({i1, a1}, {i1, a1}, {i1, a1}));
+    CHECK(last_op_transient_bytes() == bytes({i1, a1}));
+  }
+  SECTION("the op's working set counts the copy, and the view not") {
+    auto& logger = Logger::instance();
+    auto const prev_level = logger.eval.level;
+    auto* const prev_stream = logger.eval.stream;
+    std::ostringstream os;
+    logger.eval.level = 2;
+    logger.eval.stream = &os;
+    auto expr = deserialize<ExprPtr>("A{i_1;a_1} * v{a_1}");
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto node = binarize<EvalExprDryRun>(expr);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    auto const la = node.left()->annot();
+    auto const ra = node.right()->annot();
+    auto const lt = tok(container::svector<Index>(la.begin(), la.end()));
+    auto const rt = tok(container::svector<Index>(ra.begin(), ra.end()));
+    container::svector<HX> x(la.size(), HX::None);
+    for (std::size_t k = 0; k != la.size(); ++k)
+      if (la[k].space() == a1.space()) x[k] = HX::Signed;
+    auto const hwmark = [&](ResultPtr const& l) {
+      auto cache = sequant::CacheManager<EvalNodeDryRun>::empty();
+      (void)sequant::apply_one_op_traced<Trace::On>(node, l, rt, cache);
+      return cache.working_set_hwmark();
+    };
+    auto const plain = hwmark(lt);
+    auto const imaged = hwmark(image(lt, x));
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    auto const res = cm->memsize(
+        container::svector<Index>(node->annot().begin(), node->annot().end()));
+    // plain: the result and both operands; imaged: the result, no bytes for
+    // the view, the smaller operand and its signed copy
+    CHECK(plain == res + bytes({i1, a1}) + bytes({a1}));
+    CHECK(imaged == res + 2 * bytes({a1}));
+  }
+  SECTION("a conjugated or phased read is a view, a store owns its bytes") {
+    // The TiledArray backend reads a leaf through its conjugation, phase and
+    // bra<->ket swap as a pending view (apply_transform), which every
+    // consumer folds into its expression; the array it stores through them
+    // is one of its own.
+    std::array<std::any, 2> const same{container::svector<Index>{i1, a1},
+                                       container::svector<Index>{i1, a1}};
+    for (auto const& tr :
+         {CanonTransform{.conj = true}, CanonTransform{.phase = -1},
+          CanonTransform{.conj = true, .braket_swap = true}}) {
+      auto const read = A->apply_transform(tr, same);
+      CHECK(read->size_in_bytes() == 0);
+      CHECK(read->is_buffer_alias());
+      ResultPtr stored;
+      {
+        TransformStoreScope const store{true};
+        stored = A->apply_transform(tr, same);
+      }
+      CHECK(stored->size_in_bytes() == bytes({i1, a1}));
+      CHECK_FALSE(stored->is_buffer_alias());
+    }
+  }
+  SECTION("an in-place sum copies an addend with a sign once") {
+    // sum_in_place_traced relabels the addend into the accumulator's
+    // layout. The dry run's relabel of an addend that owns its array (a value
+    // stored through an image, its sign pending) is a token of its own: it
+    // stands for the one copy the backend makes of the addend as it
+    // accumulates (the backend's relabel is lazy). A relabeled read view owns
+    // nothing: its copy is the accumulation's transient. Either way the
+    // accumulation's working set holds the accumulator and one array of the
+    // addend, and the tally one copy.
+    auto& logger = Logger::instance();
+    auto const prev_level = logger.eval.level;
+    auto* const prev_stream = logger.eval.stream;
+    std::ostringstream os;
+    logger.eval.level = 2;
+    logger.eval.stream = &os;
+    auto expr = deserialize<ExprPtr>("A{i_1;a_1} + B{i_1;a_1}");
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto node = binarize<EvalExprDryRun>(expr);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    REQUIRE(node->op_type() == EvalOp::Sum);
+    auto const la = node.left()->annot();
+    auto const ra = node.right()->annot();
+    container::svector<Index> const lix(la.begin(), la.end()),
+        rix(ra.begin(), ra.end());
+    container::svector<HX> x(rix.size(), HX::None);
+    for (std::size_t k = 0; k != rix.size(); ++k)
+      if (rix[k].space() == a1.space()) x[k] = HX::Signed;
+    ResultPtr stored;
+    {
+      TransformStoreScope const store{true};
+      stored = image(tok(rix), x);
+    }
+    REQUIRE_FALSE(stored->is_buffer_alias());
+    auto const read = image(tok(rix), x);
+    REQUIRE(read->is_buffer_alias());
+    // the last working-set sample of the accumulation (its SumInplace) and
+    // the copies it priced
+    auto const accumulate = [&](ResultPtr const& addend) {
+      auto cache = sequant::CacheManager<EvalNodeDryRun>::empty();
+      sequant::eval::PeakMonitor mon;
+      std::size_t last = 0;
+      mon.on_sample = [&last](
+                          std::size_t total, std::size_t,
+                          std::vector<sequant::eval::PeakLiveEntry> const&) {
+        last = total;
+      };
+      cache.set_peak_monitor(&mon);
+      auto const before = sequant::eval::detail::priced_copies().count;
+      (void)sequant::sum_in_place_traced<Trace::On>(node, tok(lix), addend,
+                                                    cache);
+      return std::pair{last,
+                       sequant::eval::detail::priced_copies().count - before};
+    };
+    auto const [s_stored, n_stored] = accumulate(stored);
+    auto const [s_read, n_read] = accumulate(read);
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    CHECK(s_stored == bytes(lix) + bytes(rix));
+    CHECK(n_stored == 1);
+    CHECK(s_read == bytes(lix) + bytes(rix));
+    CHECK(n_read == 1);
+  }
+  SECTION("what a pending value's copy is made from stays alive beside it") {
+    // An op that reads a pending view as an array (a power, a
+    // symmetrization) copies it for the op: a transient of the op. An
+    // accumulator that owns an array with a sign pending takes a new one, its
+    // own array alive beside the new one until the copy is done: a transient
+    // of the accumulation. A view whose value is held elsewhere adds nothing
+    // alive.
+    auto const v = image(A, {HX::Signed, HX::None});
+    last_op_transient_bytes() = 0;
+    (void)v->pow(rational{2});
+    CHECK(last_op_transient_bytes() == bytes({i1, a1}));
+    last_op_transient_bytes() = 0;
+    (void)v->symmetrize();
+    CHECK(last_op_transient_bytes() == bytes({i1, a1}));
+    ResultPtr acc;
+    {
+      TransformStoreScope const store{true};
+      acc = image(A, {HX::Signed, HX::None});
+    }
+    last_op_transient_bytes() = 0;
+    acc->add_inplace(*tok({i1, a1}));
+    CHECK(last_op_transient_bytes() == bytes({i1, a1}));
+    auto view_acc = image(A, {HX::Signed, HX::None});
+    last_op_transient_bytes() = 0;
+    view_acc->add_inplace(*tok({i1, a1}));
+    CHECK(last_op_transient_bytes() == 0);
+  }
+}
+
+TEST_CASE("dryrun: a non-last read of an adjoint leaf on disk keeps it",
+          "[dryrun-result][time-reversal]") {
+  // The adjoint leaf pair, its conjugated read NOT the leaf's last: R1 = C *
+  // F, R2 = C' * G (C' = C{a_2<i_1,i_2>;a_4}, the adjoint spelling; G large,
+  // so that R2's op is the peak), R3 = C * H after it. C goes to disk
+  // (min_bytes between |G| and |C|): R2's read loads it, and the view it
+  // reads through keeps the loaded value alive through R2's op, as a plain
+  // read's operand does. The peak is the forest's spelled as written, and
+  // R2's op: R1 (3072 B) + G (6144) + C (18432) + R2 (196608) = 224256 B.
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto ctx0 = get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
+  mbpt::add_fermi_spin(*isr);
+  ctx0.set(isr);
+  ctx0.set(
+      CanonicalizeOptions{.fold_kramers_eval_leaves =
+                              CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx0));
+  SizeRegime regime;
+  for (auto const& [label, n] : {std::pair{L"i_1", 8}, std::pair{L"a_1", 6}})
+    regime.space_extent[std::wstring(Index(label).space().base_key())] =
+        static_cast<std::size_t>(n);
+  regime.csv_pno_moment.fill(3.0);
+  auto const tensor = [](std::wstring_view s, BraKetSymmetry bks) {
+    auto const t = deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                   .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                   .def_col_symm = ColumnSymmetry::Nonsymm})
+                       ->as<Tensor>();
+    return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                      Symmetry::Nonsymm, bks, ColumnSymmetry::Nonsymm,
+                      KramersSymmetry::TimeReversal);
+  };
+  Index const i1{L"i_1"}, i2{L"i_2"}, pns{L"a_2", {i1, i2}};
+  auto const root = [&](std::wstring_view c, std::wstring_view f,
+                        IndexSet const& open) {
+    BinarizationOptions const fold{.kramers_fold_intermediates = true};
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize<EvalExprDryRun>(
+        ex<Product>(1,
+                    ExprPtrList{tensor(c, BraKetSymmetry::Conjugate),
+                                tensor(f, BraKetSymmetry::Nonsymm)},
+                    Product::Flatten::No),
+        open, fold);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  auto const forest = [&](std::wstring_view c2) {
+    return std::vector<EvalNodeDryRun>{
+        root(L"C{a_1;a_2<i_1,i_2>}", L"F{a_1;}", IndexSet{pns}),
+        root(c2, L"G{a_4;i_4,i_6}",
+             IndexSet{pns, Index{L"i_4"}, Index{L"i_6"}}),
+        root(L"C{a_5;a_2<i_1,i_2>}", L"H{a_5;}", IndexSet{pns})};
+  };
+  BatchPolicy policy;
+  policy.scheduler = sequant::BatchScheduler::ordered;
+  auto const metered = [&](std::vector<EvalNodeDryRun> const& f,
+                           sequant::eval::DiskSpill& disk) {
+    disk.min_bytes = 10000;  // C (18432 B) to disk; G (6144 B) and F, H not
+    sequant::eval::dryrun::MeterOptions opts;
+    opts.disk = &disk;
+    return sequant::eval::dryrun::meter(
+        f, policy, regime, sequant::eval::dryrun::CacheConfig{}, nullptr, opts);
+  };
+  sequant::eval::DiskSpill disk, disk_as_written;
+  auto const adjoint = forest(L"C{a_2<i_1,i_2>;a_4}");
+  REQUIRE(!adjoint[1].leaf());
+  auto const& c2 = adjoint[1].left()->is_tensor() &&
+                           adjoint[1].left()->as_tensor().label() == L"C"
+                       ? adjoint[1].left()
+                       : adjoint[1].right();
+  REQUIRE(c2->canon_transform().conj);
+  auto const rep = metered(adjoint, disk);
+  auto const rep_as_written =
+      metered(forest(L"C{a_4;a_2<i_1,i_2>}"), disk_as_written);
+  // one C cell on disk, written once
+  CHECK(disk.n_writes == 1);
+  CHECK(disk.bytes_written == 18432);
+  CHECK(rep_as_written.peak_bytes == 224256.0);
+  CHECK(rep.peak_bytes == 224256.0);
+}
+
+TEST_CASE("dryrun: an adjoint leaf pair is one leaf cell",
+          "[dryrun-result][time-reversal]") {
+  // A Hermitian leaf C{a_1;a_2<i_1,i_2>} and its adjoint spelling
+  // C{a_2<i_1,i_2>;a_4} are one array (the uranyl plan's 0/7#5 and 0/7#7):
+  // one leaf value, one cell, written to disk once, and reading the adjoint
+  // spelling (a conjugated view of it) copies nothing.
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto ctx0 = get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
+  mbpt::add_fermi_spin(*isr);
+  mbpt::add_df_spaces(isr);
+  ctx0.set(isr);
+  ctx0.set(
+      CanonicalizeOptions{.fold_kramers_eval_leaves =
+                              CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx0));
+  SizeRegime regime;
+  for (auto const& [label, n] :
+       {std::pair{L"i_1", 8}, std::pair{L"a_1", 6}, std::pair{L"i↑_1", 4},
+        std::pair{L"i↓_1", 4}, std::pair{L"a↑_1", 3}, std::pair{L"a↓_1", 3}})
+    regime.space_extent[std::wstring(Index(label).space().base_key())] =
+        static_cast<std::size_t>(n);
+  regime.csv_pno_moment.fill(3.0);
+  auto const cm = std::make_shared<CostModel const>(regime);
+  auto const tensor = [](std::wstring_view s, BraKetSymmetry bks) {
+    auto const t = deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                   .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                   .def_col_symm = ColumnSymmetry::Nonsymm})
+                       ->as<Tensor>();
+    return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                      Symmetry::Nonsymm, bks, ColumnSymmetry::Nonsymm,
+                      KramersSymmetry::TimeReversal);
+  };
+  Index const i1{L"i_1"}, i2{L"i_2"}, pns{L"a_2", {i1, i2}};
+  auto const root = [&](std::wstring_view c, std::wstring_view f,
+                        IndexSet const& open) {
+    BinarizationOptions const fold{.kramers_fold_intermediates = true};
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize<EvalExprDryRun>(
+        ex<Product>(1,
+                    ExprPtrList{tensor(c, BraKetSymmetry::Conjugate),
+                                tensor(f, BraKetSymmetry::Nonsymm)},
+                    Product::Flatten::No),
+        open, fold);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  std::vector<EvalNodeDryRun> const forest{
+      root(L"C{a_1;a_2<i_1,i_2>}", L"F{a_1;i_3}", IndexSet{pns, Index{L"i_3"}}),
+      root(L"C{a_2<i_1,i_2>;a_4}", L"G{a_4;i_4}",
+           IndexSet{pns, Index{L"i_4"}})};
+  // the leaf values of the forest (by identity), by label, and their bytes
+  std::map<std::wstring, std::set<std::size_t>> leaf_values;
+  std::size_t leaf_bytes = 0;
+  std::function<void(EvalNodeDryRun const&)> walk =
+      [&](EvalNodeDryRun const& n) {
+        if (!n.leaf()) {
+          walk(n.left());
+          walk(n.right());
+          return;
+        }
+        if (!n->is_tensor()) return;
+        if (!leaf_values[std::wstring(n->as_tensor().label())]
+                 .insert(n->hash_value())
+                 .second)
+          return;
+        auto const& ix = n->canon_indices();
+        leaf_bytes += make_dryrun_result(
+                          container::svector<Index>(ix.begin(), ix.end()), cm)
+                          ->size_in_bytes();
+      };
+  for (auto const& root : forest) walk(root);
+  CHECK(leaf_values[L"C"].size() == 1);
+  CHECK(leaf_values[L"F"].size() == 1);
+  CHECK(leaf_values[L"G"].size() == 1);
+  // the ordered meter, every leaf eligible for the disk: one cell per leaf
+  // value, each written once; and the forest costs what it costs with the
+  // second C spelled as the first (one leaf read twice as written): reading
+  // the adjoint spelling holds no second buffer and copies nothing
+  BatchPolicy policy;
+  policy.scheduler = sequant::BatchScheduler::ordered;
+  auto const metered = [&](std::vector<EvalNodeDryRun> const& f,
+                           sequant::eval::DiskSpill& disk) {
+    disk.min_bytes = 1;
+    sequant::eval::dryrun::MeterOptions opts;
+    opts.disk = &disk;
+    return sequant::eval::dryrun::meter(
+        f, policy, regime, sequant::eval::dryrun::CacheConfig{}, nullptr, opts);
+  };
+  sequant::eval::DiskSpill disk, disk_as_written;
+  auto const rep = metered(forest, disk);
+  auto const rep_as_written =
+      metered({root(L"C{a_1;a_2<i_1,i_2>}", L"F{a_1;i_3}",
+                    IndexSet{pns, Index{L"i_3"}}),
+               root(L"C{a_4;a_2<i_1,i_2>}", L"G{a_4;i_4}",
+                    IndexSet{pns, Index{L"i_4"}})},
+              disk_as_written);
+  CHECK(disk.n_writes == 3);
+  CHECK(disk.bytes_written == leaf_bytes);
+  CHECK(disk.bytes_written == disk_as_written.bytes_written);
+  CHECK(rep.peak_bytes == rep_as_written.peak_bytes);
+  CHECK(rep.copies_first.count == rep_as_written.copies_first.count);
+  CHECK(rep.copies_first.bytes == rep_as_written.copies_first.bytes);
+}
+
+TEST_CASE("dryrun prices what a leaf's server holds beside the leaf",
+          "[dryrun-result][time-reversal]") {
+  // a backend's leaf server may hold arrays beside the leaf while it serves
+  // it (DryRunLeafEvaluator::fetch_transient): the fetch's working set counts
+  // them on top of the leaf
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  auto& logger = Logger::instance();
+  auto const prev_level = logger.eval.level;
+  auto* const prev_stream = logger.eval.stream;
+  std::ostringstream os;
+  logger.eval.level = 2;
+  logger.eval.stream = &os;
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  auto const node =
+      binarize<EvalExprDryRun>(deserialize<ExprPtr>("t{a_1;i_1}"));
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  auto const leaf_bytes = cm->memsize(container::svector<Index>(
+      node->canon_indices().begin(), node->canon_indices().end()));
+  auto const hwmark = [&](DryRunLeafEvaluator const& yield) {
+    auto cache = sequant::CacheManager<EvalNodeDryRun>::empty();
+    (void)sequant::fetch_leaf_traced<Trace::On>(node, yield, cache);
+    return cache.working_set_hwmark();
+  };
+  auto const plain = hwmark(DryRunLeafEvaluator{cm});
+  auto const served = hwmark(DryRunLeafEvaluator{
+      cm, [](EvalNodeDryRun const&, std::size_t bytes) { return 2 * bytes; }});
+  logger.eval.level = prev_level;
+  logger.eval.stream = prev_stream;
+  CHECK(plain == leaf_bytes);
+  CHECK(served == 3 * leaf_bytes);
+}
+
 TEST_CASE("dryrun flat result slice_mode shrinks the sliced mode",
           "[dryrun-result]") {
   auto r = backend_test_regime();
@@ -1547,7 +2006,8 @@ TEST_CASE("dryrun permute and adjoint move slices by annotation",
     REQUIRE(out);
     CHECK(overrides_of(*out) == ExtentOverrides{{1, 4}});
     CHECK(lobounds_of(*out) == ExtentOverrides{{1, 4}});
-    CHECK(out->size_in_bytes() == sliced->size_in_bytes());
+    // the conjugated read is a view (no bytes of its own) of the same slice
+    CHECK(out->as<ResultDryRun>().owned_bytes() == sliced->size_in_bytes());
   }
 }
 

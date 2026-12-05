@@ -35,6 +35,67 @@ inline double& last_op_exec() noexcept {
   return f;
 }
 
+/// The bytes of the transient copies the last op made beside its operands
+/// and its result: an operand materialized to take a time-reversal half-sign
+/// or inner half exchange that the op could not cancel or put on its result
+/// (the TiledArray backend's move_signs and place_inner_maps, whose choice
+/// the dry run reproduces in DryRunOps::prod and DryRunOps::sum). Set by the
+/// dry run's ops, added to the op's working set by \c apply_one_op_traced
+/// and \c sum_in_place_traced, which reset it before the op. Thread-local.
+inline std::size_t& last_op_transient_bytes() noexcept {
+  static thread_local std::size_t b = 0;
+  return b;
+}
+
+/// The copies the dry run prices: every array the TiledArray backend makes
+/// to give a value an array of its own (sequant::ta_copy_counts() there),
+/// whether transient (last_op_transient_bytes()) or kept by the result.
+/// Added to by the dry run's ops; the meter reads it per evaluation.
+/// Thread-local.
+struct PricedCopies {
+  std::size_t count = 0;    ///< arrays
+  std::size_t bytes = 0;    ///< their bytes, by the cost model
+  std::size_t largest = 0;  ///< the bytes of the largest of them
+};
+
+/// the dry run's tally of priced copies (see PricedCopies)
+inline PricedCopies& priced_copies() noexcept {
+  static thread_local PricedCopies c;
+  return c;
+}
+
+/// adds a copy of \p bytes to priced_copies(); a copy of nothing is none
+inline void note_priced_copy(std::size_t bytes) noexcept {
+  if (bytes == 0) return;
+  auto& c = priced_copies();
+  ++c.count;
+  c.bytes += bytes;
+  if (bytes > c.largest) c.largest = bytes;
+}
+
+/// Whether the transform being applied turns a node's value into the array
+/// stored for it (a store) rather than a stored array into a value read
+/// (\c convert_canon_orientation, the store of \c apply_canon_transform):
+/// the dry run prices a time-reversal image it reads as a view of the value
+/// read, and one it stores as an array of its own. Thread-local; set for the
+/// duration of a store's transform by \c TransformStoreScope.
+inline bool& transform_for_store() noexcept {
+  static thread_local bool s = false;
+  return s;
+}
+
+/// Sets \c transform_for_store for its lifetime.
+struct TransformStoreScope {
+  bool prev;
+  explicit TransformStoreScope(bool store) noexcept
+      : prev(transform_for_store()) {
+    transform_for_store() = store;
+  }
+  ~TransformStoreScope() { transform_for_store() = prev; }
+  TransformStoreScope(TransformStoreScope const&) = delete;
+  TransformStoreScope& operator=(TransformStoreScope const&) = delete;
+};
+
 /// Test-facing (and cheap enough to stay live): what the most recent ordered
 /// evaluation did, by op kind.
 ///

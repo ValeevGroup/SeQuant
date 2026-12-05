@@ -37,6 +37,7 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -116,8 +117,11 @@ template <typename N, bool F, typename... Ts>
 /// the values the residency already counts (an operand read whole from a
 /// cache at any scope, or from the registry), or when it is the same object
 /// as an earlier buffer in the list (an in-place result, a value used as
-/// both operands). A sliced / permuted / phase-shifted read is a distinct
-/// buffer and is added.
+/// both operands). A sliced or permuted read is a distinct buffer and is
+/// added. A read through a non-trivial transform (a phase, a conjugation, a
+/// time reversal) is a view that owns no bytes; what it reads -- the resident
+/// value, a value loaded from disk, a slice -- is the value it holds
+/// (Result::held_value), counted below.
 ///
 /// Every sampling site goes through here so the three terms are assembled
 /// the same way everywhere. Like the cache-aware \c bytes(), it
@@ -139,6 +143,22 @@ template <typename N, bool F>
     for (std::size_t j = 0; j < i; ++j)
       repeated = repeated || *buffers[j] == buf;
     if (!repeated) total += buf->size_in_bytes();
+  }
+  // the values the buffers keep alive beside themselves (a view's or a
+  // slice's source its reader took over, Result::held_value): each once, and
+  // not when it is one of the buffers or resident
+  std::array<ResultPtr, 3> held;
+  for (std::size_t i = 0; i < buffers.size(); ++i) {
+    if (!*buffers[i]) continue;
+    ResultPtr h = (*buffers[i])->held_value();
+    if (!h || cache.resident(h)) continue;
+    bool counted = false;
+    for (std::size_t j = 0; j < buffers.size(); ++j)
+      counted = counted || *buffers[j] == h;
+    for (std::size_t j = 0; j < i; ++j) counted = counted || held[j] == h;
+    if (counted) continue;
+    total += h->size_in_bytes();
+    held[i] = std::move(h);
   }
   return total;
 }
@@ -217,7 +237,6 @@ enum struct EvalMode : std::uint8_t {
   SumInplace,
   RealPart,
   ImagPart,
-  KramersFlip,
   Symmetrize,
   Antisymmetrize,
   ElementwisePower,
@@ -233,15 +252,14 @@ enum struct EvalMode : std::uint8_t {
            : node->is_tensor()   ? EvalMode::Tensor
                                  : EvalMode::Unknown;
   } else {
-    return node->is_product()                       ? EvalMode::Product
-           : node->is_sum()                         ? EvalMode::Sum
-           : node->op_type() == EvalOp::Adjoint     ? EvalMode::Permute
-           : node->op_type() == EvalOp::Power       ? EvalMode::ElementwisePower
-           : node->op_type() == EvalOp::Broadcast   ? EvalMode::Broadcast
-           : node->op_type() == EvalOp::RealPart    ? EvalMode::RealPart
-           : node->op_type() == EvalOp::ImagPart    ? EvalMode::ImagPart
-           : node->op_type() == EvalOp::KramersFlip ? EvalMode::KramersFlip
-                                                    : EvalMode::Unknown;
+    return node->is_product()                     ? EvalMode::Product
+           : node->is_sum()                       ? EvalMode::Sum
+           : node->op_type() == EvalOp::Adjoint   ? EvalMode::Permute
+           : node->op_type() == EvalOp::Power     ? EvalMode::ElementwisePower
+           : node->op_type() == EvalOp::Broadcast ? EvalMode::Broadcast
+           : node->op_type() == EvalOp::RealPart  ? EvalMode::RealPart
+           : node->op_type() == EvalOp::ImagPart  ? EvalMode::ImagPart
+                                                  : EvalMode::Unknown;
   }
 }
 
@@ -257,7 +275,6 @@ enum struct EvalMode : std::uint8_t {
          : (mode == EvalMode::SumInplace)       ? "SumInplace"
          : (mode == EvalMode::RealPart)         ? "RealPart"
          : (mode == EvalMode::ImagPart)         ? "ImagPart"
-         : (mode == EvalMode::KramersFlip)      ? "KramersFlip"
          : (mode == EvalMode::Symmetrize)       ? "Symmetrize"
          : (mode == EvalMode::Antisymmetrize)   ? "Antisymmetrize"
          : (mode == EvalMode::ElementwisePower) ? "ElementwisePower"
@@ -708,8 +725,8 @@ batch_range_of(container::svector<BatchContextEntry> const& bctx,
 ///        restricted to the current batch of the loop over it
 /// \throw Exception if \p node is an EvalOp::Broadcast node and \p aops is
 ///        null
-/// \brief Whether \p node is a unary IR op (EvalOp::RealPart / ImagPart /
-///        KramersFlip): only its left operand is evaluated; the right child
+/// \brief Whether \p node is a unary IR op (EvalOp::RealPart / ImagPart):
+///        only its left operand is evaluated; the right child
 ///        is the Constant(1) sentinel kept to preserve FullBinaryNode's
 ///        invariant.
 template <meta::can_evaluate Node>
@@ -730,21 +747,14 @@ template <meta::can_evaluate Node>
   ResultPtr const left = load(left_operand);
   ResultPtr const right = load(right_operand);
   if (node->is_unary_op()) {
-    // Unary Re/Im/KramersFlip over the left operand; the right child is the
-    // Constant{1} sentinel that keeps FullBinaryNode's two-children invariant
-    // (never evaluated: a unary node's right is null here).
+    // Unary Re/Im over the left operand; the right child is the Constant{1}
+    // sentinel that keeps FullBinaryNode's two-children invariant (never
+    // evaluated: a unary node's right is null here).
     switch (*node->op_type()) {
       case EvalOp::RealPart:
         return left->real_part();
       case EvalOp::ImagPart:
         return left->imag_part();
-      case EvalOp::KramersFlip:
-        if (!aops || !aops->kramers_flip)
-          throw std::runtime_error(
-              "EvalOp::KramersFlip: no BackendArrayOps::kramers_flip "
-              "installed on the eval cache (CacheManager::set_array_ops)");
-        return aops->kramers_flip(*left, node->kramers_flip_modes(),
-                                  node->kramers_flip_phase());
       default:
         SEQUANT_ABORT("apply_one_op: unhandled unary op");
     }
@@ -801,51 +811,213 @@ inline std::map<std::size_t, std::string>& identity_storers() {
 }
 }  // namespace detail
 
-/// \brief A node's whole CanonTransform applied to \p res, with none of the
+namespace detail {
+/// \return the positions of the modes of \p nd that the forest-descent batch
+///         loops \p loops slice: those whose index is the exact axis of a
+///         loop (as \c slice_to_use slices them); a loop without an exact axis
+///         (the ordered executor's) slices by the positions its cells
+///         declare, which its caller passes instead
+template <meta::can_evaluate Node>
+[[nodiscard]] container::svector<std::size_t> exact_sliced_positions(
+    Node const& nd, container::svector<BatchContextEntry> const& loops) {
+  container::svector<std::size_t> result;
+  auto const& indices = nd->canon_indices();
+  for (std::size_t k = 0; k != indices.size(); ++k)
+    for (auto const& loop : loops)
+      if (loop.exact_axis && *loop.exact_axis == indices[k]) {
+        result.push_back(k);
+        break;
+      }
+  return result;
+}
+
+/// \throw SlicedTimeReversalImage if \p tr exchanges the halves (an entry
+///        of its time reversal that is not HalfExchange::None) of a mode of
+///        \p nd at one of the positions \p sliced, along which the value is
+///        a slice: the halves exchanged inside a block are not the time
+///        reversal
+template <meta::can_evaluate Node>
+void check_unsliced_exchange(Node const& nd, CanonTransform const& tr,
+                             std::span<std::size_t const> sliced) {
+  if (!tr.time_reversed) return;
+  for (auto const k : sliced) {
+    if (k >= tr.time_reversed->size())
+      throw Exception(
+          "check_unsliced_exchange: a sliced position beyond the modes of the "
+          "node");
+    if ((*tr.time_reversed)[k] != HalfExchange::None)
+      throw SlicedTimeReversalImage(
+          "a value read or stored as a time-reversal image (" + nd->label() +
+              ") is sliced along a Kramers-union mode the time reversal "
+              "exchanges (" +
+              toUtf8(nd->canon_indices()[k].full_label()) + ")",
+          nd->canon_indices()[k]);
+  }
+}
+
+/// \throw Exception if a node of the tree \p root is read as a time-reversal
+///        image that exchanges the halves of a mode whose index is the axis
+///        of one of \p loops: the leaves of a tree evaluated inside those
+///        loops are sliced along their axes (by label, as the batched
+///        evaluator's sliced leaf evaluator slices them), and so is every mode
+///        of an intermediate that carries one
+template <meta::can_evaluate Node>
+void check_unsliced_subtree(
+    Node const& root, container::svector<BatchContextEntry> const& loops) {
+  if (loops.empty()) return;
+  root.visit(
+      [&loops](Node const& n) {
+        auto const& tr = n->canon_transform();
+        if (!tr.time_reversed) return;
+        container::svector<std::size_t> at;
+        auto const& ix = n->canon_indices();
+        for (std::size_t k = 0; k != ix.size(); ++k)
+          for (auto const& loop : loops)
+            if (loop.axis == ix[k]) {
+              at.push_back(k);
+              break;
+            }
+        check_unsliced_exchange(n, tr, {at.data(), at.size()});
+      },
+      TreeTraversal::PreOrder);
+}
+
+/// \return \p res read through \p tr as the value of \p nd: the time
+///         reversal first (BackendArrayOps::time_reverse, over the modes of
+///         \p nd; one that exchanges no halves is the conjugation alone and
+///         needs no backend op), then the phase, the conjugation and the
+///         bra<->ket relabeling (Result::apply_transform); \p res itself if
+///         \p tr is trivial or \p res is null
+/// \param sliced the positions of the modes of \p nd along which \p res is,
+///        or the result is to be, a slice (see check_unsliced_exchange)
+/// \throw std::runtime_error if \p tr is a time reversal that exchanges the
+///        halves of a mode and \p aops has no time_reverse
+/// \throw Exception if a mode \p tr exchanges is sliced
+template <meta::can_evaluate Node>
+[[nodiscard]] ResultPtr transform_result(
+    Node const& nd, ResultPtr res, CanonTransform tr,
+    BackendArrayOps const* aops, std::span<std::size_t const> sliced = {}) {
+  if (!res || tr.trivial()) return res;
+  // a time reversal that exchanges no halves is the conjugation alone
+  if (tr.time_reversed &&
+      std::ranges::all_of(*tr.time_reversed, [](HalfExchange h) {
+        return h == HalfExchange::None;
+      })) {
+    tr.conj = !tr.conj;
+    tr.time_reversed.reset();
+    if (tr.trivial()) return res;
+  }
+  if (tr.time_reversed) {
+    check_unsliced_exchange(nd, tr, sliced);
+    if (!aops || !aops->time_reverse)
+      throw std::runtime_error(
+          "a node read as a time-reversal image: no "
+          "BackendArrayOps::time_reverse installed on the eval cache "
+          "(CacheManager::set_array_ops)");
+    res = aops->time_reverse(*res, nd->canon_indices(), *tr.time_reversed);
+    tr.time_reversed.reset();
+    if (tr.trivial()) return res;
+  }
+  std::array<std::any, 2> const ann{std::any{nd->annot()},
+                                    std::any{nd->annot()}};
+  return res->apply_transform(tr, ann);
+}
+}  // namespace detail
+
+/// \brief The value \p res of a node turned into the array stored for it:
+///        the inverse of the node's whole CanonTransform, with none of the
 ///        trace or peak bookkeeping \c apply_canon_transform carries.
 ///
 /// \details The conversion the storage sites perform: a cell, a cache slot
 /// and a hoist slot hold the canonical orientation of a value while a
-/// production hands up the node's own oriented one, and the transform (phase,
-/// elementwise conjugation, bra<->ket relabeling) is an involution, so one
-/// application converts either way. The reading side goes through \c
-/// apply_canon_transform instead, where the transient second buffer belongs on
-/// the peak monitor.
+/// production hands up the node's own oriented one. The phase, the
+/// conjugation and the bra<->ket relabeling are involutions, a time reversal
+/// is not (F o F = -1 per mode it exchanges with a sign), so a store applies
+/// the inverse (see inverse(CanonTransform)) and a read the transform. The
+/// reading side goes through \c apply_canon_transform, where the transient
+/// second buffer belongs on the peak monitor, or \c read_canon_orientation.
 ///
 /// A null \p res passes through untouched and is never dereferenced -- a
 /// missing result is diagnosed where it is read -- and so does a trivial
 /// transform, with no allocation.
+/// \param aops the backend's time reversal, needed for a node read as a
+///        time-reversal image
+/// \param sliced the positions of the modes of \p nd along which the value is
+///        a slice (see detail::check_unsliced_exchange)
 template <meta::can_evaluate Node>
-[[nodiscard]] ResultPtr convert_canon_orientation(Node const& nd,
-                                                  ResultPtr res) {
-  auto const tr = nd->canon_transform();
-  if (!res || tr.trivial()) return res;
-  std::array<std::any, 2> const ann{std::any{nd->annot()},
-                                    std::any{nd->annot()}};
-  return res->apply_transform(tr, ann);
+[[nodiscard]] ResultPtr convert_canon_orientation(
+    Node const& nd, ResultPtr res, BackendArrayOps const* aops = nullptr,
+    std::span<std::size_t const> sliced = {}) {
+  eval::detail::TransformStoreScope const store{true};
+  return detail::transform_result(nd, std::move(res),
+                                  inverse(nd->canon_transform()), aops, sliced);
+}
+
+/// \brief The array \p res stored for a node read as the node's value: its
+///        whole CanonTransform, without the bookkeeping of
+///        \c apply_canon_transform (see \c convert_canon_orientation for the
+///        other direction)
+template <meta::can_evaluate Node>
+[[nodiscard]] ResultPtr read_canon_orientation(
+    Node const& nd, ResultPtr res, BackendArrayOps const* aops = nullptr,
+    std::span<std::size_t const> sliced = {}) {
+  eval::detail::TransformStoreScope const read{false};
+  return detail::transform_result(nd, std::move(res), nd->canon_transform(),
+                                  aops, sliced);
 }
 
 /// \brief Apply a result's node CanonTransform, with the trace event and peak
 ///        accounting that conversion carries.
 ///
 /// \details A cell/cache holds the canonical orientation of a value while
-/// every consumer wants the node's own oriented one; the transform (phase,
-/// elementwise conjugation, bra<->ket relabeling) is an involution, so one
-/// application converts either way. Shared by \c evaluate_impl (through its
-/// \c apply_phase lambda) and the ordered executor's \c
-/// detail::compute_cell, so both convert identically -- including the \c
-/// MultByPhase trace event, whose \c note_working_set call is what puts a
-/// materializing transform's transient second buffer on the peak monitor (a
-/// transform that only aliases its source allocates nothing and is charged
-/// nothing, see Result::is_buffer_alias()).
+/// every consumer wants the node's own oriented one. Shared by \c
+/// evaluate_impl (through its \c apply_phase lambda) and the ordered
+/// executor's \c detail::compute_cell, so both convert identically --
+/// including the \c MultByPhase trace event, whose \c note_working_set call
+/// is what puts a materializing transform's transient second buffer on the
+/// peak monitor (a transform that only aliases its source allocates nothing
+/// and is charged nothing, see Result::is_buffer_alias()).
 ///
 /// A trivial transform (the overwhelming majority) returns \p res untouched,
 /// with no event and no allocation.
+/// \param store if true, the inverse: the node's value \p res turned into
+///        the array stored for it (see \c convert_canon_orientation)
+/// \param sliced the positions of the modes of \p nd along which \p res is,
+///        or is to be, a slice (see detail::check_unsliced_exchange); if
+///        nullopt, those the forest-descent loops of \p cache slice
+///        (detail::exact_sliced_positions)
+/// \return \p r, an operand served from \p source (the value itself, a
+///         slice or a time-reversal view of it), or what stands for it while
+///         it keeps \p source alive (Result::holding_source): \p source is
+///         what the read was served -- a value its reader took over or that
+///         nobody else holds, a value loaded from disk, a slice, or a
+///         resident value (which log::working_set_given does not count
+///         again) -- so the view holds it through the op that consumes it.
+///         A \p source that is itself a holder (Result::held_value: a view or
+///         a slice keeping a value, which owns no bytes of its own -- an
+///         operand read through a transform, a sliced last read, a stored
+///         view) stands for what it holds, which is held in its place: a
+///         holder is never held, so the chain is one link deep for every
+///         caller and the working set counts the bytes it keeps.
+///         \p r itself if \p source is null or is \p r.
+[[nodiscard]] inline ResultPtr holding_source_of(ResultPtr r,
+                                                 ResultPtr const& source) {
+  if (!source || r == source) return r;
+  ResultPtr kept = source;
+  while (ResultPtr inner = kept->held_value()) kept = std::move(inner);
+  if (r == kept) return r;
+  if (auto h = r->holding_source(kept)) return h;
+  return r;
+}
+
 template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
           bool FHC>
-[[nodiscard]] ResultPtr apply_canon_transform(Node const& nd, ResultPtr res,
-                                              CacheManager<N, FHC>& cache) {
-  auto const tr = nd->canon_transform();
+[[nodiscard]] ResultPtr apply_canon_transform(
+    Node const& nd, ResultPtr res, CacheManager<N, FHC>& cache,
+    bool store = false,
+    std::optional<std::span<std::size_t const>> sliced = std::nullopt) {
+  auto const tr =
+      store ? inverse(nd->canon_transform()) : nd->canon_transform();
   if (tr.trivial()) return res;
 
   // The cache total is taken before the phase view exists: an entry that is
@@ -856,10 +1028,15 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
 
   ResultPtr post;
   auto const _ph0 = std::chrono::steady_clock::now();
+  eval::detail::TransformStoreScope const direction{store};
   auto time = detail::timed_eval_inplace([&]() {
-    std::array<std::any, 2> const ann{std::any{nd->annot()},
-                                      std::any{nd->annot()}};
-    post = res->apply_transform(tr, ann);
+    if (sliced) {
+      post = detail::transform_result(nd, res, tr, cache.array_ops(), *sliced);
+    } else {
+      auto const at = detail::exact_sliced_positions(nd, cache.batch_context());
+      post = detail::transform_result(nd, res, tr, cache.array_ops(),
+                                      {at.data(), at.size()});
+    }
   });
   eval::EvalImplTimeline::note_phase(_ph0);
 
@@ -875,7 +1052,8 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
         .mem_alloc = log::bytes(post),
         .mem_hwmark = {cache.note_working_set(hwmark, nd->hash_value())}};
     log::eval(stat,
-              std::format("[{}{}{}] {}", int(tr.phase), tr.conj ? "*" : "",
+              std::format("[{}{}{}{}] {}", int(tr.phase), tr.conj ? "*" : "",
+                          tr.time_reversed ? "Θ" : "",
                           tr.braket_swap ? "^T" : "", nd->label()),
               log::slice_home_annot(nd, cache.batch_context()));
   }
@@ -942,6 +1120,7 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
   // scalar*tensor early return, any op of the wet TA backend) leaves it unset,
   // and a stale value from a previous op must not be attributed here (it would
   // fold garbage into the identity-keyed tally).
+  eval::detail::last_op_transient_bytes() = 0;
   auto const run_and_tally = [&]() {
     eval::detail::last_op_flops() = -1.0;
     time = detail::timed_eval_inplace([&]() {
@@ -989,10 +1168,18 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
   SEQUANT_ASSERT(result);
 
   if constexpr (detail::trace(EvalTrace)) {
+    // An adjoint is a view of its operand (Result::apply_transform), which it
+    // keeps alive through the op that consumes it, as the TiledArray
+    // backend's view holds its parent: counted there once, and not again
+    // where a cache or the registry holds it (log::working_set_given).
+    if (node->op_type() == EvalOp::Adjoint)
+      result = holding_source_of(std::move(result), left);
     // A child fetched full aliases an already-counted buffer and is
     // skipped; an apply_phase / sliced / permuted child is a distinct buffer
-    // and is added (see log::working_set).
-    size_t const hwmark = log::working_set(cache, result, left, right);
+    // and is added (see log::working_set); so is a transient copy the op
+    // made of an operand (eval::detail::last_op_transient_bytes).
+    size_t const hwmark = log::working_set(cache, result, left, right) +
+                          eval::detail::last_op_transient_bytes();
     log::eval(log::EvalStat{.mode = log::eval_mode(node),
                             .time = time,
                             .mem_result = log::bytes(result),
@@ -1075,6 +1262,9 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
   // read again below) and add the (now aligned) right addend into
   // it: zero allocation here, unlike the fresh buffer sum() below
   // returns.
+  // a copy the accumulation makes of the addend (an addend that carries a
+  // time-reversal half-sign or half map), priced by the dry run
+  eval::detail::last_op_transient_bytes() = 0;
   time = detail::timed_eval_inplace([&]() {
     result = std::move(left);
     result->add_inplace(*right_aligned);
@@ -1091,7 +1281,8 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
     // logged above as its own Permute event) -- and mem_left/
     // mem_right are left unset, matching the "SumInplace | --- |
     // 0B" row of the EvalStat doc table above.
-    size_t const hwmark = log::working_set(cache, result, right_aligned);
+    size_t const hwmark = log::working_set(cache, result, right_aligned) +
+                          eval::detail::last_op_transient_bytes();
     log::eval(log::EvalStat{.mode = log::EvalMode::SumInplace,
                             .time = time,
                             .mem_result = log::bytes(result),
@@ -1160,8 +1351,11 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
 /// A leaf written in another order of an antisymmetric bundle (one whose bra
 /// or ket holds indices of several spaces), or with a state the spelling does
 /// not keep (an adjoint, a real-basis conjugation, a Kramers fold), differs
-/// from it by the node's \c leaf_transform, whose sign is its \c leaf_phase.
-/// That transform is not applied here: the array as served is the canonical
+/// from it by the node's \c leaf_transform (its \c canon_transform), whose
+/// sign is its \c canon_phase -- not its \c leaf_phase, the sign of its
+/// denoted spelling, which differs from it for a time-reversed leaf and for
+/// an anti-Hermitian one read through `{conj, braket_swap}`. That transform
+/// is not applied here: the array as served is the canonical
 /// orientation, which is what the cache and the cell registry hold (and a
 /// lazy or on-disk array is kept as it is), so each caller stores it as
 /// fetched and converts to the node's own oriented value once, with \c
@@ -1178,10 +1372,14 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename F,
                                           F const& leaf_evaluator,
                                           CacheManager<N, FHC>& cache) {
   ResultPtr result;
+  // what the leaf's server holds beside it while serving it (the dry run's
+  // DryRunLeafEvaluator::fetch_transient)
+  eval::detail::last_op_transient_bytes() = 0;
   auto time =
       detail::timed_eval_inplace([&]() { result = leaf_evaluator(node); });
   if constexpr (detail::trace(EvalTrace)) {
-    size_t const hwmark = log::working_set(cache, result);
+    size_t const hwmark = log::working_set(cache, result) +
+                          eval::detail::last_op_transient_bytes();
     log::eval(log::EvalStat{.mode = log::eval_mode(node),
                             .time = time,
                             .mem_result = log::bytes(result),
@@ -1195,16 +1393,17 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename F,
   // node's expr(): the orientation the cache and the cell registry hold,
   // which is what the callers store. Each of them (evaluate_impl's leaf
   // branch, the ordered executor's compute_cell) converts to the node's own
-  // oriented value ONCE on the way out (apply_canon_transform: the leaf's
-  // sign, its leaf_phase, together with the conjugation and the bra-ket
-  // exchange of its transform), so the fetch leaves the array as served.
+  // oriented value ONCE on the way out (apply_canon_transform: the whole
+  // transform -- its phase, the leaf's canon_phase, with the conjugation, the
+  // bra-ket exchange and the time reversal; not leaf_phase, the sign of the
+  // denoted spelling), so the fetch leaves the array as served.
   //
   // A leaf that stands for the result of an operation (EvalOpSetter::reset)
   // is the one whose expr() is as written: it has no leaf transform, the
   // evaluator serves its own oriented value, and that is converted to the
   // canonical orientation here, so that the callers treat every leaf alike.
   if (node->leaf_transform() == node->canon_transform()) return result;
-  return convert_canon_orientation(node, std::move(result));
+  return convert_canon_orientation(node, std::move(result), cache.array_ops());
 }
 
 /// \brief The per-build event bookkeeping: the \c SEQUANT_UT_BUILD_METER
@@ -1248,6 +1447,28 @@ ResultPtr evaluate_impl(Node const& node,         //
   // compute_cell).
   auto apply_phase = [&cache](auto const& nd, ResultPtr res) -> ResultPtr {
     return apply_canon_transform<EvalTrace>(nd, std::move(res), cache);
+  };
+  // What is served from a value no cache on the chain holds any more (a hit
+  // at the entry's last access) or ever held (a leaf not stored) keeps that
+  // value alive through the op that consumes it (holding_source_of). What is
+  // served from a value the chain holds through a non-trivial transform is a
+  // view of the value read as the consumer reads it -- the value, or its
+  // slice to the current block, which the dry run prices as an array of its
+  // own, as it does the same read with no transform -- and keeps that alive
+  // (\p as_read, the value sliced as the read slices it; a resident whole
+  // value is not counted again). Priced under the trace only, where working
+  // sets are sampled.
+  auto hold_read = [&cache](ResultPtr served, ResultPtr const& value,
+                            auto const& as_read) -> ResultPtr {
+    if constexpr (detail::trace(EvalTrace)) {
+      if (value && !value->is_on_disk() && !value->is_lazy()) {
+        if (!cache.chain_holds(value))
+          return holding_source_of(std::move(served), value);
+        if (served != value && served->is_buffer_alias())
+          return holding_source_of(std::move(served), as_read());
+      }
+    }
+    return served;
   };
 
   // Diagnostic (SEQUANT_EVAL_WARN_CACHE_IDENTITY): on every cache hit,
@@ -1377,8 +1598,11 @@ ResultPtr evaluate_impl(Node const& node,         //
                                                ResultPtr rb) -> ResultPtr {
     note_fresh_build(f.nd(), cache);
     if (!f.store_after) return rb;
-    auto ptr =
-        cache.store_and_access(f.nd(), apply_phase(f.nd(), std::move(rb)));
+    // the store turns the node's value into the array stored for it, the
+    // inverse of its transform (see convert_canon_orientation)
+    auto ptr = cache.store_and_access(
+        f.nd(), apply_canon_transform<EvalTrace>(f.nd(), std::move(rb), cache,
+                                                 /*store=*/true));
     if (detail::identity_storers_on())
       detail::identity_storers().try_emplace(
           f.nd()->hash_value(),
@@ -1432,7 +1656,9 @@ ResultPtr evaluate_impl(Node const& node,         //
             // slice it to the current block for the loops the fetch crossed.
             // A local hit (hops == 0) or the off path (empty batch_context)
             // is a no-op, leaving apply_phase()'s own result.
-            finalize(slice_to_use(apply_phase(f.nd(), m.ptr), f.nd(), m.hops));
+            finalize(hold_read(
+                slice_to_use(apply_phase(f.nd(), m.ptr), f.nd(), m.hops), m.ptr,
+                [&] { return slice_to_use(m.ptr, f.nd(), m.hops); }));
             break;
           }
           f.store_after = cache.exists(f.nd());
@@ -1473,8 +1699,13 @@ ResultPtr evaluate_impl(Node const& node,         //
               log::cache(f.nd(), cache,
                          log::label(f.nd(), cache.batch_context()));
           }
-          ResultPtr stored = apply_phase(f.nd(), std::move(result));
-          finalize(slice_to_use(stored, f.nd(), cache.batch_context().size()));
+          ResultPtr stored = apply_phase(f.nd(), result);
+          finalize(hold_read(
+              slice_to_use(stored, f.nd(), cache.batch_context().size()),
+              result, [&] {
+                return slice_to_use(result, f.nd(),
+                                    cache.batch_context().size());
+              }));
           break;
         }
 
@@ -2550,126 +2781,134 @@ template <Trace EvalTrace = Trace::Default, typename F,
     // empty residency cannot provide -- it is what distinguishes an off-path
     // all-full node (do not hoist) from an order-aware whole-nest invariant
     // (hoist to the root).
-    auto place_at_this_level =
-        [&](auto& scratch_cache, auto& parent_cache,
-            std::vector<node_t const*> const& member_roots) {
-          // The enclosing batch loops (strictly outer to this firing); this
-          // level's mode K and any inner loop are not in it. A node is
-          // hoistable here iff every residency (sliced_modes) mode is one of
-          // these outer loops: then it is invariant to this loop and to every
-          // inner loop, so its home is its deepest enclosing residency level
-          // and it is built once there. If a residency mode is K (loop-local)
-          // or an inner mode (its home is a deeper loop), it is not all-outer
-          // -> descend, so the deeper level handles it sliced. The deepest
-          // residency being outer <=> all residency outer (deepest is the max);
-          // a node carrying an inner mode is deliberately not hoisted at this
-          // outer level, since hoisting it would hold an aux carrier full over
-          // aux at the outer occ level.
-          auto const& ectx = parent_cache.batch_context();  // enclosing loops
-          auto in_ectx = [&ectx](Index const& m) -> bool {
-            for (auto const& e : ectx)
-              if (e.axis == m) return true;
-            return false;
-          };
-          auto residency_all_outer = [&in_ectx](node_t const& n) -> bool {
-            for (auto const& ix : n->sliced_modes())
-              if (!in_ectx(ix)) return false;
-            return true;
-          };
-          // Placement here is purely the seed, so an order-aware,
-          // residency-all-outer node is hoisted to its seed home (full on any
-          // demoted mode), including a node carrying an external
-          // node_slice_mask() stamp absent from its sliced_modes. A value
-          // cached at its seed home is the same value the descended path
-          // produces -- the Enter-stage slice-on-use slices it to the block
-          // when a nested external loop consumes it -- so this is a placement
-          // choice only, never a change of result. The table-driven ordered
-          // executor makes its own placement decisions on cells.
-          std::vector<node_t const*> targets;
-          // Iterative pre-order (explicit stack): a member root can be the node
-          // `evaluate` was called on -- a forest root, i.e. the residual's
-          // single in-place Sum tree, whose left spine is as deep as the term
-          // count -- so a recursive descent here is O(spine) in call frames.
-          // Right pushed before left, so the pop order is the recursion's
-          // pre-order and `targets` comes out in the same order.
-          auto collect = [&](node_t const& root) -> void {
-            std::vector<node_t const*> stack{&root};
-            while (!stack.empty()) {
-              node_t const& n = *stack.back();
-              stack.pop_back();
-              if (n.leaf()) continue;
-              if (n->batch_order_aware() && residency_all_outer(n) &&
-                  !subtree_any(n, is_volatile)) {
-                auto shares = [&](node_t const* p) { return eq(*p, n); };
-                if (std::none_of(targets.begin(), targets.end(), shares))
-                  targets.push_back(&n);
-                continue;  // built as a unit -- do not descend into it
-              }
-              stack.push_back(&n.right());
-              stack.push_back(&n.left());
-            }
-          };
-          for (node_t const* m : member_roots) {
-            if (m->leaf()) continue;
-            collect(m->left());
-            collect(m->right());
+    auto place_at_this_level = [&](auto& scratch_cache, auto& parent_cache,
+                                   std::vector<node_t const*> const&
+                                       member_roots) {
+      // The enclosing batch loops (strictly outer to this firing); this
+      // level's mode K and any inner loop are not in it. A node is
+      // hoistable here iff every residency (sliced_modes) mode is one of
+      // these outer loops: then it is invariant to this loop and to every
+      // inner loop, so its home is its deepest enclosing residency level
+      // and it is built once there. If a residency mode is K (loop-local)
+      // or an inner mode (its home is a deeper loop), it is not all-outer
+      // -> descend, so the deeper level handles it sliced. The deepest
+      // residency being outer <=> all residency outer (deepest is the max);
+      // a node carrying an inner mode is deliberately not hoisted at this
+      // outer level, since hoisting it would hold an aux carrier full over
+      // aux at the outer occ level.
+      auto const& ectx = parent_cache.batch_context();  // enclosing loops
+      auto in_ectx = [&ectx](Index const& m) -> bool {
+        for (auto const& e : ectx)
+          if (e.axis == m) return true;
+        return false;
+      };
+      auto residency_all_outer = [&in_ectx](node_t const& n) -> bool {
+        for (auto const& ix : n->sliced_modes())
+          if (!in_ectx(ix)) return false;
+        return true;
+      };
+      // Placement here is purely the seed, so an order-aware,
+      // residency-all-outer node is hoisted to its seed home (full on any
+      // demoted mode), including a node carrying an external
+      // node_slice_mask() stamp absent from its sliced_modes. A value
+      // cached at its seed home is the same value the descended path
+      // produces -- the Enter-stage slice-on-use slices it to the block
+      // when a nested external loop consumes it -- so this is a placement
+      // choice only, never a change of result. The table-driven ordered
+      // executor makes its own placement decisions on cells.
+      std::vector<node_t const*> targets;
+      // Iterative pre-order (explicit stack): a member root can be the node
+      // `evaluate` was called on -- a forest root, i.e. the residual's
+      // single in-place Sum tree, whose left spine is as deep as the term
+      // count -- so a recursive descent here is O(spine) in call frames.
+      // Right pushed before left, so the pop order is the recursion's
+      // pre-order and `targets` comes out in the same order.
+      auto collect = [&](node_t const& root) -> void {
+        std::vector<node_t const*> stack{&root};
+        while (!stack.empty()) {
+          node_t const& n = *stack.back();
+          stack.pop_back();
+          if (n.leaf()) continue;
+          if (n->batch_order_aware() && residency_all_outer(n) &&
+              !subtree_any(n, is_volatile)) {
+            auto shares = [&](node_t const* p) { return eq(*p, n); };
+            if (std::none_of(targets.begin(), targets.end(), shares))
+              targets.push_back(&n);
+            continue;  // built as a unit -- do not descend into it
           }
-          if (targets.empty()) return;
-          // Wire the scope chain only when there is something to hoist, which
-          // keeps the off path unwired.
-          scratch_cache.set_parent(&parent_cache);
-          auto in_residency = [](node_t const& n, Index const& m) -> bool {
-            auto const& sm = n->sliced_modes();
-            return std::find(sm.begin(), sm.end(), m) != sm.end();
-          };
-          for (node_t const* dptr : targets) {
-            node_t const& d = *dptr;
-            // Home level = deepest enclosing-context entry whose mode is in d's
-            // residency (sliced_modes); -1 => invariant to the whole nest
-            // (chain root).
-            int rl = -1;
-            for (int i = static_cast<int>(ectx.size()) - 1; i >= 0; --i)
-              if (in_residency(d, ectx[i].axis)) {
-                rl = i;
-                break;
-              }
-            // Locate the level-rl cache by walking up from parent_cache (the
-            // level depth-1 cache): rl == -1 => the chain root (the real/term
-            // cache); rl >= 0 => the scratch (depth-1 - rl) hops up. Runtime
-            // nest depth aligns with the scope-chain position (each realized
-            // loop = one context entry = one scratch level).
-            auto* target = &parent_cache;
-            if (rl == -1) {
-              while (target->parent()) target = target->parent();
-            } else {
-              // Release-safe guard (SEQUANT_ASSERT elides in release): never
-              // walk the chain off its end and dereference a null parent.
-              if (rl > static_cast<int>(depth) - 1)
-                throw Exception(
-                    "hoist home level not strictly outer to this loop");
-              for (int lvl = static_cast<int>(depth) - 1; lvl > rl; --lvl) {
-                auto* const p = target->parent();
-                if (!p)
-                  throw Exception(
-                      "hoist walk-up exceeded the scope chain (a single-batch "
-                      "sliced mode may have shifted the runtime nest depth)");
-                target = p;
-              }
-            }
-            target->ensure_hoist_slot(d);
-            if (target->alive(d)) continue;  // built already in a broader scope
-            // Build the whole invariant once on a fresh cache via the variadic
-            // evaluate(n, sliced_leaf) (empty cache, no custom evaluator, so no
-            // re-entry into this batched evaluator). `sliced_leaf` slices the
-            // enclosing loops d carries (up to its home level); the loops it
-            // does not carry pass through unsliced (built full over its deeper
-            // / invariant modes). Store under the same canonical-orientation
-            // convention the batched member store uses.
-            ResultPtr built = evaluate_impl<EvalTrace>(d, sliced_leaf);
-            (void)target->store_and_access(
-                d, convert_canon_orientation(d, std::move(built)));
+          stack.push_back(&n.right());
+          stack.push_back(&n.left());
+        }
+      };
+      for (node_t const* m : member_roots) {
+        if (m->leaf()) continue;
+        collect(m->left());
+        collect(m->right());
+      }
+      if (targets.empty()) return;
+      // Wire the scope chain only when there is something to hoist, which
+      // keeps the off path unwired.
+      scratch_cache.set_parent(&parent_cache);
+      auto in_residency = [](node_t const& n, Index const& m) -> bool {
+        auto const& sm = n->sliced_modes();
+        return std::find(sm.begin(), sm.end(), m) != sm.end();
+      };
+      for (node_t const* dptr : targets) {
+        node_t const& d = *dptr;
+        // Home level = deepest enclosing-context entry whose mode is in d's
+        // residency (sliced_modes); -1 => invariant to the whole nest
+        // (chain root).
+        int rl = -1;
+        for (int i = static_cast<int>(ectx.size()) - 1; i >= 0; --i)
+          if (in_residency(d, ectx[i].axis)) {
+            rl = i;
+            break;
           }
-        };
+        // Locate the level-rl cache by walking up from parent_cache (the
+        // level depth-1 cache): rl == -1 => the chain root (the real/term
+        // cache); rl >= 0 => the scratch (depth-1 - rl) hops up. Runtime
+        // nest depth aligns with the scope-chain position (each realized
+        // loop = one context entry = one scratch level).
+        auto* target = &parent_cache;
+        if (rl == -1) {
+          while (target->parent()) target = target->parent();
+        } else {
+          // Release-safe guard (SEQUANT_ASSERT elides in release): never
+          // walk the chain off its end and dereference a null parent.
+          if (rl > static_cast<int>(depth) - 1)
+            throw Exception("hoist home level not strictly outer to this loop");
+          for (int lvl = static_cast<int>(depth) - 1; lvl > rl; --lvl) {
+            auto* const p = target->parent();
+            if (!p)
+              throw Exception(
+                  "hoist walk-up exceeded the scope chain (a single-batch "
+                  "sliced mode may have shifted the runtime nest depth)");
+            target = p;
+          }
+        }
+        target->ensure_hoist_slot(d);
+        if (target->alive(d)) continue;  // built already in a broader scope
+        // Build the whole invariant once on a fresh cache (no custom
+        // evaluator, so no re-entry into this batched evaluator) with the
+        // backend's array ops, which a node read as a time-reversal image
+        // needs. `sliced_leaf` slices the enclosing loops d carries (up to
+        // its home level); the loops it does not carry pass through
+        // unsliced (built full over its deeper / invariant modes). The
+        // fresh cache has no batch context, so the modes those loops
+        // slice are checked here, node by node: a time reversal must not
+        // exchange the halves of one of them. Store under the same
+        // canonical-orientation convention the batched member store uses.
+        detail::check_unsliced_subtree(d, cache.batch_context());
+        auto build_cache = std::remove_cvref_t<decltype(cache)>::empty();
+        build_cache.set_array_ops(cache.array_ops());
+        ResultPtr built = evaluate_impl<EvalTrace>(d, sliced_leaf, build_cache);
+        auto const at =
+            detail::exact_sliced_positions(d, cache.batch_context());
+        (void)target->store_and_access(
+            d, convert_canon_orientation(d, std::move(built), cache.array_ops(),
+                                         {at.data(), at.size()}));
+      }
+    };
 
     // DEBUG (behavior-neutral): log the trigger's depth, picked mode + kind,
     // and its full node_slice_mask() annotation + result indices, to diagnose
@@ -2984,8 +3223,12 @@ template <Trace EvalTrace = Trace::Default, typename F,
           trigger_result = std::move(acc[m]);
           continue;
         }
+        auto const at =
+            detail::exact_sliced_positions(*mem, cache.batch_context());
         (void)cache.store_and_access(
-            *mem, convert_canon_orientation(*mem, std::move(acc[m])));
+            *mem, convert_canon_orientation(*mem, std::move(acc[m]),
+                                            cache.array_ops(),
+                                            {at.data(), at.size()}));
       }
     }
     if (log::printing()) {
