@@ -174,6 +174,25 @@ summed (SeQuant reads an index in exactly two slots as summed), and a summed one
 rejects every such label, also an external one that stands in no slot, rather than tell these cases apart. A term whose
 Kronecker delta joins disjoint index spaces is zero and is dropped before this check.
 
+Derivatives by tensors
+-------------------------
+
+``tensor_derivatives`` turns ``diff``'s convention into a density. ``diff`` sums the positional gradient over all
+operations of the variable, so that summing its result against a change of the leaves over one block counts every
+block of the orbit once per operation that keeps the block. The leaves with a label are therefore grouped into classes
+of blocks that the operations map onto one another, one variable is spelled per class, and its derivative is divided by
+the number of operations that keep its block. Two blocks may share some of their elements without being one block:
+``f{p;a}`` and ``f{i;a}``, or ``g{i,p;a,a}`` and its image ``g{p,i;a,a}``. ``diff`` by one of them would also find the
+leaves of the other, which hold some of its elements, and the sum over the entries would count those leaves twice. The
+engine is therefore told to take, for each spelling of the variable, only the leaves over the very spaces of that
+spelling (``Leaves::SameBlock``): each entry is the derivative by the leaves of its own class, and the derivative by an
+element that several entries hold is the sum of theirs. ``mbpt::spbasis_rotation_gradient`` needs no derivative: it
+substitutes the rotated index in one slot at a time, and the tests check the two against each other on the CCSD
+Lagrangian. A leaf with a definition is treated by the product rule over its occurrences: the occurrence is replaced by
+the derivative of its expression, instantiated at the indices of the occurrence, with the slots that hold those indices
+held fixed, since they rotate as the slots of the leaf itself. The tests check this against the function with the
+definition written out.
+
 The judge
 -----------
 

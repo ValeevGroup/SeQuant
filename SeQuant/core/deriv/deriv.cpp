@@ -227,14 +227,30 @@ bool meets(const Index& l, const Index& y_l) {
          l.proto_indices().size() == y_l.proto_indices().size();
 }
 
+/// which leaves hold elements of a spelling of the variable
+enum class Leaves {
+  /// those of every block that shares elements with the spelling's: the
+  /// derivative by the elements
+  Overlapping,
+  /// those of the spelling's block alone, the leaves of other blocks held
+  /// fixed: the derivative by the block
+  SameBlock
+};
+
 /// whether @p f , as it is written, is a leaf of the block of the spelling
 /// @p y : the label and ranks of y, and in each slot a slot that meets() y's
-bool leaf_of(const ExprPtr& f, const Tensor& y) {
+/// and, for Leaves::SameBlock, is over the basis of y's
+bool leaf_of(const ExprPtr& f, const Tensor& y,
+             Leaves leaves = Leaves::Overlapping) {
   if (!f->is<Tensor>()) return false;
   const auto& t = f->as<Tensor>();
   return t.label() == y.label() && t.bra_rank() == y.bra_rank() &&
          t.ket_rank() == y.ket_rank() && t.aux_rank() == y.aux_rank() &&
-         std::ranges::equal(t.slots(), y.slots(), meets);
+         std::ranges::equal(
+             t.slots(), y.slots(), [leaves](const Index& l, const Index& y_l) {
+               return meets(l, y_l) && (leaves == Leaves::Overlapping ||
+                                        l.basis() == y_l.basis());
+             });
 }
 
 /// the derivative of @p leaf by @p y : the Kronecker delta of each label of
@@ -313,8 +329,10 @@ container::svector<Elementary> elementary(
 /// the definitions of tensor leaves that diff() differentiates through
 using Definitions = container::svector<ResultExpr>;
 
-/// @return the definition in @p defs of a leaf @p t : the one whose head has
-/// t's label and ranks, or nullptr if there is none
+}  // namespace
+
+namespace detail {
+
 const ResultExpr* definition_of(const Tensor& t, const Definitions& defs) {
   for (const auto& d : defs)
     if (d.label() == t.label() && d.bra().size() == t.bra_rank() &&
@@ -323,9 +341,6 @@ const ResultExpr* definition_of(const Tensor& t, const Definitions& defs) {
   return nullptr;
 }
 
-/// @return the expression of the definition @p def of the leaf @p leaf ,
-/// with the slots of the head renamed to those of the leaf, slot by slot, and
-/// the summed indices to temporary ones whose labels are not in @p taken
 ExprPtr instantiate(const ResultExpr& def, const Tensor& leaf,
                     container::set<std::wstring> taken) {
   container::map<Index, Index> renames;
@@ -348,6 +363,13 @@ ExprPtr instantiate(const ResultExpr& def, const Tensor& leaf,
   return result;
 }
 
+}  // namespace detail
+
+namespace {
+
+using detail::definition_of;
+using detail::instantiate;
+
 /// the labels of the indices of the @p factors of a term and of @p y
 container::set<std::wstring> labels_of(
     const container::svector<ExprPtr>& factors, const ExprPtr& y) {
@@ -362,9 +384,9 @@ container::set<std::wstring> labels_of(
 /// with elementary() for a leaf of y's label, the scalar rule for a scalar
 /// @p y , the power rule for a TensorPower of a leaf of y's label, and the
 /// chain rule through the definitions @p defs for a leaf (or a TensorPower of
-/// one) that has one
+/// one) that has one; @p leaves selects the leaves of y
 ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
-                const Definitions& defs) {
+                const Definitions& defs, Leaves leaves) {
   container::vector<ExprPtr> result;
   for (const auto& [scalar, factors, externals] : terms) {
     const auto product = [&](std::size_t skip,
@@ -399,7 +421,7 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
         return e == 1 ? ex<Constant>(1)
                       : ex<Constant>(e) * pow(b->clone(), e - 1);
       };
-      if (y->is<Tensor>() && leaf_of(base, y->as<Tensor>())) {
+      if (y->is<Tensor>() && leaf_of(base, y->as<Tensor>(), leaves)) {
         for (const auto& r : elementary(leaf, y->as<Tensor>(), externals)) {
           SEQUANT_ASSERT(!r.unrenamed);
           auto p = product(k, r.renames);
@@ -419,7 +441,7 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
       const auto inner_terms =
           split_terms(instantiate(*def, leaf, labels_of(factors, y)),
                       /*with_externals=*/y->is<Tensor>(), leaf_slots);
-      auto inner = one_way(inner_terms, y, defs);
+      auto inner = one_way(inner_terms, y, defs, leaves);
       expand(inner);
       // per term of the derivative of the definition, a Kronecker delta of a
       // summed index of this term with an index of y is summed away, as
@@ -724,9 +746,10 @@ container::svector<Spelling> all_spellings(const ExprPtr& x,
 /// throws, with the message starting with @p where , for an input whose
 /// derivative is not defined: the tensor @p x , accepted by check_variable(),
 /// its spellings @p ys (by_one()), and the @p terms of the function, renamed
-/// apart from x
+/// apart from x; @p leaves selects the leaves of a spelling
 void check(const container::svector<Term>& terms, const ExprPtr& x,
-           const container::svector<Spelling>& ys, const std::string& where) {
+           const container::svector<Spelling>& ys, const std::string& where,
+           Leaves leaves) {
   const auto reject = [&where](const char* text) {
     throw Exception(where + text);
   };
@@ -769,7 +792,7 @@ void check(const container::svector<Term>& terms, const ExprPtr& x,
         check_symmetries(b, r->as<Tensor>(), where);
       for (const auto& y : ys) {
         const auto& y_t = y.first->as<Tensor>();
-        if (!leaf_of(base, y_t)) continue;
+        if (!leaf_of(base, y_t, leaves)) continue;
         check_layout(b, y_t, where);
         if (std::ranges::any_of(elementary(b, y_t, externals),
                                 &Elementary::unrenamed))
@@ -848,9 +871,10 @@ void check_definitions(const Definitions& defs, const ExprPtr& x,
 /// the derivative of @p E by the one variable @p x : the sum over the
 /// spellings of x of their phase times the derivative by each, through the
 /// definitions @p defs ; the indices @p known are external wherever they
-/// stand
+/// stand, and @p leaves selects the leaves of a spelling
 ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
-               const container::set<Index>& known) {
+               const container::set<Index>& known,
+               Leaves leaves = Leaves::Overlapping) {
   const std::string where = "deriv::diff: ";
   auto e = E->clone();
   expand(e);
@@ -860,7 +884,7 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
   auto terms = split_terms(e, /*with_externals=*/x->is<Tensor>(), known);
   ExprPtr result;
   if (x->is<Variable>()) {
-    result = one_way(terms, x, defs);
+    result = one_way(terms, x, defs, leaves);
   } else {
     // the spellings of x, and those of its adjoint where that holds the same
     // elements and the bra-ket exchange is no operation of x
@@ -868,7 +892,7 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
     const auto ys =
         all_spellings(x, adjoint_holds_elements(t) && !exchanges(t));
     rename_apart(terms, x);
-    check(terms, x, ys, where);
+    check(terms, x, ys, where, leaves);
     // the leaves the definitions differentiate through are checked as those
     // of the function are
     for (const auto& d : defs) {
@@ -885,11 +909,11 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
       head.transform_indices(fresh);
       auto d_terms = split_terms(instantiate(d, head, std::move(taken)), true);
       rename_apart(d_terms, x);
-      check(d_terms, x, ys, where);
+      check(d_terms, x, ys, where, leaves);
     }
     for (const auto& [y, phase] : ys) {
       auto by_y = ex<Constant>(phase) *
-                  block_sum(one_way(terms, y, defs), y->as<Tensor>());
+                  block_sum(one_way(terms, y, defs, leaves), y->as<Tensor>());
       result = result ? result + by_y : by_y;
     }
   }
@@ -918,6 +942,148 @@ ExprPtr diff(const ExprPtr& E, const container::svector<ExprPtr>& variables,
     for (const auto& i : get_used_indices(x)) known.insert(i);
   }
   return result;
+}
+
+namespace {
+
+/// the bases of the slots of a block: bra, ket, auxiliary
+struct Block {
+  container::svector<IndexBasis> bra, ket, aux;
+  bool operator==(const Block&) const = default;
+};
+
+Block block_of(const Tensor& t) {
+  Block result;
+  for (const auto& i : t.bra()) result.bra.push_back(i.basis());
+  for (const auto& i : t.ket()) result.ket.push_back(i.basis());
+  for (const auto& i : t.aux()) result.aux.push_back(i.basis());
+  return result;
+}
+
+/// the images of the block @p b of the tensor @p t under the operations of
+/// t, one per operation: the permutations of the slots of each side
+/// (Symmetry::Antisymm) or of the columns (column symmetry, equal ranks),
+/// each also followed by the exchange of bra and ket where diff() reads the
+/// leaves at the exchanged position as elements of t: as an operation
+/// (exchanges()), or as the adjoint spelling of a tensor with bra-ket
+/// symmetry
+container::svector<Block> images(const Tensor& t, const Block& b) {
+  const bool antisymm = t.symmetry() == Symmetry::Antisymm;
+  const bool columns = column_symmetric(t) && b.bra.size() == b.ket.size();
+  const bool exchange = t.braket_symmetry() != BraKetSymmetry::Nonsymm &&
+                        adjoint_holds_elements(t);
+  container::svector<std::size_t> order_B(b.bra.size()), order_K(b.ket.size());
+  std::iota(order_B.begin(), order_B.end(), std::size_t{0});
+  std::iota(order_K.begin(), order_K.end(), std::size_t{0});
+  const auto permuted = [](const auto& slots, const auto& order) {
+    container::svector<IndexBasis> result;
+    for (const auto k : order) result.push_back(slots[k]);
+    return result;
+  };
+  container::svector<Block> result;
+  do {
+    do {
+      Block image{permuted(b.bra, order_B),
+                  permuted(b.ket, columns ? order_B : order_K), b.aux};
+      result.push_back(image);
+      if (exchange) {
+        std::swap(image.bra, image.ket);
+        result.push_back(std::move(image));
+      }
+    } while (antisymm && std::next_permutation(order_K.begin(), order_K.end()));
+  } while ((antisymm || columns) &&
+           std::next_permutation(order_B.begin(), order_B.end()));
+  return result;
+}
+
+}  // namespace
+
+container::svector<TensorDerivative> tensor_derivatives(
+    const ExprPtr& E, std::wstring_view label,
+    const container::svector<ResultExpr>& definitions) {
+  const std::string where = "deriv::tensor_derivatives: ";
+  if (!E) throw Exception(where + "null argument");
+  // the leaves with the label, one per class of blocks, and the labels in
+  // use; a leaf spelled as the adjoint, where that holds the elements of the
+  // tensor with the label, counts as its adjoint
+  container::svector<ExprPtr> leaves;
+  container::svector<container::svector<Block>> classes;
+  container::set<std::wstring> taken;
+  const auto visit = [&](const auto& self, const ExprPtr& expr) -> void {
+    auto e = expr->clone();
+    expand(e);
+    for (const auto& term : terms_of(e))
+      for (const auto& f : split(term).second) {
+        for (const auto& i : get_used_indices(f)) taken.emplace(i.label());
+        auto base = f->is<TensorPower>() ? f->as<TensorPower>().base() : f;
+        if (!base->is<Tensor>()) continue;
+        // the leaves that E holds through a definition are over the spaces
+        // of this use of it
+        if (const auto* def = definition_of(base->as<Tensor>(), definitions)) {
+          if (std::ranges::any_of(base->as<Tensor>().slots(),
+                                  &Index::has_proto_indices))
+            throw Exception(
+                "deriv::diff: a leaf with a definition has protoindices");
+          self(self, instantiate(*def, base->as<Tensor>(), taken));
+          continue;
+        }
+        if (base->as<Tensor>().label() != label) {
+          auto flipped = adjoint(base);
+          if (flipped->as<Tensor>().label() != label ||
+              !adjoint_holds_elements(flipped->as<Tensor>()))
+            continue;
+          base = flipped;
+        }
+        const auto& t = base->as<Tensor>();
+        if (std::ranges::any_of(t.slots(), &Index::has_proto_indices))
+          throw Exception(where + "a leaf with the label has protoindices");
+        const auto b = block_of(t);
+        if (std::ranges::any_of(classes, [&b](const auto& c) {
+              return std::ranges::find(c, b) != c.end();
+            }))
+          continue;
+        leaves.push_back(base);
+        classes.push_back(images(t, b));
+      }
+  };
+  // no definition depends on itself
+  check_definitions(definitions, ex<Tensor>(label, bra{}, ket{}),
+                    "deriv::diff: ");
+  visit(visit, E);
+
+  container::svector<TensorDerivative> result;
+  const auto unused = unused_label_validator(std::move(taken));
+  for (std::size_t k = 0; k != leaves.size(); ++k) {
+    // the leaf under index names of its own
+    auto x = leaves[k]->clone();
+    container::svector<Index> bra, ket, aux;
+    for (const auto& i : x->as<Tensor>().bra())
+      bra.push_back(temporary(i, unused));
+    for (const auto& i : x->as<Tensor>().ket())
+      ket.push_back(temporary(i, unused));
+    for (const auto& i : x->as<Tensor>().aux())
+      aux.push_back(temporary(i, unused));
+    auto& x_t = x->as<Tensor>();
+    x_t.set_bra({bra.begin(), bra.end()});
+    x_t.set_ket({ket.begin(), ket.end()});
+    x_t.set_aux({aux.begin(), aux.end()});
+    const auto& block = classes[k].front();
+    const auto n = std::ranges::count(classes[k], block);
+    // by the leaves of this block and of its images alone: a leaf of a block
+    // that shares some of their elements is that of another entry
+    auto gradient = by_one(E, x, definitions, {}, Leaves::SameBlock);
+    if (gradient->is_zero()) continue;
+    gradient = ex<Constant>(rational(1, n)) * gradient;
+    expand(gradient);
+    rapid_simplify(gradient);
+    result.push_back({std::move(x), std::move(gradient)});
+  }
+  return result;
+}
+
+container::svector<TensorDerivative> tensor_derivatives(
+    const ExprPtr& E, std::wstring_view label) {
+  return tensor_derivatives(E, label, {});
 }
 
 ExprPtr at_zero(const ExprPtr& E,
