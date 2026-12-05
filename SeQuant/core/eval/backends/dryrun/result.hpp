@@ -5,6 +5,7 @@
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/eval/backend_array_ops.hpp>
 #include <SeQuant/core/eval/backends/dryrun/cost_model_object.hpp>
+#include <SeQuant/core/eval/op_counts.hpp>
 #include <SeQuant/core/eval/result.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/logger.hpp>
@@ -18,9 +19,12 @@
 #include <algorithm>
 #include <any>
 #include <array>
+#include <atomic>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <utility>
 
 namespace sequant::eval::dryrun {
@@ -48,6 +52,178 @@ using AssembledCoverage =
 class ResultDryRun;
 class ResultDryRunNested;
 
+/// The time-reversal state a dry-run token carries: the half maps pending on
+/// it, one per index (canon order; empty = none), as the TiledArray backend's
+/// view of an image carries them (the outer ones as a tile swap and a sign on
+/// the ⇓ half, the inner ones as half maps of every cell), and whether it was
+/// read as a view of the value it was read from (it owns no bytes then).
+struct ImageState {
+  container::svector<sequant::detail::HalfMap> pending;
+  bool view = false;
+  /// the value this token keeps alive beside itself (Result::holding_source):
+  /// one its reader took over, of which the token is a view or a slice, as
+  /// the TiledArray backend's view holds its parent; null if none. Counted
+  /// once by a working-set sample (Result::held_value), not in the token's
+  /// size_in_bytes()
+  ResultPtr held;
+  /// the token is the dry run's relabeling (permute()) of a value that owns
+  /// its array and has half-signs or half maps pending: an array of its own
+  /// here, which stands for the one copy the TiledArray backend makes of the
+  /// value when an accumulation consumes it (its relabeling is lazy), so
+  /// add_inplace() does not price that copy again
+  bool relabeled = false;
+};
+
+namespace detail {
+
+/// \return the time-reversal state of the dry-run token \p r, or null if
+///         \p r is no dry-run tensor token (a scalar)
+[[nodiscard]] inline ImageState const* image_of(Result const& r);
+/// \return the bytes the dry-run token \p r holds when materialized
+[[nodiscard]] inline std::size_t owned_bytes_of(Result const& r);
+/// sets the time-reversal state of the dry-run token \p r
+inline void set_image_of(Result& r, ImageState s);
+
+/// which operands of an operation are copied (see placement_copies())
+struct OperandCopies {
+  bool l = false, r = false;
+};
+
+/// The copies of \p c: prices them as transient copies of the operation
+/// (eval::detail::last_op_transient_bytes()) and adds them to
+/// eval::detail::priced_copies().
+/// \return their bytes
+inline std::size_t price_transient_copies(OperandCopies c, std::size_t lsize,
+                                          std::size_t rsize) {
+  std::size_t const lb = c.l ? lsize : 0, rb = c.r ? rsize : 0;
+  eval::detail::note_priced_copy(lb);
+  eval::detail::note_priced_copy(rb);
+  eval::detail::last_op_transient_bytes() += lb + rb;
+  return lb + rb;
+}
+
+/// \return which operands a product of the operands \p l and \p r
+///         (annotations, pending half maps and sizes in bytes) into \p c
+///         copies to place their pending time-reversal half-signs and inner
+///         half maps, by the TiledArray backend's rules (move_signs,
+///         place_inner_maps): an outer half-sign both operands carry
+///         cancels, one on a label the result carries goes to the result in
+///         place, one on a contracted label onto the smaller operand, one on
+///         a label only its operand carries stays there; an inner half map
+///         cancels on a contracted label both operands map alike (else the
+///         composite goes onto the smaller operand), goes to the result on a
+///         kept label, on a Hadamard label leaves the smaller operand the
+///         composite of the two, and stays on an operand that alone carries
+///         its label. An operand left with a sign or a map is copied once.
+///         An outer exchange without a sign is a tile alias: no copy.
+[[nodiscard]] inline OperandCopies placement_copies(
+    annot_t const& l, container::svector<sequant::detail::HalfMap> const& lp,
+    std::size_t lsize, annot_t const& r,
+    container::svector<sequant::detail::HalfMap> const& rp, std::size_t rsize,
+    annot_t const& c) {
+  using sequant::detail::HalfMap;
+  using sequant::detail::signs_a_half;
+  using sequant::detail::split_sign;
+  if (lp.empty() && rp.empty()) return {};
+  auto const pend = [](auto const& p, std::size_t k) {
+    return k < p.size() ? p[k] : HalfMap{};
+  };
+  auto const find = [](annot_t const& a,
+                       Index const& ix) -> std::optional<std::size_t> {
+    for (std::size_t k = 0; k != a.size(); ++k)
+      if (a[k] == ix) return k;
+    return std::nullopt;
+  };
+  bool copy_l = false, copy_r = false, to_smaller = false;
+  bool const l_smaller = lsize < rsize;
+  auto const outer = [&](annot_t const& x, auto const& xp, annot_t const& y,
+                         auto const& yp, bool& copy_x) {
+    for (std::size_t k = 0; k != x.size(); ++k) {
+      if (x[k].has_proto_indices() || !signs_a_half(pend(xp, k))) continue;
+      auto const j = find(y, x[k]);
+      if (j && signs_a_half(pend(yp, *j))) continue;  // cancels
+      if (find(c, x[k])) continue;                    // onto the result
+      if (j)
+        to_smaller = true;
+      else
+        copy_x = true;
+    }
+  };
+  outer(l, lp, r, rp, copy_l);
+  outer(r, rp, l, lp, copy_r);
+  auto const inner = [&](annot_t const& x, auto const& xp, annot_t const& y,
+                         auto const& yp, bool& copy_x, bool x_is_l) {
+    for (std::size_t k = 0; k != x.size(); ++k) {
+      if (!x[k].has_proto_indices()) continue;
+      auto const mx = pend(xp, k);
+      auto const j = find(y, x[k]);
+      auto const my = j ? pend(yp, *j) : HalfMap{};
+      if (mx.identity() && my.identity()) continue;
+      if (!j) {
+        if (!find(c, x[k])) copy_x = true;  // summed within the operand
+        continue;                           // else kept: onto the result
+      }
+      if (!x_is_l) continue;  // a shared label is placed once, from l
+      if (!find(c, x[k])) {
+        // contracted
+        if (!split_sign(mx.transposed() * my).second.identity())
+          to_smaller = true;
+      } else {
+        // Hadamard: the bigger operand's exchange to the result
+        HalfMap const big = l_smaller ? my : mx, small = l_smaller ? mx : my;
+        if (!split_sign(big.transposed() * small).second.identity())
+          to_smaller = true;
+      }
+    }
+  };
+  inner(l, lp, r, rp, copy_l, true);
+  inner(r, rp, l, lp, copy_r, false);
+  if (to_smaller) (l_smaller ? copy_l : copy_r) = true;
+  return {copy_l, copy_r};
+}
+
+/// \return the bytes of placement_copies()
+[[nodiscard]] inline std::size_t placement_copy_bytes(
+    annot_t const& l, container::svector<sequant::detail::HalfMap> const& lp,
+    std::size_t lsize, annot_t const& r,
+    container::svector<sequant::detail::HalfMap> const& rp, std::size_t rsize,
+    annot_t const& c) {
+  auto const cp = placement_copies(l, lp, lsize, r, rp, rsize, c);
+  return (cp.l ? lsize : 0) + (cp.r ? rsize : 0);
+}
+
+/// \return whether a value annotated \p x with the pending half maps \p xp
+///         is materialized by a consumer that is a TiledArray expression: it
+///         carries an outer half-sign or an inner half map (no expression
+///         spells them)
+[[nodiscard]] inline bool needs_copy(
+    annot_t const& x, container::svector<sequant::detail::HalfMap> const& xp) {
+  for (std::size_t k = 0; k < x.size() && k < xp.size(); ++k)
+    if (x[k].has_proto_indices() ? !xp[k].identity()
+                                 : sequant::detail::signs_a_half(xp[k]))
+      return true;
+  return false;
+}
+
+/// \return which operands a sum copies: each operand with an outer half-sign
+///         or an inner half map pending is materialized (needs_copy())
+[[nodiscard]] inline OperandCopies sum_copies(
+    annot_t const& l, container::svector<sequant::detail::HalfMap> const& lp,
+    annot_t const& r, container::svector<sequant::detail::HalfMap> const& rp) {
+  return {needs_copy(l, lp), needs_copy(r, rp)};
+}
+
+/// \return the bytes of sum_copies()
+[[nodiscard]] inline std::size_t sum_copy_bytes(
+    annot_t const& l, container::svector<sequant::detail::HalfMap> const& lp,
+    std::size_t lsize, annot_t const& r,
+    container::svector<sequant::detail::HalfMap> const& rp, std::size_t rsize) {
+  auto const cp = sum_copies(l, lp, r, rp);
+  return (cp.l ? lsize : 0) + (cp.r ? rsize : 0);
+}
+
+}  // namespace detail
+
 ///
 /// \brief Builds whichever concrete DryRun Result type matches \p idx's
 ///        content: a nested \c ResultDryRunNested if any index in \p idx is
@@ -67,6 +243,77 @@ class ResultDryRunNested;
     ExtentOverrides overrides = {}, ExtentOverrides lobounds = {});
 
 namespace detail {
+
+/// A byte size computed on first request and kept until \c reset(); copies
+/// carry the stored value. Atomic so that \c size_in_bytes() const stays safe
+/// to call concurrently on a token shared between evaluations running on
+/// different threads; nothing in SeQuant does that itself.
+class SizeMemo {
+ public:
+  SizeMemo() = default;
+  SizeMemo(SizeMemo const& other) noexcept
+      : v_{other.v_.load(std::memory_order_relaxed)} {}
+  SizeMemo& operator=(SizeMemo const& other) noexcept {
+    v_.store(other.v_.load(std::memory_order_relaxed),
+             std::memory_order_relaxed);
+    return *this;
+  }
+
+  template <typename F>
+  [[nodiscard]] std::size_t get(F&& compute) const {
+    std::size_t v = v_.load(std::memory_order_relaxed);
+    if (v == k_unknown_) {
+      v = std::forward<F>(compute)();
+      v_.store(v, std::memory_order_relaxed);
+    }
+    return v;
+  }
+
+  void reset() noexcept { v_.store(k_unknown_, std::memory_order_relaxed); }
+
+ private:
+  // A size equal to this (only an overflowed one can be) is never memoized,
+  // only recomputed on every request.
+  static constexpr std::size_t k_unknown_ =
+      std::numeric_limits<std::size_t>::max();
+  mutable std::atomic<std::size_t> v_{k_unknown_};
+};
+
+/// A dry-run result's extent overrides together with the byte size they
+/// imply, computed on first request (\c size). Reads see the overrides as a
+/// const \c ExtentOverrides; every change goes through assignment or \c
+/// modify, which forget the size. A moved-from object keeps the size; do not
+/// read it.
+class SizedOverrides {
+ public:
+  SizedOverrides() = default;
+  explicit SizedOverrides(ExtentOverrides ov) : ov_{std::move(ov)} {}
+
+  operator ExtentOverrides const&() const noexcept { return ov_; }
+
+  SizedOverrides& operator=(ExtentOverrides ov) {
+    ov_ = std::move(ov);
+    bytes_.reset();
+    return *this;
+  }
+
+  /// Applies \p f(ExtentOverrides&) to the overrides.
+  template <typename F>
+  void modify(F&& f) {
+    bytes_.reset();
+    std::forward<F>(f)(ov_);
+  }
+
+  /// \return the byte size, \p compute() on first request
+  template <typename F>
+  [[nodiscard]] std::size_t size(F&& compute) const {
+    return bytes_.get(std::forward<F>(compute));
+  }
+
+ private:
+  ExtentOverrides ov_;
+  SizeMemo bytes_;
+};
 
 /// Whether any index of \p idx carries proto-indices, i.e. whether a result
 /// over \p idx is nested.
@@ -225,6 +472,18 @@ inline void check_accumulate_ranges(
 /// mode_batches bodies are one-line forwards, not near-duplicated logic.
 ///
 struct DryRunOps {
+  /// Publish one op's realized-extent \p flops / \p exec: to the eval loop's
+  /// build tally (through last_op_flops/last_op_exec), to the eval trace, and
+  /// to the replay cost sink if one is attached to \p cm. Called only when
+  /// the eval trace is on.
+  static void record_op_cost(CostModel const& cm, double flops, double exec) {
+    sequant::eval::detail::last_op_flops() = flops;
+    sequant::eval::detail::last_op_exec() = exec;
+    write_log(Logger::instance(), "OpCost", std::format(" | {}", flops),
+              std::format(" | {}", exec), '\n');
+    cm.tally_op(flops, exec);
+  }
+
   [[nodiscard]] static ResultPtr sum(container::svector<Index> const&,
                                      ExtentOverrides const& ov,
                                      std::shared_ptr<CostModel const> const& cm,
@@ -310,7 +569,6 @@ struct DryRunOps {
       for (auto const& [lbl, w] : extents_by_label(other_ov, a.rannot))
         label_extents.emplace(lbl, w);
       double const flops = cm->flops(out, contracted, label_extents);
-      sequant::eval::detail::last_op_flops() = flops;  // for the Build event
       // Roofline traffic == the op's compulsory single-pass data movement:
       // read both operands, write the result -- each at its realized (sliced)
       // extent. This is the same footprint the optimizer's DP charges (S[lp] +
@@ -326,26 +584,20 @@ struct DryRunOps {
       // finite-cache re-read effect is the separate Hong-Kung term inside
       // roofline_op_cost, not this one.
       double const exec = cm->exec_cost(
-          flops, cm->memsize(idx, ov), cm->memsize(indices_of(other), other_ov),
-          cm->memsize(out, merged));
-      sequant::eval::detail::last_op_exec() = exec;  // for the Build event
-      write_log(Logger::instance(), "OpCost", std::format(" | {}", flops),
-                std::format(" | {}", exec), '\n');
-      // Fold this op's sliced-extent cost into the replay cost sink, if one is
-      // attached (the replay's recompute-aware tally). merged/ov carry the
-      // runtime slicing, so a contraction re-executed once per occ block is
-      // charged once per block at its sliced size -- the same numbers already
-      // logged above, summed here. A no-op when no sink is attached.
-      cm->tally_op(flops, exec);
-      // last_op_flops (set above) is this build's actual realized-extent cost.
-      // The eval loop's build choke point reads it and records it against the
-      // node's identity, at the (value, slice) granularity, in the (root)
-      // cache's recompute tally -- so avoidable recompute is the actual FLOPs a
-      // slice was rebuilt beyond once, with no ill-defined "full extent"
-      // denominator (slicing is non-uniform). prod cannot form the node
-      // identity here (it has no node, and the include cycle
-      // dryrun/eval_expr.hpp -> cost_model_object.hpp keeps the node type out
-      // of the CostSink), so the rollup is done there. See
+          flops, sequant::base_field(out, contracted), cm->memsize(idx, ov),
+          cm->memsize(indices_of(other), other_ov), cm->memsize(out, merged));
+      // merged/ov carry the runtime slicing, so a contraction re-executed once
+      // per occ block is charged once per block at its sliced size.
+      record_op_cost(*cm, flops, exec);
+      // last_op_flops (set by record_op_cost) is this build's actual
+      // realized-extent cost. The eval loop's build choke point reads it and
+      // records it against the node's identity, at the (value, slice)
+      // granularity, in the (root) cache's recompute tally -- so avoidable
+      // recompute is the actual FLOPs a slice was rebuilt beyond once, with no
+      // ill-defined "full extent" denominator (slicing is non-uniform). prod
+      // cannot form the node identity here (it has no node, and the include
+      // cycle dryrun/eval_expr.hpp -> cost_model_object.hpp keeps the node type
+      // out of the CostSink), so the rollup is done there. See
       // CacheManager::tally_build / recompute_tally().
     }
 
@@ -360,18 +612,72 @@ struct DryRunOps {
         std::move(merged), std::move(merged_lob));
   }
 
-  [[nodiscard]] static ResultPtr permute(
+  /// Element-wise power: the result has the operand's shape (and slicing).
+  /// Its cost, one operation per element, is recorded like a product's.
+  [[nodiscard]] static ResultPtr pow(container::svector<Index> const& idx,
+                                     ExtentOverrides const& ov,
+                                     std::shared_ptr<CostModel const> const& cm,
+                                     ExtentOverrides const& lob = {}) {
+    if (Logger::instance().eval.level > 0) {
+      double const flops = cm->flops(idx, {}, extents_by_label(ov, idx));
+      auto const bytes = cm->memsize(idx, ov);
+      record_op_cost(
+          *cm, flops,
+          cm->exec_cost(flops, sequant::base_field(idx, idx), bytes, 0, bytes));
+    }
+    return make_dryrun_result(idx, cm, ov, lob);
+  }
+
+  /// Broadcast: the result is shaped by the result annotation \p ann[1];
+  /// a mode of the operand annotation \p ann[0] keeps the operand's slicing
+  /// (\p ov, \p lob), every other mode takes that of its rank-1 range in
+  /// \p new_mode_ranges (in result mode order). Its cost, one write per
+  /// result element, is recorded like a product's.
+  [[nodiscard]] static ResultPtr broadcast(
       container::svector<Index> const& idx, ExtentOverrides const& ov,
       std::shared_ptr<CostModel const> const& cm,
+      std::array<std::any, 2> const& ann,
+      container::svector<ResultPtr> const& new_mode_ranges,
+      ExtentOverrides const& lob = {}) {
+    auto const pre = std::any_cast<annot_t>(ann[0]);
+    auto const post = std::any_cast<annot_t>(ann[1]);
+    auto merged = remap_overrides_by_annot(ov, pre, post);
+    auto merged_lob = remap_overrides_by_annot(lob, pre, post);
+    std::size_t k = 0;
+    for (std::size_t p = 0; p < post.size(); ++p) {
+      if (find_position(pre, post[p])) continue;
+      SEQUANT_ASSERT(k < new_mode_ranges.size());
+      Result const& range = *new_mode_ranges[k++];
+      if (auto const w = overrides_of(range); w.count(0)) merged[p] = w.at(0);
+      if (auto const lo = lobounds_of(range); lo.count(0))
+        merged_lob[p] = lo.at(0);
+    }
+    SEQUANT_ASSERT(k == new_mode_ranges.size());
+    container::svector<Index> out(post.begin(), post.end());
+    if (Logger::instance().eval.level > 0) {
+      double const flops = cm->flops(out, {}, extents_by_label(merged, post));
+      record_op_cost(
+          *cm, flops,
+          cm->exec_cost(flops, sequant::base_field(out, out),
+                        cm->memsize(idx, ov), 0, cm->memsize(out, merged)));
+    }
+    return make_dryrun_result(std::move(out), cm, std::move(merged),
+                              std::move(merged_lob));
+  }
+
+  [[nodiscard]] static ResultPtr permute(
+      ExtentOverrides const& ov, std::shared_ptr<CostModel const> const& cm,
       std::array<std::any, 2> const& ann, ExtentOverrides const& lob = {}) {
+    auto const pre = std::any_cast<annot_t>(ann[0]);
     auto const post = std::any_cast<annot_t>(ann[1]);
     // Reordering modes moves each mode's position, so the positional overrides
-    // must move with them: `ov` is positional against `idx` (the pre-permute
-    // canon order); project it onto `post` by label.
+    // must move with them: project them from `pre` onto `post` by label. The
+    // value's own index list cannot stand in for `pre`: a CSE-shared value
+    // keeps the labels of whichever occurrence produced it.
     return make_dryrun_result(
         container::svector<Index>(post.begin(), post.end()), cm,
-        remap_overrides_by_annot(ov, idx, post),
-        remap_overrides_by_annot(lob, idx, post));
+        remap_overrides_by_annot(ov, pre, post),
+        remap_overrides_by_annot(lob, pre, post));
   }
 
   [[nodiscard]] static ResultPtr slice_mode(
@@ -391,26 +697,29 @@ struct DryRunOps {
   /// Scatter \p block into the `[block_lo, block_hi)` element slice of the
   /// destination's mode \p mode -- the inverse of slice_mode(). Zero-data:
   /// updates only the destination's modelled size and assembled-coverage
-  /// bookkeeping. \p ov and \p cov are the destination's (mutated in place).
+  /// bookkeeping. \p ov and \p cov are the destination's (mutated in place),
+  /// \p lob its lobounds.
   static void write_into_slice(container::svector<Index> const& idx,
                                ExtentOverrides& ov, AssembledCoverage& cov,
                                std::shared_ptr<CostModel const> const& cm,
                                Result const& block, std::size_t mode,
-                               std::size_t block_lo, std::size_t block_hi) {
+                               std::size_t block_lo, std::size_t block_hi,
+                               ExtentOverrides const& lob) {
     SEQUANT_ASSERT(mode < idx.size());
     SEQUANT_ASSERT(block_lo < block_hi);
     Index const& mix = idx[mode];
-    // Tile/width consistency: the block's own modelled extent on the shared
-    // mode index must equal the slice width it is being written into. The
-    // block's overrides are positional against its own index list, so locate
-    // the shared index there (its mode need not equal the dest's `mode`).
+    // The block is a per-batch form of this same value, so its modes are this
+    // result's modes position for position (as the TA backend requires). Its
+    // labels may be another occurrence's -- a shared value passed through by
+    // pow or a scalar product keeps the producer's -- so they are never
+    // matched against \p idx.
     auto const bov = overrides_of(block);
     auto const bidx = indices_of(block);
+    SEQUANT_ASSERT(bidx.size() == idx.size());
+    // Tile/width consistency: the block's modelled extent on `mode` must equal
+    // the slice width it is being written into.
     std::size_t const block_extent = [&] {
-      if (auto const bpos = find_position(bidx, mix)) {
-        if (auto ov_it = bov.find(*bpos); ov_it != bov.end())
-          return ov_it->second;
-      }
+      if (auto ov_it = bov.find(mode); ov_it != bov.end()) return ov_it->second;
       return cm->regime().extent(mix);
     }();
     if (block_extent != block_hi - block_lo) {
@@ -434,16 +743,29 @@ struct DryRunOps {
           block_extent, mode, toUtf8(mix.full_label()), block_lo, block_hi));
     // The block's absolute position on this mode (if it is a slice) must be
     // the destination slice it is written into.
+    auto const blob = lobounds_of(block);
+    if (auto lit = blob.find(mode);
+        lit != blob.end() && lit->second != block_lo)
+      throw Exception(std::format(
+          "[dryrun] write_into_slice: block lobound {} on mode {} ({}) != "
+          "destination slice lobound {}",
+          lit->second, mode, toUtf8(mix.full_label()), block_lo));
+    // Every other mode the block shares with the destination must realize the
+    // destination's range there (e.g. the same enclosing batch): the scatter
+    // places the block along `mode` only. Compare the block with the
+    // destination's view of the written region, which on `mode` is the range
+    // just checked above.
     {
-      auto const blob = lobounds_of(block);
-      if (auto const bpos = find_position(bidx, mix)) {
-        if (auto lit = blob.find(*bpos);
-            lit != blob.end() && lit->second != block_lo)
-          throw Exception(std::format(
-              "[dryrun] write_into_slice: block lobound {} on mode {} ({}) != "
-              "destination slice lobound {}",
-              lit->second, mode, toUtf8(mix.full_label()), block_lo));
-      }
+      auto view_ov = ov;
+      auto view_lob = lob;
+      view_ov[mode] = block_extent;
+      if (blob.count(mode))
+        view_lob[mode] = block_lo;
+      else
+        view_lob.erase(mode);
+      // both sides spelled by `idx`: a positional comparison
+      check_shared_ranges("write_into_slice", idx, view_ov, view_lob, idx, bov,
+                          blob, cm);
     }
     // Merge the block's range into the assembled coverage, requiring
     // contiguity: a block that neither appends after nor prepends before the
@@ -576,6 +898,20 @@ class ResultDryRun final : public Result {
     return overrides_;
   }
 
+  /// the time-reversal state of the token (see ImageState)
+  [[nodiscard]] ImageState const& image() const noexcept { return image_; }
+  void set_image(ImageState s) { image_ = std::move(s); }
+  /// the bytes the token's value holds when it is materialized: its size
+  /// even while it is read as a view (size_in_bytes() is 0 then)
+  [[nodiscard]] std::size_t owned_bytes() const {
+    return overrides_.size(
+        [this] { return cm_->memsize(indices_, overrides_); });
+  }
+  /// a token read as a view of the value it was read from owns no bytes
+  [[nodiscard]] bool is_buffer_alias() const noexcept override {
+    return image_.view;
+  }
+
   /// The contiguous `[lo, hi)` element range of outer mode \p mode assembled so
   /// far by write_into_slice() (empty `{0, 0}` if nothing written).
   [[nodiscard]] std::pair<std::size_t, std::size_t> assembled_range(
@@ -595,6 +931,12 @@ class ResultDryRun final : public Result {
   [[nodiscard]] ResultPtr sum(
       Result const& other,
       std::array<std::any, 3> const& annot) const override {
+    if (auto const* o = detail::image_of(other)) {
+      auto const a = Annot<annot_t>{annot};
+      (void)detail::price_transient_copies(
+          detail::sum_copies(a.lannot, image_.pending, a.rannot, o->pending),
+          owned_bytes(), detail::owned_bytes_of(other));
+    }
     return detail::DryRunOps::sum(indices_, overrides_, cm_, other, annot,
                                   lobounds_);
   }
@@ -602,34 +944,117 @@ class ResultDryRun final : public Result {
   [[nodiscard]] ResultPtr prod(Result const& other,
                                std::array<std::any, 3> const& annot,
                                DeNest /*DeNestFlag*/) const override {
+    if (other.is<ResultScalar<double>>()) {
+      // a factor is a pending view of the TiledArray backend: the token
+      // keeps its time-reversal state, relabeled from the operand's modes to
+      // the result's
+      auto const a = Annot<annot_t>{annot};
+      return with_image(
+          detail::DryRunOps::prod(indices_, overrides_, cm_, other, annot,
+                                  lobounds_),
+          std::array<std::any, 2>{std::any{a.lannot}, std::any{a.this_annot}});
+    }
+    // the copies the product makes to place pending half-signs and maps
+    if (auto const* o = detail::image_of(other)) {
+      auto const a = Annot<annot_t>{annot};
+      std::size_t const lsize = owned_bytes(),
+                        rsize = detail::owned_bytes_of(other);
+      (void)detail::price_transient_copies(
+          detail::placement_copies(a.lannot, image_.pending, lsize, a.rannot,
+                                   o->pending, rsize, a.this_annot),
+          lsize, rsize);
+    }
     return detail::DryRunOps::prod(indices_, overrides_, cm_, other, annot,
                                    lobounds_);
   }
 
+  [[nodiscard]] ResultPtr apply_transform(
+      CanonTransform t, std::array<std::any, 2> const& ann) const override {
+    sequant::detail::check_no_time_reversal(t);
+    // The phase and the elementwise conjugation move no data in the size
+    // model; only the relabeling can reorder modes, exactly as permute does.
+    // A token read as an image stays one (the phase and the conjugation of
+    // the time reversal follow its half exchanges). Read (not stored), the
+    // TiledArray backend serves the value as a pending view of the array
+    // read, which every consumer folds into its expression: a view here too,
+    // no bytes of its own. Stored, the array is one of its own.
+    auto r = permute(ann);
+    if (!eval::detail::transform_for_store()) {
+      auto const* had = detail::image_of(*r);
+      ImageState st = had ? *had : ImageState{};
+      st.view = true;
+      st.relabeled = false;
+      detail::set_image_of(*r, std::move(st));
+    }
+    return r;
+  }
+  /// A relabeling is a pending view of the TiledArray backend: the token
+  /// keeps its time-reversal state, its pending maps following the modes
   [[nodiscard]] ResultPtr permute(
       std::array<std::any, 2> const& ann) const override {
-    return detail::DryRunOps::permute(indices_, overrides_, cm_, ann,
-                                      lobounds_);
+    return with_image(
+        detail::DryRunOps::permute(overrides_, cm_, ann, lobounds_), ann);
   }
 
-  [[nodiscard]] ResultPtr apply_transform(
-      CanonTransform, std::array<std::any, 2> const& ann) const override {
-    // a dry run tracks shapes only: phase and elementwise conjugation are
-    // invisible, the relabeling is the permute
-    return detail::DryRunOps::permute(indices_, overrides_, cm_, ann,
-                                      lobounds_);
+  [[nodiscard]] ResultPtr pow(rational const& /*exponent*/) const override {
+    price_materialized_read();
+    return detail::DryRunOps::pow(indices_, overrides_, cm_, lobounds_);
   }
 
+  [[nodiscard]] ResultPtr broadcast(
+      std::array<std::any, 2> const& ann,
+      container::svector<ResultPtr> const& new_mode_ranges) const override {
+    price_materialized_read();
+    return detail::DryRunOps::broadcast(indices_, overrides_, cm_, ann,
+                                        new_mode_ranges, lobounds_);
+  }
+
+  [[nodiscard]] ResultPtr broadcast_scalar(
+      Result const& /*scalar*/, std::array<std::any, 2> const& ann,
+      container::svector<ResultPtr> const& new_mode_ranges) const override {
+    return detail::DryRunOps::broadcast({}, {}, cm_, ann, new_mode_ranges);
+  }
+
+  /// A block is a pending view of the TiledArray backend: the token keeps
+  /// its time-reversal state (a slice reorders no mode)
   [[nodiscard]] ResultPtr slice_mode(std::size_t mode, std::size_t elem_lo,
                                      std::size_t elem_hi) const override {
-    return detail::DryRunOps::slice_mode(indices_, overrides_, cm_, mode,
-                                         elem_lo, elem_hi, lobounds_);
+    auto r = detail::DryRunOps::slice_mode(indices_, overrides_, cm_, mode,
+                                           elem_lo, elem_hi, lobounds_);
+    if (!image_.pending.empty() || image_.view || image_.held)
+      detail::set_image_of(*r, image_);
+    return r;
+  }
+
+  /// The on-disk form of a token that stands for a pending view of the
+  /// TiledArray backend (a stored image): the backend writes the value's
+  /// array, its time-reversal half exchanges applied (materialized first,
+  /// a transient copy, if it carries a half-sign or a half map), so what is
+  /// read back carries none -- the token without its time-reversal state.
+  /// Any other token has no on-disk form (null): the meter charges a value
+  /// kept on disk to the disk by its size (see DiskSpill).
+  [[nodiscard]] ResultPtr on_disk() const override {
+    if (image_.pending.empty() && !image_.view) return nullptr;
+    if (detail::needs_copy(indices_, image_.pending))
+      (void)detail::price_transient_copies({true, false}, owned_bytes(), 0);
+    auto r = std::make_shared<ResultDryRun>(*this);
+    r->image_ = {};
+    return r;
   }
 
   void write_into_slice(Result const& block, std::size_t mode,
                         std::size_t block_lo, std::size_t block_hi) override {
-    detail::DryRunOps::write_into_slice(indices_, overrides_, assembled_, cm_,
-                                        block, mode, block_lo, block_hi);
+    // the TiledArray backend writes into an array of the destination's own
+    // and copies a block that carries a half-sign or a half map
+    materialize_in_place();
+    if (auto const* b = detail::image_of(block);
+        b && detail::needs_copy(detail::indices_of(block), b->pending))
+      (void)detail::price_transient_copies({false, true}, 0,
+                                           detail::owned_bytes_of(block));
+    overrides_.modify([&](ExtentOverrides& ov) {
+      detail::DryRunOps::write_into_slice(indices_, ov, assembled_, cm_, block,
+                                          mode, block_lo, block_hi, lobounds_);
+    });
   }
 
   void add_inplace(Result const& other) override {
@@ -639,35 +1064,132 @@ class ResultDryRun final : public Result {
     overrides_ =
         detail::merge_overrides(overrides_, detail::overrides_of(other));
     lobounds_ = detail::merge_overrides(lobounds_, detail::lobounds_of(other));
+    // the TiledArray backend accumulates into an array of the accumulator's
+    // own (a pending view takes one first, its half-signs and maps applied)
+    // and copies an addend that carries a half-sign or a half map
+    materialize_in_place();
+    if (auto const* o = detail::image_of(other);
+        o && detail::needs_copy(detail::indices_of(other), o->pending)) {
+      // a relabeled addend's own array is that copy, in the working set
+      // already (ImageState::relabeled)
+      if (o->relabeled)
+        eval::detail::note_priced_copy(detail::owned_bytes_of(other));
+      else
+        (void)detail::price_transient_copies({false, true}, 0,
+                                             detail::owned_bytes_of(other));
+    }
+  }
+
+  /// A token that stands for a pending view of the TiledArray backend (an
+  /// image read, or a value with half-signs or half maps pending) takes an
+  /// array of its own, as the backend's get<>() makes one: priced as a copy,
+  /// owned from then on
+  void materialize_in_place() {
+    // What the new array is made from stays alive beside it until the copy
+    // is done, a transient of the op: the value a read took over
+    // (ImageState::held), else this token's own array (a value with
+    // half-signs or half maps pending); a view of a value held elsewhere adds
+    // nothing.
+    if (image_.pending.empty() && !image_.view) {
+      // a slice of a value its read took over takes its own array
+      if (image_.held)
+        eval::detail::last_op_transient_bytes() += image_.held->size_in_bytes();
+      image_.held.reset();
+      return;
+    }
+    eval::detail::last_op_transient_bytes() +=
+        image_.held ? image_.held->size_in_bytes()
+                    : (image_.view ? 0 : owned_bytes());
+    eval::detail::note_priced_copy(owned_bytes());
+    image_ = {};
+  }
+  /// the copy the TiledArray backend makes of a pending view that an
+  /// operation reads as an array (get<>()), priced: a transient of the
+  /// operation
+  void price_materialized_read() const {
+    if (image_.pending.empty() && !image_.view) return;
+    eval::detail::note_priced_copy(owned_bytes());
+    eval::detail::last_op_transient_bytes() += owned_bytes();
   }
 
   [[nodiscard]] ResultPtr symmetrize() const override {
+    price_materialized_read();
     return eval_result<ResultDryRun>(indices_, cm_, overrides_, lobounds_);
   }
 
   [[nodiscard]] ResultPtr antisymmetrize(size_t /*bra_rank*/) const override {
+    price_materialized_read();
     return eval_result<ResultDryRun>(indices_, cm_, overrides_, lobounds_);
   }
 
   [[nodiscard]] ResultPtr mult_by_phase(std::int8_t /*factor*/) const override {
-    return eval_result<ResultDryRun>(indices_, cm_, overrides_, lobounds_);
+    auto r = eval_result<ResultDryRun>(indices_, cm_, overrides_, lobounds_);
+    static_cast<ResultDryRun&>(*r).image_ = image_;
+    return r;
   }
 
-  /// A dry-run token owns only bookkeeping (indices, extent overrides,
-  /// lobounds, assembled coverage), so its copy is the deep copy.
+  /// \p r (this token relabeled by \p ann) with this token's time-reversal
+  /// state, its pending maps following the relabeling
+  [[nodiscard]] ResultPtr with_image(ResultPtr r,
+                                     std::array<std::any, 2> const& ann) const {
+    if (image_.pending.empty() && !image_.view && !image_.held) return r;
+    ImageState st;
+    st.view = image_.view;
+    st.held = image_.held;
+    st.relabeled = !image_.view && !image_.pending.empty();
+    if (!image_.pending.empty()) {
+      auto const pre = std::any_cast<annot_t>(ann[0]);
+      auto const post = std::any_cast<annot_t>(ann[1]);
+      st.pending.assign(post.size(), sequant::detail::HalfMap{});
+      for (std::size_t k = 0; k != pre.size() && k != image_.pending.size();
+           ++k)
+        for (std::size_t q = 0; q != post.size(); ++q)
+          if (post[q] == pre[k]) st.pending[q] = image_.pending[k];
+    }
+    detail::set_image_of(*r, std::move(st));
+    return r;
+  }
+
+  /// A clone owns its array: the TiledArray backend makes one (a pending
+  /// view applied, its half-signs and maps with it, or a held value copied).
+  /// Priced as a copy.
   [[nodiscard]] ResultPtr clone() const override {
-    return std::make_shared<ResultDryRun>(*this);
+    auto r = std::make_shared<ResultDryRun>(*this);
+    r->image_ = {};
+    eval::detail::note_priced_copy(r->owned_bytes());
+    return r;
   }
 
+  /// a view owns no bytes, nor does a view or a slice of a value it keeps
+  /// alive (ImageState::held, counted on its own by the working set), as the
+  /// TiledArray backend's lazy block of its parent owns none
   [[nodiscard]] std::size_t size_in_bytes() const final {
-    return cm_->memsize(indices_, overrides_);
+    if (image_.view || image_.held) return 0;
+    return owned_bytes();
+  }
+
+  [[nodiscard]] ResultPtr held_value() const override { return image_.held; }
+
+  /// this token, keeping \p source alive beside itself; null when it is an
+  /// array of its own as large as \p source (a whole relabeling, priced as a
+  /// copy already)
+  [[nodiscard]] ResultPtr holding_source(
+      ResultPtr const& source) const override {
+    if (!image_.view && source->size_in_bytes() <= owned_bytes())
+      return nullptr;
+    auto r = std::make_shared<ResultDryRun>(*this);
+    r->image_.held = source;
+    return r;
   }
 
   container::svector<Index> indices_;
   std::shared_ptr<CostModel const> cm_;
-  ExtentOverrides overrides_;
+  /// positional extent overrides, with the size_in_bytes() they imply
+  /// memoized: the meter asks every live token for it on every op
+  detail::SizedOverrides overrides_;
   ExtentOverrides lobounds_;  // positional lobounds of sliced modes
   AssembledCoverage assembled_;
+  ImageState image_;
 };
 
 ///
@@ -734,6 +1256,20 @@ class ResultDryRunNested final : public Result {
     return overrides_;
   }
 
+  /// the time-reversal state of the token (see ImageState)
+  [[nodiscard]] ImageState const& image() const noexcept { return image_; }
+  void set_image(ImageState s) { image_ = std::move(s); }
+  /// the bytes the token's value holds when it is materialized: its size
+  /// even while it is read as a view (size_in_bytes() is 0 then)
+  [[nodiscard]] std::size_t owned_bytes() const {
+    return overrides_.size(
+        [this] { return cm_->memsize(indices_, overrides_); });
+  }
+  /// a token read as a view of the value it was read from owns no bytes
+  [[nodiscard]] bool is_buffer_alias() const noexcept override {
+    return image_.view;
+  }
+
   /// The contiguous `[lo, hi)` element range of outer mode \p mode assembled so
   /// far by write_into_slice() (empty `{0, 0}` if nothing written).
   [[nodiscard]] std::pair<std::size_t, std::size_t> assembled_range(
@@ -753,6 +1289,12 @@ class ResultDryRunNested final : public Result {
   [[nodiscard]] ResultPtr sum(
       Result const& other,
       std::array<std::any, 3> const& annot) const override {
+    if (auto const* o = detail::image_of(other)) {
+      auto const a = Annot<annot_t>{annot};
+      (void)detail::price_transient_copies(
+          detail::sum_copies(a.lannot, image_.pending, a.rannot, o->pending),
+          owned_bytes(), detail::owned_bytes_of(other));
+    }
     return detail::DryRunOps::sum(indices_, overrides_, cm_, other, annot,
                                   lobounds_);
   }
@@ -760,34 +1302,117 @@ class ResultDryRunNested final : public Result {
   [[nodiscard]] ResultPtr prod(Result const& other,
                                std::array<std::any, 3> const& annot,
                                DeNest /*DeNestFlag*/) const override {
+    if (other.is<ResultScalar<double>>()) {
+      // a factor is a pending view of the TiledArray backend: the token
+      // keeps its time-reversal state, relabeled from the operand's modes to
+      // the result's
+      auto const a = Annot<annot_t>{annot};
+      return with_image(
+          detail::DryRunOps::prod(indices_, overrides_, cm_, other, annot,
+                                  lobounds_),
+          std::array<std::any, 2>{std::any{a.lannot}, std::any{a.this_annot}});
+    }
+    // the copies the product makes to place pending half-signs and maps
+    if (auto const* o = detail::image_of(other)) {
+      auto const a = Annot<annot_t>{annot};
+      std::size_t const lsize = owned_bytes(),
+                        rsize = detail::owned_bytes_of(other);
+      (void)detail::price_transient_copies(
+          detail::placement_copies(a.lannot, image_.pending, lsize, a.rannot,
+                                   o->pending, rsize, a.this_annot),
+          lsize, rsize);
+    }
     return detail::DryRunOps::prod(indices_, overrides_, cm_, other, annot,
                                    lobounds_);
   }
 
+  [[nodiscard]] ResultPtr apply_transform(
+      CanonTransform t, std::array<std::any, 2> const& ann) const override {
+    sequant::detail::check_no_time_reversal(t);
+    // The phase and the elementwise conjugation move no data in the size
+    // model; only the relabeling can reorder modes, exactly as permute does.
+    // A token read as an image stays one (the phase and the conjugation of
+    // the time reversal follow its half exchanges). Read (not stored), the
+    // TiledArray backend serves the value as a pending view of the array
+    // read, which every consumer folds into its expression: a view here too,
+    // no bytes of its own. Stored, the array is one of its own.
+    auto r = permute(ann);
+    if (!eval::detail::transform_for_store()) {
+      auto const* had = detail::image_of(*r);
+      ImageState st = had ? *had : ImageState{};
+      st.view = true;
+      st.relabeled = false;
+      detail::set_image_of(*r, std::move(st));
+    }
+    return r;
+  }
+  /// A relabeling is a pending view of the TiledArray backend: the token
+  /// keeps its time-reversal state, its pending maps following the modes
   [[nodiscard]] ResultPtr permute(
       std::array<std::any, 2> const& ann) const override {
-    return detail::DryRunOps::permute(indices_, overrides_, cm_, ann,
-                                      lobounds_);
+    return with_image(
+        detail::DryRunOps::permute(overrides_, cm_, ann, lobounds_), ann);
   }
 
-  [[nodiscard]] ResultPtr apply_transform(
-      CanonTransform, std::array<std::any, 2> const& ann) const override {
-    // a dry run tracks shapes only: phase and elementwise conjugation are
-    // invisible, the relabeling is the permute
-    return detail::DryRunOps::permute(indices_, overrides_, cm_, ann,
-                                      lobounds_);
+  [[nodiscard]] ResultPtr pow(rational const& /*exponent*/) const override {
+    price_materialized_read();
+    return detail::DryRunOps::pow(indices_, overrides_, cm_, lobounds_);
   }
 
+  [[nodiscard]] ResultPtr broadcast(
+      std::array<std::any, 2> const& ann,
+      container::svector<ResultPtr> const& new_mode_ranges) const override {
+    price_materialized_read();
+    return detail::DryRunOps::broadcast(indices_, overrides_, cm_, ann,
+                                        new_mode_ranges, lobounds_);
+  }
+
+  [[nodiscard]] ResultPtr broadcast_scalar(
+      Result const& /*scalar*/, std::array<std::any, 2> const& ann,
+      container::svector<ResultPtr> const& new_mode_ranges) const override {
+    return detail::DryRunOps::broadcast({}, {}, cm_, ann, new_mode_ranges);
+  }
+
+  /// A block is a pending view of the TiledArray backend: the token keeps
+  /// its time-reversal state (a slice reorders no mode)
   [[nodiscard]] ResultPtr slice_mode(std::size_t mode, std::size_t elem_lo,
                                      std::size_t elem_hi) const override {
-    return detail::DryRunOps::slice_mode(indices_, overrides_, cm_, mode,
-                                         elem_lo, elem_hi, lobounds_);
+    auto r = detail::DryRunOps::slice_mode(indices_, overrides_, cm_, mode,
+                                           elem_lo, elem_hi, lobounds_);
+    if (!image_.pending.empty() || image_.view || image_.held)
+      detail::set_image_of(*r, image_);
+    return r;
+  }
+
+  /// The on-disk form of a token that stands for a pending view of the
+  /// TiledArray backend (a stored image): the backend writes the value's
+  /// array, its time-reversal half exchanges applied (materialized first,
+  /// a transient copy, if it carries a half-sign or a half map), so what is
+  /// read back carries none -- the token without its time-reversal state.
+  /// Any other token has no on-disk form (null): the meter charges a value
+  /// kept on disk to the disk by its size (see DiskSpill).
+  [[nodiscard]] ResultPtr on_disk() const override {
+    if (image_.pending.empty() && !image_.view) return nullptr;
+    if (detail::needs_copy(indices_, image_.pending))
+      (void)detail::price_transient_copies({true, false}, owned_bytes(), 0);
+    auto r = std::make_shared<ResultDryRunNested>(*this);
+    r->image_ = {};
+    return r;
   }
 
   void write_into_slice(Result const& block, std::size_t mode,
                         std::size_t block_lo, std::size_t block_hi) override {
-    detail::DryRunOps::write_into_slice(indices_, overrides_, assembled_, cm_,
-                                        block, mode, block_lo, block_hi);
+    // the TiledArray backend writes into an array of the destination's own
+    // and copies a block that carries a half-sign or a half map
+    materialize_in_place();
+    if (auto const* b = detail::image_of(block);
+        b && detail::needs_copy(detail::indices_of(block), b->pending))
+      (void)detail::price_transient_copies({false, true}, 0,
+                                           detail::owned_bytes_of(block));
+    overrides_.modify([&](ExtentOverrides& ov) {
+      detail::DryRunOps::write_into_slice(indices_, ov, assembled_, cm_, block,
+                                          mode, block_lo, block_hi, lobounds_);
+    });
   }
 
   void add_inplace(Result const& other) override {
@@ -797,39 +1422,135 @@ class ResultDryRunNested final : public Result {
     overrides_ =
         detail::merge_overrides(overrides_, detail::overrides_of(other));
     lobounds_ = detail::merge_overrides(lobounds_, detail::lobounds_of(other));
+    // the TiledArray backend accumulates into an array of the accumulator's
+    // own (a pending view takes one first, its half-signs and maps applied)
+    // and copies an addend that carries a half-sign or a half map
+    materialize_in_place();
+    if (auto const* o = detail::image_of(other);
+        o && detail::needs_copy(detail::indices_of(other), o->pending)) {
+      // a relabeled addend's own array is that copy, in the working set
+      // already (ImageState::relabeled)
+      if (o->relabeled)
+        eval::detail::note_priced_copy(detail::owned_bytes_of(other));
+      else
+        (void)detail::price_transient_copies({false, true}, 0,
+                                             detail::owned_bytes_of(other));
+    }
+  }
+
+  /// A token that stands for a pending view of the TiledArray backend (an
+  /// image read, or a value with half-signs or half maps pending) takes an
+  /// array of its own, as the backend's get<>() makes one: priced as a copy,
+  /// owned from then on
+  void materialize_in_place() {
+    // What the new array is made from stays alive beside it until the copy
+    // is done, a transient of the op: the value a read took over
+    // (ImageState::held), else this token's own array (a value with
+    // half-signs or half maps pending); a view of a value held elsewhere adds
+    // nothing.
+    if (image_.pending.empty() && !image_.view) {
+      // a slice of a value its read took over takes its own array
+      if (image_.held)
+        eval::detail::last_op_transient_bytes() += image_.held->size_in_bytes();
+      image_.held.reset();
+      return;
+    }
+    eval::detail::last_op_transient_bytes() +=
+        image_.held ? image_.held->size_in_bytes()
+                    : (image_.view ? 0 : owned_bytes());
+    eval::detail::note_priced_copy(owned_bytes());
+    image_ = {};
+  }
+  /// the copy the TiledArray backend makes of a pending view that an
+  /// operation reads as an array (get<>()), priced: a transient of the
+  /// operation
+  void price_materialized_read() const {
+    if (image_.pending.empty() && !image_.view) return;
+    eval::detail::note_priced_copy(owned_bytes());
+    eval::detail::last_op_transient_bytes() += owned_bytes();
   }
 
   [[nodiscard]] ResultPtr symmetrize() const override {
+    price_materialized_read();
     return eval_result<ResultDryRunNested>(outer_, inner_, cm_, overrides_,
                                            indices_, lobounds_);
   }
 
   [[nodiscard]] ResultPtr antisymmetrize(size_t /*bra_rank*/) const override {
+    // the TiledArray backend has no nested antisymmetrizer: nothing is read
     return eval_result<ResultDryRunNested>(outer_, inner_, cm_, overrides_,
                                            indices_, lobounds_);
   }
 
   [[nodiscard]] ResultPtr mult_by_phase(std::int8_t /*factor*/) const override {
-    return eval_result<ResultDryRunNested>(outer_, inner_, cm_, overrides_,
-                                           indices_, lobounds_);
+    auto r = eval_result<ResultDryRunNested>(outer_, inner_, cm_, overrides_,
+                                             indices_, lobounds_);
+    static_cast<ResultDryRunNested&>(*r).image_ = image_;
+    return r;
   }
 
-  /// See \c ResultDryRun::clone: bookkeeping only, so the copy is deep.
+  /// \p r (this token relabeled by \p ann) with this token's time-reversal
+  /// state, its pending maps following the relabeling
+  [[nodiscard]] ResultPtr with_image(ResultPtr r,
+                                     std::array<std::any, 2> const& ann) const {
+    if (image_.pending.empty() && !image_.view && !image_.held) return r;
+    ImageState st;
+    st.view = image_.view;
+    st.held = image_.held;
+    st.relabeled = !image_.view && !image_.pending.empty();
+    if (!image_.pending.empty()) {
+      auto const pre = std::any_cast<annot_t>(ann[0]);
+      auto const post = std::any_cast<annot_t>(ann[1]);
+      st.pending.assign(post.size(), sequant::detail::HalfMap{});
+      for (std::size_t k = 0; k != pre.size() && k != image_.pending.size();
+           ++k)
+        for (std::size_t q = 0; q != post.size(); ++q)
+          if (post[q] == pre[k]) st.pending[q] = image_.pending[k];
+    }
+    detail::set_image_of(*r, std::move(st));
+    return r;
+  }
+
+  /// See \c ResultDryRun::clone: owns its array, priced as a copy.
   [[nodiscard]] ResultPtr clone() const override {
-    return std::make_shared<ResultDryRunNested>(*this);
+    auto r = std::make_shared<ResultDryRunNested>(*this);
+    r->image_ = {};
+    eval::detail::note_priced_copy(r->owned_bytes());
+    return r;
   }
 
+  /// a view owns no bytes, nor does a view or a slice of a value it keeps
+  /// alive (ImageState::held, counted on its own by the working set), as the
+  /// TiledArray backend's lazy block of its parent owns none
   [[nodiscard]] std::size_t size_in_bytes() const final {
-    return cm_->memsize(indices_, overrides_);
+    if (image_.view || image_.held) return 0;
+    return owned_bytes();
+  }
+
+  [[nodiscard]] ResultPtr held_value() const override { return image_.held; }
+
+  /// this token, keeping \p source alive beside itself; null when it is an
+  /// array of its own as large as \p source (a whole relabeling, priced as a
+  /// copy already)
+  [[nodiscard]] ResultPtr holding_source(
+      ResultPtr const& source) const override {
+    if (!image_.view && source->size_in_bytes() <= owned_bytes())
+      return nullptr;
+    auto r = std::make_shared<ResultDryRunNested>(*this);
+    r->image_.held = source;
+    return r;
   }
 
   container::svector<Index> outer_;
   container::svector<Index> inner_;
   container::svector<Index> indices_;  // canon order; outer_++inner_ content
   std::shared_ptr<CostModel const> cm_;
-  ExtentOverrides overrides_;
+  /// positional extent overrides, with the size_in_bytes() they imply
+  /// memoized: the meter asks every live token for it on every op
+  detail::SizedOverrides overrides_;
   ExtentOverrides lobounds_;  // positional lobounds of sliced modes
   AssembledCoverage assembled_;
+  ImageState image_;
 };
 
 [[nodiscard]] inline ResultPtr make_dryrun_result(
@@ -865,6 +1586,31 @@ namespace detail {
   return r.as<ResultDryRunNested>().lobounds();
 }
 
+inline ImageState const* image_of(Result const& r) {
+  if (r.is<ResultDryRun>()) return &r.as<ResultDryRun>().image();
+  if (r.is<ResultDryRunNested>()) return &r.as<ResultDryRunNested>().image();
+  return nullptr;
+}
+inline void set_image_of(Result& r, ImageState s) {
+  if (r.is<ResultDryRun>())
+    static_cast<ResultDryRun&>(r).set_image(std::move(s));
+  else if (r.is<ResultDryRunNested>())
+    static_cast<ResultDryRunNested&>(r).set_image(std::move(s));
+}
+inline std::size_t owned_bytes_of(Result const& r) {
+  if (r.is<ResultDryRun>()) return r.as<ResultDryRun>().owned_bytes();
+  if (r.is<ResultDryRunNested>())
+    return r.as<ResultDryRunNested>().owned_bytes();
+  return 0;
+}
+/// a copy of the dry-run tensor token \p r: bookkeeping, no copy priced
+inline ResultPtr copy_token(Result const& r) {
+  if (r.is<ResultDryRun>())
+    return std::make_shared<ResultDryRun>(r.as<ResultDryRun>());
+  SEQUANT_ASSERT(r.is<ResultDryRunNested>());
+  return std::make_shared<ResultDryRunNested>(r.as<ResultDryRunNested>());
+}
+
 }  // namespace detail
 
 /// \brief Build a \c BackendArrayOps for the dry-run cost backend.
@@ -889,6 +1635,31 @@ namespace detail {
       [cm](container::vector<Index> const& descriptor) -> ResultPtr {
     return make_dryrun_result(
         container::svector<Index>(descriptor.begin(), descriptor.end()), cm);
+  };
+  // a same-shape token with no flops, carrying the half exchanges composed
+  // with those it had: read, a view of the value read (no bytes of its own,
+  // as the TiledArray backend's alias view); stored, an array of its own
+  aops.time_reverse =
+      [](Result const& operand, Index::index_vector const& /*indices*/,
+         container::svector<HalfExchange> const& exchange) -> ResultPtr {
+    auto r = detail::copy_token(operand);
+    auto const* had = detail::image_of(operand);
+    SEQUANT_ASSERT(had && "dryrun time_reverse: no dry-run tensor token");
+    ImageState st;
+    st.held = had->held;
+    st.pending = had->pending;
+    if (st.pending.empty())
+      st.pending.assign(exchange.size(), sequant::detail::HalfMap{});
+    SEQUANT_ASSERT(st.pending.size() == exchange.size());
+    for (std::size_t k = 0; k != exchange.size(); ++k)
+      st.pending[k] =
+          sequant::detail::split_sign(sequant::detail::half_map(exchange[k]) *
+                                      st.pending[k])
+              .second;
+    if (!sequant::detail::any_half_map(st.pending)) st.pending.clear();
+    st.view = !eval::detail::transform_for_store();
+    detail::set_image_of(*r, std::move(st));
+    return r;
   };
   return aops;
 }

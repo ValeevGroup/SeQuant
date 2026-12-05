@@ -10,6 +10,7 @@
 #include <SeQuant/core/density.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/complex.hpp>
+#include <SeQuant/core/expressions/tensor_power.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/serialization/v1/ast.hpp>
 #include <SeQuant/core/op.hpp>
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -45,6 +47,16 @@ std::tuple<std::size_t, std::size_t> get_pos(const AST &ast,
 
   return {std::distance(begin, range.begin()),
           std::distance(range.begin(), range.end())};
+}
+
+/// @return @p x as an int64 if it is an integer within the range of int64
+inline std::optional<std::int64_t> exact_int64(double x) {
+  // casting a value outside [-2^63, 2^63) (or NaN) to int64 is undefined
+  constexpr double bound = 9223372036854775808.0;  // 2^63
+  if (!(x >= -bound && x < bound)) return std::nullopt;
+  const auto i = static_cast<std::int64_t>(x);
+  if (static_cast<double>(i) != x) return std::nullopt;
+  return i;
 }
 
 /// @return the basis that @p label, with the optional explicit @p instance,
@@ -258,6 +270,26 @@ std::optional<ConjugationParity> to_conjugation_parity(char c,
 }
 
 template <typename Iterator>
+std::optional<KramersSymmetry> to_kramers_symmetry(char c, std::size_t offset,
+                                                   const Iterator &) {
+  if (c == io::serialization::v1::ast::SymmetrySpec::unspecified) {
+    return std::nullopt;
+  }
+
+  switch (c) {
+    case 'T':
+    case 't':
+      return KramersSymmetry::TimeReversal;
+    case 'N':
+    case 'n':
+      return KramersSymmetry::Nonsymm;
+  }
+
+  throw SerializationError(
+      offset, 1, std::string("Invalid Kramers symmetry specifier '") + c + "'");
+}
+
+template <typename Iterator>
 ColumnSymmetry to_column_symmetry(char c, std::size_t offset, const Iterator &,
                                   ColumnSymmetry default_symmetry) {
   if (c == io::serialization::v1::ast::SymmetrySpec::unspecified) {
@@ -282,19 +314,21 @@ template <typename PositionCache, typename Iterator>
 Constant to_constant(const io::serialization::v1::ast::Number &number,
                      const PositionCache &position_cache,
                      const Iterator &begin) {
-  if (!std::isfinite(number.numerator) || !std::isfinite(number.denominator) ||
-      number.denominator == 0) {
+  if (number.denominator == 0) {
     auto [offset, length] = get_pos(number, position_cache, begin);
-    throw SerializationError(offset, length,
-                             "a number must be finite with a nonzero "
-                             "denominator");
+    throw SerializationError(offset, length, "Division by zero");
   }
+  // the grammar's floating-point parser also reads "inf" and "nan"
+  if (!std::isfinite(number.numerator / number.denominator)) {
+    auto [offset, length] = get_pos(number, position_cache, begin);
+    throw SerializationError(offset, length, "Number is not finite");
+  }
+  const auto numerator = exact_int64(number.numerator);
+  const auto denominator = exact_int64(number.denominator);
   const ::sequant::rational magnitude =
-      (static_cast<std::int64_t>(number.numerator) == number.numerator &&
-       static_cast<std::int64_t>(number.denominator) == number.denominator)
+      (numerator && denominator)
           // Integer fraction
-          ? ::sequant::rational(static_cast<std::int64_t>(number.numerator),
-                                static_cast<std::int64_t>(number.denominator))
+          ? ::sequant::rational(*numerator, *denominator)
           // Construct from floating point value
           : ::sequant::rational(number.numerator / number.denominator);
 
@@ -307,14 +341,14 @@ Constant to_constant(const io::serialization::v1::ast::Number &number,
 
 template <typename PositionCache, typename Iterator>
 std::tuple<Symmetry, std::variant<BraKetSymmetry, Hermiticity>, ColumnSymmetry,
-           std::optional<ConjugationParity>>
+           std::optional<ConjugationParity>, std::optional<KramersSymmetry>>
 to_symmetries(
     const boost::optional<io::serialization::v1::ast::SymmetrySpec> &symm_spec,
     const DefaultSymmetries &default_symms, const PositionCache &cache,
     const Iterator &begin) {
   if (!symm_spec.has_value()) {
     return {std::get<0>(default_symms), std::get<1>(default_symms),
-            std::get<2>(default_symms), std::nullopt};
+            std::get<2>(default_symms), std::nullopt, std::nullopt};
   }
 
   const ast::SymmetrySpec &spec = symm_spec.get();
@@ -333,8 +367,12 @@ to_symmetries(
   // means "let Tensor::resolve_symmetries derive it", not "Even"
   std::optional<ConjugationParity> parity =
       to_conjugation_parity(spec.conjugation_parity, offset + 7, begin);
+  // the fifth letter is optional too: absent means the Tensor default (no
+  // Kramers symmetry)
+  std::optional<KramersSymmetry> kramers =
+      to_kramers_symmetry(spec.kramers_symm, offset + 9, begin);
 
-  return {perm_symm, braket_symm, column_symm, parity};
+  return {perm_symm, braket_symm, column_symm, parity, kramers};
 }
 
 template <typename PositionCache, typename Iterator>
@@ -424,7 +462,7 @@ struct Transformer {
     auto [braIndices, ketIndices, auxiliaries] =
         make_indices(tensor.indices, position_cache.get(), begin.get());
 
-    auto [perm_symm, braket_symm, column_symm, parity] =
+    auto [perm_symm, braket_symm, column_symm, parity, kramers] =
         to_symmetries(tensor.symmetry, default_symms.get(),
                       position_cache.get(), begin.get());
 
@@ -550,6 +588,7 @@ struct Transformer {
           },
           braket_symm);
     if (parity.has_value()) syms.conjugation_parity = *parity;
+    if (kramers.has_value()) syms.kramers = *kramers;
 
     ExprPtr t;
     try {
@@ -608,7 +647,7 @@ struct Transformer {
   }
 
   ExprPtr operator()(const io::serialization::v1::ast::Power &power) const {
-    // build base from Number or Variable
+    // build base from Number, Variable or Tensor
     ExprPtr base = boost::apply_visitor(*this, power.base);
 
     // exponent must be a real rational, reject otherwise
@@ -617,24 +656,38 @@ struct Transformer {
       throw SerializationError(offset, length,
                                "Power exponent must be a real number");
     }
-    if (static_cast<std::int64_t>(power.exponent.numerator) !=
-            power.exponent.numerator ||
-        static_cast<std::int64_t>(power.exponent.denominator) !=
-            power.exponent.denominator) {
+    const auto numerator = exact_int64(power.exponent.numerator);
+    const auto denominator = exact_int64(power.exponent.denominator);
+    if (!numerator || !denominator) {
       auto [offset, length] = get_pos(power, position_cache.get(), begin.get());
       throw SerializationError(
           offset, length,
           "Power exponent must be a rational number (integer numerator and "
           "denominator)");
     }
-    sequant::rational exponent(
-        static_cast<std::int64_t>(power.exponent.numerator),
-        static_cast<std::int64_t>(power.exponent.denominator));
-
-    auto pw = ex<Power>(std::move(base), std::move(exponent));
-    if (power.conjugated) {
-      pw->as<Power>().conjugate();
+    if (*denominator == 0) {
+      auto [offset, length] = get_pos(power, position_cache.get(), begin.get());
+      throw SerializationError(offset, length,
+                               "Power exponent has a zero denominator");
     }
+    sequant::rational exponent(*numerator, *denominator);
+
+    if (power.conjugated && base->is<AbstractTensor>()) {
+      auto [offset, length] = get_pos(power, position_cache.get(), begin.get());
+      throw SerializationError(offset, length,
+                               "a conjugated tensor power is not supported; "
+                               "adjoint the base instead");
+    }
+
+    auto [offset, length] = get_pos(power, position_cache.get(), begin.get());
+    ExprPtr pw;
+    try {
+      pw = pow(std::move(base), std::move(exponent));
+    } catch (const Exception &e) {
+      throw SerializationError(offset, length, e.what());
+    }
+    // the adjoint's sign byproduct becomes a scalar factor
+    if (power.conjugated && pw->adjoint() == -1) pw = ex<Constant>(-1) * pw;
     return pw;
   }
 };

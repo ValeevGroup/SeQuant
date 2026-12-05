@@ -2,10 +2,12 @@
 #define SEQUANT_EVAL_BACKEND_ARRAY_OPS_HPP
 
 #include <SeQuant/core/container.hpp>
+#include <SeQuant/core/eval/canon_transform.hpp>
 #include <SeQuant/core/eval/result.hpp>
 #include <SeQuant/core/index.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <utility>
 
@@ -42,7 +44,36 @@ struct BackendArrayOps {
       Index const& axis, std::size_t target_batch_size)>
       axis_batches;
 
-  /// True iff both closures are installed (a batched run requires them).
+  /// Optional: like \c make_zeros , but the result is the on-disk form of
+  /// the zero value (\c Result::is_on_disk ), to be assembled by
+  /// \c write_into_slice without ever being whole in memory. Empty if the
+  /// backend cannot.
+  std::function<ResultPtr(container::vector<Index> const& descriptor)>
+      make_zeros_on_disk;
+
+  /// The time reversal of a value (CanonTransform::time_reversed): the
+  /// elementwise conjugate of \p operand with the halves of its modes
+  /// exchanged as \p exchange says, one entry per index of \p indices (the
+  /// operand's modes, in the order of the canonical indices of its node,
+  /// EvalExpr::canon_indices; a backend that lays outer modes out before
+  /// inner ones maps them as it maps those indices). A Kramers-union mode is
+  /// blocked [up half | down half]; per mode out[up] = in[down] and
+  /// out[down] = -in[up] (HalfExchange::Signed) or out[down] = in[up]
+  /// (HalfExchange::Unsigned); a mode with HalfExchange::None is left as it
+  /// is (a flavoured mode reads the same block of its partner space). What a
+  /// union axis IS (its blocking, tiling and half exchange) is the backend's
+  /// ("user's") knowledge, so the operation lives here and not in the eval
+  /// layer's array backends. Required by any run whose trees hold a node read
+  /// as a time-reversal image (BinarizationOptions::
+  /// kramers_fold_intermediates, CanonicalizeOptions::
+  /// fold_kramers_eval_leaves).
+  std::function<ResultPtr(Result const& operand,
+                          Index::index_vector const& indices,
+                          container::svector<HalfExchange> const& exchange)>
+      time_reverse;
+
+  /// True iff the two batching closures are installed (a batched run requires
+  /// them); \c make_zeros_on_disk and \c time_reverse are optional.
   explicit operator bool() const noexcept {
     return static_cast<bool>(make_zeros) && static_cast<bool>(axis_batches);
   }

@@ -15,7 +15,6 @@
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/logger.hpp>
-#include <SeQuant/core/tag.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/tensor_network/utils.hpp>
 #include <SeQuant/core/tensor_network/v3.hpp>
@@ -31,6 +30,7 @@
 #include <range/v3/algorithm/equal.hpp>
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <iterator>
@@ -778,12 +778,23 @@ ExprPtr TensorNetworkV3::canonicalize(
   }
 
   ExprPtr byproduct;
+  if (options.fold_kramers == CanonicalizeOptions::FoldKramers::Yes) {
+    // Kramers fold first: it fixes the flavors (hence colors) the graph
+    // canonicalization below sees
+    auto [kramers_phase, flipped] = kramers_orient(named_indices);
+    if (!flipped.empty()) {
+      edges_.clear();
+      have_edges_ = false;
+      init_edges();
+    }
+    if (kramers_phase < 0) byproduct = ex<Constant>(-1);
+  }
   if ((options.method & CanonicalizationMethod::Topological) ==
       CanonicalizationMethod::Topological) {
     // The graph-based canonization is required in all cases in which there are
     // indistinguishable tensors present in the expression. Their order and
     // indexing can only be determined via this rigorous canonization.
-    byproduct = canonicalize_graph(
+    byproduct *= canonicalize_graph(
         named_indices, static_cast<bool>(options.ignore_named_index_labels));
     if (byproduct && byproduct->as<Constant>().is_zero()) return byproduct;
   }
@@ -945,9 +956,41 @@ TensorNetworkV3::canonicalize_slots(CanonicalizeSlotsOptions options) {
   }
 
   // initialize named_indices by default to all external indices
-  const auto &named_indices =
-      named_indices_ptr == nullptr ? this->ext_indices() : *named_indices_ptr;
+  const NamedIndexSet *oriented_named_indices_ptr =
+      named_indices_ptr == nullptr ? &this->ext_indices() : named_indices_ptr;
+  // the images of the named indices, if the network is replaced by its
+  // time-reversal image
+  NamedIndexSet reversed_named_indices;
+  if (options.orient_time_reversal) {
+    SEQUANT_ASSERT(!options.fold_kramers);
+    SEQUANT_ASSERT(named_index_colors == nullptr);
+    reversed_named_indices = *oriented_named_indices_ptr;
+    // (the comparison was moved out of the options above)
+    options.named_index_compare = named_index_compare;
+    const auto orientation =
+        orient_time_reversal(reversed_named_indices, options);
+    metadata.time_reversed = orientation.reversed;
+    metadata.self_image = orientation.self_image;
+    metadata.image_identical = orientation.identical;
+    if (orientation.reversed) {
+      oriented_named_indices_ptr = &reversed_named_indices;
+      init_edges();
+    }
+  }
+  const auto &named_indices = *oriented_named_indices_ptr;
   metadata.named_indices = named_indices;
+
+  int kramers_phase = 1;
+  if (options.fold_kramers) {
+    auto [ph, flipped] = kramers_orient(named_indices);
+    kramers_phase = ph;
+    metadata.kramers_flipped_tensors = std::move(flipped);
+    if (!metadata.kramers_flipped_tensors.empty()) {
+      edges_.clear();
+      have_edges_ = false;
+      init_edges();
+    }
+  }
 
   // helper to filter named ("external" in traditional use case) / anonymous
   // ("internal" in traditional use case)
@@ -1057,25 +1100,31 @@ TensorNetworkV3::canonicalize_slots(CanonicalizeSlotsOptions options) {
           slot_type = IndexSlotType::IndexBundle;
         } else {
           // a high-order hyperindex: a named index shared among more than 2
-          // tensor slots (e.g. an auxiliary/batching index common to many
-          // factors, as in Laplace-transform MP2 or tensor hypercontraction).
-          // Supported only for auxiliary indices, which carry no vector-space
-          // (bra/ket) character; classify by the aux slot it occupies. A
-          // non-auxiliary high-order hyperindex has no well-defined slot type,
-          // so hard-error (in every build config, not just assertion-enabled
-          // ones) rather than silently mis-canonicalize it.
-          bool all_aux = true;
+          // tensor slots. An auxiliary slot carries no vector-space (bra/ket)
+          // character, so any number of them may share the index:
+          // - every slot is auxiliary (e.g. an auxiliary/batching index
+          //   common to many factors, as in Laplace-transform MP2 or tensor
+          //   hypercontraction): classify by the aux slot it occupies;
+          // - 1 or 2 slots are not auxiliary (e.g. an index kept open between
+          //   the slots of 2 tensors on which the modes of the result of an
+          //   operation also depend: the tensor that stands for such a result
+          //   in a network carries the index in an aux slot, see
+          //   factor_in_canonical_layout in eval_expr.cpp): classify as the
+          //   named index that connects 2 slots is.
+          // A hyperindex in more than 2 non-auxiliary slots has no
+          // well-defined slot type, so hard-error (in every build config, not
+          // just assertion-enabled ones) rather than silently mis-canonicalize
+          // it.
+          std::size_t n_nonaux = 0;
           for (std::size_t v = 0; v != edge_it->vertex_count(); ++v)
-            if (edge_it->vertex(v).getOrigin() != Origin::Aux) {
-              all_aux = false;
-              break;
-            }
-          if (!all_aux)
+            if (edge_it->vertex(v).getOrigin() != Origin::Aux) ++n_nonaux;
+          if (n_nonaux > 2)
             throw Exception(
                 "TensorNetworkV3::canonicalize_slots: high-order (shared among "
-                ">2 tensor slots) non-auxiliary hyperindices are not "
+                ">2 non-auxiliary tensor slots) hyperindices are not "
                 "supported");
-          slot_type = IndexSlotType::TensorAux;
+          slot_type = n_nonaux == 0 ? IndexSlotType::TensorAux
+                                    : IndexSlotType::IndexBundle;
         }
       } else
         slot_type = IndexSlotType::IndexBundle;
@@ -1192,7 +1241,292 @@ TensorNetworkV3::canonicalize_slots(CanonicalizeSlotsOptions options) {
     }
   }
 
+  metadata.phase *= kramers_phase;
   return metadata;
+}
+
+std::pair<int, container::svector<std::size_t>> TensorNetworkV3::kramers_orient(
+    const NamedIndexSet &named_indices) {
+  container::svector<std::size_t> flipped;
+  const auto isr = get_default_context().index_basis_registry();
+  if (!isr) return {1, flipped};
+  const auto flavored = [&](const Index &idx) {
+    return isr->kramers_partner(idx.space()).has_value();
+  };
+  const std::size_t n = tensors_.size();
+
+  // flavored indices carried by each tensor: slots and proto indices
+  // (recursively); a proto index that is a dummy elsewhere ties the tensors
+  container::svector<container::svector<Index>> carried(n);
+  const auto collect = [&](const Index &idx, container::svector<Index> &out,
+                           const auto &self) -> void {
+    if (flavored(idx)) out.push_back(idx);
+    for (const auto &p : idx.proto_indices()) self(p, out, self);
+  };
+  const auto for_slots = [](const AbstractTensor &t, const auto &fn) {
+    for (const Index &idx : t._bra()) fn(idx);
+    for (const Index &idx : t._ket()) fn(idx);
+    for (const Index &idx : t._aux()) fn(idx);
+  };
+  for (std::size_t i = 0; i != n; ++i)
+    for_slots(*tensors_[i],
+              [&](const Index &idx) { collect(idx, carried[i], collect); });
+
+  // connected components (union-find) over shared flavored indices; a
+  // component is pinned by a named index or by a tensor that has no
+  // Kramers identity to flip with
+  container::svector<std::size_t> parent(n);
+  for (std::size_t i = 0; i != n; ++i) parent[i] = i;
+  const auto find = [&](std::size_t i) {
+    while (parent[i] != i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  const auto unite = [&](std::size_t a, std::size_t b) {
+    a = find(a);
+    b = find(b);
+    if (a != b) parent[b] = a;
+  };
+  container::svector<bool> pinned(n, false);
+  container::map<Index, std::size_t> owner;
+  for (std::size_t i = 0; i != n; ++i) {
+    if (carried[i].empty()) continue;
+    if (!kramers_foldable(*tensors_[i])) pinned[i] = true;
+    for (const auto &idx : carried[i]) {
+      if (named_indices.find(idx) != named_indices.end()) pinned[i] = true;
+      auto it = owner.find(idx);
+      if (it == owner.end())
+        owner.emplace(idx, i);
+      else
+        unite(i, it->second);
+    }
+  }
+  container::map<std::size_t, bool> root_pinned;
+  for (std::size_t i = 0; i != n; ++i)
+    if (!carried[i].empty()) root_pinned[find(i)] |= pinned[i];
+
+  // per free component: down-first counts and fingerprints of both
+  // orientations (label + per-slot flavor; u<->d under the flip),
+  // label-independent so both spellings agree
+  struct Component {
+    int n_down_first_asis = 0, n_down_first_flipped = 0;
+    container::svector<std::wstring> fp_asis, fp_flipped;
+    container::svector<std::size_t> members;
+  };
+  container::map<std::size_t, Component> components;
+  for (std::size_t i = 0; i != n; ++i) {
+    if (carried[i].empty()) continue;
+    const auto root = find(i);
+    if (root_pinned[root]) continue;
+    auto &comp = components[root];
+    comp.members.push_back(i);
+    const AbstractTensor &t = *tensors_[i];
+    // symmetry-invariant per-tensor keys and orientation verdicts (see
+    // kramers_flavor_key / kramers_noncanonical). NB no marker in the key:
+    // a twin term of a traced sum is the flavor-flipped spelling WITHOUT
+    // markers (== phase*conj of the marked flip), and both must take the
+    // same orientation to pair as conjugates
+    std::wstring fp_asis = kramers_flavor_key(t, false);
+    std::wstring fp_flipped = kramers_flavor_key(t, true);
+    if (kramers_noncanonical(t)) ++comp.n_down_first_asis;
+    {
+      auto flipped_copy = t._clone_shared();
+      kramers_flip_slots_deep(*flipped_copy);
+      if (kramers_noncanonical(*flipped_copy)) ++comp.n_down_first_flipped;
+    }
+    comp.fp_asis.push_back(std::move(fp_asis));
+    comp.fp_flipped.push_back(std::move(fp_flipped));
+  }
+
+  // canonical (graph) hash of a component's spelling, for the last-resort
+  // tie-break: a component whose every invariant coincides with its flip's
+  // (e.g. g{i↑,i↓;a↑,a↓} t{a↓,a↑;i↓,i↑}) is still a DIFFERENT network from
+  // its flip, and the flavor-aware canonical form tells them apart
+  // deterministically; both spellings compare the same two hashes
+  const auto component_hash = [&](const container::svector<std::size_t> &ms,
+                                  bool flipped) {
+    container::svector<ExprPtr> exprs;
+    for (const auto m : ms) {
+      auto copy = tensors_[m]->_clone_shared();
+      if (flipped) kramers_flip_slots_deep(*copy);
+      auto e = std::dynamic_pointer_cast<Expr>(copy);
+      SEQUANT_ASSERT(e);
+      exprs.emplace_back(std::move(e));
+    }
+    TensorNetworkV3 sub(exprs);
+    return sub.canonicalize_slots(CanonicalizeSlotsOptions{}).hash_value();
+  };
+
+  int phase = 1;
+  for (auto &[root, comp] : components) {
+    std::sort(comp.fp_asis.begin(), comp.fp_asis.end());
+    std::sort(comp.fp_flipped.begin(), comp.fp_flipped.end());
+    bool flip;
+    if (comp.n_down_first_flipped != comp.n_down_first_asis)
+      flip = comp.n_down_first_flipped < comp.n_down_first_asis;
+    else if (comp.fp_flipped != comp.fp_asis)
+      flip = comp.fp_flipped < comp.fp_asis;
+    else
+      flip = component_hash(comp.members, true) <
+             component_hash(comp.members, false);
+    if (!flip) continue;
+    for (const auto m : comp.members) {
+      AbstractTensor &t = *tensors_[m];
+      int n_down = 0;
+      for_slots(t, [&](const Index &idx) {
+        if (flavored(idx) && !isr->kramers_canonical(idx.space())) ++n_down;
+      });
+      if (n_down % 2) phase = -phase;
+      // deep: the flavored proto indices of an unflavored (Kramers-union)
+      // composite follow their plain-slot occurrences, which tied them into
+      // this component (see `carried` above)
+      kramers_flip_slots_deep(t);
+      if (kramers_conjugate_mark(t) == -1) phase = -phase;
+      flipped.push_back(m);
+    }
+  }
+  std::sort(flipped.begin(), flipped.end());
+  if (!flipped.empty() && Logger::instance().canonicalize) {
+    std::wostringstream oss;
+    oss << "TensorNetworkV3::kramers_orient: flipped tensors";
+    for (auto m : flipped) oss << L' ' << m;
+    oss << L", phase " << phase << L"\n";
+    sequant::wprintf(oss.str());
+  }
+  return {phase, flipped};
+}
+
+bool TensorNetworkV3::time_reverse_slots(AbstractTensor &t,
+                                         const NamedIndexSet *held) {
+  const auto isr = get_default_context().index_basis_registry();
+  if (!isr) return false;
+  const auto keep = [held](const Index &idx) {
+    return held != nullptr && held->find(idx) != held->end();
+  };
+  bool changed = false;
+  const auto flip = [&](auto &&slots) {
+    for (auto &idx : slots) {
+      auto image = time_reversal_image(idx, *isr, keep);
+      if (image == idx) continue;
+      idx = std::move(image);
+      changed = true;
+    }
+  };
+  flip(t._bra_mutable());
+  flip(t._ket_mutable());
+  flip(t._aux_mutable());
+  return changed;
+}
+
+TensorNetworkV3::TimeReversalOrientation TensorNetworkV3::orient_time_reversal(
+    NamedIndexSet &named_indices, const CanonicalizeSlotsOptions &options) {
+  TimeReversalOrientation result;
+  const auto isr = get_default_context().index_basis_registry();
+  const NamedIndexSet *held = options.time_reversal_held;
+  const auto keep = [held](const Index &idx) {
+    return held != nullptr && held->find(idx) != held->end();
+  };
+  // the image of every tensor, and whether the image is the network itself
+  container::svector<AbstractTensorPtr> images;
+  bool identical = true;
+  for (const auto &t : tensors_) {
+    auto image = t->_clone_shared();
+    if (isr &&
+        !(options.time_reversal_image && options.time_reversal_image(*image)))
+      time_reverse_slots(*image, held);
+    const auto e = std::dynamic_pointer_cast<Expr>(t);
+    const auto ie = std::dynamic_pointer_cast<Expr>(image);
+    SEQUANT_ASSERT(e && ie);
+    identical = identical && *e == *ie;
+    images.emplace_back(std::move(image));
+  }
+  if (identical) {
+    result.self_image = result.identical = true;
+    return result;
+  }
+  // the image renames the indices of the network: it must not map two of
+  // them (a held index and the image of another, say) onto one label
+  {
+    container::set<Index> indices, images;
+    const auto add = [&](const Index &idx) {
+      if (!indices.insert(idx).second) return;
+      images.insert(time_reversal_image(idx, *isr, keep));
+    };
+    const auto add_slots = [&](auto &&slots) {
+      for (const Index &idx : slots) {
+        add(idx);
+        for (const Index &p : idx.proto_indices()) add(p);
+      }
+    };
+    for (const auto &t : tensors_) {
+      add_slots(t->_bra());
+      add_slots(t->_ket());
+      add_slots(t->_aux());
+    }
+    if (images.size() != indices.size())
+      throw Exception(
+          "TensorNetworkV3::orient_time_reversal: the time-reversal image "
+          "maps two indices of the network onto one");
+  }
+  const auto image_of = [&](const NamedIndexSet &indices) {
+    NamedIndexSet image;
+    for (const auto &idx : indices)
+      image.emplace(time_reversal_image(idx, *isr, keep));
+    return image;
+  };
+
+  // the label-free rule of kramers_orient(), over the whole network: fewer
+  // down-first tensors, then the sorted flavour keys of the tensors, then the
+  // canonical hash of the network with the named indices named
+  int n_down_first_asis = 0, n_down_first_image = 0;
+  container::svector<std::wstring> keys_asis, keys_image;
+  for (std::size_t k = 0; k != tensors_.size(); ++k) {
+    if (kramers_noncanonical(*tensors_[k])) ++n_down_first_asis;
+    if (kramers_noncanonical(*images[k])) ++n_down_first_image;
+    keys_asis.push_back(kramers_flavor_key(*tensors_[k]));
+    keys_image.push_back(kramers_flavor_key(*images[k]));
+  }
+  std::ranges::sort(keys_asis);
+  std::ranges::sort(keys_image);
+  bool reverse;
+  if (n_down_first_image != n_down_first_asis) {
+    reverse = n_down_first_image < n_down_first_asis;
+  } else if (keys_image != keys_asis) {
+    reverse = keys_image < keys_asis;
+  } else {
+    const auto hash = [&options](
+                          const container::svector<AbstractTensorPtr> &ts,
+                          const NamedIndexSet &named) {
+      container::svector<ExprPtr> exprs;
+      for (const auto &t : ts)
+        exprs.emplace_back(std::dynamic_pointer_cast<Expr>(t->_clone_shared()));
+      TensorNetworkV3 tn(exprs);
+      return tn
+          .canonicalize_slots(CanonicalizeSlotsOptions{
+              .cardinal_tensor_labels = options.cardinal_tensor_labels,
+              .named_indices = &named,
+              .named_index_compare = options.named_index_compare})
+          .hash_value();
+    };
+    const auto hash_asis = hash(tensors_, named_indices);
+    const auto hash_image = hash(images, image_of(named_indices));
+    if (hash_asis == hash_image) {
+      // the image is a renaming of the network
+      result.self_image = true;
+      return result;
+    }
+    reverse = hash_image < hash_asis;
+  }
+  if (!reverse) return result;
+  for (std::size_t k = 0; k != tensors_.size(); ++k)
+    tensors_[k] = std::move(images[k]);
+  named_indices = image_of(named_indices);
+  edges_.clear();
+  have_edges_ = false;
+  result.reversed = true;
+  if (Logger::instance().canonicalize)
+    sequant::wprintf(
+        L"TensorNetworkV3::orient_time_reversal: replaced by the image\n");
+  return result;
 }
 
 TensorNetworkV3::Graph TensorNetworkV3::create_graph(
@@ -1399,8 +1733,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
         graph.vertex_types.emplace_back(bra ? VertexType::TensorBraBundle
                                             : VertexType::TensorKetBundle);
         tensor_network::VertexColor color;
-        if (is_braket_symm) {  // if have bra<->ket symmetry (not conj!),
-                               // use same color for bra and ket
+        if (is_braket_symm) {  // bra<->ket foldable (Symm, or Conjugate when
+                               // Conjugate fold): same color for bra and ket
           color = colorizer(BraGroup{size});
         } else {
           color = bra ? colorizer(BraGroup{size}) : colorizer(KetGroup{size});
@@ -1588,8 +1922,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
     {
       if (strict_braket_symmetry) {
         // dummy (anonymous) edges to
-        // - involve at most 2 bra and/or ket indices (if BraKetSymmetry::Symm)
-        // or 1 bra and 1 ket index
+        // - involve at most 2 bra and/or ket indices if some incident tensor's
+        // bra<->ket orientation is interchangeable, else 1 bra and 1 ket index
         // - can involve any number of aux indices
         if (current_edge.vertex_count() > 1) {
           // ignore if named index
@@ -1632,12 +1966,24 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
             // an orientation-free incident tensor permits any bra/ket mix of
             // up to 2 slots; rigid orientations allow at most 1 bra and 1 ket
             if (orientation_free ? (nbra + nket > 2) : (nbra > 1 || nket > 1)) {
+              std::string slots;
+              for (std::size_t v = 0; v < current_edge.vertex_count(); ++v) {
+                const Vertex &vertex = current_edge.vertex(v);
+                slots += (vertex.getOrigin() == Origin::Bra   ? " bra of "
+                          : vertex.getOrigin() == Origin::Ket ? " ket of "
+                                                              : " aux of ") +
+                         toUtf8(tensors_[vertex.getTerminalIndex()]->_label());
+              }
               throw Exception(
                   "TensorNetworkV3: index " +
                   toUtf8(current_edge.idx().full_label()) +
                   " is contracted between two bra slots (or two ket slots) "
                   "of tensors without bra-ket symmetry; a contraction pairs a "
-                  "bra slot with a ket slot");
+                  "bra slot with a ket slot (" +
+                  std::to_string(nbra) + " bra, " + std::to_string(nket) +
+                  " ket slots, " +
+                  (orientation_free ? "orientation-free" : "rigid") +
+                  "):" + slots);
             }
           }
         }

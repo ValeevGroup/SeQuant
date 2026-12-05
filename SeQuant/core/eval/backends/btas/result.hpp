@@ -4,6 +4,8 @@
 #ifdef SEQUANT_HAS_BTAS
 
 #include <SeQuant/core/algorithm.hpp>
+#include <SeQuant/core/container.hpp>
+#include <SeQuant/core/eval/elementwise.hpp>
 #include <SeQuant/core/eval/result.hpp>
 #include <SeQuant/core/math.hpp>
 #include <SeQuant/core/meta.hpp>
@@ -12,6 +14,10 @@
 #include <btas/btas.h>
 
 #include <complex>
+#include <cstddef>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 #include <range/v3/view/concat.hpp>
 #include <range/v3/view/iota.hpp>
@@ -285,6 +291,77 @@ T batched_contract(typename T::numeric_type alpha, T const& L, Annot const& la,
   return result;
 }
 
+/// \return \p arr expanded over the modes of \p post that \p pre lacks (see
+///         Result::broadcast), or, for a null \p arr, a tensor every element
+///         of which is \p scalar
+/// \param new_mode_bounds the [lobound, upbound) of each added mode, in the
+///        result's mode order; a mode \p arr carries keeps \p arr's range
+template <typename T, typename Annot>
+[[nodiscard]] T btas_broadcast(
+    T const* arr, typename T::numeric_type const& scalar, Annot const& pre,
+    Annot const& post,
+    container::svector<std::pair<long, long>> const& new_mode_bounds) {
+  auto const pos = broadcast_operand_modes(pre, post);
+  auto const rank = pos.size();
+  SEQUANT_ASSERT(arr || pre.empty());
+  std::vector<long> lo(rank), up(rank);
+  for (std::size_t p = 0, k = 0; p < rank; ++p) {
+    if (pos[p]) {
+      lo[p] = arr->range().lobound()[*pos[p]];
+      up[p] = arr->range().upbound()[*pos[p]];
+      continue;
+    }
+    SEQUANT_ASSERT(k < new_mode_bounds.size());
+    std::tie(lo[p], up[p]) = new_mode_bounds[k++];
+  }
+  T result{btas::Range{lo, up}};
+  if (!arr) {
+    result.fill(scalar);
+    return result;
+  }
+  container::svector<std::size_t> extents(rank), out_strides(rank),
+      in_strides(rank);
+  for (std::size_t p = 0; p < rank; ++p) {
+    extents[p] = result.range().extent()[p];
+    out_strides[p] = result.range().stride()[p];
+    in_strides[p] = pos[p] ? arr->range().stride()[*pos[p]] : 0;
+  }
+  broadcast_copy(result.data(), extents, out_strides, arr->data(), in_strides);
+  return result;
+}
+
+/// calls @p f (ordinal in the whole tensor, ordinal in the slice) for every
+/// element of the `[lo, hi)` slice of mode @p mode of a row-major tensor of
+/// extents @p ext (every other mode whole), in the slice's row-major order
+template <typename F>
+void for_each_in_mode_slice(container::svector<std::size_t> const& ext,
+                            std::size_t mode, std::size_t lo, std::size_t hi,
+                            F&& f) {
+  auto sext = ext;
+  sext[mode] = hi - lo;
+  std::size_t total = 1;
+  for (auto e : sext) total *= e;
+  container::svector<std::size_t> x(ext.size(), 0);
+  for (std::size_t s = 0; s != total; ++s) {
+    std::size_t whole = 0;
+    for (std::size_t m = 0; m != ext.size(); ++m)
+      whole = whole * ext[m] + (m == mode ? x[m] + lo : x[m]);
+    f(whole, s);
+    for (std::size_t m = ext.size(); m-- != 0;) {
+      if (++x[m] != sext[m]) break;
+      x[m] = 0;
+    }
+  }
+}
+
+/// the extents of @p t
+template <typename T>
+container::svector<std::size_t> btas_extents(T const& t) {
+  container::svector<std::size_t> ext(t.rank());
+  for (std::size_t m = 0; m != ext.size(); ++m) ext[m] = t.range().extent(m);
+  return ext;
+}
+
 }  // namespace detail
 
 ///
@@ -403,6 +480,7 @@ class ResultTensorBTAS final : public Result {
 
   [[nodiscard]] ResultPtr apply_transform(
       CanonTransform t, std::array<std::any, 2> const& ann) const override {
+    detail::check_no_time_reversal(t);
     // phase * (elementwise conj) * permute in one pass; conj elided for a
     // real numeric_type (equal annots => the permute is a copy)
     auto const pre_annot = std::any_cast<annot_t>(ann[0]);
@@ -420,6 +498,38 @@ class ResultTensorBTAS final : public Result {
     return eval_result<ResultTensorBTAS<T>>(std::move(result));
   }
 
+  [[nodiscard]] ResultPtr pow(rational const& exponent) const override {
+    T result = get<T>();
+    detail::ElementwisePow const op{exponent};
+    for (auto& x : result) x = op(x);
+    return eval_result<ResultTensorBTAS<T>>(std::move(result));
+  }
+
+  [[nodiscard]] ResultPtr broadcast(
+      std::array<std::any, 2> const& ann,
+      container::svector<ResultPtr> const& new_mode_ranges) const override {
+    auto const pre_annot = std::any_cast<annot_t>(ann[0]);
+    auto const post_annot = std::any_cast<annot_t>(ann[1]);
+    detail::log_btas(detail::ords_to_labels(post_annot), " = broadcast(",
+                     detail::ords_to_labels(pre_annot), ")\n");
+    return eval_result<ResultTensorBTAS<T>>(
+        detail::btas_broadcast(&get<T>(), numeric_type{}, pre_annot, post_annot,
+                               new_mode_bounds(new_mode_ranges)));
+  }
+
+  [[nodiscard]] ResultPtr broadcast_scalar(
+      Result const& scalar, std::array<std::any, 2> const& ann,
+      container::svector<ResultPtr> const& new_mode_ranges) const override {
+    if (!scalar.is<ResultScalar<numeric_type>>())
+      throw Exception("broadcast: the scalar's type is not this tensor's");
+    auto const post_annot = std::any_cast<annot_t>(ann[1]);
+    detail::log_btas(detail::ords_to_labels(post_annot), " = broadcast(",
+                     scalar.get<numeric_type>(), ")\n");
+    return eval_result<ResultTensorBTAS<T>>(detail::btas_broadcast<T>(
+        nullptr, scalar.get<numeric_type>(), annot_t{}, post_annot,
+        new_mode_bounds(new_mode_ranges)));
+  }
+
   void add_inplace(Result const& other) override {
     auto& t = get<T>();
     auto const& o = other.get<T>();
@@ -430,6 +540,48 @@ class ResultTensorBTAS final : public Result {
     detail::log_btas(ann, " += ", ann, "\n");
 
     t += o;
+  }
+
+  /// \throw Exception if the slice is not within mode \p mode
+  [[nodiscard]] ResultPtr slice_mode(std::size_t mode, std::size_t elem_lo,
+                                     std::size_t elem_hi) const override {
+    auto const& t = get<T>();
+    auto const ext = detail::btas_extents(t);
+    if (mode >= ext.size() || elem_lo > elem_hi || elem_hi > ext[mode])
+      throw Exception("ResultTensorBTAS::slice_mode: [" +
+                      std::to_string(elem_lo) + ", " + std::to_string(elem_hi) +
+                      ") is not within mode " + std::to_string(mode));
+    auto sext = ext;
+    sext[mode] = elem_hi - elem_lo;
+    T out{btas::Range{std::vector<std::size_t>(sext.begin(), sext.end())}};
+    auto const* src = t.data();
+    auto* dst = out.data();
+    detail::for_each_in_mode_slice(
+        ext, mode, elem_lo, elem_hi,
+        [src, dst](std::size_t whole, std::size_t s) { dst[s] = src[whole]; });
+    return eval_result<ResultTensorBTAS<T>>(std::move(out));
+  }
+
+  /// \throw Exception if \p block is not this tensor's
+  ///        `[block_lo, block_hi)` slice of mode \p mode in shape
+  void write_into_slice(Result const& block, std::size_t mode,
+                        std::size_t block_lo, std::size_t block_hi) override {
+    auto& t = get<T>();
+    auto const& b = block.get<T>();
+    auto const ext = detail::btas_extents(t);
+    auto sext = ext;
+    if (mode < ext.size()) sext[mode] = block_hi - block_lo;
+    if (mode >= ext.size() || block_lo > block_hi || block_hi > ext[mode] ||
+        detail::btas_extents(b) != sext)
+      throw Exception(
+          "ResultTensorBTAS::write_into_slice: the block is not the slice [" +
+          std::to_string(block_lo) + ", " + std::to_string(block_hi) +
+          ") of mode " + std::to_string(mode));
+    auto const* src = b.data();
+    auto* dst = t.data();
+    detail::for_each_in_mode_slice(
+        ext, mode, block_lo, block_hi,
+        [src, dst](std::size_t whole, std::size_t s) { dst[whole] = src[s]; });
   }
 
   [[nodiscard]] ResultPtr symmetrize() const override {
@@ -443,6 +595,23 @@ class ResultTensorBTAS final : public Result {
   }
 
  private:
+  /// the [lobound, upbound) of each rank-1 range Result::broadcast receives
+  [[nodiscard]] static container::svector<std::pair<long, long>>
+  new_mode_bounds(container::svector<ResultPtr> const& new_mode_ranges) {
+    container::svector<std::pair<long, long>> bounds;
+    bounds.reserve(new_mode_ranges.size());
+    for (auto const& r : new_mode_ranges) {
+      if (!r->is<ResultTensorBTAS<T>>())
+        throw Exception(
+            "broadcast: a mode range is not of this tensor's type; the "
+            "BackendArrayOps must build tensors of the evaluated type");
+      auto const& range = r->get<T>().range();
+      SEQUANT_ASSERT(range.rank() == 1);
+      bounds.emplace_back(range.lobound()[0], range.upbound()[0]);
+    }
+    return bounds;
+  }
+
   [[nodiscard]] std::size_t size_in_bytes() const final {
     const auto& tensor = get<T>();
     // only count data

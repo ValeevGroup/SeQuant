@@ -12,7 +12,10 @@
 #include <SeQuant/core/export/marked_name.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
+#include <SeQuant/core/irreps/any.hpp>
+#include <SeQuant/core/irreps/eval_tree.hpp>
 #include <SeQuant/core/logger.hpp>
+#include <SeQuant/core/optimize/name_recycling.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
@@ -34,6 +37,26 @@
 
 namespace sequant {
 
+/// Invokes @p tensor_fn or @p variable_fn for the tensor or variable that the
+/// given leaf expression represents. Powers are represented by their base. Does
+/// nothing for any other expression.
+template <typename TensorFn, typename VariableFn>
+void visit_leaf_expr(const Expr &expr, TensorFn &&tensor_fn,
+                     VariableFn &&variable_fn) {
+  if (expr.is<Tensor>()) {
+    tensor_fn(expr.as<Tensor>());
+  } else if (expr.is<Variable>()) {
+    variable_fn(expr.as<Variable>());
+  } else if (expr.is<Power>()) {
+    const Power &power = expr.as<Power>();
+    if (power.base().is<Tensor>()) {
+      tensor_fn(power.base().as<Tensor>());
+    } else if (power.base().is<Variable>()) {
+      variable_fn(power.base().as<Variable>());
+    }
+  }
+}
+
 namespace detail {
 
 /// A collection of various meta-data that the preprocessing stage will collect
@@ -45,6 +68,18 @@ struct PreprocessResult {
 
   std::map<Tensor, std::size_t, TensorBlockLessThanComparator> tensorReferences;
   std::map<Variable, std::size_t> variableReferences;
+
+  /// Names of all tensors and variables encountered so far along with how
+  /// often they are currently referenced. Labels are generated as basename,
+  /// basename2, basename3, ...
+  opt::IntermediateNamePool names{
+      [](std::wstring_view basename, std::size_t counter) {
+        return counter == 1 ? std::wstring(basename)
+                            : std::wstring(basename) + std::to_wstring(counter);
+      }};
+
+  /// The IRREPs of the result of every node (only if an IRREP context is set)
+  std::unordered_map<std::size_t, AnyIrrepSet> nodeIrreps;
 };
 
 /// Maps the ASCII name an object is exported under (export_label(), which folds
@@ -86,32 +121,6 @@ ExprPtr denoted_scalar(Node const &node) {
     e = e->clone();
     e->template as<Power>().conjugate();
   }
-  return e;
-}
-
-/// @return the sign @p node contributes to the computation that consumes it
-///         as an operand. A leaf's stored spelling is the array the generator
-///         names, and the sign the block canonicalizer took off that spelling
-///         (an antisymmetric bundle reordered into slot order) is the one part
-///         of the leaf's transform no spelling carries, so it reaches the
-///         emitted term as a scalar. An internal node contributes none: its
-///         phase relates the value it computes to the slot a cache would hold
-///         it in, and the export computes every node from what its operands
-///         denote, so the sign the node's own operands carried is already in
-///         its emitted computation.
-template <typename Node>
-Constant::scalar_type operand_sign(Node const &node) {
-  return node.leaf() ? Constant::scalar_type(node->canon_phase())
-                     : Constant::scalar_type(1);
-}
-
-/// @return the spelling @p node denotes as an operand of a summation, i.e.
-///         denoted_scalar() scaled by operand_sign()
-template <typename Node>
-ExprPtr signed_operand(Node const &node) {
-  ExprPtr e = denoted_scalar(node);
-  if (auto const sign = operand_sign(node); sign != 1)
-    return ex<Product>(sign, ExprPtrList{std::move(e)}, Product::Flatten::No);
   return e;
 }
 
@@ -224,7 +233,12 @@ class GenerationVisitor {
       m_generator.create(expr, zeroCreate, m_ctx);
     } else if (load) {
       m_generator.load(expr, zeroLoad, m_ctx);
-    } else if (zeroReuse) {
+    } else if (!isLeaf && zeroReuse) {
+      // Only a result being reused to hold a fresh result is zeroed before
+      // re-accumulating into it. A leaf is a pure read: zeroing it here would
+      // wipe its value right before it is read, which is wrong whenever the
+      // same leaf appears more than once in a computation (e.g. a tensor
+      // contracted with itself).
       SEQUANT_ASSERT(alreadyLoaded);
       m_generator.set_to_zero(expr, m_ctx);
     }
@@ -284,26 +298,93 @@ class GenerationVisitor {
     }
   }
 
+  /// scalar leaves store the UNMARKED spelling (the conj bit rides the
+  /// node's CanonTransform); re-materialize the marker for code generation.
+  /// Tensor leaves keep the documented transpose-only (real-field) export
+  /// limitation.
+  template <typename Node>
+  static ExprPtr denoted_expr(Node const &node) {
+    ExprPtr e = node->expr();
+    if (node->canon_transform().conj &&
+        (e->template is<Variable>() || e->template is<Power>())) {
+      e = e->clone();
+      if (e->template is<Variable>())
+        e->template as<Variable>().conjugate();
+      else
+        e->template as<Power>().conjugate();
+    }
+    return e;
+  }
+
   void process_computation(const ExportNode<NodeData> &node) {
     SEQUANT_ASSERT(!node.leaf());
     SEQUANT_ASSERT(node->op_type().has_value());
 
     // Assemble the expression that should be evaluated
     container::svector<ExprPtr> expressions;
+    // An operand's expr() is what the generated code reads. That of a leaf is
+    // its stored (canonical) spelling, with its states folded into the name
+    // by the preprocessing, which differs from the leaf as written by the
+    // node's leaf_phase; the expression is multiplied by it. An internal node
+    // contributes no sign: the export computes every node from what its
+    // operands denote, so the sign of its own operands is already in its
+    // emitted computation.
+    const auto leaf_phase = [](const ExportNode<NodeData> &operand) {
+      if (!operand.leaf()) return std::int8_t{1};
+      // the stored spelling of a reversed leaf is its time-reversal image,
+      // which the exported IR cannot read back (it has no conjugation)
+      if (operand->canon_transform().time_reversed)
+        throw Exception(
+            "export: a leaf read as its time-reversal image has no exported "
+            "form");
+      return operand->leaf_phase();
+    };
+    const auto add = [&expressions](ExprPtr expr, std::int8_t phase) {
+      expressions.push_back(phase == 1 ? std::move(expr)
+                                       : ex<Constant>(phase) * expr);
+    };
     switch (node->op_type().value()) {
-      case EvalOp::Product: {
-        // a leaf operand's canonicalization sign scales the term
-        auto prod = ex<Product>(ExprPtrList{denoted_scalar(node.left()),
-                                            denoted_scalar(node.right())},
-                                Product::Flatten::No);
-        prod->as<Product>().scale(operand_sign(node.left()) *
-                                  operand_sign(node.right()));
-        expressions.push_back(std::move(prod));
+      case EvalOp::Product:
+        // a scalar leaf is read in the spelling it denotes (denoted_scalar)
+        add(ex<Product>(ExprPtrList{denoted_scalar(node.left()),
+                                    denoted_scalar(node.right())},
+                        Product::Flatten::No),
+            leaf_phase(node.left()) * leaf_phase(node.right()));
         break;
-      }
       case EvalOp::RealPart:
       case EvalOp::ImagPart:
         throw Exception("export: a Re/Im eval node has no exported form");
+      case EvalOp::Adjoint:
+        // Unary IR op. The adjoint result (node->expr(), the marker-bearing
+        // tensor) is the assignment target node->as_tensor(); the right child
+        // is the Constant(1) sentinel. Emitting node->expr() here would yield a
+        // self-referential `result = result` that never reads the operand.
+        // Instead hand the code generator the bare-leaf operand (node.left()),
+        // whose bra/ket order is swapped relative to the result — that index
+        // reordering is exactly the transpose the adjoint must materialize.
+        //
+        // LIMITATION (real-field only): this emits the conjugate-*transpose*
+        // minus the conjugation — only the index permutation is exported, not
+        // the elementwise conj. For a real scalar field conj is the identity so
+        // the exported code is exact; for a complex field it is incomplete. The
+        // exported-expression IR has no conjugation node to carry that
+        // operation yet (the eval-path backends apply conj directly in
+        // Result::adjoint()). Adding complex-correct export requires
+        // representing conj in the generated IR — tracked separately.
+        add(node.left()->expr(), leaf_phase(node.left()));
+        break;
+      case EvalOp::Power:
+        // Unary IR op: the left child is the operand tensor, the right child
+        // the Constant sentinel carrying the exponent. The power is taken
+        // element-wise, so the operand's indices are the result's and no
+        // transpose is implied.
+        add(pow(node.left()->expr(), power_exponent(node)), power_phase(node));
+        break;
+      case EvalOp::Broadcast:
+        // Unary IR op: the left child is the operand, whose modes are a subset
+        // of the result's; the generator broadcasts it over the others
+        add(node.left()->expr(), leaf_phase(node.left()));
+        break;
       case EvalOp::Sum: {
         switch (node->compute_selection()) {
           case ComputeSelection::None:
@@ -311,14 +392,14 @@ class GenerationVisitor {
             // computation that should be exported.
             return;
           case ComputeSelection::Left:
-            expressions.push_back(signed_operand(node.left()));
+            add(denoted_scalar(node.left()), leaf_phase(node.left()));
             break;
           case ComputeSelection::Right:
-            expressions.push_back(signed_operand(node.right()));
+            add(denoted_scalar(node.right()), leaf_phase(node.right()));
             break;
           case ComputeSelection::Both:
-            expressions.push_back(signed_operand(node.left()));
-            expressions.push_back(signed_operand(node.right()));
+            add(denoted_scalar(node.left()), leaf_phase(node.left()));
+            add(denoted_scalar(node.right()), leaf_phase(node.right()));
             break;
         }
         break;
@@ -367,6 +448,11 @@ class GenerationVisitor {
     }
 
     for (ExprPtr current : expressions) {
+      if (node->op_type() == EvalOp::Broadcast) {
+        SEQUANT_ASSERT(node->result_type() == ResultType::Tensor);
+        m_generator.broadcast_add(*current, node->as_tensor(), m_ctx);
+        continue;
+      }
       switch (node->result_type()) {
         case ResultType::Tensor:
           m_generator.compute(*current, node->as_tensor(), m_ctx);
@@ -490,11 +576,54 @@ bool prune_scalar_factor(ExportNode<T> &node, PreprocessResult &result,
 
 /// Renames the given Tensor to a name that doesn't collide with any currently
 /// loaded object. This may reuse previously used/declares tensors.
-bool rename(Tensor &tensor, PreprocessResult &result);
+/// @param acceptable If provided, only names for which this predicate returns
+///        true are considered. In this case, the tensor need not be loaded.
+bool rename(Tensor &tensor, PreprocessResult &result,
+            const std::function<bool(const Tensor &)> &acceptable = {});
 /// Renames the given Variable to a name that doesn't collide with any
 /// currently loaded object. This may reuse previously used/declares
 /// variables.
-bool rename(Variable &variable, PreprocessResult &result);
+/// @param acceptable If provided, only names for which this predicate returns
+///        true are considered. In this case, the variable need not be loaded.
+bool rename(Variable &variable, PreprocessResult &result,
+            const std::function<bool(const Variable &)> &acceptable = {});
+
+/// Context for IRREP propagation during export. Tensors whose IRREPs have
+/// already been computed during the export (i.e. results of previously
+/// processed trees) are resolved via the ExportContext's registry. All others
+/// are resolved via the user-provided IRREP context.
+class RegisteredIrrepContext {
+ public:
+  using set_type = AnyIrrepSet;
+
+  explicit RegisteredIrrepContext(const ExportContext &ctx);
+
+  AnyIrrepSet irreps_of(const Tensor &tensor) const;
+  AnyIrrepSet irreps_of(const Variable &variable) const;
+  AnyIrrepSet totally_symmetric() const;
+  AnyIrrepSet empty_set() const;
+  AnyIrrepSet any_set() const;
+  AnyIrrepSet product(const AnyIrrepSet &lhs, const AnyIrrepSet &rhs) const;
+  AnyIrrepSet conjugate(const AnyIrrepSet &set) const;
+
+ private:
+  const ExportContext &m_ctx;
+};
+
+/// @returns The IRREPs of the result of every node in the given tree, keyed by
+/// the nodes' IDs
+template <typename T>
+std::unordered_map<std::size_t, AnyIrrepSet> compute_node_irreps(
+    const ExportNode<T> &tree, const ExportContext &ctx) {
+  std::unordered_map<std::size_t, AnyIrrepSet> irreps;
+
+  irreps_of(tree, RegisteredIrrepContext(ctx),
+            [&](const ExportNode<T> &node, const AnyIrrepSet &set) {
+              irreps[node->id()] = set;
+            });
+
+  return irreps;
+}
 
 /// Preprocesses the given expression
 template <typename ExprType, typename Node>
@@ -550,6 +679,31 @@ void preprocess(ExprType expr, ExportContext &ctx, Node &node,
   // reordered
   storeExpr |= ctx.rewrite(expr);
 
+  // Every tensor block must be associated with a unique set of IRREPs. Hence,
+  // intermediates must not (re)use a tensor block that is associated with
+  // different IRREPs.
+  // Note: non-leaf children of sums are skipped as they will adopt their
+  // parent's result tensor (see PreprocessVisitor's
+  // prune_redundant_intermediate)
+  std::function<bool(const ExprType &)> irreps_compatible;
+  if constexpr (std::is_same_v<ExprType, Tensor>) {
+    auto it = result.nodeIrreps.find(node->id());
+    if (it != result.nodeIrreps.end() && !node.leaf() && !node.root() &&
+        node.parent()->op_type() != EvalOp::Sum) {
+      irreps_compatible = [&ctx, &irreps = it->second](const Tensor &tensor) {
+        const AnyIrrepSet *known = ctx.irreps_of(tensor);
+        return known == nullptr || *known == irreps;
+      };
+
+      if (!irreps_compatible(expr)) {
+        // In case the new name refers to a previously used tensor, it gets
+        // zeroed before reuse by the result reuse handling below
+        rename(expr, result, irreps_compatible);
+        storeExpr = true;
+      }
+    }
+  }
+
   if (node.leaf()) {
     // Anything but loading doesn't make sense for leaf nodes
     ctx.setLoadStrategy(expr, LoadStrategy::Load);
@@ -588,7 +742,7 @@ void preprocess(ExprType expr, ExportContext &ctx, Node &node,
       if (currentlyLoaded) {
         // This expr is currently in use -> can't use it as a result as that
         // would overwrite the currently used value -> need to rename expr
-        if (rename(expr, result)) {
+        if (rename(expr, result, irreps_compatible)) {
           // We renamed expr to another expression that has been used before
           // but is currently not used/loaded -> set to zero before adding new
           // data
@@ -634,25 +788,16 @@ void track_usage(const EvalNode<T> &node, PreprocessResult &result) {
     result.indices.insert(indices.begin(), indices.end());
 
     result.tensorReferences[tensor]++;
+    result.names.occupy(tensor);
   };
   auto handle_variable = [&](const Variable &variable) {
     result.variables[variable] |= usage;
 
     result.variableReferences[variable]++;
+    result.names.occupy(variable);
   };
 
-  if (expr.is<Tensor>()) {
-    handle_tensor(expr.as<Tensor>());
-  } else if (expr.is<Variable>()) {
-    handle_variable(expr.as<Variable>());
-  } else if (expr.is<Power>()) {
-    const Power &power = expr.as<Power>();
-    if (power.base().is<Tensor>()) {
-      handle_tensor(power.base().as<Tensor>());
-    } else if (power.base().is<Variable>()) {
-      handle_variable(power.base().as<Variable>());
-    }
-  }
+  visit_leaf_expr(expr, handle_tensor, handle_variable);
 }
 
 /// @returns Whether the given node may be pruned from its parent in order to
@@ -676,11 +821,12 @@ bool may_prune(const EvalNode<T> &tree) {
   //   don't trigger any computation during export. Hence, existence of a
   //   parent node ensures that the parent triggers the computation which will
   //   contain the tree as well as the separately stored scalar factor.
-  // - The parent node represents a product. If it doesn't, the entire concept
-  //   of storing a scalar factor on it to be added to the computation
-  //   produces incorrect results.
+  // - The parent node represents a product or a broadcast (both linear in
+  //   this tree). Otherwise, the entire concept of storing a scalar factor on
+  //   it to be added to the computation produces incorrect results.
   const bool may_turn_tree_into_leaf =
-      !tree.root() && tree.parent()->op_type() == EvalOp::Product;
+      !tree.root() && (tree.parent()->op_type() == EvalOp::Product ||
+                       tree.parent()->op_type() == EvalOp::Broadcast);
 
   return !can_turn_tree_into_leaf || may_turn_tree_into_leaf;
 };
@@ -734,6 +880,7 @@ class PreprocessVisitor {
         // as the latter might change the result expression on the current
         // node
         track_usage(tree, m_result);
+        register_irreps(tree);
         break;
       case TreeTraversal::PostOrder:
         if (!tree.leaf()) {
@@ -798,8 +945,9 @@ class PreprocessVisitor {
     // spelling it denotes -- and a leaf whose state already named an array of
     // its own (a ꙳ over a complex basis) stores that state, which its
     // transform then does not carry. The transform stays on the node: the
-    // one export reader left once the spelling carries the states is
-    // operand_sign(), for the phase no spelling carries.
+    // one export reader left once the spelling carries the states is the
+    // node's leaf_phase (GenerationVisitor::process_computation), for the
+    // phase no spelling carries.
     if (node.leaf() && node->is_tensor() && node->canon_transform().conj) {
       // the '⁺' is the state a leaf's construction always takes off the
       // stored spelling; a '꙳' over a complex basis stays on it (t⁺꙳ stores
@@ -882,17 +1030,46 @@ class PreprocessVisitor {
       // it with the parent's result (to prune the existence of the redundant
       // intermediate on node)
       node->set_expr(node.parent()->expr());
+
+      if (auto it = m_result.nodeIrreps.find(node.parent()->id());
+          it != m_result.nodeIrreps.end()) {
+        AnyIrrepSet irreps = it->second;
+        m_result.nodeIrreps[node->id()] = std::move(irreps);
+      }
     }
+  }
+
+  void register_irreps(const ExportNode<T> &node) {
+    auto it = m_result.nodeIrreps.find(node->id());
+    if (it == m_result.nodeIrreps.end() || !node->is_tensor()) {
+      return;
+    }
+
+    // Results (also the ones accumulated into via a sum) may receive
+    // contributions of different IRREPs from different trees
+    const IrrepOrigin origin = [&]() {
+      if (node.leaf()) {
+        return IrrepOrigin::Input;
+      }
+      if (node.root() || node.parent()->op_type() == EvalOp::Sum) {
+        return IrrepOrigin::Result;
+      }
+      return IrrepOrigin::Intermediate;
+    }();
+
+    m_ctx.register_irreps(node->as_tensor(), it->second, origin);
   }
 
   void release_used_terms(ExportNode<T> &node) {
     auto handle_tensor = [&](const Tensor &tensor) {
       SEQUANT_ASSERT(m_result.tensorReferences[tensor] > 0);
       m_result.tensorReferences[tensor]--;
+      m_result.names.release(tensor);
     };
     auto handle_variable = [&](const Variable &variable) {
       SEQUANT_ASSERT(m_result.variableReferences[variable] > 0);
       m_result.variableReferences[variable]--;
+      m_result.names.release(variable);
     };
 
     // Mark tensors/variables as no longer in use
@@ -945,6 +1122,10 @@ void preprocess_and_maybe_log(ExportNode<T> &tree, PreprocessResult &result,
                      },
                      [](const ExportNode<T>) -> std::string { return ""; })
               << "\n";
+  }
+
+  if (ctx.has_irrep_context()) {
+    result.nodeIrreps = compute_node_irreps(tree, ctx);
   }
 
   detail::PreprocessVisitor<T> preprocessor(result, ctx, prunable,
