@@ -21,11 +21,16 @@ The two functions
 -------------------
 
 ``diff(E, {x_1, ..., x_n})`` returns :math:`\partial^n E / \partial x_1 \cdots \partial x_n`. The differentiation
-variables are taken from left to right, so ``diff(E, {x, y})`` is ``diff(diff(E, {x}), {y})``, and a list built at run
-time gives a derivative of any order. A differentiation variable is a scalar :class:`sequant::Variable` or a single
-:class:`sequant::Tensor`, but neither a symmetrizer (``Â``, ``Ŝ``) nor a Kronecker delta; a product or a sum is not one.
-The tensors of ``E``, each a factor of a term or the base of a :class:`sequant::TensorPower` there, are its *leaves*:
-the factors that ``diff`` compares with a differentiation variable that is a tensor.
+variables are taken from left to right, and a list built at run time gives a derivative of any order. The indices of an
+earlier one stay free in the derivatives by the later ones, wherever they stand. A separate call reads them from its
+function like any other index (see `Differentiation by a tensor`_), so ``diff(diff(E, {x}), {y})`` is
+``diff(E, {x, y})`` only where it reads each index of ``x`` as free. Where a term of ``diff(E, {x})`` holds an index of
+``x`` in two or more slots and nothing else makes it free, as the derivative of a Hadamard product does (see
+`Powers and definitions`_), the separate call reads it as summed and gives another result. A differentiation variable is
+a scalar :class:`sequant::Variable` or a single :class:`sequant::Tensor`, but neither a symmetrizer (``Â``, ``Ŝ``) nor a
+Kronecker delta; a product or a sum is not one. The tensors of ``E``, each a factor of a term or the base of a
+:class:`sequant::TensorPower` there, are its *leaves*: the factors that ``diff`` compares with a differentiation
+variable that is a tensor.
 
 ``at_zero(E, {x_1, ..., x_n})`` returns ``E`` with every listed scalar or tensor set to zero, usually the
 differentiation variables of an earlier ``diff``; see `Setting scalars and tensors to zero`_.
@@ -55,11 +60,12 @@ Differentiation by a tensor
 
 ``diff`` is given no list of the free indices of ``E``: it reads from each term (a product of factors) which of its
 indices are summed. An index of the term is *external* if, not counting the symmetrizers ``Â`` and ``Ŝ``, it stands in a
-single slot of the term's factors or appears only as a protoindex. However many slots hold it, so is a protoindex of an
-external index. Every other index stands in two slots and is *summed*, as in a contraction. A *protoindex* is an index
-that another index carries, written ``a_1<i_1,i_2>``: it says which basis ``a_1`` runs over, such as the virtual basis
-specific to the occupied pair ``(i_1, i_2)``. For differentiation it is one more label of a tensor element, like the
-slot indices.
+single slot of the term's factors or appears only as a protoindex. However many slots hold it, so is an index of ``Â``
+or ``Ŝ``, in ``diff(E, {x_1, ..., x_n})`` an index of an earlier differentiation variable (see `The two functions`_),
+and a protoindex of an external index. Every other index stands in two or more slots and is *summed*: in two as in a
+contraction, in three or more as in a Hadamard product under a contraction. A *protoindex* is an index that another
+index carries, written ``a_1<i_1,i_2>``: it says which basis ``a_1`` runs over, such as the virtual basis specific to
+the occupied pair ``(i_1, i_2)``. For differentiation it is one more label of a tensor element, like the slot indices.
 
 The derivative of one tensor element by another is 1 if all their labels agree, the index in every slot and the
 protoindices each index carries, and 0 otherwise: a product of Kronecker deltas, one per label. Where the label of the
@@ -229,7 +235,7 @@ Scope
 
 Three rules keep every input within what ``diff`` defines:
 
-1. **Explicit dependence only.** A leaf with another label is a constant, unless ``diff`` is given its definition (see
+1. **Explicit dependence only.** A leaf with another label is unaffected, unless ``diff`` is given its definition (see
    `Powers and definitions`_). If a quantity depends on the differentiation variable through a series, substitute it
    before calling ``diff``, as in the response example above.
 2. **Elementwise powers only.** A :class:`sequant::TensorPower` is an element-by-element power, and ``diff`` takes its
@@ -254,10 +260,10 @@ conditions are of these kinds:
 - **The symmetries of the differentiation variable on its leaves.** A leaf with the label of ``x`` whose slots could
   hold elements of ``x`` must declare the symmetries of ``x``; otherwise it would be read, slot by slot, as the same
   array with other symmetries.
-- **What a symmetrizer over interchangeable slots can express.** The variable is not ``Symmetry::Symm`` (``Ŝ`` exchanges columns,
-  and SeQuant has no symmetrizer that permutes bra slots alone without a sign), it has at most one group of interchangeable slots
-  on each side, and a column-symmetric variable has as many bra as ket slots, unless it has at most one slot on each
-  side (such as ``ε{;a_1}``), where there is nothing to permute.
+- **What a symmetrizer over interchangeable slots can express.** ``x`` is not ``Symmetry::Symm`` (``Ŝ`` exchanges
+  columns, and SeQuant has no symmetrizer that permutes bra slots alone without a sign), it has at most one group of
+  interchangeable slots on each side, and a column-symmetric ``x`` has as many bra as ket slots, unless it has at most
+  one slot on each side (such as ``ε{;a_1}``), where there is nothing to permute.
 - **Protoindex labels as well-defined sets.** The protoindices of a slot of ``x`` are either all slots of ``x`` or none
   of them, and form an unordered list; the lists of two slots are the same or share no label. An occurrence of ``x``
   lays out its protoindices as the equivalent form it matches does: the same slots as protoindices, and one list where
@@ -269,9 +275,9 @@ conditions are of these kinds:
   ``x``; its expression has a free index the head lacks; two definitions have one head; a definition depends on itself,
   directly or through others; or a leaf with a definition has protoindices. The leaves of the definitions are checked as
   those of ``E`` are.
-- **The scope above.** ``E`` holds operators. Also rejected is a
-  variable written with the name of an external index of ``E``, as happens when a result is differentiated again by
-  the variable under the same index names; write the second variable with other index names.
+- **The scope above.** ``E`` holds operators. Also rejected is an ``x`` written with the name of an external index of
+  ``E``, as happens when a result is differentiated again by the same tensor under the same index names; write the
+  second differentiation variable with other index names.
 
 ``at_zero`` checks each listed scalar or tensor as ``diff`` checks a differentiation variable on its own (what a
 differentiation variable is, ``Symmetry::Symm``, protoindices that mix its slots with other labels), runs the check on
@@ -293,12 +299,15 @@ element by element, :math:`\partial (x^e)/\partial x = e\, x^{e-1}`. The derivat
 is itself an elementwise (Hadamard) product: its free indices stand in two slots, as in ``-D{i_2;a_2}^(-2) r{a_2;i_2}``,
 and core's canonicalizer accepts that only with ``AssertStrictBraKetSymmetry::No``.
 
-``diff`` reads the external indices of a term from the term: an index in one slot is external, one in two slots is
-summed, and so is one in three or more, as in a Hadamard product under a contraction such as
-:math:`\sum L_{ijab} R_{abij} D_{ijab}^{-1}`. The indices of a variable stay external in the derivatives by later
-variables wherever they stand, so a derivative of a Hadamard product can be differentiated again. A free index of
-``E`` itself must stand in one slot, or be an index of ``Â`` or ``Ŝ``: those are the external indices of a residual,
-however many other slots hold them.
+Since ``diff`` reads the external indices of a term from the term (see `Differentiation by a tensor`_), an index in
+three or more slots is summed, as in a Hadamard product under a contraction such as
+:math:`\sum L_{ijab} R_{abij} D_{ijab}^{-1}`, and so is a hyperindex that stands in three or more slots of a factorized
+integral, such as that of a tensor hypercontraction; such a term can be differentiated by any of its factors. The
+indices of a differentiation variable stay external in the derivatives by the later ones of the same call (see
+`The two functions`_), so a derivative of a Hadamard product can be differentiated again in the same call. A free index
+of ``E`` itself must be external by the rule of `Differentiation by a tensor`_, such as an index of ``Â`` or ``Ŝ``:
+those are the external indices of a residual, however many other slots hold them. A free index in two slots or more,
+such as an open hyperindex, is otherwise read as summed.
 
 A leaf may also depend on the differentiation variable through a definition: ``diff(E, {x_1, ..., x_n}, definitions)``
 takes a list of :class:`sequant::ResultExpr`, each a head tensor and its expression. A leaf with the label and ranks of

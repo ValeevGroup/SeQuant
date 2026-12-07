@@ -910,10 +910,10 @@ void check_definitions(const Definitions& defs, const ExprPtr& x,
   for (std::size_t k = 0; k != defs.size(); ++k) visit(visit, k);
 }
 
-/// the derivative of @p E by the one variable @p x : the sum over the
-/// equivalent forms of x of their phase times the derivative by each, through
-/// the definitions @p defs ; the indices @p known are external wherever they
-/// stand
+/// the derivative of @p E by the one differentiation variable @p x : the sum
+/// over the equivalent forms of x of their phase times the derivative by each,
+/// through the definitions @p defs ; the indices @p known are external wherever
+/// they stand
 ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
                const container::set<Index>& known) {
   const std::string where = "deriv::diff: ";

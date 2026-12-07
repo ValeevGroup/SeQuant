@@ -1013,6 +1013,21 @@ TEST_CASE("deriv/rules/hadamard", "[deriv][rules]") {
   REQUIRE_THAT(diff(f, {T(L"r{a_2;i_2}:N-N-N"), T(L"X{i_3;a_3}:N-N-N")}),
                EquivalentTo(ex<Constant>(-1) * pow(T(L"X{i_2;a_2}:N-N-N"), -2) *
                             T(L"δ{i_2;i_3}:N-S-S") * T(L"δ{a_3;a_2}:N-S-S")));
+  // a separate call is not the same: the first derivative holds the indices
+  // of R{a_2;i_2} in two slots, which the second call reads as summed
+  const auto g = T(L"L{i_1;a_1}:N-N-N R{a_1;i_1}:N-N-N D{i_1;a_1}:N-N-N");
+  const auto r = T(L"R{a_2;i_2}:N-N-N"), l = T(L"L{i_3;a_3}:N-N-N");
+  const auto one_call = diff(g, {r, l});
+  REQUIRE_THAT(one_call, EquivalentTo(L"D{i_2;a_2}:N-N-N δ{i_2;i_3}:N-S-S "
+                                      L"δ{a_3;a_2}:N-S-S"));
+  REQUIRE_THAT(diff(diff(g, {r}), {l}), EquivalentTo(L"D{i_3;a_3}:N-N-N"));
+  // the numerical check takes one differentiation variable, so the one call is
+  // checked against the other order of its mixed partials, and the separate
+  // call by the numerical check
+  require_same(one_call, diff(g, {l, r}),
+               {Index(L"i_2"), Index(L"a_2"), Index(L"i_3"), Index(L"a_3")},
+               {});
+  sequant::deriv::test::check_rule(diff(g, {r}), l, T(L"D{i_3;a_3}:N-N-N"));
 }
 
 TEST_CASE("deriv/rules/open-shell", "[deriv][rules]") {

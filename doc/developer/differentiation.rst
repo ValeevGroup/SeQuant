@@ -88,18 +88,17 @@ Summed and external indices
 -----------------------------
 
 Whether a label of a leaf is renamed or keeps a Kronecker delta depends on whether it is summed in its term, and the
-engine reads that from the term, with no list of external indices from the caller. Over the factors of the term
-other than ``Â`` and ``Ŝ``, an index is summed if it stands in two slots or more (bra, ket and auxiliary counted
-together): two for a contraction, more for a Hadamard product, as in a perturbative correction
-:math:`\sum L \odot D^{-1} \cdot R` or a hyperindex of a factorized integral. An index in fewer slots is external:
-one in a single slot, and one that stands in no slot and appears only as a protoindex, such as the pair label of a
-trace over that pair's virtual space. A protoindex of an external index is external too, in however many slots it
-stands. ``diff`` also passes the indices of each variable to the derivatives by the later ones as known external
-indices: a derivative of a Hadamard product holds them in two slots (``-D{i_2;a_2}^(-2) r{a_2;i_2}``), where the count
-alone would read them as summed. An index of ``Â`` or ``Ŝ`` is external, in however many other slots it stands. An auxiliary index counts like any
-other. The symmetrizers are left out because their indices are the external indices of
-a residual: counted, they would make each
-external index of ``Â{i_1;a_1} v{a_1,i_2;i_1,a_2}`` look summed.
+engine reads that from the term, with no list of external indices from the caller. Over the factors of the term other
+than ``Â`` and ``Ŝ``, an index is summed if it stands in two slots or more (bra, ket and auxiliary counted together):
+two for a contraction, more for a Hadamard product, as in a perturbative correction :math:`\sum L \odot D^{-1} \cdot R`
+or a hyperindex of a factorized integral. An index in fewer slots is external: one in a single slot, and one that stands
+in no slot and appears only as a protoindex, such as the pair label of a trace over that pair's virtual space. A
+protoindex of an external index is external too, in however many slots it stands. ``diff`` also passes the indices of
+each differentiation variable to the derivatives by the later ones as known external indices: a derivative of a Hadamard
+product holds them in two slots (``-D{i_2;a_2}^(-2) r{a_2;i_2}``), where the count alone would read them as summed. An
+index of ``Â`` or ``Ŝ`` is external, in however many other slots it stands. An auxiliary index counts like any other.
+The symmetrizers are left out because their indices are the external indices of a residual: counted, they would make
+each external index of ``Â{i_1;a_1} v{a_1,i_2;i_1,a_2}`` look summed.
 
 The elementary derivative
 ---------------------------
@@ -167,10 +166,10 @@ slots from changing which slot a protoindex refers to: the ket slots ``i_5`` and
 ``t{a_5<i_5>,a_6<i_5,i_6>;i_5,i_6}`` are not interchangeable, since only ``i_6`` is outside the list of ``a_5``, so
 their exchange is an equivalent form of its own.
 
-What a symmetrizer over interchangeable slots cannot express is rejected rather than approximated: ``Symmetry::Symm``, for which
-SeQuant has no symmetrizer; two groups of interchangeable slots on one side; and a column-symmetric variable with unequal bra and
-ket ranks, whose unpaired slots core also permutes (one with at most one slot on each side has no permutation to
-express, and is accepted).
+What a symmetrizer over interchangeable slots cannot express is rejected rather than approximated: ``Symmetry::Symm``,
+for which SeQuant has no symmetrizer; two groups of interchangeable slots on one side; and a column-symmetric :math:`x`
+with unequal bra and ket ranks, whose unpaired slots core also permutes (one with at most one slot on each side has no
+permutation to express, and is accepted).
 
 Three more checks guard the matching itself. A leaf with :math:`x`'s label whose slots could hold elements of :math:`x`
 and that declares other symmetries would be read, position by position, as the same array with other symmetries. A leaf

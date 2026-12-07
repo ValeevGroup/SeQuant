@@ -8,8 +8,8 @@ namespace sequant::deriv {
 
 /// @return the derivative of the explicit function @p E by each of the
 /// differentiation variables @p diff_vars in turn (any number, so any order):
-/// d^n E / dx_1 ... dx_n, taken left to right, so `diff(E, {x, y})` is
-/// `diff(diff(E, {x}), {y})`
+/// d^n E / dx_1 ... dx_n, taken left to right; one call per differentiation
+/// variable may give another result (see "Free indices" below)
 ///
 /// Scalars. A scalar `Variable` x is complex: x and its adjoint x^* are
 /// independent.
@@ -55,22 +55,30 @@ namespace sequant::deriv {
 /// ket have one nonzero rank; otherwise the result is the derivative by x plus
 /// the derivative by x^+.
 ///
-/// A leaf of x under a TensorPower of exponent e is differentiated element by
-/// element: its derivative is e times the leaf raised to e − 1, and the result
-/// is then a Hadamard product.
+/// Powers. A leaf of x under a TensorPower of exponent e is differentiated
+/// element by element: its derivative is e times the leaf raised to e − 1, and
+/// the result is then a Hadamard product.
 ///
-/// The free indices of @p E are those in one slot of a term (Â and Ŝ aside)
-/// and those of its Â and Ŝ;
-/// an index in two or more slots is summed, in more than two as in a Hadamard
-/// product. The free indices of the result are those of @p E plus those of
-/// each variable, under the names the variable is written with; those of a
-/// variable stay free in the derivatives by the later ones. The result is a
-/// flat sum of products with its scalars combined and its summands that are
-/// equal as written, up to their scalar, merged; it is not canonicalized.
-/// With no variables, the result is @p E as it is.
-/// Symmetrizers are never expanded: those of @p E stay factors, and that of
-/// x is put on the result as a factor.
-/// @throw Exception for a null argument and for an input that is rejected
+/// Free indices and the form of the result. The free indices of a term of
+/// @p E are those in one slot (Â and Ŝ aside), those that are only
+/// protoindices, those of its Â and Ŝ, and the protoindices of all of these,
+/// however many slots hold them; every other index is summed, in two slots as
+/// in a contraction, in more as in a Hadamard product. The free indices of the
+/// result are those of @p E plus those of each of @p diff_vars , under the
+/// names it is written with; those of one stay free in the derivatives by the
+/// later ones, and so do their protoindices, wherever they stand. A
+/// separate call reads them from its function like any other index, so
+/// `diff(diff(E, {x}), {y})` is `diff(E, {x, y})` only where it reads each
+/// index of x as free; where a term of `diff(E, {x})` holds an index of x in
+/// two or more slots and the rule above does not make it free, as in the
+/// derivative of a Hadamard product, it reads the index as summed. The result
+/// is a flat sum of products with its scalars combined and its summands that
+/// are equal as written, up to their scalar, merged; it is not canonicalized.
+/// With @p diff_vars empty, the result is @p E as it is. Symmetrizers are never
+/// expanded: those of @p E stay factors, and that of x is put on the result
+/// as a factor.
+/// @throw Exception for a null argument and for an input that is rejected;
+/// the message starts with `deriv::diff:` and names the condition
 [[nodiscard]] ExprPtr diff(const ExprPtr& E,
                            const container::svector<ExprPtr>& diff_vars);
 
@@ -99,25 +107,27 @@ namespace sequant::deriv {
 
 /// @return @p E where every one of @p zero_vars is zero: the terms that hold
 /// one of them, in one of its equivalent forms or those of its adjoint, are
-/// dropped. A leaf with a tensor variable's label vanishes if it lies inside
-/// that one variable: a leaf that matches an equivalent form (see diff())
-/// vanishes if each of its slots lies within the index space of that equivalent
-/// form's slot. A leaf matches an equivalent form if it has the equivalent
-/// form's label and ranks and each of its slots can hold the equivalent form's
-/// slot in that position: an index space that overlaps that slot's, a basis
-/// that is no other instance of that slot's basis, and as many protoindices.
-/// The result is a flat sum of products with its scalars combined and its
-/// summands that are equal as written, up to their scalar, merged, also with
-/// @p zero_vars empty (unlike diff(E, {}), which returns @p E as it is); it is
-/// not canonicalized.
-/// @throw Exception for a null argument; if a variable is not a Variable or a
-/// tensor leaf (such as a sum, a product, a symmetrizer or a Kronecker delta),
-/// repeats an index, has an index whose protoindices mix its slots with other
-/// labels, or declares Symmetry::Symm; if a variable stands under a
-/// non-positive power; or if a leaf holds elements of a variable and lies
-/// inside none of the variables (also where it lies inside their union), or
-/// declares other symmetries than the variable whose elements it may hold, or
-/// its protoindices do not follow its slots as the variable's do
+/// dropped. Each of @p zero_vars , usually a differentiation variable of an
+/// earlier diff(), is checked as diff() checks a differentiation variable on
+/// its own. A leaf matches an equivalent form (see diff()) if it has the
+/// equivalent form's label and ranks and each of its slots can hold the
+/// equivalent form's slot in that position: an index space that overlaps that
+/// slot's, a basis that is no other instance of that slot's basis, and as many
+/// protoindices. A leaf with the label of a zeroed tensor vanishes if it lies
+/// inside that one tensor: if it matches an equivalent form of the tensor or
+/// of its adjoint and each of its slots lies within the index space of that
+/// equivalent form's slot. The result is a flat sum of products with its
+/// scalars combined and its summands that are equal as written, up to their
+/// scalar, merged, also with @p zero_vars empty (unlike diff(E, {}), which
+/// returns @p E as it is); it is not canonicalized.
+/// @throw Exception for a null argument; if one of @p zero_vars is not a
+/// Variable or a tensor leaf (such as a sum, a product, a symmetrizer or a
+/// Kronecker delta), repeats an index, has an index whose protoindices mix its
+/// slots with other labels, or declares Symmetry::Symm; if one of them stands
+/// under a non-positive power; or if a leaf holds elements of a zeroed tensor
+/// and lies inside none of them (also where it lies inside their union), or
+/// declares other symmetries than the zeroed tensor whose elements it may
+/// hold, or its protoindices do not follow its slots as that tensor's do
 [[nodiscard]] ExprPtr at_zero(const ExprPtr& E,
                               const container::svector<ExprPtr>& zero_vars);
 
