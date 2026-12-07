@@ -318,9 +318,10 @@ differentiation variable is summed away, as for a leaf of the differentiation va
 The form of the result
 ------------------------
 
-The result is a flat sum of products with its scalars combined (:func:`sequant::rapid_simplify`); like terms are not
-collected. Its free indices are those of ``E`` and of the variable, under the names they are written with. A summed
-index of ``E`` that shares a name with an index of the variable is first renamed to one of SeQuant's temporary indices,
+The result is a flat sum of products with its scalars combined (:func:`sequant::rapid_simplify`). Summands that are the
+same product as written, up to their scalar, are merged into one; other like terms are not collected. Its free indices
+are those of ``E`` and of the differentiation variable, under the names they are written with. A summed index of ``E``
+that shares a name with an index of the differentiation variable is first renamed to one of SeQuant's temporary indices,
 so a result may carry temporary index names as summed indices; a caller who resets the temporary-index counter
 (``Index::reset_tmp_index()``) between two ``diff`` calls on a kept result can then get a name clash. The result is not
 canonicalized; call :func:`sequant::simplify` on the final result for SeQuant's canonical form.

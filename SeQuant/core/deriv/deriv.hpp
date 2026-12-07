@@ -65,7 +65,8 @@ namespace sequant::deriv {
 /// product. The free indices of the result are those of @p E plus those of
 /// each variable, under the names the variable is written with; those of a
 /// variable stay free in the derivatives by the later ones. The result is a
-/// flat sum of products with its scalars combined; it is not canonicalized.
+/// flat sum of products with its scalars combined and its summands that are
+/// equal as written, up to their scalar, merged; it is not canonicalized.
 /// With no variables, the result is @p E as it is.
 /// Symmetrizers are never expanded: those of @p E stay factors, and that of
 /// x is put on the result as a factor.
@@ -105,6 +106,10 @@ namespace sequant::deriv {
 /// form's label and ranks and each of its slots can hold the equivalent form's
 /// slot in that position: an index space that overlaps that slot's, a basis
 /// that is no other instance of that slot's basis, and as many protoindices.
+/// The result is a flat sum of products with its scalars combined and its
+/// summands that are equal as written, up to their scalar, merged, also with
+/// @p zero_vars empty (unlike diff(E, {}), which returns @p E as it is); it is
+/// not canonicalized.
 /// @throw Exception for a null argument; if a variable is not a Variable or a
 /// tensor leaf (such as a sum, a product, a symmetrizer or a Kronecker delta),
 /// repeats an index, has an index whose protoindices mix its slots with other

@@ -16,6 +16,7 @@
 
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 using namespace sequant;
@@ -75,6 +76,9 @@ TEST_CASE("deriv/rules/scalars", "[deriv][rules]") {
                EquivalentTo(L"12 x y"));
   REQUIRE_THAT(sequant::deriv::diff(T(L"x^(3) y^(2)"), {}),
                EquivalentTo(L"x^(3) y^(2)"));
+  // summands that are equal as written are one, under the sum of their
+  // scalars
+  REQUIRE(diff(T(L"x x^(2)"), x) == T(L"3 x^(2)"));
 }
 
 TEST_CASE("deriv/rules/tensors", "[deriv][rules]") {
@@ -97,6 +101,17 @@ TEST_CASE("deriv/rules/tensors", "[deriv][rules]") {
     L"t{a_3;i_3}:N-N-N",
     L"1/2 g{i_3,i_2;a_3,a_2}:N-N-N t{a_2;i_2}:N-N-N + "
     L"1/2 g{i_1,i_3;a_1,a_3}:N-N-N t{a_1;i_1}:N-N-N");
+  // summands that are equal as written are one, under the sum of their
+  // scalars, with the names they are written with; none if those cancel
+  for (const auto& [f, x, expected] :
+       {std::tuple{L"B{p_1;p_2;i_1}:N-N-N B{p_2;p_1;i_1}:N-N-N",
+                   L"B{p_3;p_4;i_3}:N-N-N", L"2 B{p_4;p_3;i_3}:N-N-N"},
+        std::tuple{L"A{p_1;p_2}:N-N-N B{p_2;p_1}:N-N-N - "
+                   L"B{p_2;p_1}:N-N-N A{p_1;p_2}:N-N-N",
+                   L"A{p_3;p_4}:N-N-N", L"0"}}) {
+    R(f, x, expected);
+    REQUIRE(diff(T(f), T(x)) == T(expected));
+  }
   // index names: x written with names E sums over
   R(L"g{i_1,i_2;a_1,a_2}:N-N-N t{a_1;i_1}:N-N-N t{a_2;i_2}:N-N-N",
     L"t{a_1;i_1}:N-N-N",
@@ -1048,6 +1063,8 @@ TEST_CASE("deriv/rules/at-zero", "[deriv][rules]") {
                EquivalentTo(ex<Constant>(0)));
   REQUIRE(at_zero(T(L"x y + z"), {x, ex<Variable>(L"z")})->is_zero());
   REQUIRE(at_zero(ex<Constant>(0), {x})->is_zero());
+  // summands that are equal as written are one
+  REQUIRE(at_zero(T(L"y (z + x) + y z"), {x}) == T(L"2 y z"));
   // E without x or t1: E itself, not a Sum of one term
   {
     const auto E = T(L"f{i_1;a_1}:N-N-N u{a_1;i_1}:N-N-N");

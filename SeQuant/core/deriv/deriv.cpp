@@ -7,6 +7,7 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expressions/abstract_tensor.hpp>
 #include <SeQuant/core/expressions/constant.hpp>
+#include <SeQuant/core/expressions/expr.hpp>
 #include <SeQuant/core/expressions/expr_algorithms.hpp>
 #include <SeQuant/core/expressions/expr_ptr.hpp>
 #include <SeQuant/core/expressions/power.hpp>
@@ -16,6 +17,7 @@
 #include <SeQuant/core/expressions/tensor.hpp>
 #include <SeQuant/core/expressions/tensor_power.hpp>
 #include <SeQuant/core/expressions/variable.hpp>
+#include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/math.hpp>
@@ -89,6 +91,46 @@ container::svector<ExprPtr> terms_of(const ExprPtr& E) {
   if (!E->is<Sum>()) return {E};
   const auto& summands = E->as<Sum>().summands();
   return {summands.begin(), summands.end()};
+}
+
+/// @return the flat, simplified @p E with the summands that are one product
+/// as written (the same factors in the same order) merged into the first of
+/// them, under the sum of their scalars; one whose scalar sums to zero is
+/// dropped. No index is renamed and no factor is moved
+ExprPtr collected(const ExprPtr& E) {
+  if (!E->is<Sum>()) return E;
+  // a Product hashes without its scalar, as its factors alone
+  container::unordered_map<ExprPtr, std::size_t, hash::_<ExprPtr>,
+                           proportional_to>
+      first;
+  // per distinct summand: the first, and the sum of the scalars of all
+  container::svector<std::pair<ExprPtr, Constant::scalar_type>> merged;
+  for (const auto& s : E->as<Sum>().summands()) {
+    const auto [it, inserted] = first.try_emplace(s, merged.size());
+    const auto scalar = split(s).first;
+    if (inserted)
+      merged.emplace_back(s, scalar);
+    else
+      merged[it->second].second += scalar;
+  }
+  if (merged.size() == E->as<Sum>().summands().size()) return E;
+  container::vector<ExprPtr> result;
+  for (const auto& [s, scalar] : merged) {
+    if (scalar == 0) continue;
+    auto [own, factors] = split(s);
+    if (scalar == own) {
+      result.push_back(s);
+      continue;
+    }
+    ExprPtr term = ex<Product>(scalar, factors.begin(), factors.end(),
+                               Product::Flatten::No);
+    rapid_simplify(term);
+    result.push_back(term);
+  }
+  return result.empty()
+             ? ex<Constant>(0)
+             : (result.size() == 1 ? result.front()
+                                   : ex<Sum>(result.begin(), result.end()));
 }
 
 /// a symmetry-equivalent form of a tensor, and its phase
@@ -918,7 +960,7 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
   }
   expand(result);
   rapid_simplify(result);
-  return result;
+  return collected(result);
 }
 
 }  // namespace
@@ -1016,7 +1058,7 @@ ExprPtr at_zero(const ExprPtr& E,
   auto r =
       result.empty() ? ex<Constant>(0) : ex<Sum>(result.begin(), result.end());
   rapid_simplify(r);
-  return r;
+  return collected(r);
 }
 
 }  // namespace sequant::deriv

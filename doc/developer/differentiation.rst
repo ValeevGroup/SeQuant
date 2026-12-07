@@ -40,7 +40,7 @@ The pipeline
 3. **Clean up** with :func:`sequant::rapid_simplify`, which flattens, combines scalars and drops zero terms while
    leaving every index name as it is. :func:`sequant::simplify` is not used, for the reason the user page's note gives:
    it renames or reorders the indices a symmetrizer carries, and the result would no longer be an array over the
-   variable's names.
+   names of :math:`x`. Summands that are the same product as written, up to their scalar, are then merged into one.
 
 The term of each equivalent form is the plain gradient by that equivalent form, not a transform of another term, so it
 is exact whatever the other tensors and scalars of :math:`E` are. Each term carries its symmetrizer in the layout of its
