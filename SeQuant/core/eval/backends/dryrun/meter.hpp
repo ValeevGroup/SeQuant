@@ -183,6 +183,13 @@ struct MeterOptions {
   /// (see DryRunLeafEvaluator::fetch_transient); none if empty
   std::function<std::size_t(EvalNodeDryRun const&, std::size_t)>
       leaf_fetch_transient;
+  /// With \c disk: before the first evaluation the modeled size of every
+  /// value is entered into \c disk->measured_bytes (where none is), and
+  /// the dry-run array ops make an on-disk zero destination, so a value
+  /// the schedule keeps on disk and assembles by scattering is assembled
+  /// there in the first evaluation already -- what a backend that seeds
+  /// its DiskSpill with the plan's sizes does. Off: as before.
+  bool assemble_on_disk_from_plan = false;
 };
 
 ///
@@ -457,7 +464,8 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
   // one the wet run uses), so the dry replay realizes the same scatter
   // footprint and batch count. Sourced from the shared CostModel -- no array in
   // the DAG is consulted. Must outlive the replay below (it is a local here).
-  auto const dry_aops = make_dryrun_array_ops(cm);
+  bool const zeros_on_disk = opts.disk && opts.assemble_on_disk_from_plan;
+  auto const dry_aops = make_dryrun_array_ops(cm, zeros_on_disk);
   cache.set_array_ops(&dry_aops);
 
   // The same block_of source the driver entry itself derives from
@@ -471,6 +479,11 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
           : std::function<std::size_t(Index const&)>(
                 [](Index const&) -> std::size_t { return 1; });
   RichSchedule const rich = compute_dag_boulevard(forest, *cm, block_of);
+  if (zeros_on_disk)
+    for (auto const& cell : rich.cells)
+      opts.disk->measured_bytes.try_emplace(
+          cell.hash, cm->memsize(container::svector<Index>(
+                         cell.carried.begin(), cell.carried.end())));
 
   // RAII save/restore of every Logger::eval field this call touches, so an
   // exception from the replay below still leaves the process-wide Singleton

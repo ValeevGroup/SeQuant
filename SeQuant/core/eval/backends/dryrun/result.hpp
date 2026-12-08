@@ -901,6 +901,19 @@ class ResultDryRun final : public Result {
   /// the time-reversal state of the token (see ImageState)
   [[nodiscard]] ImageState const& image() const noexcept { return image_; }
   void set_image(ImageState s) { image_ = std::move(s); }
+  /// whether this token is the on-disk form of its value (an assembly
+  /// destination made by make_dryrun_array_ops' make_zeros_on_disk): it is
+  /// charged to the disk, not to memory, and read through in_memory() or,
+  /// a block of it, slice_mode()
+  [[nodiscard]] bool is_on_disk() const noexcept override { return on_disk_; }
+  void set_on_disk(bool v) noexcept { on_disk_ = v; }
+  /// the value of an on-disk token, read whole: the same token, in memory
+  /// (no copy is priced: the read is the operand of its consumer)
+  [[nodiscard]] ResultPtr in_memory() const override {
+    auto r = std::make_shared<ResultDryRun>(*this);
+    r->on_disk_ = false;
+    return r;
+  }
   /// the bytes the token's value holds when it is materialized: its size
   /// even while it is read as a view (size_in_bytes() is 0 then)
   [[nodiscard]] std::size_t owned_bytes() const {
@@ -1190,6 +1203,7 @@ class ResultDryRun final : public Result {
   ExtentOverrides lobounds_;  // positional lobounds of sliced modes
   AssembledCoverage assembled_;
   ImageState image_;
+  bool on_disk_ = false;
 };
 
 ///
@@ -1259,6 +1273,15 @@ class ResultDryRunNested final : public Result {
   /// the time-reversal state of the token (see ImageState)
   [[nodiscard]] ImageState const& image() const noexcept { return image_; }
   void set_image(ImageState s) { image_ = std::move(s); }
+  /// See \c ResultDryRun::is_on_disk.
+  [[nodiscard]] bool is_on_disk() const noexcept override { return on_disk_; }
+  void set_on_disk(bool v) noexcept { on_disk_ = v; }
+  /// See \c ResultDryRun::in_memory.
+  [[nodiscard]] ResultPtr in_memory() const override {
+    auto r = std::make_shared<ResultDryRunNested>(*this);
+    r->on_disk_ = false;
+    return r;
+  }
   /// the bytes the token's value holds when it is materialized: its size
   /// even while it is read as a view (size_in_bytes() is 0 then)
   [[nodiscard]] std::size_t owned_bytes() const {
@@ -1551,6 +1574,7 @@ class ResultDryRunNested final : public Result {
   ExtentOverrides lobounds_;  // positional lobounds of sliced modes
   AssembledCoverage assembled_;
   ImageState image_;
+  bool on_disk_ = false;
 };
 
 [[nodiscard]] inline ResultPtr make_dryrun_result(
@@ -1597,6 +1621,13 @@ inline void set_image_of(Result& r, ImageState s) {
   else if (r.is<ResultDryRunNested>())
     static_cast<ResultDryRunNested&>(r).set_image(std::move(s));
 }
+/// marks the dry-run token \p r as the on-disk form of its value, or not
+inline void set_on_disk(Result& r, bool v) {
+  if (r.is<ResultDryRun>())
+    static_cast<ResultDryRun&>(r).set_on_disk(v);
+  else if (r.is<ResultDryRunNested>())
+    static_cast<ResultDryRunNested&>(r).set_on_disk(v);
+}
 inline std::size_t owned_bytes_of(Result const& r) {
   if (r.is<ResultDryRun>()) return r.as<ResultDryRun>().owned_bytes();
   if (r.is<ResultDryRunNested>())
@@ -1624,8 +1655,10 @@ inline ResultPtr copy_token(Result const& r) {
 /// backend does, via the shared \c SizeRegime::space_slice_extents partition).
 /// Install it on the eval cache (\c CacheManager::set_array_ops) for a dry-run
 /// batched eval.
+/// \param zeros_on_disk also install make_zeros_on_disk: a full-extent token
+///        that is the on-disk form of its value (see DiskSpill::measured_bytes)
 [[nodiscard]] inline BackendArrayOps make_dryrun_array_ops(
-    std::shared_ptr<CostModel const> cm) {
+    std::shared_ptr<CostModel const> cm, bool zeros_on_disk = false) {
   BackendArrayOps aops;
   aops.axis_batches = [cm](Index const& axis, std::size_t target_batch_size) {
     return detail::DryRunOps::mode_batches(container::svector<Index>{axis}, {},
@@ -1661,6 +1694,14 @@ inline ResultPtr copy_token(Result const& r) {
     detail::set_image_of(*r, std::move(st));
     return r;
   };
+  if (zeros_on_disk)
+    aops.make_zeros_on_disk =
+        [cm](container::vector<Index> const& descriptor) -> ResultPtr {
+      auto r = make_dryrun_result(
+          container::svector<Index>(descriptor.begin(), descriptor.end()), cm);
+      detail::set_on_disk(*r, true);
+      return r;
+    };
   return aops;
 }
 

@@ -4676,6 +4676,87 @@ TEST_CASE("meter-policy-executor", "[meter]") {
   CHECK(fd_report.scheduler == sequant::BatchScheduler::forest_descent);
 }
 
+namespace {
+
+/// (g{o_2;i_1} * h{a_3;o_2}) * q{i_1;o_5}: S = g*h is built in a loop over
+/// i opened at S (External) and scattered into its whole value at the root
+/// scope; the root reads S whole after the loop. q is volatile, so the root
+/// is built again on every evaluation and S, which it reads, is kept
+/// (TableCell::persistent): it is still held when the root's operation is
+/// metered. Extents i 6 (batches of 4 and 2), a 20, o 2: S (a x i, 120
+/// elements) is the largest value; g has 12, h 40, q 12, the result 40.
+struct ScatterKeptFixture {
+  sequant::eval::dryrun::SizeRegime regime;
+  std::vector<sequant::eval::dryrun::EvalNodeDryRun> forest;
+  sequant::BatchPolicy policy;
+  sequant::eval::dryrun::CacheConfig cfg;
+  std::size_t s_bytes = 0;  ///< S's modeled bytes
+};
+
+ScatterKeptFixture scatter_kept_fixture() {
+  using namespace sequant;
+  ScatterKeptFixture f;
+  f.regime.space_extent = {{L"i", 6}, {L"a", 20}, {L"o", 2}};
+  auto const expr =
+      deserialize<ExprPtr>(L"(g{o_2;i_1} * h{a_3;o_2}) * q{i_1;o_5}");
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  f.forest.push_back(binarize<eval::dryrun::EvalExprDryRun>(expr));
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  Index const i1{L"i_1"};
+  auto& S = f.forest.front().left();
+  REQUIRE_FALSE(S.leaf());
+  S->set_node_slice_mask({{i1, BatchModeType::External}});
+  S->set_batch_loops_opened_here({{i1, BatchModeType::External}});
+  eval::dryrun::CostModel const cm{f.regime};
+  f.s_bytes = cm.memsize(container::svector<Index>(S->canon_indices().begin(),
+                                                   S->canon_indices().end()));
+  f.policy.scheduler = BatchScheduler::ordered;
+  f.policy.is_batchable_external_index = [](Index const& ix) {
+    return ix.basis().base_key() == L"i";
+  };
+  f.policy.batch_target_size = [](Index const& ix) -> std::size_t {
+    return ix.basis().base_key() == L"i" ? 4 : 1;
+  };
+  f.policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"q"; };
+  f.cfg.is_volatile = [](eval::dryrun::EvalNodeDryRun const& n) {
+    return n.leaf() && n->is_tensor() && n->as_tensor().label() == L"q";
+  };
+  return f;
+}
+
+}  // namespace
+
+// MeterOptions::assemble_on_disk_from_plan: what a backend that seeds its
+// DiskSpill with the plan's sizes does -- a value kept on disk and
+// assembled by scattering is assembled on disk in the first evaluation
+// already, so it is never whole in memory beside its loop.
+TEST_CASE("meter: a value kept on disk is assembled there from the plan",
+          "[meter][disk][hold]") {
+  auto const f = scatter_kept_fixture();
+  auto const run = [&](bool from_plan) {
+    sequant::eval::DiskSpill disk;
+    disk.min_bytes = f.s_bytes;  // S alone is large enough for the disk
+    sequant::eval::dryrun::MeterOptions opts;
+    opts.disk = &disk;
+    opts.assemble_on_disk_from_plan = from_plan;
+    auto const rep = sequant::eval::dryrun::meter(f.forest, f.policy, f.regime,
+                                                  f.cfg, nullptr, opts);
+    return std::pair{rep, disk};
+  };
+  auto const [off, off_disk] = run(false);
+  auto const [on, on_disk] = run(true);
+  // without the plan's sizes, S is assembled in memory and moved to disk
+  // when complete; with them, on disk
+  CHECK(off_disk.n_assembled_on_disk == 0);
+  CHECK(on_disk.n_assembled_on_disk == 1);
+  // S whole no longer sits in memory beside the loop: the peak is that of
+  // the root, which reads S whole from disk
+  CHECK(on.peak_bytes < off.peak_bytes);
+  // the same value is on disk either way
+  CHECK(on.disk_peak_bytes == off.disk_peak_bytes);
+  CHECK(on.disk_peak_bytes == static_cast<double>(f.s_bytes));
+}
+
 TEST_CASE("range evaluate does not accumulate into a cached result",
           "[eval][cache]") {
   // evaluate(nodes, ...) sums the nodes' results in place into the _first_
