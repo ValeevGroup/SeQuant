@@ -608,6 +608,49 @@ TEST_CASE("record_term then rebuild_pinned_term reproduces the optimized tree",
   REQUIRE(*pinned2.expr == *optimized);
 }
 
+// A node the search held outside its consumer's loops (root_scope) is part
+// of the schedule: a pinned term must come back with it, through JSON.
+TEST_CASE("a held node survives the pin record and its JSON",
+          "[schedule-document][hold]") {
+  using namespace sequant::opt::schedule;
+  namespace sched = sequant::eval::schedule;
+  auto canon = canonical_term(
+      pin_parse(L"g{i_1,i_2;a_1,a_2} * t{a_1;i_3} * t{a_2;i_4}"));
+  auto [optimized, annotations] = pin_optimize(canon);
+  REQUIRE(annotations.size() == 2);
+  // as the search stamps an operand it holds
+  annotations[0].root_scope = true;
+  auto const rec = record_term(canon, optimized, annotations);
+  REQUIRE(rec.nodes.size() == 2);
+  CHECK(rec.nodes[0].root_scope);
+  CHECK_FALSE(rec.nodes[1].root_scope);
+  sched::Document d;
+  d.fingerprint.roots = {"R"};
+  d.roots = {{"R", {rec}}};
+  auto const back = sched::from_json(sched::to_json(d));
+  CHECK(sched::compare(d, back).empty());
+  auto const pinned = rebuild_pinned_term(back.roots[0].terms[0], canon);
+  REQUIRE(pinned.nodes.size() == 2);
+  CHECK(pinned.nodes[0].root_scope);
+  CHECK_FALSE(pinned.nodes[1].root_scope);
+}
+
+// Written only when true, so a document without holds reads and writes as
+// before; a changed hold is a difference.
+TEST_CASE("root_scope is written only for a held node",
+          "[schedule-document][hold]") {
+  auto const plain = to_json(make_doc());
+  CHECK(plain.find("root_scope") == std::string::npos);
+  auto held = make_doc();
+  held.roots[0].terms[0].nodes[0].root_scope = true;
+  auto const text = to_json(held);
+  CHECK(text.find("\"root_scope\": true") != std::string::npos);
+  CHECK(from_json(text).roots[0].terms[0].nodes[0].root_scope);
+  auto const diffs = compare(make_doc(), held);
+  REQUIRE(diffs.size() == 1);
+  CHECK(diffs[0].path == "roots[R1].terms[K].nodes[0].root_scope");
+}
+
 namespace {
 
 /// L·M·pow(D,-1), D totally symmetric, L and M antisymmetric; i_1 sits in two

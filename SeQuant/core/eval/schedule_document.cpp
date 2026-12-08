@@ -94,6 +94,7 @@ json to_j(NodeAnnotationRecord const& n) {
   j["axes"] = vec_j(n.axes);
   j["opened_here"] = vec_j(n.opened_here);
   j["order_aware"] = n.order_aware;
+  if (n.root_scope) j["root_scope"] = true;
   return j;
 }
 
@@ -562,6 +563,11 @@ TermRecord term_r(json const& j, std::string const& where) {
     r.axes = axes_r(n, "axes", t.key);
     r.opened_here = axes_r(n, "opened_here", t.key);
     r.order_aware = get_bool(n, "order_aware", t.key);
+    // absent = not held, so documents written before the key read as before
+    if (auto const it = n.find("root_scope"); it != n.end()) {
+      if (!it->is_boolean()) fail(t.key, "'root_scope' must be a boolean");
+      r.root_scope = it->get<bool>();
+    }
     t.nodes.push_back(std::move(r));
   }
   // absent = pinnable, so documents written before the key read as before
@@ -875,6 +881,7 @@ struct Differ {
       leaf(p + ".opened_here", vec_j(a.nodes[i].opened_here),
            vec_j(b.nodes[i].opened_here));
       leaf(p + ".order_aware", a.nodes[i].order_aware, b.nodes[i].order_aware);
+      leaf(p + ".root_scope", a.nodes[i].root_scope, b.nodes[i].root_scope);
     }
   }
 

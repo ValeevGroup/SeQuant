@@ -47,6 +47,9 @@ struct AxisRecord {
 struct NodeAnnotationRecord {
   std::vector<AxisRecord> axes, opened_here;
   bool order_aware = false;
+  /// the node is held: produced at the root scope, outside the loops of
+  /// its consumer (NodeBatchAnnotation::root_scope); written only when true
+  bool root_scope = false;
 };
 
 /// binary tree shape: a leaf carries an ordinal (into the term's factors), an

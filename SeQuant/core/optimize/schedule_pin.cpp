@@ -222,8 +222,9 @@ TermRecord record_term(ExprPtr const& canonical, ExprPtr const& optimized,
       *rec.tree,
       [&](std::vector<std::size_t> const&) {
         auto const& n = nodes[k++];
-        rec.nodes.push_back(NodeAnnotationRecord{
-            to_records(n.axes), to_records(n.opened_here), n.order_aware});
+        rec.nodes.push_back(NodeAnnotationRecord{to_records(n.axes),
+                                                 to_records(n.opened_here),
+                                                 n.order_aware, n.root_scope});
       },
       all);
   return rec;
@@ -321,6 +322,7 @@ PinnedTerm rebuild_pinned_term(TermRecord const& rec,
         ann.axes = resolve(n.axes, by_label, k);
         ann.opened_here = resolve(n.opened_here, by_label, k);
         ann.order_aware = n.order_aware;
+        ann.root_scope = n.root_scope;
         result.nodes.push_back(std::move(ann));
         ++k;
       },
