@@ -123,6 +123,7 @@ struct EvalBatchInfo {
   index_vector occurrence_home{};
   std::size_t value_key = 0;
   std::size_t batch_effective_count = 1;
+  std::size_t held_rebuild_count = 0;
   bool batch_order_aware = false;
 };
 
@@ -709,6 +710,20 @@ class EvalExpr {
   }
 
   ///
+  /// \brief For a held node (root_scope()): how often it would be built per
+  /// production of its consumer were it not held; 0 otherwise. See
+  /// \c NodeBatchAnnotation::held_rebuild_count.
+  ///
+  [[nodiscard]] std::size_t held_rebuild_count() const noexcept {
+    return batch_info().held_rebuild_count;
+  }
+
+  /// \brief Sets held_rebuild_count().
+  void set_held_rebuild_count(std::size_t count) {
+    assign_batch_field(&EvalBatchInfo::held_rebuild_count, count);
+  }
+
+  ///
   /// \brief Whether the order-aware cost model emitted this node -- the
   /// per-level placement order-aware gate. \c false (default, off path) means
   /// the node is never hoisted. See
@@ -837,8 +852,8 @@ class EvalExpr {
   }
 
   /// See \c node_slice_mask, \c batch_loops_opened_here, \c sliced_modes,
-  /// \c occurrence_home, \c value_key, \c batch_effective_count and
-  /// \c batch_order_aware.
+  /// \c occurrence_home, \c value_key, \c batch_effective_count,
+  /// \c held_rebuild_count and \c batch_order_aware.
   BatchInfoPtr batch_;
 };
 

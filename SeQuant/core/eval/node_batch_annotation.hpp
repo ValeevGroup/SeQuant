@@ -54,6 +54,12 @@ struct NodeBatchAnnotation {
   /// gives the node, and the subtree below it, a home that starts from an
   /// empty enclosing nest. See \c HoldPolicy and \c EvalExpr::root_scope.
   bool root_scope = false;
+  /// For a held node (\c root_scope): how often it would be built per
+  /// production of its consumer were it not held -- the batch
+  /// recomputation factor of the cell its consumer reads it in (one per
+  /// pass of the enclosing loops it does not carry). 0 for a node that is
+  /// not held.
+  std::size_t held_rebuild_count = 0;
   /// Effective use count; see the class doc.
   std::size_t effective_count = 1;
   /// True iff the order-aware cost model emitted this node (set for every node

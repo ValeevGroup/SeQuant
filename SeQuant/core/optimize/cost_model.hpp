@@ -1821,17 +1821,20 @@ struct PeakBatchedModel {
       *out_root_peak_bytes =
           st[root][0][best].peak * numeric_size * ctx.field.elem_mult;
     container::vector<NodeBatchAnnotation> node_axes;
-    // `held`: the node's consumer reads it from the root cell (hold)
-    std::function<EvalSequence(std::size_t, std::size_t, int, bool)> build =
-        [&](std::size_t n, std::size_t B, int idx, bool held) -> EvalSequence {
+    // `held`: the node's consumer reads it from the root cell (hold);
+    // `consumer_cell`: the cell the consumer would read it in otherwise
+    std::function<EvalSequence(std::size_t, std::size_t, int, bool,
+                               std::size_t)>
+        build = [&](std::size_t n, std::size_t B, int idx, bool held,
+                    std::size_t consumer_cell) -> EvalSequence {
       if (std::popcount(n) == 1)
         return EvalSequence{static_cast<int>(std::countr_zero(n))};
       BFrontPoint const& r = st[n][B][idx];
       auto const cf = child_frontier(ctx, st, n, B, idx);
       bool const fheld = r.lp_first ? r.lp_held : r.rp_held,
                  sheld = r.lp_first ? r.rp_held : r.lp_held;
-      EvalSequence s = build(cf.f, cf.Cf, cf.fi, fheld);
-      EvalSequence b = build(cf.s, cf.Cs, cf.si, sheld);
+      EvalSequence s = build(cf.f, cf.Cf, cf.fi, fheld, cf.C);
+      EvalSequence b = build(cf.s, cf.Cs, cf.si, sheld, cf.C);
       s.insert(s.end(), b.begin(), b.end());
       container::svector<std::pair<Index, BatchModeType>> modes;
       // External modes first (outer), then Contracted: `modes` becomes
@@ -1899,11 +1902,18 @@ struct PeakBatchedModel {
         ann.effective_count = static_cast<std::size_t>(std::llround(rf));
       }
       ann.root_scope = held;
+      // built once per evaluation where it is held; in the consumer's cell
+      // it would be built once per pass of the loops there it does not
+      // carry
+      ann.held_rebuild_count =
+          held ? static_cast<std::size_t>(
+                     std::llround(ctx.recompute_factor(consumer_cell, n)))
+               : std::size_t{0};
       node_axes.push_back(std::move(ann));  // one entry per -1, in RPN order
       s.push_back(-1);
       return s;
     };
-    auto seq = build(root, 0, best, false);
+    auto seq = build(root, 0, best, false, 0);
     return {std::move(seq), std::move(node_axes)};
   }
 };

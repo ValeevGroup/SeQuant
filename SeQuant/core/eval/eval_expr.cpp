@@ -1873,6 +1873,7 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
         result.set_root_scope(ann.root_scope);
         result.set_batch_order_aware(ann.order_aware);
         result.set_batch_effective_count(ann.effective_count);
+        result.set_held_rebuild_count(ann.held_rebuild_count);
       }
       ++node_counter;
       return result;

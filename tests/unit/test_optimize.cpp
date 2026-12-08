@@ -3149,6 +3149,8 @@ TEST_CASE("the DP holds a persistent operand outside its consumer's loop",
   struct Outcome {
     double peak_bytes = 0, cost = 0;
     std::size_t n_root_scope = 0, n_opens = 0;
+    std::size_t rebuild_of_held = 0;
+    bool rebuild_only_held = true;
   };
   auto run = [&](bool hold, double slow_min_bytes, double move_cost = 0.0) {
     o::PeakBatchedModel model{idxsz, batch_fn, {}};
@@ -3169,7 +3171,12 @@ TEST_CASE("the DP holds a persistent operand outside its consumer's loop",
     Outcome out;
     auto emitted = model.reconstruct_batched_modes(ctx, st, &out.peak_bytes);
     for (auto const& ann : emitted.second) {
-      if (ann.root_scope) ++out.n_root_scope;
+      if (ann.root_scope) {
+        ++out.n_root_scope;
+        out.rebuild_of_held = ann.held_rebuild_count;
+      } else if (ann.held_rebuild_count != 0) {
+        out.rebuild_only_held = false;
+      }
       out.n_opens += ann.opened_here.size();
     }
     out.cost =
@@ -3192,6 +3199,11 @@ TEST_CASE("the DP holds a persistent operand outside its consumer's loop",
   // held: g*h is produced once, 100*3*3 + 20 * (100*3*3*3) = 54900
   CHECK(on_slow.n_root_scope == 1u);
   CHECK(on_slow.cost == Catch::Approx(54900.0));
+  // held, g*h would otherwise be built once per pass of its consumer's
+  // loops it does not carry: it carries F, so once
+  CHECK(on_slow.rebuild_of_held == 1u);
+  CHECK(on_slow.rebuild_only_held);
+  CHECK(off.rebuild_only_held);
   CHECK(on_slow.peak_bytes <= 9000.0);
   // held in memory the 2400 B of g*h count against the budget, on top of the
   // result the loop scatters into: not worth it
@@ -3485,6 +3497,10 @@ TEST_CASE("a held operand is homed outside its consumer's loop",
   CHECK(opens_F(on));
   // g*h carries F, the mode its consumer's loop slices, yet its home is empty
   CHECK(count(on) == std::pair<std::size_t, std::size_t>{1, 1});
+  // the stamp reaches the evaluation tree, on the held node only
+  on.front().visit_internal([](auto const& x) {
+    CHECK(x->held_rebuild_count() == (x->root_scope() ? 1u : 0u));
+  });
 }
 
 // peak_threshold must GATE contracted (aux) batching under perf-first: a
