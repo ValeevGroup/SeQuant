@@ -51,9 +51,10 @@ struct HoldPolicy {
   /// Off (default): the search is exactly what it was.
   bool enabled = false;
   /// A value held outside its consumer's loop, or scatter-assembled at the
-  /// root scope, lives in \c slow if it is at least this large (bytes), else
-  /// in memory. Must agree with the size from which the executor keeps a
-  /// whole root-scope value on disk (\c eval::DiskSpill::min_bytes).
+  /// root scope, lives in \c slow if its bytes (complex counted as two reals
+  /// per element) are at least this, else in memory. Must agree with the size
+  /// from which the executor keeps a whole root-scope value on disk (\c
+  /// eval::DiskSpill::min_bytes).
   double slow_min_bytes = std::numeric_limits<double>::infinity();
   /// The space of the large held values. Default: free to hold, free to move.
   MemorySpace slow = {.residency_weight = 0.0};

@@ -3205,6 +3205,63 @@ TEST_CASE("the DP holds a persistent operand outside its consumer's loop",
   CHECK(on_priced.cost == Catch::Approx(235620.0));
 }
 
+// HoldPolicy::slow_min_bytes is a size in bytes: a complex value has two
+// reals per element, so it reaches the slow space at half the elements a
+// real one needs. Here the result of g*t, scattered at the root scope from
+// the batches of the loop over F, is 300 elements: 2400 bytes real, 4800
+// complex; slow_min_bytes is 3000.
+TEST_CASE("the slow space counts the bytes of a complex value",
+          "[optimize][batch][hold]") {
+  using namespace sequant;
+  namespace o = sequant::opt::detail;
+  auto run = [](Field field) {
+    auto ctx_copy = get_default_context_snapshot();
+    {
+      IndexBasisRegistry reg = *ctx_copy.index_basis_registry();
+      reg.add(L"F", IndexSpace::Type{0b10000}, {.dimension = 100});
+      reg.extent(L"a", 3ul);
+      reg.field(L"F", field).field(L"a", field);
+      ctx_copy.set(std::move(reg));
+    }
+    auto ctx_resetter = set_scoped_default_context(std::move(ctx_copy));
+    auto idxsz = [](Index const& ix) { return ix.basis().extent(); };
+    auto is_F = [](Index const& ix) { return ix.basis().base_key() == L"F"; };
+    auto batch_fn = [](Index const&) -> std::size_t { return 1; };
+    std::vector<ExprPtr> ts;
+    for (auto s : {L"g{F1;a1}", L"t{a1;a2}"})
+      ts.push_back(deserialize(s, {.def_perm_symm = Symmetry::Nonsymm}));
+    TensorNetwork net{ts};
+    container::svector<Index> targets;  // F1, a2 occur once
+    o::PeakBatchedModel model{idxsz, batch_fn, {}};
+    model.is_batchable_contracted_index = is_F;
+    model.is_batchable_external_index = is_F;
+    model.batch_spectator_indices = true;
+    model.charge_batch_recompute = true;
+    model.perf_first = true;
+    model.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
+    model.volatile_weight = 20.0;
+    // below the unsliced peak of the complex network (609 elements, 9744
+    // bytes), above it for the real one (4872 bytes)
+    model.peak_threshold = 6000.0;
+    model.hold.enabled = true;
+    model.hold.slow_min_bytes = 3000.0;
+    model.hold.slow.write_cost = 10.0;
+    // the test of the slow space itself
+    CHECK_FALSE(model.in_slow_space(300.0, 1.0));
+    CHECK(model.in_slow_space(300.0, 2.0));
+    auto ctx = model.build_context(net, targets);
+    auto st = o::solve_single_term(model, net, targets, ctx);
+    return st[(std::size_t{1} << ctx.nt) - 1][0][model.select_root(ctx, st)]
+        .flops;
+  };
+  // complex: the result is sliced on F and scattered into the slow space,
+  // whose write is charged: 20 * 4 * 900 for the product (four real flops
+  // per complex multiply-add), 20 * 10 * 300 for the write
+  CHECK(run(Field::Complex) == Catch::Approx(132000.0));
+  // real: the unsliced schedule fits, nothing is written: 20 * 900
+  CHECK(run(Field::Real) == Catch::Approx(18000.0));
+}
+
 // BatchPolicy::infeasible_peak_slack: a term none of whose schedules fits the
 // budget takes, by default, its cheapest schedule whatever the peak; with a
 // finite slack, the cheapest among those close to its smallest peak.

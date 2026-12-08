@@ -785,8 +785,12 @@ struct PeakBatchedModel {
 
   /// \return true iff a whole value of \p elems elements lives in the slow
   ///         space of \ref hold
-  bool in_slow_space(double elems) const {
-    return hold.enabled && elems * numeric_size >= hold.slow_min_bytes;
+  /// \param elem_mult the reals per element of the value's field
+  ///        (FieldCostFactors::elem_mult: 2 for complex), since
+  ///        HoldPolicy::slow_min_bytes is in bytes
+  bool in_slow_space(double elems, double elem_mult) const {
+    return hold.enabled &&
+           elems * numeric_size * elem_mult >= hold.slow_min_bytes;
   }
 
   /// One non-dominated (peak, flops) trade-off for a (subset, sliced-set \c B)
@@ -1422,7 +1426,8 @@ struct PeakBatchedModel {
           // space if it is large enough for it, so the destination counts by
           // that space's weight while the loop runs (the block being scattered
           // is `contrib`, in memory) and costs one write.
-          bool const dest_slow = B == 0 && E != 0 && in_slow_space(szn);
+          bool const dest_slow =
+              B == 0 && E != 0 && in_slow_space(szn, ctx.field.elem_mult);
           double const szn_res =
               dest_slow ? hold.slow.residency_weight * szn : szn;
           double const dest_write =
@@ -1486,7 +1491,7 @@ struct PeakBatchedModel {
                 (ctx.open_modes[x] & ctx.cell_union(C)) == 0)
               return h;
             double const whole = ctx.sz(x, 0);
-            bool const slow = in_slow_space(whole);
+            bool const slow = in_slow_space(whole, ctx.field.elem_mult);
             if (!slow && B != 0) return h;
             h.ok = true;
             h.idle = (slow ? hold.slow.residency_weight : 1.0) * whole;
