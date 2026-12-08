@@ -41,6 +41,7 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/eval/eval.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
+#include <SeQuant/core/eval/hold_candidates.hpp>
 #include <SeQuant/core/eval/op_counts.hpp>
 #include <SeQuant/core/eval/ordered_executor.hpp>
 #include <SeQuant/core/eval/peak_profile.hpp>
@@ -4794,6 +4795,352 @@ TEST_CASE("run record times the builds and the assembly of a batched value",
   for (auto const& [id, n] : run.builds) {
     REQUIRE(run.seconds.count(id) == 1);
     CHECK(run.seconds.at(id) >= 0.0);
+  }
+}
+
+// The hold candidates of a metered forest: g*h is held outside the loop over
+// F that slices its consumer (the amplitude-dependent root), kept across
+// evaluations, and would otherwise be built once per evaluation. Every build
+// of either evaluation is attributed once: the rows and the unattributed
+// remainder add up to the meter's totals.
+TEST_CASE("meter: hold candidates add up to the meter's totals",
+          "[meter][hold]") {
+  using namespace sequant;
+  auto ctx_copy = get_default_context_snapshot();
+  {
+    IndexBasisRegistry reg = *ctx_copy.index_basis_registry();
+    reg.add(L"F", IndexSpace::Type{0b10000}, {.dimension = 100});
+    reg.extent(L"a", 3ul);
+    reg.field(L"F", Field::Real).field(L"a", Field::Real);
+    ctx_copy.set(std::move(reg));
+  }
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx_copy));
+  auto is_F = [](Index const& ix) { return ix.basis().base_key() == L"F"; };
+  auto const expr = deserialize(L"g{F1;a1} h{a1;a2} t{a2;a3,a4}",
+                                {.def_perm_symm = Symmetry::Nonsymm});
+  auto axes_map = std::make_shared<std::unordered_map<
+      Expr const*, container::vector<NodeBatchAnnotation>>>();
+  OptimizeOptions opts;
+  opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+  opts.idx_to_extent = [](Index const& ix) -> std::size_t {
+    return ix.nonnull() ? ix.basis().extent() : std::size_t{1};
+  };
+  opts.batch_policy.is_batchable_external_index = is_F;
+  opts.batch_policy.batch_spectator_indices = true;
+  opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
+    return 1;
+  };
+  opts.batch_policy.peak_threshold = 9000.0;
+  opts.batch_policy.infeasible_is_error = false;
+  opts.batch_policy.is_volatile_leaf = [](Tensor const& t) {
+    return t.label() == L"t";
+  };
+  opts.batch_policy.hold.enabled = true;
+  opts.batch_policy.hold.slow_min_bytes = 0.0;
+  opts.volatile_weight = 20.0;
+  opts.term_batch_axes = axes_map;
+  auto const optimized = optimize(expr, opts);
+  auto const it = axes_map->find(optimized.get());
+  REQUIRE(it != axes_map->end());
+  BinarizationOptions bopts;
+  bopts.node_batch_axes = it->second;
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  std::vector<eval::dryrun::EvalNodeDryRun> const forest{
+      binarize<eval::dryrun::EvalExprDryRun>(optimized, {}, bopts)};
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  eval::dryrun::SizeRegime regime;
+  regime.space_extent = {{L"F", 100}, {L"a", 3}};
+  eval::dryrun::CacheConfig cfg;
+  cfg.is_volatile = [](eval::dryrun::EvalNodeDryRun const& n) {
+    return n.leaf() && n->is_tensor() && n->as_tensor().label() == L"t";
+  };
+  BatchPolicy policy = opts.batch_policy;
+  policy.scheduler = BatchScheduler::ordered;
+  eval::dryrun::MeterOptions mo;
+  mo.steady_iteration = true;
+  mo.hold_candidates = true;
+  auto const rep =
+      eval::dryrun::meter(forest, policy, regime, cfg, nullptr, mo);
+  REQUIRE(rep.hold_candidates.has_value());
+  auto const& hc = *rep.hold_candidates;
+  auto const held = std::ranges::find_if(
+      hc.rows, [](eval::HoldCandidate const& r) { return r.held; });
+  REQUIRE(held != hc.rows.end());
+  CHECK(held->kept);
+  CHECK(held->terms == 1u);
+  CHECK(held->rebuilds == 1u);
+  CHECK(held->made_of == "g h");
+  CHECK(held->first.builds > 0u);
+  CHECK(held->steady.builds == 0u);
+  CHECK(held->rebuild_exec() > 0.0);
+  double first = hc.unowned_first.flops, steady = hc.unowned_steady.flops;
+  for (auto const& r : hc.rows) {
+    first += r.first.flops;
+    steady += r.steady.flops;
+  }
+  CHECK(first == Catch::Approx(rep.flops_persistent + rep.flops_volatile));
+  CHECK(steady == Catch::Approx(rep.flops_steady));
+  // the held value is not built again
+  CHECK(rep.flops_steady < rep.flops_persistent + rep.flops_volatile);
+}
+
+// An amplitude-independent subtree of two contractions under the
+// amplitude-dependent root that contracts it with t: ((g h) w) t, the root
+// opening a loop over F. Its interior node g*h is read by the value above it
+// (the top) alone, so the interior's builds are attributed to the top unless
+// the schedule keeps the interior node itself across evaluations. Not held,
+// the top and its interior are built per batch of F in every evaluation, and
+// neither is kept. Held, the top and its subtree are built once, whole, at
+// the root scope: the top is kept, and the interior node, homed at the root
+// scope too, is a transient of it -- it is not kept, since nothing built
+// again reads it. The optimizer holds the top of g (h w) the same way.
+TEST_CASE("meter: hold candidates attribute an interior node to its owner",
+          "[meter][hold]") {
+  using namespace sequant;
+  auto ctx_copy = get_default_context_snapshot();
+  {
+    IndexBasisRegistry reg = *ctx_copy.index_basis_registry();
+    reg.add(L"F", IndexSpace::Type{0b10000}, {.dimension = 100});
+    reg.extent(L"a", 3ul);
+    reg.field(L"F", Field::Real).field(L"a", Field::Real);
+    ctx_copy.set(std::move(reg));
+  }
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx_copy));
+  using node_t = eval::dryrun::EvalNodeDryRun;
+  auto const is_t = [](node_t const& n) {
+    return n.leaf() && n->is_tensor() && n->as_tensor().label() == L"t";
+  };
+  eval::dryrun::SizeRegime regime;
+  regime.space_extent = {{L"F", 100}, {L"a", 3}};
+  eval::dryrun::CacheConfig cfg;
+  cfg.is_volatile = is_t;
+  BatchPolicy policy;
+  policy.scheduler = BatchScheduler::ordered;
+  policy.is_batchable_external_index = [](Index const& ix) {
+    return ix.basis().base_key() == L"F";
+  };
+  policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
+  auto const meter = [&](std::vector<node_t> const& forest,
+                         BatchPolicy const& p) {
+    eval::dryrun::MeterOptions mo;
+    mo.steady_iteration = true;
+    mo.hold_candidates = true;
+    return eval::dryrun::meter(forest, p, regime, cfg, nullptr, mo);
+  };
+
+  // ((g h) w) t, the root opening the loop over F in batches of 25; with
+  // \p hold, the top (g h) w is held at the root scope, as the optimizer
+  // stamps a held node: it carries F, so it would be built once per
+  // production of the root (\p rebuilds)
+  auto const by_hand = [&](bool hold, std::size_t rebuilds = 1) {
+    auto const expr =
+        deserialize(L"((g{F1;a1} * h{a1;a2}) * w{a2;a5}) * t{a5;a3,a4}",
+                    {.def_perm_symm = Symmetry::Nonsymm});
+    std::vector<node_t> forest;
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    forest.push_back(binarize<eval::dryrun::EvalExprDryRun>(expr));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    Index const F1{L"F1"};
+    auto& root = forest.front();
+    root->set_node_slice_mask({{F1, BatchModeType::External}});
+    root->set_batch_loops_opened_here({{F1, BatchModeType::External}});
+    if (hold) {
+      root.left()->set_root_scope(true);
+      root.left()->set_held_rebuild_count(rebuilds);
+    }
+    return forest;
+  };
+  BatchPolicy by_hand_policy = policy;
+  by_hand_policy.batch_target_size = [](Index const& ix) -> std::size_t {
+    return ix.basis().base_key() == L"F" ? 25 : 1;
+  };
+
+  // the root contracts t with the top, whose one non-leaf operand is the
+  // interior node, a contraction of two leaves
+  struct Shape {
+    node_t const* top = nullptr;
+    node_t const* interior = nullptr;
+  };
+  auto const shape_of = [&](node_t const& root) {
+    REQUIRE_FALSE(root.leaf());
+    REQUIRE(is_t(root.left()) != is_t(root.right()));
+    Shape s;
+    s.top = is_t(root.left()) ? &root.right() : &root.left();
+    REQUIRE_FALSE(s.top->leaf());
+    REQUIRE(s.top->left().leaf() != s.top->right().leaf());
+    s.interior = s.top->left().leaf() ? &s.top->right() : &s.top->left();
+    REQUIRE(s.interior->left().leaf());
+    REQUIRE(s.interior->right().leaf());
+    return s;
+  };
+  // one multiply-add per element of the union of a contraction's indices
+  // (the spaces are real): what the dry run counts for one whole build
+  auto const flops_of = [](node_t const& n) {
+    container::svector<Index> all;
+    for (auto const* c : {&n.left(), &n.right()})
+      for (auto const& ix : (*c)->canon_indices())
+        if (std::ranges::find(all, ix) == all.end()) all.push_back(ix);
+    double f = 1;
+    for (auto const& ix : all) f *= static_cast<double>(ix.basis().extent());
+    return f;
+  };
+  auto const row_of = [](eval::HoldCandidates const& hc, std::size_t hash) {
+    return std::ranges::find(hc.rows, hash, &eval::HoldCandidate::hash);
+  };
+  // the rows and the unowned remainder add up to the meter's totals, and the
+  // remainder is the amplitude-dependent work, the same in both evaluations
+  auto const adds_up = [](eval::dryrun::MeterReport const& rep) {
+    REQUIRE(rep.hold_candidates.has_value());
+    auto const& hc = *rep.hold_candidates;
+    double first = hc.unowned_first.flops, steady = hc.unowned_steady.flops;
+    double cost_steady = hc.unowned_steady.exec;
+    std::size_t builds = hc.unowned_first.builds;
+    for (auto const& r : hc.rows) {
+      first += r.first.flops;
+      steady += r.steady.flops;
+      cost_steady += r.steady.exec;
+      builds += r.first.builds;
+    }
+    CHECK(first == Catch::Approx(rep.flops_persistent + rep.flops_volatile));
+    CHECK(builds == rep.builds_total);
+    CHECK(steady == Catch::Approx(rep.flops_steady));
+    CHECK(cost_steady == Catch::Approx(rep.cost_steady));
+    CHECK(hc.unowned_first.flops == Catch::Approx(rep.flops_volatile));
+    CHECK(hc.unowned_steady.flops == Catch::Approx(rep.flops_volatile));
+  };
+  // the interior node is homed at the root scope, as the top is: its home
+  // does not tell that it is not kept
+  auto const homed_at_root = [&](std::vector<node_t> const& forest,
+                                 BatchPolicy const& p, std::size_t hash) {
+    eval::dryrun::CostModel const cm{regime};
+    auto const rich =
+        eval::compute_dag_boulevard(forest, cm, p.batch_target_size);
+    auto const cell =
+        std::ranges::find(rich.cells, hash, &eval::ValueCell::hash);
+    REQUIRE(cell != rich.cells.end());
+    return !cell->is_leaf && cell->home_modes.empty();
+  };
+  // a held top is kept and not built again; its row has the builds of its
+  // interior node, which is not a row of its own
+  auto const check_held = [&](std::vector<node_t> const& forest,
+                              BatchPolicy const& p) {
+    auto const s = shape_of(forest.front());
+    REQUIRE((*s.top)->root_scope());
+    auto const rep = meter(forest, p);
+    adds_up(rep);
+    auto const& hc = *rep.hold_candidates;
+    auto const top = row_of(hc, (*s.top)->hash_value());
+    REQUIRE(top != hc.rows.end());
+    CHECK(top->held);
+    CHECK(top->kept);
+    CHECK(top->terms == 1u);
+    CHECK(top->rebuilds == 1u);
+    CHECK(top->rebuilds_known);
+    CHECK(top->first.builds == 2u);
+    CHECK(top->steady.builds == 0u);
+    CHECK(top->first.flops ==
+          Catch::Approx(flops_of(*s.top) + flops_of(*s.interior)));
+    CHECK(top->first.flops == Catch::Approx(rep.flops_persistent));
+    // were it not held, it and its interior node would be built once per
+    // evaluation
+    CHECK(top->rebuild_exec() > 0.0);
+    CHECK(top->rebuild_flops() == Catch::Approx(top->first.flops));
+    CHECK(homed_at_root(forest, p, (*s.interior)->hash_value()));
+    CHECK(row_of(hc, (*s.interior)->hash_value()) == hc.rows.end());
+    CHECK(hc.owner.at((*s.interior)->hash_value()) == (*s.top)->hash_value());
+    CHECK(hc.rows.size() == 1u);
+  };
+
+  SECTION("nothing held") {
+    auto const forest = by_hand(false);
+    auto const s = shape_of(forest.front());
+    CHECK(eval::detail::leaf_labels(*s.interior) == "g h");
+    auto const rep = meter(forest, by_hand_policy);
+    adds_up(rep);
+    auto const& hc = *rep.hold_candidates;
+    auto const top = row_of(hc, (*s.top)->hash_value());
+    REQUIRE(top != hc.rows.end());
+    CHECK_FALSE(top->held);
+    CHECK_FALSE(top->kept);
+    CHECK(top->terms == 1u);
+    CHECK(top->rebuilds == 0u);
+    CHECK(top->made_of == "g h w");
+    CHECK(top->indices == "F a");
+    // the top and its interior node, per batch of F (4 batches), in either
+    // evaluation
+    CHECK(top->first.builds == 8u);
+    CHECK(top->steady.builds == 8u);
+    CHECK(top->first.flops ==
+          Catch::Approx(flops_of(*s.top) + flops_of(*s.interior)));
+    CHECK(top->steady.flops == Catch::Approx(top->first.flops));
+    CHECK(top->rebuild_exec() == Catch::Approx(top->steady.exec));
+    CHECK(top->rebuild_exec() > 0.0);
+    CHECK(row_of(hc, (*s.interior)->hash_value()) == hc.rows.end());
+    CHECK(hc.owner.at((*s.interior)->hash_value()) == (*s.top)->hash_value());
+    CHECK(hc.rows.size() == 1u);
+  }
+
+  SECTION("the top held") {
+    auto const forest = by_hand(true);
+    check_held(forest, by_hand_policy);
+  }
+
+  SECTION("the top held, its rebuild count not recorded") {
+    // as a schedule loaded from a document has it: what holding the top
+    // saves is unknown, not nothing
+    auto const forest = by_hand(true, 0);
+    auto const s = shape_of(forest.front());
+    auto const rep = meter(forest, by_hand_policy);
+    adds_up(rep);
+    auto const& hc = *rep.hold_candidates;
+    auto const top = row_of(hc, (*s.top)->hash_value());
+    REQUIRE(top != hc.rows.end());
+    CHECK(top->held);
+    CHECK(top->kept);
+    CHECK(top->rebuilds == 0u);
+    CHECK_FALSE(top->rebuilds_known);
+    CHECK(top->steady.builds == 0u);
+    CHECK(top->rebuild_exec() < 0.0);
+    CHECK(top->rebuild_flops() < 0.0);
+    CHECK(top->model_benefit() < 0.0);
+    CHECK(top->once_exec() > 0.0);
+  }
+
+  SECTION("the top held by the optimizer") {
+    // g (h w): without a hold the optimizer contracts h w with t first
+    auto const expr = deserialize(L"g{F1;a1} h{a1;a2} w{a2;a5} t{a5;a3,a4}",
+                                  {.def_perm_symm = Symmetry::Nonsymm});
+    auto axes_map = std::make_shared<std::unordered_map<
+        Expr const*, container::vector<NodeBatchAnnotation>>>();
+    OptimizeOptions opts;
+    opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+    opts.idx_to_extent = [](Index const& ix) -> std::size_t {
+      return ix.nonnull() ? ix.basis().extent() : std::size_t{1};
+    };
+    opts.batch_policy = policy;
+    opts.batch_policy.batch_spectator_indices = true;
+    opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
+      return 1;
+    };
+    opts.batch_policy.peak_threshold = 9000.0;
+    opts.batch_policy.infeasible_is_error = false;
+    opts.batch_policy.hold.enabled = true;
+    opts.batch_policy.hold.slow_min_bytes = 0.0;
+    opts.volatile_weight = 20.0;
+    opts.term_batch_axes = axes_map;
+    auto const optimized = optimize(expr, opts);
+    auto const it = axes_map->find(optimized.get());
+    REQUIRE(it != axes_map->end());
+    BinarizationOptions bopts;
+    bopts.node_batch_axes = it->second;
+    std::vector<node_t> forest;
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    forest.push_back(
+        binarize<eval::dryrun::EvalExprDryRun>(optimized, {}, bopts));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    auto const s = shape_of(forest.front());
+    CHECK(eval::detail::leaf_labels(*s.interior) == "h w");
+    check_held(forest, opts.batch_policy);
   }
 }
 

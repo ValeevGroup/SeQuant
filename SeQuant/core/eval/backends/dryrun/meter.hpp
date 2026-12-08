@@ -7,6 +7,7 @@
 #include <SeQuant/core/eval/backends/dryrun/size_regime.hpp>
 #include <SeQuant/core/eval/cache_manager.hpp>
 #include <SeQuant/core/eval/disk_spill.hpp>
+#include <SeQuant/core/eval/hold_candidates.hpp>
 #include <SeQuant/core/eval/op_counts.hpp>
 #include <SeQuant/core/eval/ordered_executor.hpp>
 #include <SeQuant/core/eval/peak_monitor.hpp>
@@ -15,6 +16,7 @@
 #include <SeQuant/core/logger.hpp>
 #include <SeQuant/core/optimize/single_term_detail.hpp>
 #include <SeQuant/core/utility/aggregate.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
 #include <algorithm>
@@ -26,6 +28,8 @@
 #include <ranges>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace sequant::eval::dryrun {
@@ -156,6 +160,11 @@ struct MeterReport {
   /// second if \c MeterOptions::steady_iteration asked for it
   eval::detail::PricedCopies copies_first;
   std::optional<eval::detail::PricedCopies> copies_steady;
+  /// With MeterOptions::hold_candidates: the flops and cost of the second
+  /// (steady) evaluation, and the hold candidates of the forest with the
+  /// builds of both evaluations attributed to them (eval::hold_candidates)
+  double flops_steady = 0, cost_steady = 0;
+  std::optional<eval::HoldCandidates> hold_candidates;
 
   std::vector<HomeFidelity> home_fidelity;  ///< sorted: builds desc
 
@@ -190,6 +199,9 @@ struct MeterOptions {
   /// there in the first evaluation already -- what a backend that seeds
   /// its DiskSpill with the plan's sizes does. Off: as before.
   bool assemble_on_disk_from_plan = false;
+  /// Fill MeterReport::hold_candidates and the steady totals; needs
+  /// steady_iteration.
+  bool hold_candidates = false;
 };
 
 ///
@@ -426,6 +438,9 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
                          BatchPolicy const& policy, SizeRegime const& regime,
                          CacheConfig const& cfg, std::ostream* trace = nullptr,
                          MeterOptions const& opts = {}) {
+  if (opts.hold_candidates && !opts.steady_iteration)
+    throw Exception(
+        "meter: MeterOptions::hold_candidates needs steady_iteration");
   auto cm = std::make_shared<CostModel const>(regime, opts.roofline);
   DryRunLeafEvaluator yield{cm, opts.leaf_fetch_transient};
 
@@ -548,6 +563,16 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
   MeterReport report =
       assemble_report(cache, mon, rich, forest, is_volatile, policy.scheduler);
   report.copies_first = eval::detail::priced_copies();
+  // the builds of the first evaluation by value, and the values it keeps
+  // for the next (hold candidates)
+  std::unordered_map<std::size_t, eval::BuildTotals> first_totals;
+  eval::SliceCounts first_counts;
+  std::unordered_set<std::size_t> kept;
+  if (opts.hold_candidates) {
+    first_totals = eval::build_totals(cache.recompute_tally());
+    first_counts = eval::slice_counts(cache.recompute_tally());
+    kept = eval::kept_values(cache);
+  }
   if (opts.steady_iteration) {
     // persistent values stay; the volatile ones are built again
     cache.reset();
@@ -557,6 +582,23 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
                                             sequant::make_no_scope_guard{});
     report.peak_bytes_steady = static_cast<double>(mon.hwmark_bytes);
     report.copies_steady = eval::detail::priced_copies();
+  }
+  if (opts.hold_candidates) {
+    auto const steady_totals =
+        eval::build_totals(cache.recompute_tally(), &first_counts);
+    for (auto const& [hash, t] : steady_totals) {
+      report.flops_steady += t.flops;
+      report.cost_steady += t.exec;
+    }
+    report.hold_candidates = eval::hold_candidates(
+        forest, compute_volatility(forest, is_volatile), kept, first_totals,
+        steady_totals, [&cm](EvalNodeDryRun const& n) {
+          container::svector<Index> const ix(n->canon_indices().begin(),
+                                             n->canon_indices().end());
+          double const bytes = static_cast<double>(cm->memsize(ix));
+          return std::pair<double, double>{bytes,
+                                           bytes / cm->bytes_per_element(ix)};
+        });
   }
   if (opts.disk)
     report.disk_peak_bytes = static_cast<double>(opts.disk->peak_bytes_on_disk);

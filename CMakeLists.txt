@@ -553,6 +553,7 @@ set(SeQuant_eval_src
         SeQuant/core/eval/ordered_executor.hpp
         SeQuant/core/eval/ordered_schedule.hpp
         SeQuant/core/eval/disk_spill.hpp
+        SeQuant/core/eval/hold_candidates.hpp
         SeQuant/core/eval/peak_monitor.hpp
         SeQuant/core/eval/peak_profile.hpp
         SeQuant/core/eval/release_plan.hpp
