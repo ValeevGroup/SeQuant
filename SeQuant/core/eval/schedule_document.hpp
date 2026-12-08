@@ -242,6 +242,11 @@ struct RunRecord {
   /// productions,
   /// so they appear here and never in builds / footprint / size
   std::map<std::string, std::size_t> leaf_bytes;
+  /// value id -> wall seconds of its productions in the run: its builds,
+  /// and the Assemble steps that assemble it with the per-batch builds
+  /// they run, on the clock of the rank that recorded; written only when
+  /// not empty
+  std::map<std::string, double> seconds;
   /// optimizer settings excluded from the fingerprint
   std::map<std::string, std::string> planner;
 };

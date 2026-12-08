@@ -4757,6 +4757,46 @@ TEST_CASE("meter: a value kept on disk is assembled there from the plan",
   CHECK(on.disk_peak_bytes == static_cast<double>(f.s_bytes));
 }
 
+// An Assemble step is timed with the per-batch build it runs: the batched
+// value has one time, like every value built at the root scope.
+TEST_CASE("run record times the builds and the assembly of a batched value",
+          "[ordered-executor][schedule-document][hold]") {
+  namespace sched = sequant::eval::schedule;
+  auto const f = scatter_kept_fixture();
+  auto const cm =
+      std::make_shared<sequant::eval::dryrun::CostModel const>(f.regime);
+  auto const rich = sequant::eval::compute_dag_boulevard(
+      f.forest, *cm, f.policy.batch_target_size);
+  auto const legality =
+      sequant::eval::analyze_legality(rich, f.forest, f.policy);
+  auto const ordered =
+      sequant::eval::build_ordered_schedule(rich, legality, f.policy, {L"i"});
+  auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+  auto cache =
+      sequant::CacheManager<sequant::eval::dryrun::EvalNodeDryRun>::empty();
+  cache.set_array_ops(&aops);
+  sequant::eval::dryrun::DryRunLeafEvaluator const yield{cm};
+  using annot_t = std::remove_cvref_t<decltype(f.forest.front()->annot())>;
+  sched::RunRecord run;
+  (void)sequant::eval::evaluate_ordered_schedule(
+      f.forest, ordered, rich, annot_t{}, yield, cache,
+      f.policy.batch_target_size, {}, f.cfg.is_volatile, &run, {});
+  REQUIRE_FALSE(run.builds.empty());
+  // S is built once per batch of i (4, then 2) by the Assemble step that
+  // scatters it, the root once at the root scope
+  auto const s_hash = f.forest.front().left()->hash_value();
+  auto const s_cell = std::ranges::find_if(
+      rich.cells, [&](auto const& c) { return c.hash == s_hash; });
+  REQUIRE(s_cell != rich.cells.end());
+  CHECK(run.builds.size() == 2);
+  CHECK(run.builds.at(std::to_string(s_cell->value_id)) == 2);
+  CHECK(run.seconds.size() == run.builds.size());
+  for (auto const& [id, n] : run.builds) {
+    REQUIRE(run.seconds.count(id) == 1);
+    CHECK(run.seconds.at(id) >= 0.0);
+  }
+}
+
 TEST_CASE("range evaluate does not accumulate into a cached result",
           "[eval][cache]") {
   // evaluate(nodes, ...) sums the nodes' results in place into the _first_

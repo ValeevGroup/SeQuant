@@ -8007,6 +8007,35 @@ TEST_CASE("size audit sweeps the realized peak over the run's measured sizes",
         std::string::npos);
 }
 
+TEST_CASE("run record times every build of the evaluation",
+          "[ordered-executor][schedule-document]") {
+  namespace sched = sequant::eval::schedule;
+  std::vector<ScalarNode> forest{scalar_tree(L"2 * a * b")};
+  ScalarLeafEvaluator const yield{{{L"a", 2.0}, {L"b", -3.5}}};
+  sequant::BatchPolicy const policy;
+  SizeRegime const regime;
+  CostModel const cm{regime};
+  std::function<std::size_t(Index const&)> const block_of =
+      [](Index const&) -> std::size_t { return 1; };
+  RichSchedule const rich = compute_dag_boulevard(forest, cm, block_of);
+  auto const legality = analyze_legality(rich, forest, policy);
+  OrderedSchedule const ordered =
+      build_ordered_schedule(rich, legality, policy, {});
+  auto cache = sequant::CacheManager<ScalarNode>::empty();
+  sched::RunRecord run;
+  (void)sequant::eval::evaluate_ordered_multiroot(
+      forest, ordered, rich,
+      sequant::container::svector<std::string>(forest.size()), yield, cache,
+      block_of, sequant::make_no_scope_guard{}, {}, &run, {});
+  REQUIRE_FALSE(run.builds.empty());
+  // a time for every production, and none for a fetched leaf
+  CHECK(run.seconds.size() == run.builds.size());
+  for (auto const& [id, n] : run.builds) {
+    REQUIRE(run.seconds.count(id) == 1);
+    CHECK(run.seconds.at(id) >= 0.0);
+  }
+}
+
 TEST_CASE("run record measures persistent values seeded from the previous run",
           "[ordered-executor][schedule-document]") {
   namespace sched = sequant::eval::schedule;

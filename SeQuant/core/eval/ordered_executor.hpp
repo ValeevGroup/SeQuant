@@ -25,6 +25,7 @@
 #include <SeQuant/core/utility/string.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <format>
 #include <functional>
@@ -607,7 +608,9 @@ template <typename ValueMap, typename Rich>
 ///   For a value assembled from per-batch partials (an Assemble step), this
 ///   is the largest per-batch partial, not the assembled size;
 /// - \c size: per value, the complete value's bytes: the assembled result
-///   once an Assemble step closes, else what the production left.
+///   once an Assemble step closes, else what the production left;
+/// - \c seconds: per value, the wall seconds of its productions and Assemble
+///   steps (\c timed).
 /// A leaf's fetch is measured like a production but recorded apart, in
 /// \c leaf_bytes (CellReadResolver::on_leaf_recorded): it is not a build.
 /// A persistent value seeded from the previous run is measured at seeding,
@@ -676,6 +679,21 @@ struct OrderedRunRecorder {
     auto& f = run.footprint[id];
     f = std::max(f, bytes);
     if (!run.size.count(id)) run.size[id] = bytes;
+  }
+
+  /// the clock of the step timings (RunRecord::seconds)
+  using clock = std::chrono::steady_clock;
+  /// the start of a timed step
+  [[nodiscard]] static clock::time_point now() noexcept { return clock::now(); }
+  /// The step of value \p vid that began at \p t0 -- a production, or an
+  /// Assemble step with the per-batch build it runs -- ended now: its wall
+  /// seconds are added to the value's (RunRecord::seconds). A production
+  /// ends in the collective size measurement of built(), near a barrier,
+  /// so one rank's clock stands for the others. The leaves a production
+  /// fetches are fetched inside it, so their time is the production's.
+  void timed(std::size_t vid, clock::time_point t0) {
+    std::string const id = value_id_of ? value_id_of(vid) : std::to_string(vid);
+    run.seconds[id] += std::chrono::duration<double>(clock::now() - t0).count();
   }
 };
 
@@ -1045,6 +1063,8 @@ void run_ordered_contracted_block(
       // per-batch build it would have run).
       if (out_skip[k]) return;
       auto const vid = block.outputs[k].first;
+      auto const t0 = recorder ? OrderedRunRecorder::now()
+                               : OrderedRunRecorder::clock::time_point{};
       TableCell const& a = table->cells[out_cells[k]];
       CellId const src = a.production.source;
       TableCell const& s = table->cells[src];
@@ -1166,6 +1186,7 @@ void run_ordered_contracted_block(
         bs_cache.note_working_set(log::working_set(bs_cache, part) +
                                       eval::detail::last_op_transient_bytes(),
                                   resolve(vid)->hash_value());
+      if (recorder) recorder->timed(vid, t0);
     };
     auto const assemble_outputs_at = [&](std::size_t n_steps_done) {
       for (std::size_t k = 0; k != block.outputs.size(); ++k)
@@ -1222,14 +1243,18 @@ void run_ordered_contracted_block(
                                    *build_cell,
                                    rich.cells[build->value_id].hash % 100000u);
         node_t const& build_node = resolve(build->value_id);
+        auto const t0 = recorder ? OrderedRunRecorder::now()
+                                 : OrderedRunRecorder::clock::time_point{};
         registry.set(
             *build_cell,
             canonical(build_node,
                       compute_cell<EvalTrace>(build_node, *build_cell, resolver,
                                               leaf_evaluator, bs_cache, ctx),
                       *build_cell, ctx));
-        if (recorder)
+        if (recorder) {
           recorder->built(build->value_id, registry.peek(*build_cell));
+          recorder->timed(build->value_id, t0);
+        }
         // Diagnostic (SEQUANT_DUMP_ROOT_NORMS): root-scope builds by value
         // hash, for cross-schedule comparison of term values.
         if (static bool const dump_build_norms =
@@ -1811,6 +1836,8 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate_range Nodes,
       // doc); compute_cell returns the oriented result, so a production
       // converts it by the inverse of the node's transform.
       {
+        auto const t0 = recorder ? OrderedRunRecorder::now()
+                                 : OrderedRunRecorder::clock::time_point{};
         ResultPtr r = compute_cell<EvalTrace>(*it->second, *root_cell, resolver,
                                               leaf_evaluator, cache, root_ectx);
         // A null result is recorded as null rather than dereferenced here, so
@@ -1819,7 +1846,10 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate_range Nodes,
         registry.set(*root_cell,
                      convert_canon_orientation(*it->second, std::move(r),
                                                cache.array_ops()));
-        if (recorder) recorder->built(vid, registry.peek(*root_cell));
+        if (recorder) {
+          recorder->built(vid, registry.peek(*root_cell));
+          recorder->timed(vid, t0);
+        }
         // Diagnostic (SEQUANT_DUMP_ROOT_NORMS): root-scope builds by value
         // hash, for cross-schedule comparison of term values.
         if (static bool const dump_build_norms =

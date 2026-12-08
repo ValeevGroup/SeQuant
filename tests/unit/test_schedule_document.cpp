@@ -487,6 +487,21 @@ TEST_CASE("run section round-trips alone and JSON is made script-safe",
   REQUIRE(parsed.roots[0].label == doc.roots[0].label);
 }
 
+TEST_CASE("run section round-trips the seconds of each value",
+          "[schedule-document]") {
+  RunRecord r;
+  r.builds["v1"] = 2;
+  r.seconds["v1"] = 0.25;
+  r.seconds["v2"] = 1.5;
+  auto const back = run_from_json(to_json(r));
+  CHECK(back.seconds == r.seconds);
+  // none recorded: none written, none read
+  RunRecord none;
+  none.builds["v1"] = 1;
+  CHECK(to_json(none).find("seconds") == std::string::npos);
+  CHECK(run_from_json(to_json(none)).seconds.empty());
+}
+
 TEST_CASE("schedule document compare covers the dag", "[schedule-document]") {
   auto const d = make_dag_doc();
   auto d2 = d;
@@ -2198,7 +2213,10 @@ TEST_CASE("ordered dry run fills the run record", "[schedule-document]") {
     REQUIRE(!by_id.at(id)->leaf);
     REQUIRE(n > 0);
     REQUIRE(run.footprint.count(id) == 1);
+    // and timed (X by the build steps of its loop block)
+    REQUIRE(run.seconds.count(id) == 1);
   }
+  REQUIRE(run.seconds.size() == run.builds.size());
 }
 
 /// Not run by default. Regenerates utilities/schedule-view/example.json, the

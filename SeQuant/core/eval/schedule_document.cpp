@@ -295,6 +295,11 @@ json to_j(RunRecord const& r) {
   j["size"] = sizemap_j(r.size);
   j["builds"] = sizemap_j(r.builds);
   j["leaf_bytes"] = sizemap_j(r.leaf_bytes);
+  if (!r.seconds.empty()) {
+    json s = json::object();
+    for (auto const& [k, v] : r.seconds) s[k] = v;
+    j["seconds"] = std::move(s);
+  }
   j["planner"] = strmap_j(r.planner);
   return j;
 }
@@ -779,6 +784,12 @@ RunRecord run_r(json const& j) {
   if (j.contains("size")) r.size = sizemap_r(j, "size", w);
   r.builds = sizemap_r(j, "builds", w);
   if (j.contains("leaf_bytes")) r.leaf_bytes = sizemap_r(j, "leaf_bytes", w);
+  // absent in run files written before the key, and when nothing was timed
+  if (j.contains("seconds"))
+    for (auto const& [k, v] : get_obj(j, "seconds", w).items()) {
+      if (!v.is_number()) fail(w, "seconds of '" + k + "' must be a number");
+      r.seconds[k] = v.get<double>();
+    }
   r.planner = strmap_r(j, "planner", w);
   return r;
 }
