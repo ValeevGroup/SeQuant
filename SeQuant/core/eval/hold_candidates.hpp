@@ -1,14 +1,20 @@
 #ifndef SEQUANT_CORE_EVAL_HOLD_CANDIDATES_HPP
 #define SEQUANT_CORE_EVAL_HOLD_CANDIDATES_HPP
 
+#include <SeQuant/core/eval/peak_profile.hpp>
+#include <SeQuant/core/eval/schedule_document.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
 #include <algorithm>
 #include <cstddef>
+#include <format>
+#include <functional>
+#include <iomanip>
 #include <map>
 #include <optional>
 #include <ranges>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -387,6 +393,267 @@ HoldCandidates hold_candidates(
                              return a.bytes > b.bytes;
                            });
   return out;
+}
+
+/// Sets the measurements of \p c to those of a run's first evaluation,
+/// replacing any earlier ones: each value's seconds (RunRecord::seconds) go
+/// to the candidate owning it, or to the unowned total; a kept candidate gets
+/// its stored size (RunRecord::size; the largest, if its value has more than
+/// one cell). A value id of the record that names no cell of \p rich is not
+/// counted.
+/// \param run the record of the run
+/// \param rich the schedule the run executed
+/// \param value_id_of maps a value id of \p rich (an index into its cells)
+///        to the record's, as the run's recorder was given it (empty:
+///        decimal)
+inline void add_measured(
+    HoldCandidates& c, schedule::RunRecord const& run, RichSchedule const& rich,
+    std::function<std::string(std::size_t)> const& value_id_of = {}) {
+  std::unordered_map<std::size_t, std::size_t> row_of;
+  for (std::size_t r = 0; r != c.rows.size(); ++r) {
+    row_of.emplace(c.rows[r].hash, r);
+    c.rows[r].seconds = 0;
+    c.rows[r].realized_bytes = -1;
+  }
+  c.unowned_seconds = 0;
+  for (std::size_t vid = 0; vid != rich.cells.size(); ++vid) {
+    std::string const id = value_id_of ? value_id_of(vid) : std::to_string(vid);
+    std::size_t const h = rich.cells[vid].hash;
+    if (auto const s = run.seconds.find(id); s != run.seconds.end()) {
+      auto const o = c.owner.find(h);
+      if (o == c.owner.end())
+        c.unowned_seconds += s->second;
+      else
+        c.rows[row_of.at(o->second)].seconds += s->second;
+    }
+    if (auto const r = row_of.find(h);
+        r != row_of.end() && c.rows[r->second].kept)
+      if (auto const z = run.size.find(id); z != run.size.end())
+        c.rows[r->second].realized_bytes = std::max(
+            c.rows[r->second].realized_bytes, static_cast<double>(z->second));
+  }
+}
+
+/// What the hold table is read against.
+struct HoldTableLimits {
+  /// bytes the plan may keep on disk (margin x capacity); none without a
+  /// capacity: no hold sets are printed
+  std::optional<double> limit;
+  double capacity = 0, margin = 0;
+  /// the smallest value kept on disk (DiskSpill::min_bytes)
+  std::size_t min_bytes = 0;
+  /// the plan's predicted high-water on disk
+  double disk_bytes = 0;
+  /// the model's flops of the first and of a steady evaluation
+  double flops_first = 0, flops_steady = 0;
+};
+
+namespace detail {
+
+/// \p b in the largest decimal unit that keeps it at least 1, to 4 digits:
+/// "3.5 GB", or "3.5GB" if \p compact (a table cell)
+inline std::string hold_bytes(double b, bool compact = false) {
+  static constexpr std::pair<double, char const*> units[] = {
+      {1e12, "TB"}, {1e9, "GB"}, {1e6, "MB"}, {1e3, "kB"}};
+  std::ostringstream os;
+  os << std::setprecision(4);
+  for (auto const& [size, unit] : units)
+    if (b >= size) {
+      os << b / size << (compact ? "" : " ") << unit;
+      return os.str();
+    }
+  os << b << (compact ? "B" : " bytes");
+  return os.str();
+}
+
+}  // namespace detail
+
+/// \return the table of \p c: one row per candidate large enough for the
+///         disk, in model-benefit order, with its rank by either benefit; a
+///         summary of the smaller ones and of the unattributed work; with a
+///         limit, the set each ranking holds (greedy by benefit per modeled
+///         byte, skipping a value that does not fit) and the measured rebuild
+///         seconds per iteration each leaves. A value whose rebuild cost is
+///         unknown (HoldCandidate::rebuilds_known) prints "-" for it, ranks
+///         last, enters no sum and is in neither set: its bytes count as
+///         kept otherwise. Unmeasured values print "-".
+inline std::string format_hold_table(HoldCandidates const& c,
+                                     HoldTableLimits const& lim) {
+  auto const on_disk = [&](HoldCandidate const& r) {
+    return r.bytes >= static_cast<double>(lim.min_bytes);
+  };
+  // the values that compete for the disk: held or rebuilt, holding them
+  // saving a known cost
+  auto const holdable = [&](HoldCandidate const& r) {
+    return on_disk(r) && (r.held || !r.kept) && r.rebuild_exec() > 0;
+  };
+  // held, with a rebuild count not recorded
+  auto const unknown = [](HoldCandidate const& r) {
+    return r.rebuild_exec() < 0;
+  };
+  std::vector<std::size_t> disk_rows, mem_rows;
+  for (std::size_t i = 0; i != c.rows.size(); ++i)
+    (on_disk(c.rows[i]) ? disk_rows : mem_rows).push_back(i);
+  // unknown benefits (negative) rank last
+  auto const ranked = [&](auto const& key) {
+    std::vector<std::size_t> order = disk_rows;
+    std::ranges::stable_sort(order, [&](std::size_t a, std::size_t b) {
+      return key(c.rows[a]) > key(c.rows[b]);
+    });
+    std::unordered_map<std::size_t, std::size_t> rank;
+    for (std::size_t k = 0; k != order.size(); ++k) rank[order[k]] = k + 1;
+    return std::pair{order, rank};
+  };
+  auto const [model_order, model_rank] =
+      ranked([](HoldCandidate const& r) { return r.model_benefit(); });
+  auto const [meas_order, meas_rank] =
+      ranked([](HoldCandidate const& r) { return r.measured_benefit(); });
+  bool const measured = c.unowned_seconds >= 0;
+  double held_bytes = 0, unknown_bytes = 0;
+  std::size_t n_held = 0, n_unknown = 0;
+  for (auto i : disk_rows) {
+    auto const& r = c.rows[i];
+    if (r.held && r.kept) {
+      held_bytes += r.bytes;
+      ++n_held;
+    }
+    if (unknown(r)) {
+      unknown_bytes += r.bytes;
+      ++n_unknown;
+    }
+  }
+
+  // a table cell: "-" for a negative (unknown or unmeasured) value
+  auto const sci = [](double x) {
+    return x >= 0 ? std::format("{:.3e}", x) : std::string("-");
+  };
+  auto const num = [](double x) {
+    return x >= 0 ? std::format("{:.3g}", x) : std::string("-");
+  };
+  auto const bytes_cell = [](double b) {
+    return b >= 0 ? detail::hold_bytes(b, true) : std::string("-");
+  };
+  std::ostringstream os;
+  // the header and the rows share one layout
+  auto const line = [&os](auto const&... cells) {
+    os << std::format(
+        "  {:>4} {:>4} {:>5} {:>10} {:>10} {:>10} {:>9} {:>10} {:>9} {:>9} "
+        "{:>9} {:>4} {:>4}  {}\n",
+        cells...);
+  };
+  os << "hold candidates of the schedule: " << disk_rows.size() << " at least "
+     << detail::hold_bytes(static_cast<double>(lim.min_bytes)) << ", "
+     << mem_rows.size() << " smaller; the plan keeps "
+     << detail::hold_bytes(lim.disk_bytes) << " on disk, "
+     << detail::hold_bytes(held_bytes) << " of it in " << n_held
+     << " held value(s)\n"
+     << "  model: the optimizer's cost (flop-equivalents) in a dry "
+     << "evaluation, " << std::format("{:.3e}", lim.flops_first)
+     << " flops first, " << std::format("{:.3e}", lim.flops_steady)
+     << " flops steady\n"
+     << "  measured: wall seconds of the first evaluation"
+     << (measured ? "" : " (not measured)") << "\n";
+  line("#", "held", "terms", "bytes", "realized", "once", "once_s",
+       "rebuild/it", "rebuild_s", "cost/B", "s/GB", "rk", "rk_s",
+       "made of [indices]");
+  for (std::size_t k = 0; k != model_order.size(); ++k) {
+    auto const i = model_order[k];
+    auto const& r = c.rows[i];
+    std::string const held =
+        r.held ? (r.kept && r.steady.builds == 0 ? "yes" : "part")
+               : (r.kept ? "inv" : "no");
+    line(std::to_string(k + 1), held, std::to_string(r.terms),
+         bytes_cell(r.bytes), bytes_cell(r.realized_bytes), sci(r.once_exec()),
+         num(r.seconds), sci(r.rebuild_exec()), num(r.rebuild_seconds()),
+         num(r.model_benefit()), num(1e9 * r.measured_benefit()),
+         std::to_string(model_rank.at(i)),
+         measured ? std::to_string(meas_rank.at(i)) : std::string("-"),
+         std::format("{} [{}]", r.made_of, r.indices));
+  }
+  double mem_bytes = 0, mem_rebuild = 0, mem_seconds = 0;
+  std::size_t mem_unknown = 0;
+  for (auto i : mem_rows) {
+    auto const& r = c.rows[i];
+    mem_bytes += r.bytes;
+    if (unknown(r)) ++mem_unknown;
+    mem_rebuild += std::max(0.0, r.rebuild_exec());
+    mem_seconds += std::max(0.0, r.rebuild_seconds());
+  }
+  os << "  smaller than "
+     << detail::hold_bytes(static_cast<double>(lim.min_bytes)) << ": "
+     << mem_rows.size() << " value(s), " << detail::hold_bytes(mem_bytes)
+     << ", rebuild/it " << std::format("{:.3e}", mem_rebuild)
+     << (mem_unknown ? std::format(" ({} unknown)", mem_unknown) : "")
+     << (measured ? std::format(", {:.4g} s", mem_seconds) : "") << "\n"
+     << "  attributed to no candidate (amplitude-dependent work): "
+     << std::format("{:.3e}", c.unowned_first.exec) << " first, "
+     << std::format("{:.3e}", c.unowned_steady.exec) << " steady"
+     << (measured ? std::format(", {:.4g} s", c.unowned_seconds) : "") << "\n";
+  if (measured) {
+    double realized = 0;
+    for (auto i : disk_rows)
+      if (c.rows[i].kept && c.rows[i].realized_bytes > 0)
+        realized += c.rows[i].realized_bytes;
+    os << "  realized size of the kept values at least "
+       << detail::hold_bytes(static_cast<double>(lim.min_bytes)) << ": "
+       << detail::hold_bytes(realized) << "\n";
+  }
+  if (lim.limit) {
+    // the held values whose rebuild cost is known compete for what the rest
+    // of the plan's disk leaves
+    double const fixed =
+        std::max(0.0, lim.disk_bytes - (held_bytes - unknown_bytes));
+    double const available = *lim.limit - fixed;
+    auto const greedy = [&](std::vector<std::size_t> const& order,
+                            bool need_measure) {
+      std::vector<std::size_t> set;
+      double bytes = 0;
+      for (auto i : order) {
+        auto const& r = c.rows[i];
+        if (!holdable(r) || (need_measure && r.measured_benefit() < 0))
+          continue;
+        if (bytes + r.bytes <= available) {
+          set.push_back(i);
+          bytes += r.bytes;
+        }
+      }
+      return std::pair{set, bytes};
+    };
+    auto const [model_set, model_bytes] = greedy(model_order, false);
+    os << "  at the disk limit " << detail::hold_bytes(*lim.limit) << " ("
+       << lim.margin << " x capacity " << detail::hold_bytes(lim.capacity)
+       << "), " << detail::hold_bytes(fixed)
+       << " of it kept otherwise: the model ranking holds " << model_set.size()
+       << " (" << detail::hold_bytes(model_bytes) << ")";
+    if (measured) {
+      auto const [meas_set, meas_bytes] = greedy(meas_order, true);
+      auto const left = [&](std::vector<std::size_t> const& set) {
+        double s = 0;
+        for (auto i : disk_rows) {
+          auto const& r = c.rows[i];
+          if (holdable(r) && r.rebuild_seconds() > 0 &&
+              std::ranges::find(set, i) == set.end())
+            s += r.rebuild_seconds();
+        }
+        return s;
+      };
+      double const by_model = left(model_set), by_meas = left(meas_set);
+      os << ", the measured ranking " << meas_set.size() << " ("
+         << detail::hold_bytes(meas_bytes) << ");\n"
+         << "    rebuild left per iteration, measured: "
+         << std::format("{:.4g}", by_model) << " s by the model's set, "
+         << std::format("{:.4g}", by_meas)
+         << " s by the measured set (the measured ranking saves "
+         << std::format("{:.4g}", by_model - by_meas) << " s)\n";
+    } else {
+      os << "\n";
+    }
+    if (n_unknown != 0)
+      os << "    " << n_unknown
+         << " held value(s) whose rebuild count is unknown: in neither set, "
+            "counted as kept otherwise\n";
+  }
+  return os.str();
 }
 
 }  // namespace sequant::eval

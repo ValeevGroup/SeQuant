@@ -5144,6 +5144,281 @@ TEST_CASE("meter: hold candidates attribute an interior node to its owner",
   }
 }
 
+namespace {
+
+/// The cells of the hold table \p t before its "made of" column, each with
+/// the position it ends at: the header's first, then one entry per row (the
+/// lines between the header and the summary of the smaller values). Checks
+/// that no line is longer than 170 characters, that there are no tabs, and
+/// that every row lines up with the header: the same cells ending at the same
+/// positions, and "made of" starting where the header's does.
+std::vector<std::vector<std::pair<std::string, std::size_t>>> hold_table_cells(
+    std::string const& t) {
+  CHECK(t.find('\t') == std::string::npos);
+  std::vector<std::string> lines;
+  for (std::size_t b = 0; b < t.size();) {
+    auto e = t.find('\n', b);
+    if (e == std::string::npos) e = t.size();
+    lines.push_back(t.substr(b, e - b));
+    b = e + 1;
+  }
+  for (auto const& l : lines) CHECK(l.size() < 170);
+  auto const header = std::ranges::find_if(lines, [](std::string const& l) {
+    return l.find("made of") != std::string::npos;
+  });
+  REQUIRE(header != lines.end());
+  auto const width = header->find("made of");
+  std::vector<std::vector<std::pair<std::string, std::size_t>>> out;
+  for (auto it = header;
+       it != lines.end() && !it->starts_with("  smaller than"); ++it) {
+    REQUIRE(it->size() > width);
+    CHECK(it->at(width - 1) == ' ');
+    CHECK(it->at(width) != ' ');
+    auto const fixed = it->substr(0, width);
+    std::vector<std::pair<std::string, std::size_t>> cells;
+    for (std::size_t b = fixed.find_first_not_of(' '); b != std::string::npos;
+         b = fixed.find_first_not_of(' ', b)) {
+      auto e = fixed.find(' ', b);
+      if (e == std::string::npos) e = fixed.size();
+      cells.emplace_back(fixed.substr(b, e - b), e);
+      b = e;
+    }
+    out.push_back(std::move(cells));
+  }
+  auto const ends = [](auto const& cells) {
+    std::vector<std::size_t> e;
+    for (auto const& c : cells) e.push_back(c.second);
+    return e;
+  };
+  for (auto const& r : out) CHECK(ends(r) == ends(out.front()));
+  return out;
+}
+
+/// The cell of \p row in the column the header \p cells names \p column
+std::string hold_table_cell(
+    std::vector<std::vector<std::pair<std::string, std::size_t>>> const& cells,
+    std::size_t row, std::string const& column) {
+  auto const& header = cells.front();
+  auto const it = std::ranges::find(
+      header, column, &std::pair<std::string, std::size_t>::first);
+  REQUIRE(it != header.end());
+  REQUIRE(row < cells.size());
+  auto const col = static_cast<std::size_t>(it - header.begin());
+  REQUIRE(col < cells[row].size());
+  return cells[row][col].first;
+}
+
+}  // namespace
+
+// The measured side and the table: seconds by value go to the candidate
+// owning the value; at a disk limit the two rankings pick different sets,
+// and the table says what separates them.
+TEST_CASE("hold table: two rankings at a disk limit", "[hold]") {
+  using namespace sequant::eval;
+  auto row = [](std::size_t h, double bytes, bool held, bool kept,
+                std::size_t rebuilds, double once, double steady) {
+    HoldCandidate r;
+    r.hash = h;
+    r.bytes = bytes;
+    r.elements = bytes / 8;
+    r.held = held;
+    r.kept = kept;
+    r.rebuilds = rebuilds;
+    r.first.exec = r.first.exec_once = once;
+    r.steady.exec = steady;
+    r.made_of = "x";
+    r.indices = "i";
+    return r;
+  };
+  HoldCandidates c;
+  // A: held, 4 GB, model 1000/B; B: held, 1 GB, 2000/B; C: rebuilt, 2 GB,
+  // 500/B
+  c.rows = {row(11, 4e9, true, true, 1, 4e12, 0),
+            row(21, 1e9, true, true, 1, 2e12, 0),
+            row(31, 2e9, false, false, 0, 0, 1e12)};
+  c.owner = {{11, 11}, {12, 11}, {21, 21}, {31, 31}};
+  RichSchedule rich;
+  for (std::size_t h : {11, 12, 21, 31, 99}) {
+    ValueCell cell{};
+    cell.value_id = rich.cells.size();
+    cell.hash = h;
+    rich.cells.push_back(cell);
+  }
+  schedule::RunRecord run;
+  run.seconds = {{"0", 10.0}, {"1", 5.0}, {"2", 30.0}, {"3", 40.0}, {"4", 1.0}};
+  run.size = {{"0", 3500000000}, {"2", 1000000000}, {"3", 7}};
+  add_measured(c, run, rich, {});
+  CHECK(c.rows[0].seconds == 15.0);
+  CHECK(c.rows[1].seconds == 30.0);
+  CHECK(c.rows[2].seconds == 40.0);
+  CHECK(c.unowned_seconds == 1.0);
+  CHECK(c.rows[0].realized_bytes == 3.5e9);
+  CHECK(c.rows[2].realized_bytes < 0);  // not kept: no stored size
+  HoldTableLimits lim;
+  lim.limit = 5e9;
+  lim.capacity = 6.25e9;
+  lim.margin = 0.8;
+  lim.min_bytes = 1;
+  lim.disk_bytes = 5e9;
+  auto const t = format_hold_table(c, lim);
+  CAPTURE(t);
+  // model: B then A (5 GB); measured: B then C (3 GB), A does not fit
+  CHECK(t.find("the model ranking holds 2 (5 GB)") != std::string::npos);
+  CHECK(t.find("the measured ranking 2 (3 GB)") != std::string::npos);
+  // left per iteration: C's 40 s by the model's set, A's 15 s by the other
+  CHECK(t.find("the measured ranking saves 25 s") != std::string::npos);
+  CHECK(t.find("hold candidates of the schedule") == 0);
+
+  // the rows line up with the header, in model order (B, A, C), with the
+  // rank of each by the measured benefit (B 30 s/GB, C 20, A 15/3.5)
+  auto const cells = hold_table_cells(t);
+  REQUIRE(cells.size() == 4u);
+  CHECK(cells.front().size() == 13u);
+  CHECK(hold_table_cell(cells, 1, "bytes") == "1GB");
+  CHECK(hold_table_cell(cells, 2, "bytes") == "4GB");
+  CHECK(hold_table_cell(cells, 3, "bytes") == "2GB");
+  CHECK(hold_table_cell(cells, 2, "realized") == "3.5GB");
+  CHECK(hold_table_cell(cells, 3, "realized") == "-");
+  CHECK(hold_table_cell(cells, 1, "held") == "yes");
+  CHECK(hold_table_cell(cells, 3, "held") == "no");
+  CHECK(hold_table_cell(cells, 1, "s/GB") == "30");
+  CHECK(hold_table_cell(cells, 3, "s/GB") == "20");
+  CHECK(hold_table_cell(cells, 1, "rk_s") == "1");
+  CHECK(hold_table_cell(cells, 2, "rk_s") == "3");
+  CHECK(hold_table_cell(cells, 3, "rk_s") == "2");
+}
+
+// The edges of the hold table: a held value whose rebuild count is unknown
+// (a schedule loaded from a document) prints "-" for what holding it saves,
+// ranks last, is in neither hold set, enters no sum, and its bytes stay
+// where the plan keeps them; without a limit no sets are printed; with
+// nothing measured the measured columns print "-".
+TEST_CASE("hold table: unknown rebuilds, no limit, not measured", "[hold]") {
+  using namespace sequant::eval;
+  auto row = [](std::size_t h, double bytes, bool held, bool kept,
+                std::size_t rebuilds, double once, double steady,
+                bool rebuilds_known = true) {
+    HoldCandidate r;
+    r.hash = h;
+    r.bytes = bytes;
+    r.elements = bytes / 8;
+    r.held = held;
+    r.kept = kept;
+    r.rebuilds = rebuilds;
+    r.rebuilds_known = rebuilds_known;
+    r.first.exec = r.first.exec_once = once;
+    r.steady.exec = steady;
+    r.made_of = "x";
+    r.indices = "i";
+    return r;
+  };
+  // A, B, C as in "two rankings at a disk limit"; D: held, 0.5 GB, rebuild
+  // count unknown, small enough to fit in either set were it offered; E:
+  // held, 1 kB, unknown; F: rebuilt, 2 kB, 3e9 per evaluation
+  auto const candidates = [&] {
+    HoldCandidates c;
+    c.rows = {row(11, 4e9, true, true, 1, 4e12, 0),
+              row(21, 1e9, true, true, 1, 2e12, 0),
+              row(31, 2e9, false, false, 0, 0, 1e12),
+              row(41, 5e8, true, true, 0, 1e12, 0, false),
+              row(51, 1e3, true, true, 0, 1e9, 0, false),
+              row(61, 2e3, false, false, 0, 0, 3e9)};
+    c.owner = {{11, 11}, {12, 11}, {21, 21}, {31, 31},
+               {41, 41}, {51, 51}, {61, 61}};
+    return c;
+  };
+  RichSchedule rich;
+  for (std::size_t h : {11, 12, 21, 31, 99, 41, 51, 61}) {
+    ValueCell cell{};
+    cell.value_id = rich.cells.size();
+    cell.hash = h;
+    rich.cells.push_back(cell);
+  }
+  schedule::RunRecord run;
+  run.seconds = {{"0", 10.0}, {"1", 5.0}, {"2", 30.0}, {"3", 40.0},
+                 {"4", 1.0},  {"5", 7.0}, {"6", 5.0},  {"7", 2.0}};
+  run.size = {{"0", 3500000000}, {"2", 1000000000}, {"3", 7}};
+  HoldTableLimits lim;
+  lim.min_bytes = 1000000;
+  // A, B and D held; D stays where the plan keeps it
+  lim.disk_bytes = 5.5e9;
+
+  auto c = candidates();
+  CHECK(c.rows[3].model_benefit() < 0);
+  add_measured(c, run, rich, {});
+  CHECK(c.rows[3].seconds == 7.0);
+  CHECK(c.rows[3].rebuild_seconds() < 0);
+  CHECK(c.rows[3].measured_benefit() < 0);
+
+  SECTION("an unknown rebuild count") {
+    lim.limit = 6e9;
+    lim.capacity = 7.5e9;
+    lim.margin = 0.8;
+    auto const t = format_hold_table(c, lim);
+    CAPTURE(t);
+    // D is the last row by either ranking, and what holding it saves is
+    // unknown
+    auto const cells = hold_table_cells(t);
+    REQUIRE(cells.size() == 5u);
+    CHECK(hold_table_cell(cells, 4, "bytes") == "500MB");
+    for (auto const* col : {"rebuild/it", "rebuild_s", "cost/B", "s/GB"})
+      CHECK(hold_table_cell(cells, 4, col) == "-");
+    CHECK(hold_table_cell(cells, 4, "once_s") == "7");
+    CHECK(hold_table_cell(cells, 4, "rk") == "4");
+    CHECK(hold_table_cell(cells, 4, "rk_s") == "4");
+    // D's 0.5 GB stays on disk; 5.5 GB are left, where D would fit after
+    // B and A (model) or B and C (measured): it is in neither set
+    CHECK(t.find("the plan keeps 5.5 GB on disk, 5.5 GB of it in 3 held") !=
+          std::string::npos);
+    CHECK(t.find("500 MB of it kept otherwise") != std::string::npos);
+    CHECK(t.find("the model ranking holds 2 (5 GB)") != std::string::npos);
+    CHECK(t.find("the measured ranking 2 (3 GB)") != std::string::npos);
+    CHECK(t.find("1 held value(s) whose rebuild count is unknown") !=
+          std::string::npos);
+    // D's 7 s are in neither sum: C's 40 s, A's 15 s
+    CHECK(t.find("40 s by the model's set, 15 s by the measured set") !=
+          std::string::npos);
+    CHECK(t.find("the measured ranking saves 25 s") != std::string::npos);
+    // the smaller values: F's rebuild and seconds, E's unknown in neither
+    CHECK(t.find("smaller than 1 MB: 2 value(s), 3 kB, rebuild/it "
+                 "3.000e+09 (1 unknown), 2 s\n") != std::string::npos);
+  }
+
+  SECTION("no limit") {
+    auto const t = format_hold_table(c, lim);
+    CAPTURE(t);
+    CHECK(hold_table_cells(t).size() == 5u);
+    CHECK(t.find("disk limit") == std::string::npos);
+    CHECK(t.find("ranking") == std::string::npos);
+    CHECK(t.find("rebuild left") == std::string::npos);
+    CHECK(t.find("not measured") == std::string::npos);
+  }
+
+  SECTION("nothing measured") {
+    auto const u = candidates();
+    lim.limit = 6e9;
+    lim.capacity = 7.5e9;
+    lim.margin = 0.8;
+    auto const t = format_hold_table(u, lim);
+    CAPTURE(t);
+    CHECK(t.find("(not measured)") != std::string::npos);
+    auto const cells = hold_table_cells(t);
+    REQUIRE(cells.size() == 5u);
+    for (std::size_t r = 1; r != cells.size(); ++r)
+      for (auto const* col :
+           {"realized", "once_s", "rebuild_s", "s/GB", "rk_s"})
+        CHECK(hold_table_cell(cells, r, col) == "-");
+    CHECK(hold_table_cell(cells, 1, "rebuild/it") == "2.000e+12");
+    // the model's set only, and no seconds
+    CHECK(t.find("the model ranking holds 2 (5 GB)\n") != std::string::npos);
+    CHECK(t.find("measured ranking") == std::string::npos);
+    CHECK(t.find("rebuild left") == std::string::npos);
+    CHECK(t.find("smaller than 1 MB: 2 value(s), 3 kB, rebuild/it "
+                 "3.000e+09 (1 unknown)\n") != std::string::npos);
+    CHECK(t.find(" s\n") == std::string::npos);
+  }
+}
+
 TEST_CASE("range evaluate does not accumulate into a cached result",
           "[eval][cache]") {
   // evaluate(nodes, ...) sums the nodes' results in place into the _first_
