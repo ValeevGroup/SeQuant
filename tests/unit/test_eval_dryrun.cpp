@@ -5419,6 +5419,31 @@ TEST_CASE("hold table: unknown rebuilds, no limit, not measured", "[hold]") {
   }
 }
 
+// The header of the hold table totals a dry evaluation in the optimizer's
+// cost, the unit its rows and its unattributed work are in, and gives the
+// dense-model flops of the same evaluations beside it, each under its name.
+TEST_CASE("hold table: header gives the cost of the rows and the flops",
+          "[hold]") {
+  using namespace sequant::eval;
+  HoldCandidates c;
+  HoldTableLimits lim;
+  lim.cost_first = 4.94e15;
+  lim.cost_steady = 3.25e14;
+  lim.flops_first = 2.01e16;
+  lim.flops_steady = 1.939e15;
+  auto const t = format_hold_table(c, lim);
+  CAPTURE(t);
+  // every line stays short, and the header of the columns is found
+  CHECK(hold_table_cells(t).size() == 1u);
+  auto const b = t.find("  model: ");
+  REQUIRE(b != std::string::npos);
+  auto const header = t.substr(b, t.find('\n', b) - b);
+  CHECK(header ==
+        "  model: the optimizer's cost (flop-equivalents) of a dry "
+        "evaluation, 4.940e+15 first, 3.250e+14 steady (dense-model flops "
+        "2.010e+16 first, 1.939e+15 steady)");
+}
+
 TEST_CASE("range evaluate does not accumulate into a cached result",
           "[eval][cache]") {
   // evaluate(nodes, ...) sums the nodes' results in place into the _first_

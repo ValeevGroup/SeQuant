@@ -444,7 +444,11 @@ struct HoldTableLimits {
   std::size_t min_bytes = 0;
   /// the plan's predicted high-water on disk
   double disk_bytes = 0;
-  /// the model's flops of the first and of a steady evaluation
+  /// the optimizer's cost (flop-equivalents) of the first and of a steady
+  /// evaluation: the unit of the table's rows and of its unattributed work
+  /// (BuildTotals::exec)
+  double cost_first = 0, cost_steady = 0;
+  /// the dense-model flops of the first and of a steady evaluation
   double flops_first = 0, flops_steady = 0;
 };
 
@@ -547,10 +551,11 @@ inline std::string format_hold_table(HoldCandidates const& c,
      << detail::hold_bytes(lim.disk_bytes) << " on disk, "
      << detail::hold_bytes(held_bytes) << " of it in " << n_held
      << " held value(s)\n"
-     << "  model: the optimizer's cost (flop-equivalents) in a dry "
-     << "evaluation, " << std::format("{:.3e}", lim.flops_first)
-     << " flops first, " << std::format("{:.3e}", lim.flops_steady)
-     << " flops steady\n"
+     << "  model: the optimizer's cost (flop-equivalents) of a dry "
+     << "evaluation, " << std::format("{:.3e}", lim.cost_first) << " first, "
+     << std::format("{:.3e}", lim.cost_steady) << " steady (dense-model flops "
+     << std::format("{:.3e}", lim.flops_first) << " first, "
+     << std::format("{:.3e}", lim.flops_steady) << " steady)\n"
      << "  measured: wall seconds of the first evaluation"
      << (measured ? "" : " (not measured)") << "\n";
   line("#", "held", "terms", "bytes", "realized", "once", "once_s",
