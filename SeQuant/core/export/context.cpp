@@ -291,6 +291,18 @@ void ExportContext::set_batch_indices(std::span<const Index>,
       "The generator this context belongs to does not support index batching");
 }
 
+std::span<const Index> ExportContext::contracted_batch_indices(
+    std::optional<std::size_t>) const {
+  return {};
+}
+
+void ExportContext::set_contracted_batch_indices(std::span<const Index>,
+                                                 std::optional<std::size_t>) {
+  throw Exception(
+      "The generator this context belongs to does not support batching over "
+      "contracted indices");
+}
+
 bool ExportContext::is_batched(std::optional<std::size_t> id) const {
   return !batch_indices(std::move(id)).empty();
 }

@@ -100,6 +100,12 @@ class ItfContext : public ReorderingContext {
   std::span<const Index> batch_indices(
       std::optional<std::size_t> id = {}) const override;
 
+  void set_contracted_batch_indices(
+      std::span<const Index> indices,
+      std::optional<std::size_t> id = {}) override;
+  std::span<const Index> contracted_batch_indices(
+      std::optional<std::size_t> id = {}) const override;
+
  private:
   NameMap m_space_names;
   TagMap m_tags;
@@ -109,6 +115,7 @@ class ItfContext : public ReorderingContext {
   std::wstring m_integral_label = L"g";
   std::size_t m_idx_offset = 0;
   std::map<std::size_t, std::vector<Index>> m_batch_indices;
+  std::map<std::size_t, std::vector<Index>> m_contracted_batch_indices;
 
  protected:
   bool is_exceptional_J(std::span<Index> bra, std::span<Index> ket) const;
@@ -251,6 +258,7 @@ class ItfGenerator : public Generator<Context> {
     }
 
     append_line("alloc " + represent(tensor, ctx));
+    begin_contracted_batching(tensor, ctx);
   }
 
   void load(const Tensor &tensor, bool set_to_zero,
@@ -261,6 +269,7 @@ class ItfGenerator : public Generator<Context> {
     }
 
     append_line("load " + represent(tensor, ctx));
+    begin_contracted_batching(tensor, ctx);
   }
 
   void set_to_zero(const Tensor &tensor, const Context &ctx) override {
@@ -278,6 +287,7 @@ class ItfGenerator : public Generator<Context> {
   }
 
   void persist(const Tensor &tensor, const Context &ctx) override {
+    end_contracted_batching(tensor);
     append_line("store " + represent(tensor, ctx));
   }
 
@@ -465,6 +475,8 @@ class ItfGenerator : public Generator<Context> {
   }
 
   void begin_expression(const Context &ctx) override {
+    m_contractedBatchPending =
+        !ctx.contracted_batch_indices(ctx.current_expression_id()).empty();
     if (!m_generated.empty() && !m_generated.ends_with("\n\n") &&
         !m_generated.ends_with(")\n")) {
       append_line();
@@ -523,7 +535,10 @@ class ItfGenerator : public Generator<Context> {
     }
   }
 
-  void end_expression(const Context &) override {}
+  void end_expression(const Context &) override {
+    SEQUANT_ASSERT(!m_contractedBatchOpen);
+    m_contractedBatchPending = false;
+  }
 
   void begin_export(const Context &) override { m_generated.clear(); }
 
@@ -538,6 +553,11 @@ class ItfGenerator : public Generator<Context> {
  private:
   std::string m_generated;
   std::size_t m_indent_level = 0;
+  // Batching over contracted indices: the first tensor touched by an expression
+  // is its result. It is allocated/loaded before and stored after the loop.
+  bool m_contractedBatchPending = false;
+  bool m_contractedBatchOpen = false;
+  std::optional<Tensor> m_contractedBatchResult;
   std::vector<Index> m_currentBatchIndices;
 
   std::string stringify(const Expr &expr, const Context &ctx) const {
@@ -610,6 +630,39 @@ class ItfGenerator : public Generator<Context> {
   void append_line(const std::string &snippet = {}) {
     append(snippet);
     m_generated += "\n";
+  }
+
+  void begin_contracted_batching(const Tensor &result, const Context &ctx) {
+    if (!m_contractedBatchPending) {
+      return;
+    }
+
+    m_contractedBatchPending = false;
+    m_contractedBatchOpen = true;
+    m_contractedBatchResult = result;
+
+    std::span<const Index> indices =
+        ctx.contracted_batch_indices(ctx.current_expression_id());
+    append("for [");
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+      append(represent(indices[i], ctx));
+      if (i + 1 < indices.size()) {
+        append(", ");
+      }
+    }
+    append_line("]:");
+    m_indent_level += 1;
+  }
+
+  void end_contracted_batching(const Tensor &result) {
+    if (!m_contractedBatchOpen || result != *m_contractedBatchResult) {
+      return;
+    }
+
+    SEQUANT_ASSERT(m_indent_level > 0);
+    m_indent_level -= 1;
+    m_contractedBatchOpen = false;
+    m_contractedBatchResult.reset();
   }
 
   void end_batching() {
