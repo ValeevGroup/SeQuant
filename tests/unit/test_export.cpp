@@ -266,6 +266,14 @@ void add_to_context(ItfContext &ctx, std::string_view key,
     }
 
     ctx.set_batch_indices(indices);
+  } else if (key == "contracted_batch_indices") {
+    std::vector<Index> indices;
+    for (auto current : std::ranges::views::split(value, ',')) {
+      Index idx(std::string(current.begin(), current.end()));
+      indices.push_back(idx);
+    }
+
+    ctx.set_contracted_batch_indices(indices);
   } else {
     throw Exception("Unsupported key in ITF context specification: '" +
                     std::string(key) + "'");
