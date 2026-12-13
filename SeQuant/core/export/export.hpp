@@ -106,6 +106,15 @@ class GenerationVisitor {
     }
   }
 
+  /// Makes tensor uses distinguishable by all of the given indices. Used when
+  /// looping over contracted indices, where tensors that only differ in their
+  /// indices refer to different slices and have to be loaded individually.
+  void distinguish_tensor_uses_by(std::vector<Index> indices) {
+    IndexSpecificTensorBlockLessThanComparator cmp = m_tensorUses.key_comp();
+    cmp.set_indices(std::move(indices));
+    m_tensorUses = decltype(m_tensorUses)(std::move(cmp));
+  }
+
   void operator()(const ExportNode<NodeData> &node, TreeTraversal context) {
     // Note the context for leaf nodes is always TreeTraversal::Any
     switch (context) {
@@ -1012,6 +1021,22 @@ void export_expression(ExportNode<T> &expression, Generator<Context> &generator,
 
   detail::GenerationVisitor<T, Context> visitor(generator, ctx,
                                                 pp_result.scalarFactors);
+
+  if (!ctx.contracted_batch_indices(ctx.current_expression_id()).empty()) {
+    std::vector<Index> all_indices;
+    expression.visit(
+        [&](const FullBinaryNode<T> &node, TreeTraversal) {
+          if (node->is_tensor()) {
+            for (const Index &idx : node->as_tensor().const_indices()) {
+              if (std::ranges::find(all_indices, idx) == all_indices.end()) {
+                all_indices.push_back(idx);
+              }
+            }
+          }
+        },
+        TreeTraversal::PreOrder);
+    visitor.distinguish_tensor_uses_by(std::move(all_indices));
+  }
 
   expression.visit(
       [&visitor](const FullBinaryNode<T> &node, TreeTraversal context) {
