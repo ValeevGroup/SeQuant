@@ -478,8 +478,12 @@ class GenerationOptimizer final
 
   void begin_expression(const MainContext &ctx) override {
     auto batch_indices = ctx.batch_indices(ctx.current_expression_id());
-    m_cmp.set_indices(
-        std::vector<Index>(batch_indices.begin(), batch_indices.end()));
+    std::vector<Index> cmp_indices(batch_indices.begin(), batch_indices.end());
+    // Slices of a tensor that differ in a contracted batch index must not be
+    // treated as the same object either
+    auto contracted = ctx.contracted_batch_indices(ctx.current_expression_id());
+    cmp_indices.insert(cmp_indices.end(), contracted.begin(), contracted.end());
+    m_cmp.set_indices(std::move(cmp_indices));
 
     m_generator.begin_expression(ctx);
   }
