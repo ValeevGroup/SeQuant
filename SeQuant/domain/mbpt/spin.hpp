@@ -141,8 +141,10 @@ ExprPtr append_spin(const ExprPtr& expr,
 
 /// @brief Removes spin label from all indices in an expression
 /// @param expr an ExprPtr with spin indices
+/// @param relabel_collisions whether to relabel internal indices that would
+/// collide once spin labels are removed
 /// @return expr an ExprPtr with spin labels removed
-ExprPtr remove_spin(const ExprPtr& expr);
+ExprPtr remove_spin(const ExprPtr& expr, bool relabel_collisions = false);
 
 /// @brief Checks that columns conserve Ms (azimuthal spin qn); only
 /// filled columns (with 2 non-null indices) are considered
@@ -268,8 +270,8 @@ enum class BiorthogonalizationMethod : std::uint8_t {
 };
 // clang-format on
 
-/// controls behavior of biorthogonal closed-shell spin-tracing
-struct ClosedShellCCSpintraceOptions {
+/// controls behavior of biorthogonal closed-shell singlet spin-tracing
+struct ClosedShellCCSingletSpintraceOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
   BiorthogonalizationMethod method = BiorthogonalizationMethod::V2;
   /// set to true to use sequant::spintrace which does not assume closed-shell
@@ -279,7 +281,7 @@ struct ClosedShellCCSpintraceOptions {
 };
 
 // clang-format off
-/// @brief like closed_shell_spintrace but transforms spin-free moments to biorthogonal form
+/// @brief like closed_shell_spintrace but transforms spin-free moments to biorthogonal form (singlet state)
 /// The algorithm (most steps are the same in V1 and V2):
 /// - factor out symmetrizer from the antisymmetrizer,
 ///   "set it aside" (remove from the expression), and
@@ -303,20 +305,64 @@ struct ClosedShellCCSpintraceOptions {
 ///                other traits; the default is to use
 ///                the V2 method
 // clang-format on
-ExprPtr closed_shell_CC_spintrace(ExprPtr const& expr,
-                                  ClosedShellCCSpintraceOptions options = {});
+ExprPtr closed_shell_CC_singlet_spintrace(
+    ExprPtr const& expr, ClosedShellCCSingletSpintraceOptions options = {});
 
-/// @sa closed_shell_CC_spintrace
-ExprPtr closed_shell_CC_spintrace_v1(
+/// @sa closed_shell_CC_singlet_spintrace
+ExprPtr closed_shell_CC_singlet_spintrace_v1(
     ExprPtr const& expr,
-    ClosedShellCCSpintraceOptions options = {
+    ClosedShellCCSingletSpintraceOptions options = {
         .method = BiorthogonalizationMethod::V1, .naive_spintrace = false});
 
-/// @sa closed_shell_CC_spintrace
-ExprPtr closed_shell_CC_spintrace_v2(
+/// @sa closed_shell_CC_singlet_spintrace
+ExprPtr closed_shell_CC_singlet_spintrace_v2(
     ExprPtr const& expr,
-    ClosedShellCCSpintraceOptions options = {
+    ClosedShellCCSingletSpintraceOptions options = {
         .method = BiorthogonalizationMethod::V2, .naive_spintrace = false});
+
+/// controls behavior of closed-shell triplet EOM spin-tracing
+struct ClosedShellCCTripletSpintraceOptions {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// compact the residual to one representative slot permutation per
+  /// tensor-network group via triplet_maxcoeff_compact, recovered on
+  /// evaluation by triplet_nns_project (doubles: the -3c member of each
+  /// {c,c,c,-3c} group, 540 -> 135 terms for 2h2p; triples: one
+  /// stabilizer-scaled member per 36 slot perms).
+  /// On by default; false gives the full residual, which is used only as a
+  /// reference in tests.
+  bool compact = true;
+};
+
+// clang-format off
+/// @brief Closed-shell triplet (M_S = 0) spin trace of EOM-CC equations
+/// @param expr spin-orbital EOM equation (from CC::eom_r or CC::eom_l) with
+///        one to three external index groups (singles, doubles or triples
+///        projection)
+/// @param options triplet spin-tracing options
+/// @return the triplet spin-trace residual (see triplet_combined_residual)
+/// @throw Exception for projection manifolds beyond triples, or if the
+///        equations contain amplitudes beyond triples
+// clang-format on
+ExprPtr closed_shell_CC_triplet_spintrace(
+    ExprPtr const& expr, ClosedShellCCTripletSpintraceOptions options = {});
+
+/// controls the behavior of closed_shell_CC_spintrace
+struct ClosedShellCCSpintraceOptions {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// spin multiplicity 2S+1 of the target state; 1 (singlet) and 3 (triplet)
+  /// are supported for now
+  std::size_t multiplicity = 1;
+  /// singlet: "compact = true" selects BiorthogonalizationMethod::V2, false V1;
+  /// triplet: see ClosedShellCCTripletSpintraceOptions::compact
+  bool compact = true;
+};
+
+/// @brief closed-shell spin trace of CC equations for the singlet or triplet
+///        state; dispatches to closed_shell_CC_singlet_spintrace or
+///        closed_shell_CC_triplet_spintrace
+/// @throw Exception if @p options has an unsupported multiplicity
+ExprPtr closed_shell_CC_spintrace(ExprPtr const& expr,
+                                  ClosedShellCCSpintraceOptions options = {});
 
 /// @brief Swap spin labels in a tensor
 Tensor swap_spin(const Tensor& t);
@@ -356,6 +402,10 @@ std::vector<ExprPtr> open_shell_P_op_vector(const Tensor& A);
 /// @warning the "antisymmetrizer" tensor A is assumed to be at the front of each tensor
 /// network, hence must use "complete" canonicalization to produce the input expression.
 /// @note this performs full expansion of the antisymmetrizer
+/// @note non-particle-conserving moments (bra rank != ket rank) are also
+/// supported; with n_paired = min(bra rank, ket rank) and
+/// n_unpaired = |bra rank - ket rank| they give
+/// (n_paired + 1) * (n_unpaired + 1) spin cases instead of n + 1
 /// @sa open_shell_CC_spintrace
 // clang-format on
 std::vector<ExprPtr> open_shell_spintrace(
@@ -382,6 +432,10 @@ std::vector<ExprPtr> open_shell_spintrace(
 /// spin-up and spin-down columns.
 /// Expressions without a leading antisymmetrizer (e.g. a CC energy expression)
 /// collapse to a single expression which sums over all spin combinations
+/// @note non-particle-conserving moments (bra rank != ket rank) are also
+/// supported; with n_paired = min(bra rank, ket rank) and
+/// n_unpaired = |bra rank - ket rank| they give
+/// (n_paired + 1) * (n_unpaired + 1) spin cases instead of n + 1
 /// @param expr the input expression
 /// @return vector of spin-traced expressions for each spincase
 /// @warning when an "antisymmetrizer" tensor A is present it is assumed to be at the
@@ -419,6 +473,31 @@ ExprPtr spintrace(
 container::svector<ResultExpr> spintrace(const ResultExpr& expr,
                                          bool spinfree_index_spaces = true);
 
+/// Particle-conserving spin trace that keeps external spin sectors separate.
+/// @param expr a spin-orbital expression (antisymmetrizer A is expanded
+///        internally if present)
+/// @param ext_index_groups external index groups; for particle-conserving
+///        input each group is the {bra, ket} pair of one external particle
+///        (as returned by `external_indices`)
+/// @param triplet_R if true, the EOM amplitude tensors (R or L) are
+///        spin-adapted to the explicitly spin-coupled triplet (M_S = 0)
+///        manifold instead of the singlet one (see
+///        closed_shell_CC_triplet_spintrace); supported for singles, doubles
+///        and triples amplitudes only
+/// @return one (label, spin-free expression) pair per external spin string,
+///         ordered by the bit pattern over groups (αα.., βα.., .., ββ..).
+///         Summing all sectors reproduces generic `spintrace` (for
+///         triplet_R == false).
+[[nodiscard]] container::svector<std::pair<std::wstring, ExprPtr>>
+spintrace_by_sector(const ExprPtr& expr,
+                    const container::svector<container::svector<SlottedIndex>>&
+                        ext_index_groups,
+                    bool triplet_R = false);
+[[nodiscard]] container::svector<std::pair<std::wstring, ExprPtr>>
+spintrace_by_sector(
+    const ExprPtr& expr,
+    const container::svector<container::svector<Index>>& ext_index_groups,
+    bool triplet_R = false);
 }  // namespace sequant::mbpt
 
 #endif  // SEQUANT_DOMAIN_MBPT_SPIN_HPP
