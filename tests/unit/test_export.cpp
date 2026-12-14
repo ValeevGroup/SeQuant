@@ -1638,3 +1638,24 @@ TEST_CASE("export-leaf-reordered-with-a-sign", "[export]") {
                    ContainsSubstring(R4 + "B[a_1, i_1] C[i_3, i_2]\n"));
   }
 }
+
+TEST_CASE("export-sum-as-operand", "[export]") {
+  // A sum that is an operand of a product is computed into an intermediate
+  // that has to be released again (in stack order) once it has been consumed
+  using Catch::Matchers::ContainsSubstring;
+  auto resetter = to_export_context();
+
+  const auto expr =
+      L"R{i_1;a_1} = T{a_2;i_2} (4 g{i_2,a_2;a_1,i_1} - 2 g{i_2,a_2;i_1,a_1})";
+  CAPTURE(toUtf8(expr));
+
+  GenerationOptimizer<StackCheckingGenerator<TextGenerator<>>> generator{
+      StackCheckingGenerator<TextGenerator<>>{TextGenerator<>{}}};
+  TextGeneratorContext ctx;
+
+  REQUIRE_NOTHROW(export_expression(
+      to_export_tree(deserialize<ResultExpr>(expr)), generator, ctx));
+  // the intermediate holding the sum is released after its use
+  const std::string code = generator.get_generated_code();
+  CHECK_THAT(code, ContainsSubstring("Unload I["));
+}
