@@ -198,6 +198,9 @@ class GenerationVisitor {
   }
 
   void load_or_create(const ExportNode<NodeData> &node) {
+    if (adopts_parent_result(node)) {
+      return;
+    }
     if (node->is_constant()) {
       // Constants don't need to be loaded/created
       return;
@@ -388,8 +391,23 @@ class GenerationVisitor {
     }
 
     // Drop used leaf elements
-    drop(*node.right()->expr());
-    drop(*node.left()->expr());
+    if (!adopts_parent_result(node.right())) {
+      drop(*node.right()->expr());
+    }
+    if (!adopts_parent_result(node.left())) {
+      drop(*node.left()->expr());
+    }
+  }
+
+  /// A non-leaf child of a sum that does not get its own result adopted the
+  /// result tensor of the sum (see PreprocessVisitor::
+  /// prune_redundant_intermediate) and merely accumulates into it. The sum
+  /// creates (and, if it is itself an operand, later drops) that tensor, so
+  /// such a child neither counts as a use of it nor drops it.
+  static bool adopts_parent_result(const ExportNode<NodeData> &node) {
+    return !node.leaf() && !node.root() &&
+           node.parent()->op_type() == EvalOp::Sum &&
+           *node->expr() == *node.parent()->expr();
   }
 
  private:
