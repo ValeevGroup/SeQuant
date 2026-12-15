@@ -2175,6 +2175,82 @@ auto cache_manager(Nodes&& nodes, auto&& is_volatile, size_t min_repeats = 1,
   return cache;
 }
 
+namespace eval {
+
+///
+/// \brief Bottom-up memoized volatility over an evaluation \p forest: a node
+/// is volatile iff \p is_volatile flags it directly, or (for an internal
+/// node) either child is volatile -- the same rule the gated
+/// \c sequant::cache_manager factory applies while building its NV/V
+/// frontier. Keyed by \c TreeNode::hash_value() so callers can classify a
+/// node by its hash.
+///
+/// \param forest the evaluation forest (a range of eval nodes).
+/// \param is_volatile `bool(TreeNode const&)`: true if the node is
+///        intrinsically volatile. Only its value on leaves matters in
+///        practice (volatility propagates up), but it is consulted on every
+///        node, matching \c cache_manager's gated factory.
+/// \return a map from \c hash_value() to whether that value is volatile.
+///
+template <class Forest, class IsVolatile>
+std::unordered_map<std::size_t, bool> compute_volatility(
+    Forest const& forest, IsVolatile const& is_volatile) {
+  using Node = std::ranges::range_value_t<Forest>;
+
+  std::unordered_map<std::size_t, bool> volatile_of;
+
+  // Iterative bottom-up walk (explicit frame stack), not recursion, so deep
+  // left-leaning Sum spines cannot overflow the call stack.
+  struct Frame {
+    Node const* n = nullptr;
+    int stage = 0;  //!< 0: resolve left, 1: resolve right, 2: classify
+    bool vl = false;
+    bool vr = false;
+  };
+  std::vector<Frame> stack;
+  bool last_v = false;  //!< volatility of the most recently resolved node
+
+  auto const resolve = [&](Node const& n) {
+    if (auto it = volatile_of.find(n->hash_value()); it != volatile_of.end()) {
+      last_v = it->second;
+      return;
+    }
+    if (n.leaf()) {
+      bool const v = is_volatile(n);
+      volatile_of.emplace(n->hash_value(), v);
+      last_v = v;
+      return;
+    }
+    stack.push_back(Frame{.n = &n});
+  };
+
+  for (auto const& tree : forest) {
+    resolve(tree);
+    while (!stack.empty()) {
+      std::size_t const top = stack.size() - 1;
+      int const stage = stack[top].stage++;
+      Node const& n = *stack[top].n;
+      if (stage == 0) {
+        resolve(n.left());
+        continue;
+      }
+      if (stage == 1) {
+        stack[top].vl = last_v;
+        resolve(n.right());
+        continue;
+      }
+      stack[top].vr = last_v;
+      bool const v = is_volatile(n) || stack[top].vl || stack[top].vr;
+      volatile_of.emplace(n->hash_value(), v);
+      last_v = v;
+      stack.pop_back();
+    }
+  }
+  return volatile_of;
+}
+
+}  // namespace eval
+
 ///
 /// \brief Estimates the peak memory required to hold the intermediates that
 ///        repeat when a Sum is evaluated term by term.

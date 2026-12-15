@@ -53,6 +53,17 @@ struct CacheConfig {
   std::function<bool(EvalNodeDryRun const&)> is_volatile;
 };
 
+namespace detail {
+
+inline std::function<bool(EvalNodeDryRun const&)> default_is_volatile(
+    CacheConfig const& cfg) {
+  return cfg.is_volatile ? cfg.is_volatile
+                         : std::function<bool(EvalNodeDryRun const&)>(
+                               [](EvalNodeDryRun const&) { return false; });
+}
+
+}  // namespace detail
+
 /// Builds a gated dry-run cache from an eval-node range, a \p cfg, and a
 /// \p regime that supplies the moment-aware node-size model used for the
 /// footprint gate.
@@ -94,13 +105,7 @@ auto build_dryrun_cache(NodeRange&& nodes, CacheConfig const& cfg,
     return memsize(std::vector<Index>{}, std::vector<Index>{}, result) * 8.0;
   };
 
-  // Default the volatility predicate so the gated factory never invokes an
-  // empty std::function (nothing volatile leaves that gate inert, matching the
-  // factory's own default).
-  std::function<bool(EvalNodeDryRun const&)> is_volatile =
-      cfg.is_volatile ? cfg.is_volatile
-                      : std::function<bool(EvalNodeDryRun const&)>(
-                            [](EvalNodeDryRun const&) { return false; });
+  auto is_volatile = detail::default_is_volatile(cfg);
 
   // Note: the gated sequant::cache_manager() overload below stamps the
   // cross-occurrence lifetime mask on `nodes` itself before its DAG walk /
@@ -171,88 +176,7 @@ struct MeterOptions {
   DiskSpill* disk = nullptr;
 };
 
-///
-/// \brief Bottom-up memoized volatility over an evaluation \p forest: a node
-/// is volatile iff \p is_volatile flags it directly, or (for an internal
-/// node) either child is volatile -- the same rule the gated
-/// \c sequant::cache_manager factory applies while building its NV/V
-/// frontier (see cache_manager.hpp's DAG walk). Keyed by
-/// \c TreeNode::hash_value() (rather than the node identity itself) so a
-/// caller can classify a \c CacheManager::recompute_tally() entry -- keyed by
-/// the same node identity but not necessarily the same node object -- by its
-/// hash.
-///
-/// \param forest the evaluation forest (a range of eval nodes).
-/// \param is_volatile `bool(TreeNode const&)`: true if the node is
-///        intrinsically volatile. Only its value on leaves matters in
-///        practice (volatility propagates up), but it is consulted on every
-///        node, matching \c cache_manager's gated factory.
-/// \return a map from \c hash_value() to whether that value is volatile.
-///
-template <class Forest, class IsVolatile>
-std::unordered_map<std::size_t, bool> compute_volatility(
-    Forest const& forest, IsVolatile const& is_volatile) {
-  using Node = std::ranges::range_value_t<Forest>;
-
-  std::unordered_map<std::size_t, bool> volatile_of;
-
-  // Iterative bottom-up walk (explicit frame stack), not recursion: this
-  // classifier runs on the ordered arm of assemble_report too, where an
-  // equation's residual/energy is a single in-place Sum tree whose left spine
-  // is as deep as the number of terms -- thousands for a large equation -- so a
-  // recursive descent would overflow the call stack while merely assembling
-  // the report. The walk order matches the recursive form: a frame is pushed,
-  // its left child resolved, then its right, then the node itself is
-  // classified and memoized.
-  struct Frame {
-    Node const* n = nullptr;
-    int stage = 0;  //!< 0: resolve left, 1: resolve right, 2: classify
-    bool vl = false;
-    bool vr = false;
-  };
-  std::vector<Frame> stack;
-  bool last_v = false;  //!< volatility of the most recently resolved node
-
-  // Resolve \p n: answer straight away if it is memoized or a leaf, else push
-  // a frame for it.
-  auto const resolve = [&](Node const& n) {
-    if (auto it = volatile_of.find(n->hash_value()); it != volatile_of.end()) {
-      last_v = it->second;
-      return;
-    }
-    if (n.leaf()) {
-      bool const v = is_volatile(n);
-      volatile_of.emplace(n->hash_value(), v);
-      last_v = v;
-      return;
-    }
-    stack.push_back(Frame{.n = &n});
-  };
-
-  for (auto const& tree : forest) {
-    resolve(tree);
-    while (!stack.empty()) {
-      std::size_t const top = stack.size() - 1;
-      int const stage = stack[top].stage++;
-      Node const& n = *stack[top].n;
-      if (stage == 0) {
-        resolve(n.left());
-        continue;
-      }
-      if (stage == 1) {
-        stack[top].vl = last_v;
-        resolve(n.right());
-        continue;
-      }
-      stack[top].vr = last_v;
-      bool const v = is_volatile(n) || stack[top].vl || stack[top].vr;
-      volatile_of.emplace(n->hash_value(), v);
-      last_v = v;
-      stack.pop_back();
-    }
-  }
-  return volatile_of;
-}
+using sequant::eval::compute_volatility;
 
 ///
 /// \brief Assemble a \c MeterReport from a metered replay: a walked
@@ -382,15 +306,9 @@ MeterReport assemble_report(Cache const& cache, PeakMonitor const& mon,
 ///        the same \p policy.batch_target_size to drive the executor).
 /// \param regime the size regime supplying the DryRun \c CostModel.
 /// \param cfg cache configuration (footprint gate, min repeats, volatility)
-///        for the metered cache, built exactly as \c build_dryrun_cache does
-///        (same footprint arithmetic, same is_volatile default) -- not via
-///        that builder directly, since its is_volatile default (substituted
-///        for an empty \c cfg.is_volatile) is internal to it and would
-///        otherwise be invisible to \c assemble_report below, which also
-///        needs a callable predicate (an empty \c cfg.is_volatile passed to
-///        it directly throws \c std::bad_function_call from
-///        \c compute_volatility). The same locally-defaulted predicate is
-///        used for both.
+///        for the metered cache, built via \c build_dryrun_cache with the
+///        same defaulted \c is_volatile predicate threaded to
+///        \c assemble_report.
 /// \param trace optional sink for the eval trace; when non-null,
 ///        \c Logger::instance().eval.stream is redirected there for the
 ///        duration of the call (restored on exit, along with the elevated
@@ -407,30 +325,11 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
   auto cm = std::make_shared<CostModel const>(regime);
   DryRunLeafEvaluator yield{cm};
 
-  // Default is_volatile the same way build_dryrun_cache does (an empty
-  // cfg.is_volatile means nothing is volatile) -- but keep the defaulted
-  // function local rather than routing through that builder, so the exact
-  // same predicate can also be threaded to assemble_report below.
-  std::function<bool(EvalNodeDryRun const&)> const is_volatile =
-      cfg.is_volatile ? cfg.is_volatile
-                      : std::function<bool(EvalNodeDryRun const&)>(
-                            [](EvalNodeDryRun const&) { return false; });
+  CacheConfig resolved_cfg = cfg;
+  resolved_cfg.is_volatile = detail::default_is_volatile(cfg);
+  auto const& is_volatile = resolved_cfg.is_volatile;
 
-  // Footprint (bytes) of a node's result, identical to build_dryrun_cache's
-  // footprint_of (above): the moment-aware memsize counter over
-  // canon_indices(), scaled to bytes, so cfg.max_footprint gates like-for-like.
-  auto memsize = sequant::opt::detail::memsize_counter(regime.idx_to_extent(),
-                                                       regime.inner_pow_fn());
-  auto footprint_of =
-      [memsize = std::move(memsize)](EvalNodeDryRun const& n) -> double {
-    std::vector<Index> const result(n->canon_indices().begin(),
-                                    n->canon_indices().end());
-    return memsize(std::vector<Index>{}, std::vector<Index>{}, result) * 8.0;
-  };
-
-  auto cache =
-      sequant::cache_manager(forest, is_volatile, cfg.min_repeats,
-                             std::move(footprint_of), cfg.max_footprint);
+  auto cache = build_dryrun_cache(forest, resolved_cfg, regime);
   cache.set_recompute_tally_enabled(true);
 
   PeakMonitor mon;
