@@ -19,8 +19,7 @@
       "options": {
         "objective": "DenseFLOPs",
         "reorder_sums": false,
-        "volatile": "R",
-        "volatile_weight": 10
+        "replay": { "volatile": "R", "weight": 10, "extract": false }
       }
     },
     {

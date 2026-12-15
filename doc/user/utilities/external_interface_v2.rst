@@ -827,15 +827,6 @@ tensor contractions, chosen so as to minimize the configured :code:`objective`.
        tensors (the *volatile* ones, e.g. amplitudes) change between evaluations. See below.
      - -
      - No
-   * - :code:`volatile`
-     - Identifies volatile tensors (same format as :code:`replay.volatile`, see below) whose contractions are weighted by :code:`volatile_weight`,
-       without the splitting into persistent and volatile parts that :code:`replay` does. Not valid together with :code:`replay`.
-     - -
-     - Together with :code:`volatile_weight`
-   * - :code:`volatile_weight`
-     - Weight of the cost of contractions involving volatile tensors (see :code:`replay.weight`); at least 1.
-     - -
-     - Together with :code:`volatile`
    * - :code:`roofline`
      - Object with the properties :code:`machine_balance` (FLOPs per element of memory traffic, required and positive) and :code:`fast_mem_elems`
        (capacity of the fast memory, in elements; default 0). Replaces the operation count in the performance cost of the
@@ -875,7 +866,7 @@ labels given in :code:`index_spaces`:
      - false
      - No
    * - :code:`persistent_only`
-     - Whether to restrict batching to subexpressions that do not contain volatile tensors. Requires :code:`replay` or :code:`volatile`.
+     - Whether to restrict batching to subexpressions that do not contain volatile tensors. Requires :code:`replay`.
      - false
      - No
    * - :code:`accumulation_factor`
@@ -909,6 +900,12 @@ labels given in :code:`index_spaces`:
        At least 1; 1 means no weighting.
      - 1.0
      - No
+   * - :code:`extract`
+     - Whether to extract persistent subexpressions into named intermediates and split each input into :code:`persistent` and :code:`volatile`
+       outputs. Set to :code:`false` to weight volatile contractions for an evaluation backend (such as :code:`cost_report`) without splitting the
+       expressions. When :code:`false`, :code:`intermediate_label`, :code:`persistent_id` and :code:`volatile_id` are not allowed.
+     - true
+     - No
    * - :code:`intermediate_label`
      - Label prefix of the persistent intermediates (see below). Has to be unique among all :code:`optimize` steps.
      - :code:`Persistent`
@@ -922,11 +919,12 @@ labels given in :code:`index_spaces`:
      - :code:`volatile`
      - No
 
-With :code:`replay`, every largest subexpression that contains at least two tensors but no volatile one is replaced by a *persistent*
-intermediate, which only needs to be computed once. Equal subexpressions share an intermediate across all inputs of the step. Every input then
-produces two outputs: the definitions of the persistent intermediates (the *persistent* part) and the input's optimized expressions, which
-reference these intermediates (the *volatile* part). For every ID :code:`<id>` under which the outputs can be referenced (including the step ID
-itself), the two parts are available as :code:`<id>.persistent` and :code:`<id>.volatile`. :code:`<id>` still refers to both parts.
+With :code:`replay` and :code:`extract` set to :code:`true` (the default), every largest subexpression that contains at least two tensors but no
+volatile one is replaced by a *persistent* intermediate, which only needs to be computed once. Equal subexpressions share an intermediate across
+all inputs of the step. Every input then produces two outputs: the definitions of the persistent intermediates (the *persistent* part) and the
+input's optimized expressions, which reference these intermediates (the *volatile* part). For every ID :code:`<id>` under which the outputs can
+be referenced (including the step ID itself), the two parts are available as :code:`<id>.persistent` and :code:`<id>.volatile`. :code:`<id>`
+still refers to both parts. With :code:`extract` set to :code:`false`, expressions are left unsplit and each input produces one output.
 
 The main use case is to export the persistent parts into their own code section, which is run once, before the sections that are run in every
 iteration:

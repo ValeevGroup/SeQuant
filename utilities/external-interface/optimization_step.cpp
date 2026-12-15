@@ -57,8 +57,6 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
   }
 
   bool batch_given = false;
-  bool volatile_given = false;
-  bool volatile_weight_given = false;
   bool roofline_given = false;
 
   for (const auto &[key, value] : options.items()) {
@@ -107,18 +105,6 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
       }
 
       options_.footprint_weight = value.get<double>();
-    } else if (key == "volatile") {
-      std::shared_ptr<const ExpressionFilter> is_volatile =
-          parse_tensor_filter(value, kind() + ".volatile");
-      options_.batch_policy.is_volatile_leaf =
-          [is_volatile](const Tensor &tensor) {
-            return is_volatile->matches(tensor);
-          };
-      volatile_given = true;
-    } else if (key == "volatile_weight") {
-      options_.volatile_weight =
-          parse_volatile_weight(value, kind() + " option '" + key + "'");
-      volatile_weight_given = true;
     } else if (key == "roofline") {
       set_roofline_options(value);
       roofline_given = true;
@@ -142,21 +128,6 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
   const ObjectiveFunction objective = options_.objective_function;
   const bool batched = objective == ObjectiveFunction::DenseTimeSpaceBatched;
 
-  if (volatile_given && replay_.has_value()) {
-    throw Exception(kind() +
-                    " options 'volatile' and 'replay' are mutually exclusive "
-                    "(use 'replay.volatile')");
-  }
-  if (volatile_weight_given && replay_.has_value()) {
-    throw Exception(kind() +
-                    " options 'volatile_weight' and 'replay' are mutually "
-                    "exclusive (use 'replay.weight')");
-  }
-  if (volatile_given != volatile_weight_given) {
-    throw Exception(kind() +
-                    " options 'volatile' and 'volatile_weight' must be given "
-                    "together");
-  }
   if (roofline_given && objective == ObjectiveFunction::DenseFLOPs) {
     throw Exception(kind() +
                     " option 'roofline' requires a 'DenseTimeSpace' objective");
@@ -173,11 +144,10 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
                     " option 'cse' = 'subnet' requires the 'DenseFLOPs' "
                     "objective");
   }
-  if (options_.batch_policy.persistent_only && !replay_.has_value() &&
-      !volatile_given) {
+  if (options_.batch_policy.persistent_only && !replay_.has_value()) {
     throw Exception(kind() +
                     " option 'batch.persistent_only' requires the 'replay' "
-                    "or 'volatile' option");
+                    "option");
   }
   if (batch_given && !batched) {
     throw Exception(kind() +
@@ -396,6 +366,7 @@ void OptimizationStep::set_replay_options(const nlohmann::json &options) {
   std::shared_ptr<ExpressionFilter> is_volatile;
 
   ReplayOptions replay;
+  bool extraction_option_given = false;
 
   auto get_string = [&](const std::string &key, const nlohmann::json &value) {
     if (!value.is_string() || value.get<std::string>().empty()) {
@@ -412,12 +383,21 @@ void OptimizationStep::set_replay_options(const nlohmann::json &options) {
     } else if (key == "weight") {
       options_.volatile_weight =
           parse_volatile_weight(value, name + " option '" + key + "'");
+    } else if (key == "extract") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for " + name + " option '" + key +
+                        "' must be a boolean");
+      }
+      replay.extract = value.get<bool>();
     } else if (key == "intermediate_label") {
       replay.intermediate_label = get_string(key, value);
+      extraction_option_given = true;
     } else if (key == "persistent_id") {
       replay.persistent_id = get_string(key, value);
+      extraction_option_given = true;
     } else if (key == "volatile_id") {
       replay.volatile_id = get_string(key, value);
+      extraction_option_given = true;
     } else {
       throw Exception("Unknown option key for " + name + ": '" + key + "'");
     }
@@ -427,14 +407,24 @@ void OptimizationStep::set_replay_options(const nlohmann::json &options) {
     throw Exception("The 'volatile' option for " + name + " is mandatory");
   }
 
-  for (const std::string &id : {replay.persistent_id, replay.volatile_id}) {
-    if (!ExecutionContext::is_valid_id(id, false)) {
-      throw Exception("Invalid output ID '" + id + "' in " + name);
-    }
+  // extract == false with the default weight of 1 is allowed and acts as a
+  // no-op unless batch.persistent_only is also set.
+  if (!replay.extract && extraction_option_given) {
+    throw Exception(name +
+                    " options 'intermediate_label', 'persistent_id' and "
+                    "'volatile_id' require 'extract' to be true");
   }
-  if (replay.persistent_id == replay.volatile_id) {
-    throw Exception("persistent_id and volatile_id in " + name +
-                    " must differ");
+
+  if (replay.extract) {
+    for (const std::string &id : {replay.persistent_id, replay.volatile_id}) {
+      if (!ExecutionContext::is_valid_id(id, false)) {
+        throw Exception("Invalid output ID '" + id + "' in " + name);
+      }
+    }
+    if (replay.persistent_id == replay.volatile_id) {
+      throw Exception("persistent_id and volatile_id in " + name +
+                      " must differ");
+    }
   }
 
   options_.batch_policy.is_volatile_leaf = [is_volatile](const Tensor &tensor) {
@@ -461,7 +451,7 @@ std::size_t OptimizationStep::run(std::string_view step_id,
                                   const std::vector<std::string_view> &inputs) {
   check_batch_spaces();
 
-  if (!replay_.has_value()) {
+  if (!replay_.has_value() || !replay_->extract) {
     return OneByOneProcessingStep<ExpressionData, true,
                                   InputAccess::WorkingCopy>::run(step_id, ctx,
                                                                  inputs);
@@ -615,7 +605,7 @@ std::size_t OptimizationStep::process(std::string_view id_prefix,
                                       std::size_t id_start,
                                       ExecutionContext &ctx,
                                       WorkingCopy<ExpressionData> &input) {
-  SEQUANT_ASSERT(!replay_.has_value());
+  SEQUANT_ASSERT(!replay_.has_value() || !replay_->extract);
 
   for (ResultExpr &expr : input.data.expressions) {
     std::optional<ExprPtr> symmetrizer = optimize_unsymmetrized(expr, options_);

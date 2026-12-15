@@ -498,11 +498,10 @@ TEST_CASE("optimize step", "[extint]") {
       options["replay"] = {{"volatile", "T2"}};
       OptimizationStep other;
       REQUIRE_NOTHROW(other.set_options(options));
-      json flat = with_batch(persistent);
-      flat["volatile"] = "T2";
-      flat["volatile_weight"] = 10;
+      json no_extract = with_batch(persistent);
+      no_extract["replay"] = {{"volatile", "T2"}, {"extract", false}};
       OptimizationStep third;
-      REQUIRE_NOTHROW(third.set_options(flat));
+      REQUIRE_NOTHROW(third.set_options(no_extract));
     }
     {
       json unknown_space = batch;
@@ -528,25 +527,37 @@ TEST_CASE("optimize step", "[extint]") {
     }
   }
 
-  SECTION("volatile weighting options") {
+  SECTION("replay and roofline options") {
     auto rejects = [](const json &options, const char *message) {
       OptimizationStep step;
       REQUIRE_THROWS_WITH(step.set_options(options),
                           Catch::Matchers::ContainsSubstring(message));
     };
-    rejects(json{{"volatile", "T1"}, {"replay", {{"volatile", "T2"}}}},
-            "mutually exclusive");
-    rejects(json{{"volatile_weight", 2}, {"replay", {{"volatile", "T2"}}}},
-            "mutually exclusive");
-    rejects(json{{"volatile_weight", 2}}, "together");
-    rejects(json{{"volatile", "T1"}}, "together");
-    rejects(json{{"volatile", "T1"}, {"volatile_weight", 0.5}}, "at least 1");
+    rejects(json{{"volatile", "T1"}}, "Unknown option");
+    rejects(json{{"volatile_weight", 10}}, "Unknown option");
     rejects(json{{"replay", {{"volatile", "T2"}, {"weight", 0.5}}}},
             "at least 1");
+    rejects(json{{"replay", {{"volatile", "T2"}, {"extract", "no"}}}},
+            "boolean");
+    rejects(json{{"replay",
+                  {{"volatile", "T2"},
+                   {"extract", false},
+                   {"intermediate_label", "P"}}}},
+            "extract");
+    rejects(
+        json{
+            {"replay",
+             {{"volatile", "T2"}, {"extract", false}, {"persistent_id", "p"}}}},
+        "extract");
+    rejects(
+        json{{"replay",
+              {{"volatile", "T2"}, {"extract", false}, {"volatile_id", "v"}}}},
+        "extract");
     // 1 is the default: no weighting
     REQUIRE_NOTHROW(OptimizationStep{}.set_options(
         json{{"replay", {{"volatile", "T2"}, {"weight", 1}}}}));
-    rejects(json{{"volatile", json::array()}}, "must not be empty");
+    rejects(json{{"replay", {{"volatile", json::array()}}}},
+            "must not be empty");
     rejects(json{{"objective", "DenseFLOPs"},
                  {"roofline", {{"machine_balance", 10}}}},
             "DenseTimeSpace");
@@ -556,12 +567,16 @@ TEST_CASE("optimize step", "[extint]") {
 
     OptimizationStep step;
     REQUIRE_NOTHROW(step.set_options(json{
-        {"volatile", {"T1", {{"label", "T2"}}}},
-        {"volatile_weight", 10},
+        {"replay",
+         {{"volatile", {"T1", {{"label", "T2"}}}},
+          {"weight", 10},
+          {"extract", false}}},
         {"roofline", {{"machine_balance", 10}, {"fast_mem_elems", 1e6}}}}));
   }
 
-  SECTION("volatile weighting defers contractions with volatile tensors") {
+  SECTION(
+      "replay with extract=false weights volatile contractions without "
+      "splitting") {
     // Whether T1, the only volatile tensor, is contracted last: then it is a
     // factor of the outermost product rather than of a nested one
     auto t1_contracted_last = [](const json &options) {
@@ -570,7 +585,8 @@ TEST_CASE("optimize step", "[extint]") {
                       L"T1{a3;i2}:A-H-S INTpp{a1,a2;i3,i4}:A-H-S"});
       OptimizationStep step;
       step.set_options(options);
-      step.run("opt", ctx, {"in.0"});
+      REQUIRE(step.run("opt", ctx, {"in.0"}) == 1);
+      REQUIRE_FALSE(ctx.has_data("opt.persistent"));
       const ResultExpr &result =
           convert_data<ExpressionData>(ctx.get_data("opt.0").front().data.get())
               .expressions.at(0);
@@ -586,8 +602,8 @@ TEST_CASE("optimize step", "[extint]") {
 
     const json flops = {{"objective", "DenseFLOPs"}};
     json weighted = flops;
-    weighted["volatile"] = "T1";
-    weighted["volatile_weight"] = 1000;
+    weighted["replay"] = {
+        {"volatile", "T1"}, {"weight", 1000}, {"extract", false}};
     REQUIRE_FALSE(t1_contracted_last(flops));
     REQUIRE(t1_contracted_last(weighted));
   }

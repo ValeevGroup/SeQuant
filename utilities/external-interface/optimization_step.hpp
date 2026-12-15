@@ -45,6 +45,7 @@ class OptimizationStep
  private:
   struct ReplayOptions {
     std::shared_ptr<const ExpressionFilter> is_volatile;
+    bool extract = true;
     std::string intermediate_label = "Persistent";
     std::string persistent_id = "persistent";
     std::string volatile_id = "volatile";
