@@ -31,7 +31,9 @@ basis with a general metric states that separately, as the *variance* of each of
 for the latter. It is unspecified by default, which is all that tensors over orthonormal bases need. The slots of a tensor may differ in
 variance, as those of an intermediate that contracts tensors of different variance do, except for slots that a symmetry of the tensor
 relates: those must have the same variance. Tensors that differ in the variance of a slot are different tensors in expressions and in
-evaluation; code export does not tell them apart yet. :doc:`io` describes how variances are written in serialized expressions.
+evaluation; code export does not tell them apart yet. In LaTeX the index of a contravariant slot is overlined and that of a covariant
+slot underlined; whether it is a superscript or a subscript depends only on the slot being a ket or a bra slot. :doc:`io` describes how
+variances are written in serialized expressions.
 
 ``Tensor::slots()`` returns the slots of a tensor, each with the index in it, its type, its position and its variance
 (:class:`sequant::IndexSlot`); a slot converts to its index, so code that only needs the indices can iterate over the slots as indices,

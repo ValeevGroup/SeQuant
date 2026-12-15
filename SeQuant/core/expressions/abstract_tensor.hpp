@@ -515,6 +515,22 @@ inline std::weak_ordering lexicographic_compare(
       [](const AbstractTensor& t) { return t._aux(); });
 }
 
+/// @return the LaTeX representation of @p idx as the index of a slot of
+/// variance @p variance : overlined if the slot is contravariant, underlined
+/// if covariant, as is if the variance is unspecified or the slot is empty
+inline std::wstring to_latex_in_slot(const Index& idx, SlotVariance variance) {
+  if (!idx) return io::latex::to_string(idx);
+  switch (variance) {
+    case SlotVariance::Contravariant:
+      return L"{\\overline{" + io::latex::to_string(idx) + L"}}";
+    case SlotVariance::Covariant:
+      return L"{\\underline{" + io::latex::to_string(idx) + L"}}";
+    case SlotVariance::Unspecified:
+      break;
+  }
+  return io::latex::to_string(idx);
+}
+
 /// produces LaTeX representation typeset using <a
 /// href="https://ctan.org/pkg/tensor?lang=en">tensor package</a>, with bra
 /// indices as subscripts and ket indices as superscripts
@@ -523,6 +539,8 @@ inline std::weak_ordering lexicographic_compare(
 /// @param[in] bra the tensor bra indices
 /// @param[in] ket the tensor ket indices
 /// @param[in] aux the tensor aux indices
+/// @param[in] variances the variances of the slots, shown as by
+/// to_latex_in_slot()
 /// @param[in] left_align if true, will typeset `bra[0]` above `ket[0]`,
 /// `bra[1]` above `ket[1]`, etc.; else will typeset `bra[-1]` above `ket[-1]`,
 /// etc.
@@ -530,7 +548,8 @@ inline std::wstring to_latex_tensor(const std::wstring& core_label,
                                     AbstractTensor::const_any_view_randsz bra,
                                     AbstractTensor::const_any_view_randsz ket,
                                     AbstractTensor::const_any_view_randsz aux,
-                                    bool left_align = true) {
+                                    bool left_align = true,
+                                    const SlotVariances& variances = {}) {
   std::wstring result = L"{\\tensor*{" + core_label + L"}{";
 
   const auto braket_rank_max = std::max(bra.size(), ket.size());
@@ -547,12 +566,14 @@ inline std::wstring to_latex_tensor(const std::wstring& core_label,
     for (; col != num_unpaired; ++col) {
       result += L"*^";
       if (unpaired_type == SlotType::Ket) {
-        result += io::latex::to_string(unpaired_indices[col]);
+        result += to_latex_in_slot(unpaired_indices[col],
+                                   variances[unpaired_type][col]);
       } else
         result += L"{}";
       result += L"_";
       if (unpaired_type == SlotType::Bra) {
-        result += io::latex::to_string(unpaired_indices[col]);
+        result += to_latex_in_slot(unpaired_indices[col],
+                                   variances[unpaired_type][col]);
       } else
         result += L"{}";
     }
@@ -566,9 +587,9 @@ inline std::wstring to_latex_tensor(const std::wstring& core_label,
   const auto paired_fence = col + num_paired;
   for (; col != paired_fence; ++col, ++paired_bra, ++paired_ket) {
     result += L"*^";
-    result += io::latex::to_string(ket[paired_ket]);
+    result += to_latex_in_slot(ket[paired_ket], variances.ket[paired_ket]);
     result += L"_";
-    result += io::latex::to_string(bra[paired_bra]);
+    result += to_latex_in_slot(bra[paired_bra], variances.bra[paired_bra]);
   }
 
   // loop over right-aligned unpaired slots, if left_align==true
@@ -577,12 +598,14 @@ inline std::wstring to_latex_tensor(const std::wstring& core_label,
     for (; col != braket_rank_max; ++col) {
       result += L"*^";
       if (unpaired_type == SlotType::Ket) {
-        result += io::latex::to_string(unpaired_indices[col]);
+        result += to_latex_in_slot(unpaired_indices[col],
+                                   variances[unpaired_type][col]);
       } else
         result += L"{}";
       result += L"_";
       if (unpaired_type == SlotType::Bra) {
-        result += io::latex::to_string(unpaired_indices[col]);
+        result += to_latex_in_slot(unpaired_indices[col],
+                                   variances[unpaired_type][col]);
       } else
         result += L"{}";
     }
@@ -594,7 +617,7 @@ inline std::wstring to_latex_tensor(const std::wstring& core_label,
     result += L"[";
     const auto aux_rank = aux.size();
     for (std::size_t i = 0; i < aux_rank; ++i) {
-      result += io::latex::to_string(aux[i]);
+      result += to_latex_in_slot(aux[i], variances.aux[i]);
       if (i + 1 < aux_rank) {
         result += L",";
       }

@@ -1184,6 +1184,27 @@ TEST_CASE("slot variance", "[elements]") {
     REQUIRE(t.slot_variances().ket == SlotVarianceList{C});
   }
 
+  SECTION("LaTeX") {
+    const Tensor t(
+        L"B", bra{L"a_1", L"a_2"}, ket{L"i_1"}, aux{L"x_1"},
+        TensorSymmetries{.variance = {.bra = {X, U}, .ket = {C}, .aux = {C}}});
+    Context ctx = get_default_context();
+    ctx.set(BraKetSlotTypesetting::Naive);
+    {
+      auto resetter = set_scoped_default_context(ctx);
+      REQUIRE(to_latex(t) ==
+              L"{B^{{\\underline{{i_1}}}}_{{\\overline{{a_1}}}{a_2}}"
+              L"[{\\underline{{x_1}}}]}");
+    }
+    ctx.set(BraKetSlotTypesetting::TensorPackage);
+    {
+      auto resetter = set_scoped_default_context(ctx);
+      REQUIRE(to_latex(t) ==
+              L"{\\tensor*{B}{*^{\\underline{{i_1}}}_{\\overline{{a_1}}}*^{}_"
+              L"{a_2}}[{\\underline{{x_1}}}]}");
+    }
+  }
+
   SECTION("TensorPower") {
     const auto t = ex<Tensor>(L"t", bra{L"a_1"}, ket{L"i_1"},
                               TensorSymmetries{.variance = contra});

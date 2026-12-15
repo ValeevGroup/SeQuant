@@ -922,6 +922,7 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
     core_label += io::latex::utf_to_string(this->label());
     if ((this->symmetry() == Symmetry::Antisymm) && add_bar) core_label += L"}";
 
+    const SlotVariances variances = slot_variances();
     switch (bkst) {
       case BraKetSlotTypesetting::Naive: {
         std::wstring result = L"{";
@@ -930,16 +931,18 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
         // ket
         result += L"^";
         result += L"{";
-        for (const auto &i : this->ket()) {
-          result += i ? io::latex::to_string(i) : L"\\textvisiblespace";
+        for (std::size_t i = 0; i != ket_.size(); ++i) {
+          result += ket_[i] ? to_latex_in_slot(ket_[i], variances.ket[i])
+                            : L"\\textvisiblespace";
         }
         result += L"}";
 
         // bra
         result += L"_";
         result += L"{";
-        for (const auto &i : this->bra()) {
-          result += i ? io::latex::to_string(i) : L"\\textvisiblespace";
+        for (std::size_t i = 0; i != bra_.size(); ++i) {
+          result += bra_[i] ? to_latex_in_slot(bra_[i], variances.bra[i])
+                            : L"\\textvisiblespace";
         }
         result += L"}";
 
@@ -948,7 +951,7 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
           result += L"[";
           const aux_container_type &__aux = this->aux();
           for (std::size_t i = 0; i < aux_rank(); ++i) {
-            result += io::latex::to_string(__aux[i]);
+            result += to_latex_in_slot(__aux[i], variances.aux[i]);
 
             if (i + 1 < aux_rank()) {
               result += L",";
@@ -963,7 +966,8 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
 
       case BraKetSlotTypesetting::TensorPackage: {
         return to_latex_tensor(core_label, this->_bra(), this->_ket(),
-                               this->_aux(), /* left_align = */ true);
+                               this->_aux(), /* left_align = */ true,
+                               variances);
       }
     }
     abort();  // unreachable
