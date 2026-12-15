@@ -9,12 +9,14 @@
 #include <SeQuant/core/eval/eval_expr.hpp>
 #include <SeQuant/core/eval/eval_node.hpp>
 #include <SeQuant/core/eval/eval_node_compare.hpp>
+#include <SeQuant/core/eval/result.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/result_expr.hpp>
 #include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
 #include <SeQuant/domain/mbpt/spin.hpp>
 #include <SeQuant/version.hpp>
@@ -22,6 +24,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cwctype>
 #include <filesystem>
@@ -58,20 +61,28 @@ struct Record {
   bool intermediate = false;
 };
 
-/// Cost analysis of one result expression.
+/// Cost analysis of one result expression. Move-only because catalog keys
+/// point into `trees`.
 struct ExpressionCost {
   std::string name;
   std::size_t n_terms = 0, n_distinct = 0, n_reused = 0;
   AsyCost largest_mem, peak_storage, total_flops;
-  std::unordered_map<TreeNode, Record, Hasher, Comparator> catalog;
-  /// Binarized tree per summand
+  /// Binarized tree per summand; `catalog` keys point into `trees`.
   std::vector<TreeNode> trees;
+  std::unordered_map<const TreeNode *, Record, Hasher, Comparator> catalog;
+
+  ExpressionCost() = default;
+  ExpressionCost(const ExpressionCost &) = delete;
+  ExpressionCost &operator=(const ExpressionCost &) = delete;
+  ExpressionCost(ExpressionCost &&) = default;
+  ExpressionCost &operator=(ExpressionCost &&) = default;
 };
 
 /// Cache-simulation totals across all analyzed expressions.
 struct CacheCost {
   std::size_t n_cached = 0, n_persistent = 0;
-  AsyCost cached_footprint, persistent_footprint;
+  AsyCost cached_footprint, peak_cached_footprint, persistent_footprint;
+  AsyCost cached_ops, persistent_ops, volatile_ops;
 };
 
 std::string space_signature(const EvalExpr &ev,
@@ -135,6 +146,46 @@ void for_each_term(const ExprPtr &expr, F &&f) {
   }
 }
 
+/// Counts the leaf terms that `for_each_term` will visit.
+std::size_t count_terms(const ExprPtr &expr) {
+  if (!expr->is<Sum>()) return 1;
+  std::size_t n = 0;
+  for (const ExprPtr &summand : expr->as<Sum>().summands())
+    n += count_terms(summand);
+  return n;
+}
+
+/// Leading (highest-degree) monomial of @p cost, without its numeric prefactor.
+std::string peak_scaling(const AsyCost &cost) {
+  std::string text = cost.text();
+  if (const auto plus = text.find(" + "); plus != std::string::npos)
+    text.erase(plus);
+  // AsyCostEntry::text() writes a non-unit rational prefactor as `<num>*` or
+  // `<num>/<den>*`; strip only that prefix so a '*' in a space label is kept.
+  std::size_t pos = 0;
+  while (pos < text.size() &&
+         (std::isdigit(static_cast<unsigned char>(text[pos])) ||
+          text[pos] == '/')) {
+    ++pos;
+  }
+  if (pos > 0 && pos < text.size() && text[pos] == '*') text.erase(0, pos + 1);
+  return text;
+}
+
+/// Wraps @p s in a CommonMark inline code span so Markdown/HTML characters
+/// cannot inject into headings.
+std::string inline_code(std::string_view s) {
+  std::size_t max_run = 0, run = 0;
+  for (char c : s) {
+    run = (c == '`') ? run + 1 : 0;
+    max_run = std::max(max_run, run);
+  }
+  const std::string fence(max_run + 1, '`');
+  const bool pad = !s.empty() && (s.front() == '`' || s.back() == '`');
+  return pad ? fence + " " + std::string(s) + " " + fence
+             : fence + std::string(s) + fence;
+}
+
 ExpressionCost analyze(std::string name, const ResultExpr &expr,
                        const CostReportStep::Options &options) {
   ExpressionCost res;
@@ -151,7 +202,7 @@ ExpressionCost analyze(std::string name, const ResultExpr &expr,
     while (is_scaling(*result_nodes.back()))
       result_nodes.push_back(&result_nodes.back()->left());
     tree.visit_internal([&](const TreeNode &node) {
-      auto [it, inserted] = res.catalog.try_emplace(node);
+      auto [it, inserted] = res.catalog.try_emplace(&node);
       Record &rec = it->second;
       const bool is_result =
           std::ranges::find(result_nodes, &node) != result_nodes.end();
@@ -173,7 +224,7 @@ ExpressionCost analyze(std::string name, const ResultExpr &expr,
       rec.label = slot_label(*node);
       rec.spaces = space_signature(*node, options);
       auto entry = res.catalog.extract(it);
-      entry.key() = node;
+      entry.key() = &node;
       res.catalog.insert(std::move(entry));
     });
   };
@@ -181,19 +232,21 @@ ExpressionCost analyze(std::string name, const ResultExpr &expr,
   auto handle = [&](const ExprPtr &summand) {
     ResultExpr term = expr;
     term.expression() = summand;
-    auto tree = binarize<EvalExpr>(term);
+    // Push before scanning so catalog pointer keys point into `res.trees`.
+    SEQUANT_ASSERT(res.trees.size() < res.trees.capacity());
+    res.trees.push_back(binarize<EvalExpr>(term));
+    const TreeNode &tree = res.trees.back();
     scan(tree);
     // Peak storage is the heaviest single operation over all terms; total
     // operations are summed over them
     const AsyCost ps = numeric_peak_storage(tree);
     if (res.peak_storage.ops() < ps.ops()) res.peak_storage = ps;
     res.total_flops = res.total_flops + asy_cost(tree);
-    res.trees.push_back(std::move(tree));
   };
 
-  // FullBinaryNode's move constructor is not noexcept, so growing the vector
-  // would deep-copy every tree
-  if (rhs->is<Sum>()) res.trees.reserve(rhs->as<Sum>().size());
+  // Reserve the exact term count (including nested sums) so `res.trees` never
+  // reallocates, keeping catalog pointer keys valid and avoiding deep copies.
+  res.trees.reserve(count_terms(rhs));
   for_each_term(rhs, handle);
   res.n_terms = res.trees.size();
 
@@ -207,30 +260,33 @@ ExpressionCost analyze(std::string name, const ResultExpr &expr,
 }
 
 CacheCost simulate_cache(const CostReportStep::CacheOptions &options,
-                         const std::vector<ExpressionCost> &costs) {
+                         const std::vector<ExpressionCost> &costs,
+                         double bytes_per_elem) {
   // A view rather than a copy: copying a tree copies all its nodes
   auto forest =
       costs | std::views::transform(&ExpressionCost::trees) | std::views::join;
 
   auto is_volatile = [&](const TreeNode &n) {
-    return n.leaf() && n->is_tensor() &&
+    return options.is_volatile && n.leaf() && n->is_tensor() &&
            options.is_volatile->matches(n->as_tensor());
   };
   auto cm = cache_manager(
       forest, is_volatile, options.min_repeats,
-      [](const TreeNode &n) { return result_memory(*n).ops(); },
+      [bytes_per_elem](const TreeNode &n) {
+        return result_memory(*n).ops() * bytes_per_elem;
+      },
       options.max_footprint);
 
   // The cache may also keep a node that is only ever some term's result, or a
   // scalar, which the intermediates do not include
   auto is_intermediate = [&](const TreeNode &n) {
     return std::ranges::any_of(costs, [&](const ExpressionCost &c) {
-      auto it = c.catalog.find(n);
+      auto it = c.catalog.find(&n);
       return it != c.catalog.end() && it->second.intermediate;
     });
   };
-
   CacheCost r;
+  std::unordered_map<const TreeNode *, AsyCost, Hasher, Comparator> cached_mem;
   cm.for_each_key([&](const TreeNode &n) {
     const AsyCost mem = result_memory(*n);
     if (mem == AsyCost::zero() || !is_intermediate(n)) return;
@@ -240,7 +296,55 @@ CacheCost simulate_cache(const CostReportStep::CacheOptions &options,
       r.persistent_footprint += mem;
       ++r.n_persistent;
     }
+    cached_mem.emplace(&n, mem);
   });
+
+  // Drive `cm` directly with a dummy token so cache hits, evictions, and
+  // cached operation counts match the evaluation backend's CacheManager
+  // semantics with zero drift.
+  const auto token = eval_result<ResultScalar<double>>(0.0);
+  const auto volatility =
+      options.is_volatile
+          ? sequant::eval::compute_volatility(forest, is_volatile)
+          : std::unordered_map<std::size_t, bool>{};
+  AsyCost curr_cached = AsyCost::zero();
+
+  auto walk = [&](auto &self, const TreeNode &node) -> void {
+    if (node.leaf()) return;
+    if (cm.access(node)) {
+      if (!cm.alive(node)) {
+        if (auto it = cached_mem.find(&node); it != cached_mem.end()) {
+          curr_cached -= it->second;
+        }
+      }
+      return;
+    }
+    self(self, node.left());
+    self(self, node.right());
+    const AsyCost op = Flops{}(node);
+    r.cached_ops += op;
+    if (options.is_volatile) {
+      const auto vit = volatility.find(node->hash_value());
+      if (vit != volatility.end() && vit->second) {
+        r.volatile_ops += op;
+      } else {
+        r.persistent_ops += op;
+      }
+    }
+    if (cm.exists(node)) {
+      (void)cm.store_and_access(node, token);
+      if (cm.alive(node)) {
+        if (auto it = cached_mem.find(&node); it != cached_mem.end()) {
+          curr_cached += it->second;
+          if (r.peak_cached_footprint.ops() < curr_cached.ops()) {
+            r.peak_cached_footprint = curr_cached;
+          }
+        }
+      }
+    }
+  };
+  for (const TreeNode &tree : forest) walk(walk, tree);
+
   return r;
 }
 
@@ -298,7 +402,7 @@ void report_largest(const ExpressionCost &cost, std::size_t top_n,
   std::vector<Row> rows;
   for (const auto &[node, rec] : cost.catalog)
     if (rec.intermediate && rec.memory != AsyCost::zero())
-      rows.push_back({mb(rec.memory, bytes_per_elem), full_expr(node), &rec});
+      rows.push_back({mb(rec.memory, bytes_per_elem), full_expr(*node), &rec});
   sort_rows(rows);
   out << "| Rank | Result | Spaces | Memory (MB) | Uses | Construction | "
          "Local ops |\n|---|---|---|---|---|---|---|\n";
@@ -314,8 +418,8 @@ void report_expensive(const ExpressionCost &cost, std::size_t top_n,
                       std::ostream &out) {
   std::vector<Row> rows;
   for (const auto &[node, rec] : cost.catalog)
-    if (is_contraction(node))
-      rows.push_back({rec.flops.ops(), full_expr(node), &rec});
+    if (is_contraction(*node))
+      rows.push_back({rec.flops.ops(), full_expr(*node), &rec});
   sort_rows(rows);
   out << "| Rank | Result | Spaces | Uses | Construction | "
          "Operations |\n|---|---|---|---|---|---|\n";
@@ -358,8 +462,8 @@ void report_shape_census(const ExpressionCost &cost, double bytes_per_elem,
 
 void write_report(const CostReportStep::Options &options,
                   const std::vector<ExpressionCost> &costs,
-                  const CacheCost &cache, std::ostream &out) {
-  const double bytes_per_elem = bytes_per_element(costs);
+                  const CacheCost &cache, double bytes_per_elem,
+                  std::ostream &out) {
   out << "# SeQuant cost analysis\n";
   if (!options.omit_revision)
     out << std::format("\n_SeQuant: {}_\n", git_revision());
@@ -374,6 +478,7 @@ void write_report(const CostReportStep::Options &options,
         mb(cost.peak_storage, bytes_per_elem));
     out << std::format("\nTotal operations (symbolic): {}\n",
                        cost.total_flops.text());
+    out << std::format("Peak scaling: {}\n", peak_scaling(cost.total_flops));
     out << "\n### Largest intermediates\n\n";
     report_largest(cost, options.top_n, bytes_per_elem, out);
     out << "\n### Most expensive contractions\n\n";
@@ -382,16 +487,34 @@ void write_report(const CostReportStep::Options &options,
     report_shape_census(cost, bytes_per_elem, out);
   }
   if (options.cache) {
-    out << std::format(
-        "\n## Cache (gated, volatile leaf = {}, min_repeats = {})\n\n",
-        options.cache->volatile_spec, options.cache->min_repeats);
+    if (options.cache->is_volatile) {
+      out << std::format(
+          "\n## Cache (gated, volatile leaf = {}, min_repeats = {})\n\n",
+          inline_code(options.cache->volatile_spec),
+          options.cache->min_repeats);
+    } else {
+      out << std::format("\n## Cache (gated, min_repeats = {})\n\n",
+                         options.cache->min_repeats);
+    }
     out << "| Metric | Value |\n|---|---|\n";
     out << std::format("| Cached | {} |\n", cache.n_cached);
-    out << std::format("| Persistent | {} |\n", cache.n_persistent);
-    out << std::format("| Persistent footprint (MB) | {:.4f} |\n",
-                       mb(cache.persistent_footprint, bytes_per_elem));
+    if (options.cache->is_volatile) {
+      out << std::format("| Persistent | {} |\n", cache.n_persistent);
+      out << std::format("| Persistent footprint (MB) | {:.4f} |\n",
+                         mb(cache.persistent_footprint, bytes_per_elem));
+    }
+    out << std::format("| Peak cached footprint (MB) | {:.4f} |\n",
+                       mb(cache.peak_cached_footprint, bytes_per_elem));
     out << std::format("| Total cached footprint (MB) | {:.4f} |\n",
                        mb(cache.cached_footprint, bytes_per_elem));
+    out << std::format("| Cached operations (symbolic) | {} |\n",
+                       cache.cached_ops.text());
+    if (options.cache->is_volatile) {
+      out << std::format("| Persistent operations (symbolic) | {} |\n",
+                         cache.persistent_ops.text());
+      out << std::format("| Volatile operations (symbolic) | {} |\n",
+                         cache.volatile_ops.text());
+    }
   }
 }
 
@@ -535,10 +658,6 @@ void CostReportStep::set_options(const nlohmann::json &options) {
                           ckey + "'");
         }
       }
-      if (!cache.is_volatile) {
-        throw Exception("The 'volatile' option for " + kind() +
-                        ".cache is mandatory");
-      }
       options_.cache = std::move(cache);
     } else {
       throw Exception("Unknown option key for " + kind() + ": '" + key + "'");
@@ -643,13 +762,15 @@ std::size_t CostReportStep::run(std::string_view step_id, ExecutionContext &ctx,
 
   // The report comes first, so that a run that fails writing it leaves no
   // tree dumps behind
+  const double bytes_per_elem = bytes_per_element(costs);
   const CacheCost cache =
-      options_.cache ? simulate_cache(*options_.cache, costs) : CacheCost{};
+      options_.cache ? simulate_cache(*options_.cache, costs, bytes_per_elem)
+                     : CacheCost{};
 
   std::ofstream out(output);
   if (!out)
     throw Exception("Cannot open output file '" + output.string() + "'");
-  write_report(options_, costs, cache, out);
+  write_report(options_, costs, cache, bytes_per_elem, out);
   out.close();
   if (!out) {
     throw Exception("Failed writing output file '" + output.string() + "'");

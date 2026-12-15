@@ -7,6 +7,7 @@ Sizes in MB (16 bytes/element).
 Terms: 1; distinct intermediates: 1; reused: 0; largest: 2.3193 MB; peak storage: 7.0801 MB.
 
 Total operations (symbolic): 2*i^2a^2Κ + 2*iaΚ^2
+Peak scaling: i^2a^2Κ
 
 ### Largest intermediates
 
@@ -27,11 +28,15 @@ Total operations (symbolic): 2*i^2a^2Κ + 2*iaΚ^2
 |---|---|---|---|
 | OVX | 2.3193 | 1 | 1 |
 
-## Cache (gated, volatile leaf = "R", min_repeats = 2)
+## Cache (gated, volatile leaf = `"R"`, min_repeats = 2)
 
 | Metric | Value |
 |---|---|
 | Cached | 0 |
 | Persistent | 0 |
 | Persistent footprint (MB) | 0.0000 |
+| Peak cached footprint (MB) | 0.0000 |
 | Total cached footprint (MB) | 0.0000 |
+| Cached operations (symbolic) | 2*i^2a^2Κ + 2*iaΚ^2 |
+| Persistent operations (symbolic) | 2*i^2a^2Κ + 2*iaΚ^2 |
+| Volatile operations (symbolic) | 0 |

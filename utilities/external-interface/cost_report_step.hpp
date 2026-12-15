@@ -36,11 +36,12 @@ class CostReportStep : public ProcessingStep {
                   const std::vector<std::string_view> &inputs = {}) override;
 
   struct CacheOptions {
+    /// Optional; null means no leaf is volatile (pure CSE caching)
     std::shared_ptr<const ExpressionFilter> is_volatile;
     /// The 'volatile' option as given (serialized JSON), quoted in the report
     std::string volatile_spec;
     std::size_t min_repeats = 2;
-    /// Intermediates with more elements than this are not cached; 0 means
+    /// Intermediates larger than this (in bytes) are not cached; 0 means
     /// unlimited
     double max_footprint = 0.0;
   };

@@ -355,15 +355,17 @@ the cost of an optimized factorization. A leading (anti)symmetrizer is not count
      - No
    * - :code:`cache`
      - If given, an object configuring a simulation of the intermediates that a cache would keep across all inputs. Its properties are
-       :code:`volatile` (required; same format as :code:`replay.volatile` of the :code:`optimize` step), :code:`min_repeats` (number of uses for
-       an intermediate to be cached, at least 1; default 2) and :code:`max_footprint` (intermediates with more elements than this are not
-       cached; 0, the default, is unlimited).
+       :code:`volatile` (optional; same format as :code:`replay.volatile` of the :code:`optimize` step; when omitted, no leaf is volatile and only
+       CSE reuse is simulated), :code:`min_repeats` (number of uses for an intermediate to be cached, at least 1; default 2) and
+       :code:`max_footprint` (intermediates larger than this, in bytes at the report's element size of 16 bytes if any input space is complex and
+       8 bytes otherwise, are not cached; 0, the default, is unlimited).
      - -
      - No
 
-Each result's section starts with a one-line summary and the total operation count, followed by the tables of the largest intermediates, the
-most expensive contractions and the shape census. If :code:`cache` is given, a single cache section follows all result sections. The figures that
-are not self-explanatory are:
+Each result's section starts with a one-line summary, the total symbolic operation count and its peak scaling (the highest-degree monomial, with
+ties in total degree broken by :class:`sequant::AsyCost`'s basis order), followed by the tables of the largest intermediates, the most expensive
+contractions and the shape census. If :code:`cache` is given, a single cache section follows all result sections. The figures that are not
+self-explanatory are:
 
 * *Distinct intermediates*: the tensor-valued internal nodes of the result's evaluation trees, without the result of each summand: its root, and
   for a summand with a prefactor other than 1 also the operation whose result the root scales by it. Structurally equal nodes count once, also across
@@ -377,9 +379,13 @@ are not self-explanatory are:
 * *Shape census*: groups the distinct intermediates by shape, i.e. the sequence of :code:`space_symbols` characters of their indices. As spaces
   without an entry all show as :code:`X`, one shape can cover tensors of different sizes; its size is that of its largest member.
 * *Cache*: a simulation of the cache over the evaluation trees of all input expressions together. *Cached* counts every intermediate that the
-  cache keeps: those used at least :code:`min_repeats` times, plus every *persistent* intermediate, whatever its number of uses. An intermediate is
-  persistent if it does not depend on a :code:`volatile` tensor but is an operand of one that does, so it is kept across evaluations. *Persistent* is
-  therefore a subset of *Cached*. The footprints add up the memory of these intermediates.
+  cache keeps: those used at least :code:`min_repeats` times, plus every *persistent* intermediate when :code:`volatile` is given, whatever its
+  number of uses. An intermediate is persistent if it does not depend on a :code:`volatile` tensor but is an operand of one that does, so it is
+  kept across evaluations. *Persistent* is therefore a subset of *Cached*. *Total cached footprint* adds up the memory of every cached
+  intermediate; *Peak cached footprint* is the cache-residency high-water mark of cached intermediates as non-persistent entries are released on
+  their last hit. *Cached operations* counts the symbolic operations executed when cache hits are not recomputed; when :code:`volatile` is given,
+  every executed operation is classified by the same volatility rule as :func:`sequant::eval::dryrun::meter` into *Persistent operations* (no
+  volatile descendant) and *Volatile operations* (at least one volatile descendant).
 
 
 cse
