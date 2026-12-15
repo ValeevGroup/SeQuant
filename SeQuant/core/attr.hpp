@@ -374,21 +374,6 @@ inline std::wstring to_string(Vacuum V) {
   SEQUANT_UNREACHABLE;
 }
 
-/// describes LaTeX typesetting convention for contravariant (bra, annihilation)
-/// and covariant (ket, creation) indices
-enum class BraKetTypesetting : std::uint8_t {
-  /// contravariants as subscripts
-  ContraSub,
-  CoSuper = ContraSub,
-  BraSub = ContraSub,
-  KetSuper = ContraSub,
-  /// covariant as subscripts
-  CoSub,
-  ContraSuper = CoSub,
-  BraSuper = CoSub,
-  KetSub = CoSub,
-};
-
 /// describes typesetting convention for bra/ket tensor slots
 enum class BraKetSlotTypesetting : std::uint8_t {
   /// all indices are typeset naively, with empty slots indicated by

@@ -908,7 +908,6 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
 
   std::wstring to_latex() const override {
     auto &ctx = get_default_context();
-    const auto bkt = ctx.braket_typesetting();
     const auto bkst = ctx.braket_slot_typesetting();
 
     // either rank > 1 or sum of bra and ket ranks > 1
@@ -929,7 +928,7 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
         result += core_label;
 
         // ket
-        result += (bkt == BraKetTypesetting::KetSub ? L"_" : L"^");
+        result += L"^";
         result += L"{";
         for (const auto &i : this->ket()) {
           result += i ? io::latex::to_string(i) : L"\\textvisiblespace";
@@ -937,7 +936,7 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
         result += L"}";
 
         // bra
-        result += (bkt == BraKetTypesetting::BraSub ? L"_" : L"^");
+        result += L"_";
         result += L"{";
         for (const auto &i : this->bra()) {
           result += i ? io::latex::to_string(i) : L"\\textvisiblespace";
@@ -964,7 +963,7 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
 
       case BraKetSlotTypesetting::TensorPackage: {
         return to_latex_tensor(core_label, this->_bra(), this->_ket(),
-                               this->_aux(), bkt, /* left_align = */ true);
+                               this->_aux(), /* left_align = */ true);
       }
     }
     abort();  // unreachable

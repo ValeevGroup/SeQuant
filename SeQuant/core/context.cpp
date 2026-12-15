@@ -179,7 +179,6 @@ bool operator==(const Context& ctx1, const Context& ctx2) {
              ctx2.assert_strict_braket_symmetry() &&
          ctx1.spbasis() == ctx2.spbasis() &&
          ctx1.first_dummy_index_ordinal() == ctx2.first_dummy_index_ordinal() &&
-         ctx1.braket_typesetting() == ctx2.braket_typesetting() &&
          ctx1.braket_slot_typesetting() == ctx2.braket_slot_typesetting() &&
          ctx1.deserialization_symmetry() == ctx2.deserialization_symmetry() &&
          ctx1.deserialization_hermiticity() ==
@@ -396,7 +395,6 @@ Context::Context(Options options)
       assert_strict_braket_symmetry_(options.assert_strict_braket_symmetry),
       spbasis_(options.spbasis),
       first_dummy_index_ordinal_(options.first_dummy_index_ordinal),
-      braket_typesetting_(options.braket_typesetting),
       braket_slot_typesetting_(options.braket_slot_typesetting),
       deserialization_symmetry_(options.deserialization_symmetry),
       deserialization_hermiticity_(options.deserialization_hermiticity),
@@ -494,10 +492,6 @@ std::size_t Context::first_dummy_index_ordinal() const {
 }
 std::optional<CanonicalizeOptions> Context::canonicalization_options() const {
   return canonicalization_config_->options;
-}
-
-BraKetTypesetting Context::braket_typesetting() const {
-  return braket_typesetting_;
 }
 
 BraKetSlotTypesetting Context::braket_slot_typesetting() const {
@@ -602,11 +596,6 @@ Context& Context::set_first_dummy_index_ordinal(
 Context& Context::set(CanonicalizeOptions copt) {
   mutable_canonicalization_config().options = copt;
   invalidate_version();
-  return *this;
-}
-
-Context& Context::set(BraKetTypesetting bkt) {
-  braket_typesetting_ = bkt;
   return *this;
 }
 

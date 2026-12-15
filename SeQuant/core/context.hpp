@@ -49,11 +49,6 @@ namespace sequant {
 ///    duplicates user Index objects should have ordinals smaller than this
 /// - `canonicalization_options`: if set, this specifies the default options to
 ///    use for canonicalization of expressions.
-/// - `braket_typesetting`: whether `to_latex()` typesets tensor indices of ket
-///    (covariant, primal) modes as superscript (`BraKetTypesetting::KetSuper`,
-///    default)
-//     or as subscript (`BraKetTypesetting::KetSub`); the latter is the
-//     traditional tensor convention
 /// - `braket_slot_typesetting`: whether `to_latex()` typesets tensor indices
 /// using
 ///   `tensor` LaTeX package (`BraKetSlotTypesetting::TensorPackage`, default)
@@ -87,7 +82,6 @@ class Context {
     constexpr static auto assert_strict_braket_symmetry = true;
     constexpr static auto spbasis = SPBasis::Spinor;
     constexpr static auto first_dummy_index_ordinal = 100;
-    constexpr static auto braket_typesetting = BraKetTypesetting::ContraSub;
     constexpr static auto braket_slot_typesetting =
         BraKetSlotTypesetting::TensorPackage;
     constexpr static auto deserialization_symmetry = Symmetry::Nonsymm;
@@ -120,8 +114,6 @@ class Context {
       std::size_t first_dummy_index_ordinal = Defaults::first_dummy_index_ordinal;
       /// the default canonicalization options
       std::optional<CanonicalizeOptions> canonicalization_options = std::nullopt;
-      /// the BraKetTypesetting object
-      BraKetTypesetting braket_typesetting = Defaults::braket_typesetting;
       /// the BraKetSlotTypesetting object
       BraKetSlotTypesetting braket_slot_typesetting =
         Defaults::braket_slot_typesetting;
@@ -216,11 +208,6 @@ class Context {
   std::size_t first_dummy_index_ordinal() const;
   /// \return canonicalization options to use by default, if nonnull
   std::optional<CanonicalizeOptions> canonicalization_options() const;
-  /// \return BraKetTypesetting of this context; if this returns
-  /// BraKetTypesetting::ContraSub covariant (ket, creation) and contravariant
-  /// (bra, annihilation) indices are typeset in superscript and subscript
-  /// LaTeX, respectively.
-  BraKetTypesetting braket_typesetting() const;
   /// \return BraKetSlotTypesetting of this context; see BraKetSlotTypesetting
   /// for the meaning of the possible values
   BraKetSlotTypesetting braket_slot_typesetting() const;
@@ -306,10 +293,6 @@ class Context {
   /// Specifies the canonicalization options
   /// \return ref to `*this`, for chaining
   Context& set(CanonicalizeOptions copt);
-  /// Sets the BraKetTypesetting for this context, convenient for chaining
-  /// \param braket_typeset BraKetTypesetting
-  /// \return ref to `*this`, for chaining
-  Context& set(BraKetTypesetting braket_typeset);
   /// Sets the BraKetSlotTypesetting for this context, convenient for chaining
   /// \param braket_slot_typeset BraKetSlotTypesetting
   /// \return ref to `*this`, for chaining
@@ -424,7 +407,6 @@ class Context {
   bool assert_strict_braket_symmetry_ = Defaults::assert_strict_braket_symmetry;
   SPBasis spbasis_ = Defaults::spbasis;
   std::size_t first_dummy_index_ordinal_ = Defaults::first_dummy_index_ordinal;
-  BraKetTypesetting braket_typesetting_ = Defaults::braket_typesetting;
   BraKetSlotTypesetting braket_slot_typesetting_ =
       Defaults::braket_slot_typesetting;
   Symmetry deserialization_symmetry_ = Defaults::deserialization_symmetry;

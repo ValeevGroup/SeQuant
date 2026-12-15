@@ -822,7 +822,6 @@ class NormalOperator : public Operator<S>,
 
   std::wstring to_latex() const override {
     const auto &ctx = get_default_context();
-    const auto bkt = ctx.braket_typesetting();
     const auto bkst = ctx.braket_slot_typesetting();
 
     std::wstring core_label;
@@ -841,7 +840,7 @@ class NormalOperator : public Operator<S>,
         const auto ncreators = this->ncreators();
         const auto nannihilators = this->nannihilators();
         if (ncreators > 0) {
-          result += (bkt == BraKetTypesetting::KetSub ? L"_" : L"^");
+          result += L"^";
           result += L"{";
           if (ncreators < nannihilators) {  // if have more annihilators than
                                             // creators pad on
@@ -857,7 +856,7 @@ class NormalOperator : public Operator<S>,
           result += L"}";
         }
         if (nannihilators > 0) {
-          result += (bkt == BraKetTypesetting::BraSub ? L"_" : L"^");
+          result += L"_";
           result += L"{";
           if (ncreators > nannihilators) {  // if have more creators than
                                             // annihilators pad on
@@ -878,7 +877,7 @@ class NormalOperator : public Operator<S>,
 
       case BraKetSlotTypesetting::TensorPackage: {
         return to_latex_tensor(core_label, this->_bra(), this->_ket(),
-                               this->_aux(), bkt, /* left_align = */ false);
+                               this->_aux(), /* left_align = */ false);
       }
     }
 

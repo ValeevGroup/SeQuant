@@ -516,22 +516,21 @@ inline std::weak_ordering lexicographic_compare(
 }
 
 /// produces LaTeX representation typeset using <a
-/// href="https://ctan.org/pkg/tensor?lang=en">tensor package</a>
+/// href="https://ctan.org/pkg/tensor?lang=en">tensor package</a>, with bra
+/// indices as subscripts and ket indices as superscripts
 
 /// @param[in] core_label the tensor core label
 /// @param[in] bra the tensor bra indices
 /// @param[in] ket the tensor ket indices
 /// @param[in] aux the tensor aux indices
-/// @param[in] bkt the typesetting convention for bra/ket (super or subscript)
 /// @param[in] left_align if true, will typeset `bra[0]` above `ket[0]`,
 /// `bra[1]` above `ket[1]`, etc.; else will typeset `bra[-1]` above `ket[-1]`,
 /// etc.
-inline std::wstring to_latex_tensor(
-    const std::wstring& core_label, AbstractTensor::const_any_view_randsz bra,
-    AbstractTensor::const_any_view_randsz ket,
-    AbstractTensor::const_any_view_randsz aux,
-    const BraKetTypesetting bkt = BraKetTypesetting::ContraSub,
-    bool left_align = true) {
+inline std::wstring to_latex_tensor(const std::wstring& core_label,
+                                    AbstractTensor::const_any_view_randsz bra,
+                                    AbstractTensor::const_any_view_randsz ket,
+                                    AbstractTensor::const_any_view_randsz aux,
+                                    bool left_align = true) {
   std::wstring result = L"{\\tensor*{" + core_label + L"}{";
 
   const auto braket_rank_max = std::max(bra.size(), ket.size());
@@ -547,18 +546,12 @@ inline std::wstring to_latex_tensor(
     auto& unpaired_indices = unpaired_type == SlotType::Bra ? bra : ket;
     for (; col != num_unpaired; ++col) {
       result += L"*^";
-      if ((bkt == BraKetTypesetting::BraSuper &&
-           unpaired_type == SlotType::Bra) ||
-          (bkt == BraKetTypesetting::KetSuper &&
-           unpaired_type == SlotType::Ket)) {
+      if (unpaired_type == SlotType::Ket) {
         result += io::latex::to_string(unpaired_indices[col]);
       } else
         result += L"{}";
       result += L"_";
-      if ((bkt == BraKetTypesetting::BraSub &&
-           unpaired_type == SlotType::Bra) ||
-          (bkt == BraKetTypesetting::KetSub &&
-           unpaired_type == SlotType::Ket)) {
+      if (unpaired_type == SlotType::Bra) {
         result += io::latex::to_string(unpaired_indices[col]);
       } else
         result += L"{}";
@@ -573,13 +566,9 @@ inline std::wstring to_latex_tensor(
   const auto paired_fence = col + num_paired;
   for (; col != paired_fence; ++col, ++paired_bra, ++paired_ket) {
     result += L"*^";
-    result += (bkt == BraKetTypesetting::BraSuper)
-                  ? io::latex::to_string(bra[paired_bra])
-                  : io::latex::to_string(ket[paired_ket]);
+    result += io::latex::to_string(ket[paired_ket]);
     result += L"_";
-    result += (bkt == BraKetTypesetting::BraSub)
-                  ? io::latex::to_string(bra[paired_bra])
-                  : io::latex::to_string(ket[paired_ket]);
+    result += io::latex::to_string(bra[paired_bra]);
   }
 
   // loop over right-aligned unpaired slots, if left_align==true
@@ -587,18 +576,12 @@ inline std::wstring to_latex_tensor(
     auto& unpaired_indices = unpaired_type == SlotType::Bra ? bra : ket;
     for (; col != braket_rank_max; ++col) {
       result += L"*^";
-      if ((bkt == BraKetTypesetting::BraSuper &&
-           unpaired_type == SlotType::Bra) ||
-          (bkt == BraKetTypesetting::KetSuper &&
-           unpaired_type == SlotType::Ket)) {
+      if (unpaired_type == SlotType::Ket) {
         result += io::latex::to_string(unpaired_indices[col]);
       } else
         result += L"{}";
       result += L"_";
-      if ((bkt == BraKetTypesetting::BraSub &&
-           unpaired_type == SlotType::Bra) ||
-          (bkt == BraKetTypesetting::KetSub &&
-           unpaired_type == SlotType::Ket)) {
+      if (unpaired_type == SlotType::Bra) {
         result += io::latex::to_string(unpaired_indices[col]);
       } else
         result += L"{}";
