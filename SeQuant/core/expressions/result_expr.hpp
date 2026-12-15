@@ -75,6 +75,11 @@ class ResultExpr {
   ColumnSymmetry column_symmetry() const;
   void set_column_symmetry(ColumnSymmetry symm);
 
+  /// @return the variances of each bra, ket and aux slot of the result
+  /// @sa SlotVariance
+  SlotVariances slot_variances() const;
+  void set_slot_variances(SlotVariances variances);
+
   /// @return bra slots
   const IndexContainer &bra() const;
   /// @return ket slots
@@ -85,7 +90,8 @@ class ResultExpr {
   /// @return view of all slots, bra then ket then aux, each an IndexSlot that
   /// refers to the Index in the slot and converts to it
   auto slots() const {
-    return detail::index_slots(m_braIndices, m_ketIndices, m_auxIndices);
+    return detail::index_slots(m_braIndices, m_ketIndices, m_auxIndices,
+                               m_variances);
   }
 
   /// @return view of all non-null indices across all slots (bra, ket, aux)
@@ -127,16 +133,18 @@ class ResultExpr {
       if constexpr (std::is_constructible_v<
                         Group, std::initializer_list<SlottedIndex>>) {
         groups.emplace_back(std::initializer_list<SlottedIndex>{
-            {m_braIndices.at(i), SlotType::Bra},
-            {m_ketIndices.at(i), SlotType::Ket}});
+            {m_braIndices.at(i), SlotType::Bra, m_variances.bra[i]},
+            {m_ketIndices.at(i), SlotType::Ket, m_variances.ket[i]}});
       } else if constexpr (std::is_constructible_v<
                                Group, std::initializer_list<Index>>) {
         groups.emplace_back(std::initializer_list<Index>{m_braIndices.at(i),
                                                          m_ketIndices.at(i)});
       } else if constexpr (std::is_constructible_v<Group, SlottedIndex,
                                                    SlottedIndex>) {
-        groups.emplace_back(SlottedIndex{m_braIndices.at(i), SlotType::Bra},
-                            SlottedIndex{m_ketIndices.at(i), SlotType::Ket});
+        groups.emplace_back(
+            SlottedIndex{m_braIndices.at(i), SlotType::Bra, m_variances.bra[i]},
+            SlottedIndex{m_ketIndices.at(i), SlotType::Ket,
+                         m_variances.ket[i]});
       } else {
         static_assert(
             std::is_constructible_v<Group, Index, Index>,
@@ -152,7 +160,11 @@ class ResultExpr {
   Tensor result_as_tensor(std::wstring default_label = L"Unnamed") const {
     return Tensor(m_label.has_value() ? m_label.value() : default_label,
                   sequant::bra(m_braIndices), sequant::ket(m_ketIndices),
-                  sequant::aux(m_auxIndices), m_symm, m_bksymm, m_csymm);
+                  sequant::aux(m_auxIndices),
+                  TensorSymmetries{.perm = m_symm,
+                                   .braket = m_bksymm,
+                                   .column = m_csymm,
+                                   .variance = m_variances});
   }
 
   Variable result_as_variable(std::wstring default_label = L"Unnamed") const {
@@ -190,6 +202,7 @@ class ResultExpr {
   Symmetry m_symm = Symmetry::Nonsymm;
   BraKetSymmetry m_bksymm = BraKetSymmetry::Nonsymm;
   ColumnSymmetry m_csymm = ColumnSymmetry::Nonsymm;
+  SlotVariances m_variances = {};
   IndexContainer m_braIndices;
   IndexContainer m_ketIndices;
   IndexContainer m_auxIndices;

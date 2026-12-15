@@ -234,6 +234,11 @@ class AbstractTensor {
   virtual ColumnSymmetry _column_symmetry() const {
     throw missing_instantiation_for("_column_symmetry");
   }
+  /// @return the variances of the slots, i.e. how the components of the
+  /// tensor transform in them under a change of basis; unspecified unless
+  /// overridden
+  /// @sa SlotVariance
+  virtual SlotVariances _slot_variances() const { return {}; }
   virtual std::size_t _color() const {
     throw missing_instantiation_for("_color");
   }
@@ -406,6 +411,9 @@ inline auto braketaux(const AbstractTensor& t) { return t._braketaux(); }
 /// @return a view of the slots of @p t , bra then ket then aux, each an
 /// IndexSlot that refers to the Index held by @p t and converts to it
 inline auto slots(const AbstractTensor& t) { return t._slots(); }
+inline auto slot_variances(const AbstractTensor& t) {
+  return t._slot_variances();
+}
 inline auto bra_rank(const AbstractTensor& t) { return t._bra_rank(); }
 inline auto bra_net_rank(const AbstractTensor& t) { return t._bra_net_rank(); }
 inline auto ket_rank(const AbstractTensor& t) { return t._ket_rank(); }
@@ -462,8 +470,8 @@ std::weak_ordering lexicographic_compare_indices(Range1&& a, Range2&& b) {
 
 /// Lexicographically compares tensors @p a and @p b : by label (see
 /// lexicographic_compare_tensor_labels), then by bra, ket and aux ranks, then
-/// by bra, ket and aux indices, then by symmetry, braket symmetry and column
-/// symmetry
+/// by bra, ket and aux indices, then by symmetry, braket symmetry, column
+/// symmetry and slot variances
 /// @param bra a callable returning the bra indices of a tensor
 /// @param ket a callable returning the ket indices of a tensor
 /// @param aux a callable returning the aux indices of a tensor
@@ -486,7 +494,9 @@ std::weak_ordering lexicographic_compare_tensors(
   if (auto cmp = symmetry(a) <=> symmetry(b); cmp != 0) return cmp;
   if (auto cmp = braket_symmetry(a) <=> braket_symmetry(b); cmp != 0)
     return cmp;
-  return column_symmetry(a) <=> column_symmetry(b);
+  if (auto cmp = column_symmetry(a) <=> column_symmetry(b); cmp != 0)
+    return cmp;
+  return slot_variances(a) <=> slot_variances(b);
 }
 
 }  // namespace detail
@@ -494,7 +504,7 @@ std::weak_ordering lexicographic_compare_tensors(
 /// Lexicographically compares tensors @p a and @p b : by label (cardinal
 /// labels, see LexicographicCompareOptions::cardinal_tensor_labels , first),
 /// then by bra, ket and aux ranks, then by bra, ket and aux indices, then by
-/// symmetry, braket symmetry and column symmetry
+/// symmetry, braket symmetry, column symmetry and slot variances
 /// @return the order of @p a relative to @p b
 inline std::weak_ordering lexicographic_compare(
     const AbstractTensor& a, const AbstractTensor& b,

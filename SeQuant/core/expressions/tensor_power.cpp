@@ -179,7 +179,13 @@ std::size_t TensorPower::_color() const { return base_tensor()._color(); }
 std::size_t TensorPower::_color_salt() const {
   auto salt = hash::value(exponent_);
   hash::combine(salt, static_cast<std::size_t>(get_type_id<TensorPower>()));
+  if (const auto base_salt = base_tensor()._color_salt(); base_salt != 0)
+    hash::combine(salt, base_salt);
   return salt ? salt : 1;
+}
+
+SlotVariances TensorPower::_slot_variances() const {
+  return base_tensor()._slot_variances();
 }
 
 bool TensorPower::_is_cnumber() const { return base_tensor()._is_cnumber(); }

@@ -8,8 +8,11 @@
 #include <SeQuant/core/utility/macros.hpp>
 
 #include <cassert>
+#include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <ostream>
 #include <string>
 #include <type_traits>
@@ -195,6 +198,153 @@ constexpr SlotTypes operator|(SlotType lhs, SlotType rhs) {
 
 static constexpr const SlotTypes AnySlotType =
     SlotType::Bra | SlotType::Ket | SlotType::Aux | SlotType::Proto;
+
+/// describes how the components of a tensor transform, in one of its slots,
+/// when the basis of the index in that slot changes
+///
+/// Whether a slot is a bra or a ket slot (#SlotType) says whether a change of
+/// basis acts on it with a matrix or with the complex conjugate of that
+/// matrix, and its position among the bra or ket slots says which particle it
+/// belongs to. Neither says
+/// whether the slot holds the tensor's components *along* the basis functions
+/// or its projections *onto* them, which differ unless the basis is
+/// orthonormal (see IndexBasisMetric):
+/// - a #Covariant slot holds projections onto the basis functions, like each
+///   slot of the matrix element of an operator between two of them; its
+///   components transform as the basis functions themselves do;
+/// - a #Contravariant slot holds expansion coefficients, like each slot of
+///   the coefficients of an operator expanded in products of basis functions;
+///   its components transform inversely, so that the sum over an index in a
+///   covariant and a contravariant slot does not depend on the basis.
+///
+/// Converting one into the other takes the metric of the basis or its
+/// inverse. In an orthonormal basis the two coincide, so tensors over
+/// orthonormal bases need not specify a variance: #Unspecified is the default.
+/// An operation whose result depends on the variance of a slot must reject
+/// #Unspecified for a slot whose basis has a general metric.
+enum class SlotVariance : std::uint8_t {
+  Unspecified,
+  Covariant,
+  Contravariant
+};
+
+/// the variances of the slots of one type (bra, ket or aux) of a tensor, in
+/// slot order; holds up to #max_size slots
+///
+/// Converts from a single #SlotVariance, meaning every slot, and from a list,
+/// one entry per slot; slots past the end of the list are unspecified.
+class SlotVarianceList {
+ public:
+  /// the largest number of slots whose variances can be given
+  static constexpr std::size_t max_size = 32;
+
+  /// every slot is SlotVariance::Unspecified
+  constexpr SlotVarianceList() = default;
+
+  /// every slot has variance @p variance
+  constexpr SlotVarianceList(SlotVariance variance)
+      : bits_(every_slot * static_cast<std::uint64_t>(variance)) {}
+
+  /// slot `i` has variance `variances.begin()[i]`
+  /// @throw Exception if @p variances has more than #max_size entries
+  constexpr SlotVarianceList(std::initializer_list<SlotVariance> variances) {
+    SEQUANT_ENFORCE(variances.size() <= max_size,
+                    "SlotVarianceList: too many slots");
+    std::size_t slot = 0;
+    for (const SlotVariance variance : variances) set(slot++, variance);
+  }
+
+  /// @return the variance of slot @p slot ; SlotVariance::Unspecified if
+  /// @p slot is not less than #max_size
+  constexpr SlotVariance operator[](std::size_t slot) const {
+    if (slot >= max_size) return SlotVariance::Unspecified;
+    return static_cast<SlotVariance>((bits_ >> (2 * slot)) & 3u);
+  }
+
+  /// sets the variance of slot @p slot to @p variance
+  /// @throw Exception if @p slot is not less than #max_size
+  constexpr void set(std::size_t slot, SlotVariance variance) {
+    SEQUANT_ENFORCE(slot < max_size, "SlotVarianceList: too many slots");
+    bits_ = (bits_ & ~(std::uint64_t{3} << (2 * slot))) |
+            (static_cast<std::uint64_t>(variance) << (2 * slot));
+  }
+
+  /// @return true if the variance of some slot is specified
+  constexpr bool specified() const { return bits_ != 0; }
+
+  /// @return true if the first @p size slots have the same variance
+  constexpr bool uniform(std::size_t size) const {
+    return first(size) == SlotVarianceList((*this)[0]).first(size);
+  }
+
+  /// @return the variances of the first @p size slots, the rest unspecified
+  constexpr SlotVarianceList first(std::size_t size) const {
+    SlotVarianceList result = *this;
+    if (size < max_size) result.bits_ &= (std::uint64_t{1} << (2 * size)) - 1;
+    return result;
+  }
+
+  /// @return this list for a bundle of @p size slots: the first @p size
+  /// variances of a list made from a single variance, else this list
+  /// @throw Exception if the list specifies the variance of a slot that the
+  /// bundle does not have, or @p size exceeds #max_size and a variance is
+  /// specified
+  constexpr SlotVarianceList fit(std::size_t size) const {
+    if (!specified()) return *this;
+    SEQUANT_ENFORCE(size <= max_size,
+                    "SlotVarianceList: variances can be given for a bundle "
+                    "of at most 32 slots");
+    if (*this == SlotVarianceList((*this)[0])) return first(size);
+    SEQUANT_ENFORCE(*this == first(size),
+                    "SlotVarianceList: a variance is given for a slot that "
+                    "the tensor does not have");
+    return *this;
+  }
+
+  /// @return the variances as one number, 2 bits per slot, slot 0 lowest; 0
+  /// if none is specified
+  constexpr std::uint64_t bits() const { return bits_; }
+
+  constexpr bool operator==(const SlotVarianceList&) const = default;
+  constexpr auto operator<=>(const SlotVarianceList&) const = default;
+
+ private:
+  /// 2 bits per slot
+  std::uint64_t bits_ = 0;
+
+  /// the lowest bit of every slot
+  static constexpr std::uint64_t every_slot = 0x5555555555555555u;
+};
+
+/// the variances of the slots of a tensor: a #SlotVarianceList for the slots
+/// of each #SlotType
+struct SlotVariances {
+  SlotVarianceList bra = {};
+  SlotVarianceList ket = {};
+  SlotVarianceList aux = {};
+
+  constexpr bool operator==(const SlotVariances&) const = default;
+  constexpr auto operator<=>(const SlotVariances&) const = default;
+
+  /// @return true if the variance of some slot is specified
+  constexpr bool specified() const { return *this != SlotVariances{}; }
+
+  /// @return the variances of the slots of type @p type ; unspecified for
+  /// SlotType::Proto
+  constexpr SlotVarianceList operator[](SlotType type) const {
+    switch (type) {
+      case SlotType::Bra:
+        return bra;
+      case SlotType::Ket:
+        return ket;
+      case SlotType::Aux:
+        return aux;
+      case SlotType::Proto:
+        break;
+    }
+    return {};
+  }
+};
 
 enum class Statistics : std::uint8_t {
   FermiDirac,

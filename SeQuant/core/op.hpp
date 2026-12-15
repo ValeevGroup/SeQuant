@@ -1093,9 +1093,10 @@ class NormalOperator : public Operator<S>,
                                static_cast<std::uint32_t>(this->size())) |
            ranges::views::transform([this, nbra](std::size_t i) {
              return i < nbra
-                        ? IndexSlot(annihilators()[i].index(), SlotType::Bra, i)
+                        ? IndexSlot(annihilators()[i].index(), SlotType::Bra, i,
+                                    SlotVariance::Unspecified)
                         : IndexSlot(creators()[i - nbra].index(), SlotType::Ket,
-                                    i - nbra);
+                                    i - nbra, SlotVariance::Unspecified);
            });
   }
   std::size_t _bra_rank() const override final { return nannihilators(); }

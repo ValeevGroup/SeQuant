@@ -1170,6 +1170,28 @@ TEST_CASE("binarize-system", "[EvalExpr][inline]") {
     // a head without bra-ket symmetry read swapped is another object
     auto const nonsymm = binarize(k_system(BraKetSymmetry::Nonsymm));
     REQUIRE(nonsymm.consumed == Flags{false, false});
+
+    // a leaf that names a head must declare its slot variances too
+    auto v_system = [](SlotVariances head, SlotVariances leaf) {
+      return System{
+          ResultExpr(Tensor(L"K", bra{L"i_1"}, ket{L"a_1"},
+                            TensorSymmetries{.variance = head}),
+                     ex<Tensor>(L"t", bra{L"i_1"}, ket{L"a_1"})),
+          ResultExpr(Tensor(L"R", bra{L"i_1"}, ket{L"a_1"}),
+                     ex<Constant>(2) *
+                         ex<Tensor>(L"K", bra{L"i_1"}, ket{L"a_1"},
+                                    TensorSymmetries{.variance = leaf}))};
+    };
+    const SlotVariances xc{.bra = SlotVariance::Contravariant,
+                           .ket = SlotVariance::Covariant};
+    REQUIRE(binarize(v_system(xc, xc)).consumed == Flags{true, false});
+    for (const auto& leaf :
+         {SlotVariances{}, SlotVariances{.bra = SlotVariance::Covariant,
+                           .ket = SlotVariance::Covariant}})
+      REQUIRE_THROWS_WITH(
+          binarize(v_system(xc, leaf)),
+          ContainsSubstring("declares different symmetries or slot "
+                            "variances"));
     REQUIRE(find(nonsymm.trees[1], labelled(L"K", true)));
 
     // a head matching as written wins over one matching swapped: with the

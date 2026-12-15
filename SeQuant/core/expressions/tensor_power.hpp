@@ -103,8 +103,10 @@ class TensorPower : public Expr, public AbstractTensor {
   Hermiticity _hermiticity() const override;
   Field _base_field() const override;
   std::size_t _color() const override;
-  /// @return a nonzero hash of the exponent and the TensorPower type id
+  /// @return a nonzero hash of the exponent, the TensorPower type id and the
+  /// salt of the base, if nonzero
   std::size_t _color_salt() const override;
+  SlotVariances _slot_variances() const override;
   bool _is_cnumber() const override;
   std::wstring_view _label() const override;
   std::wstring _to_latex() const override;

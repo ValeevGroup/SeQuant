@@ -207,7 +207,8 @@ inline Tensor relabeled(const Tensor &tensor, std::wstring_view label,
                 TensorSymmetries{.perm = tensor.symmetry(),
                                  .braket = tensor.braket_symmetry(),
                                  .hermiticity = tensor.hermiticity(),
-                                 .column = tensor.column_symmetry()});
+                                 .column = tensor.column_symmetry(),
+                                 .variance = tensor.slot_variances()});
 }
 
 /// @returns A copy of @p variable that is labeled @p label

@@ -23,6 +23,20 @@ Leaves: ``Tensor``, ``Constant``, ``Variable``
 indices), carrying its own permutational and particle symmetry. Registering the :doc:`index spaces <context>` those indices belong to is
 covered separately.
 
+Whether a slot is a bra or a ket slot says that a change of basis acts on a bra slot with the complex conjugate of the matrix that acts on
+a ket slot, and its position among them says which particle it belongs to. Neither says whether the slot holds projections onto the basis
+functions, as the slots of a matrix element do, or expansion coefficients, which differ unless the basis is orthonormal. A tensor over a
+basis with a general metric states that separately, as the *variance* of each of its bra, ket and aux slots
+(:enum:`sequant::SlotVariance`, the ``variance`` member of :class:`sequant::TensorSymmetries`): covariant for the former, contravariant
+for the latter. It is unspecified by default, which is all that tensors over orthonormal bases need. The slots of a tensor may differ in
+variance, as those of an intermediate that contracts tensors of different variance do, except for slots that a symmetry of the tensor
+relates: those must have the same variance. Tensors that differ in the variance of a slot are different tensors in expressions and in
+evaluation; code export does not tell them apart yet.
+
+``Tensor::slots()`` returns the slots of a tensor, each with the index in it, its type, its position and its variance
+(:class:`sequant::IndexSlot`); a slot converts to its index, so code that only needs the indices can iterate over the slots as indices,
+or view them as a range of indices with ``as_indices()``.
+
 Scalar quantities are represented by two different leaf types, depending on whether their value is known while building the expression:
 
 - :class:`sequant::Constant` holds a fixed complex-rational number, e.g. the :math:`\frac{1}{2}` prefactor of a commutator expansion.

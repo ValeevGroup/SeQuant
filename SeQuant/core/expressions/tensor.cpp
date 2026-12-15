@@ -8,6 +8,7 @@
 #include <SeQuant/core/expressions/abstract_tensor.hpp>
 #include <SeQuant/core/expressions/expr.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
+#include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/op.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
@@ -18,11 +19,52 @@
 
 #include <range/v3/algorithm/contains.hpp>
 
+#include <cstddef>
 #include <functional>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <typeinfo>
+#include <unordered_set>
 
 namespace sequant {
+
+namespace detail {
+
+namespace {
+
+struct SlotVariancesHash {
+  std::size_t operator()(const SlotVariances &variances) const noexcept {
+    std::size_t result = hash::value(variances.bra.bits());
+    hash::combine(result, variances.ket.bits());
+    hash::combine(result, variances.aux.bits());
+    return result;
+  }
+};
+
+struct SlotVariancesTable {
+  std::shared_mutex mutex;
+  // node-based, hence the addresses of the elements are stable
+  std::unordered_set<SlotVariances, SlotVariancesHash> variances;
+};
+
+}  // namespace
+
+const SlotVariances *intern(const SlotVariances &variances) {
+  if (!variances.specified()) return nullptr;
+  // intentionally leaked: a Tensor of static storage duration may be
+  // destroyed after any static of this translation unit
+  static SlotVariancesTable &table = *new SlotVariancesTable;
+  {
+    std::shared_lock lock(table.mutex);
+    if (auto it = table.variances.find(variances); it != table.variances.end())
+      return &*it;
+  }
+  std::unique_lock lock(table.mutex);
+  return &*table.variances.insert(variances).first;
+}
+
+}  // namespace detail
 
 Tensor::~Tensor() = default;
 

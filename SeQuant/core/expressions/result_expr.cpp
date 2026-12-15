@@ -18,6 +18,7 @@ bool ResultExpr::ResultCmp::operator()(const ResultExpr &lhs,
   return lhs.symmetry() == rhs.symmetry() &&
          lhs.braket_symmetry() == rhs.braket_symmetry() &&
          lhs.column_symmetry() == rhs.column_symmetry() &&
+         lhs.slot_variances() == rhs.slot_variances() &&
          lhs.bra() == rhs.bra() && lhs.ket() == rhs.ket() &&
          lhs.aux() == rhs.aux();
 }
@@ -27,6 +28,7 @@ ResultExpr::ResultExpr(const Tensor &tensor, ExprPtr expression)
       m_symm(tensor.symmetry()),
       m_bksymm(tensor.braket_symmetry()),
       m_csymm(tensor.column_symmetry()),
+      m_variances(tensor.slot_variances()),
       m_braIndices(tensor.bra().begin(), tensor.bra().end()),
       m_ketIndices(tensor.ket().begin(), tensor.ket().end()),
       m_auxIndices(tensor.aux().begin(), tensor.aux().end()),
@@ -72,6 +74,12 @@ ColumnSymmetry ResultExpr::column_symmetry() const { return m_csymm; }
 
 void ResultExpr::set_column_symmetry(ColumnSymmetry symm) { m_csymm = symm; }
 
+SlotVariances ResultExpr::slot_variances() const { return m_variances; }
+
+void ResultExpr::set_slot_variances(SlotVariances variances) {
+  m_variances = variances;
+}
+
 const ResultExpr::IndexContainer &ResultExpr::bra() const {
   return m_braIndices;
 }
@@ -89,8 +97,10 @@ const ExprPtr &ResultExpr::expression() const { return m_expr; }
 ExprPtr &ResultExpr::expression() { return m_expr; }
 
 ResultExpr ResultExpr::clone() const {
-  return ResultExpr(m_braIndices, m_ketIndices, m_auxIndices, m_symm, m_bksymm,
+  ResultExpr result(m_braIndices, m_ketIndices, m_auxIndices, m_symm, m_bksymm,
                     m_csymm, m_label, m_expr->clone());
+  result.m_variances = m_variances;
+  return result;
 }
 
 }  // namespace sequant

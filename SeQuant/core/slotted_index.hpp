@@ -18,7 +18,7 @@ namespace sequant {
 /// A slot of a tensor: the Index that occupies it (null if the slot is empty)
 /// together with what the tensor knows about the slot itself, which the Index
 /// does not record: the type of the slot, its position among the slots of
-/// that type.
+/// that type, and how the components of the tensor transform in it.
 ///
 /// An IndexSlot refers to the Index held by the tensor; it does not own it,
 /// so it must not outlive the tensor or a change of its indices. It converts
@@ -27,8 +27,9 @@ namespace sequant {
 /// @sa SlottedIndex for the owning counterpart
 class IndexSlot {
  public:
-  IndexSlot(const Index &idx, SlotType type, std::size_t ordinal)
-      : idx_(&idx), ordinal_(ordinal), type_(type) {}
+  IndexSlot(const Index &idx, SlotType type, std::size_t ordinal,
+            SlotVariance variance)
+      : idx_(&idx), ordinal_(ordinal), type_(type), variance_(variance) {}
 
   /// @return the Index in this slot; null if the slot is empty
   const Index &index() const { return *idx_; }
@@ -39,10 +40,14 @@ class IndexSlot {
   /// @return the position of this slot among the slots of its type()
   std::size_t ordinal() const { return ordinal_; }
 
+  /// @return how the components of the tensor transform in this slot
+  SlotVariance variance() const { return variance_; }
+
  private:
   const Index *idx_;
   std::size_t ordinal_;
   SlotType type_;
+  SlotVariance variance_;
 };
 
 /// @param slots a range of IndexSlot objects, e.g. the slots of a tensor
@@ -58,10 +63,12 @@ namespace detail {
 
 /// @param bra,ket,aux random-access sized ranges of the Index objects that
 /// a tensor holds in its bra, ket and aux slots; the result refers to them
+/// @param variances the variances of the slots
 /// @return a random-access view of the slots, bra then ket then aux, as
 /// IndexSlot objects
 template <typename Bra, typename Ket, typename Aux>
-auto index_slots(const Bra &bra, const Ket &ket, const Aux &aux) {
+auto index_slots(const Bra &bra, const Ket &ket, const Aux &aux,
+                 SlotVariances variances) {
   const std::size_t nbra = ranges::size(bra);
   const std::size_t nket = ranges::size(ket);
   const std::size_t naux = ranges::size(aux);
@@ -71,12 +78,14 @@ auto index_slots(const Bra &bra, const Ket &ket, const Aux &aux) {
   return ranges::views::iota(std::uint32_t{0},
                              static_cast<std::uint32_t>(nbra + nket + naux)) |
          ranges::views::transform(
-             [&bra, &ket, &aux, nbra, nket](std::size_t i) {
-               if (i < nbra) return IndexSlot(bra[i], SlotType::Bra, i);
+             [&bra, &ket, &aux, nbra, nket, variances](std::size_t i) {
+               if (i < nbra)
+                 return IndexSlot(bra[i], SlotType::Bra, i, variances.bra[i]);
                i -= nbra;
-               if (i < nket) return IndexSlot(ket[i], SlotType::Ket, i);
+               if (i < nket)
+                 return IndexSlot(ket[i], SlotType::Ket, i, variances.ket[i]);
                i -= nket;
-               return IndexSlot(aux[i], SlotType::Aux, i);
+               return IndexSlot(aux[i], SlotType::Aux, i, variances.aux[i]);
              });
 }
 
@@ -89,14 +98,14 @@ auto index_slots(const Bra &bra, const Ket &ket, const Aux &aux) {
 ///
 /// @sa Index
 /// @sa IndexSlot for the non-owning counterpart, a slot as a tensor holds it
-/// @sa Slot
 class SlottedIndex {
  public:
-  SlottedIndex(Index idx, SlotType slot)
-      : idx_(std::move(idx)), slot_(std::move(slot)) {}
+  SlottedIndex(Index idx, SlotType slot,
+               SlotVariance variance = SlotVariance::Unspecified)
+      : idx_(std::move(idx)), slot_(std::move(slot)), variance_(variance) {}
 
   explicit SlottedIndex(const IndexSlot &slot)
-      : SlottedIndex(slot.index(), slot.type()) {}
+      : SlottedIndex(slot.index(), slot.type(), slot.variance()) {}
 
   Index &index() { return idx_; }
 
@@ -104,8 +113,12 @@ class SlottedIndex {
 
   SlotType slot_type() const { return slot_; }
 
+  /// @return how the components of the tensor transform in the slot
+  SlotVariance variance() const { return variance_; }
+
   friend bool operator==(const SlottedIndex &lhs, const SlottedIndex &rhs) {
-    return lhs.index() == rhs.index() && lhs.slot_type() == rhs.slot_type();
+    return lhs.index() == rhs.index() && lhs.slot_type() == rhs.slot_type() &&
+           lhs.variance() == rhs.variance();
   }
 
   friend bool operator!=(const SlottedIndex &lhs, const SlottedIndex &rhs) {
@@ -115,6 +128,7 @@ class SlottedIndex {
  private:
   Index idx_;
   SlotType slot_;
+  SlotVariance variance_;
 };
 
 }  // namespace sequant

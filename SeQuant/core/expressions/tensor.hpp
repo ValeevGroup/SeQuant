@@ -24,9 +24,11 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -56,7 +58,16 @@ DEFINE_STRONG_TYPE_FOR_RANGE_AND_RANGESIZE(ket);
 // strong type wrapper for objects associated with aux
 DEFINE_STRONG_TYPE_FOR_RANGE_AND_RANGESIZE(aux);
 
-/// @brief named-parameter pack of a Tensor's symmetry attributes
+namespace detail {
+
+/// @return the address of the one stored copy of @p variances , which is
+/// never destroyed; null if @p variances specifies no variance
+const SlotVariances *intern(const SlotVariances &variances);
+
+}  // namespace detail
+
+/// @brief named-parameter pack of a Tensor's symmetry attributes and of the
+/// variances of its slots
 ///
 /// Passed to the Tensor constructors as a single argument (the named-parameter
 /// idiom via designated initializers) instead of the order-sensitive positional
@@ -81,6 +92,11 @@ struct TensorSymmetries {
   std::optional<Hermiticity> hermiticity = std::nullopt;
   /// particle (column) permutation symmetry
   std::optional<ColumnSymmetry> column = std::nullopt;
+  /// how the components transform in each bra, ket and aux slot under a
+  /// change of basis; unspecified by default, which is all that tensors over
+  /// orthonormal bases need. Slots that a symmetry of the tensor relates must
+  /// have the same variance.
+  SlotVariances variance = {};
 };
 
 /// @brief a Tensor is an instance of AbstractTensor over a scalar field, i.e.
@@ -301,10 +317,20 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
         assert(ranges::count_if(
                    ket_, [](const Index &idx) { return idx.nonnull(); }) == 0);
         ;
+        if (slot_variances_) {
+          // the bra slots have one variance, and so do the ket slots (see
+          // check_symmetries()), so only their numbers matter
+          SlotVariances variances = *slot_variances_;
+          variances.bra = resized_variances(variances.bra, bra_.size(),
+                                            canonical_bra_.size());
+          variances.ket = resized_variances(variances.ket, ket_.size(),
+                                            canonical_ket_.size());
+          slot_variances_ = detail::intern(variances);
+        }
         bra_ = sequant::bra(std::move(canonical_bra_));
         ket_ = sequant::ket(std::move(canonical_ket_));
-        bra_net_rank_ = num_bra_indices;
-        ket_net_rank_ = num_ket_indices;
+        bra_net_rank_ = to_net_rank(num_bra_indices);
+        ket_net_rank_ = to_net_rank(num_ket_indices);
       }
     }
   }
@@ -322,6 +348,7 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
     /// whether #symmetry was spelled out by the caller rather than defaulted;
     /// see check_symmetries()
     bool symmetry_specified;
+    SlotVariances variance;
   };
 
   /// Resolves the (possibly unspecified) symmetry attributes of a tensor.
@@ -372,7 +399,8 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
             hermiticity_resolved,
             ps_resolved,
             syms.column.has_value(),
-            syms.perm.has_value()};
+            syms.perm.has_value(),
+            syms.variance};
   }
 
   // fully-resolved terminal ctor (range form)
@@ -387,14 +415,15 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
         bra_(make_indices(bra_indices)),
         ket_(make_indices(ket_indices)),
         aux_(make_indices<aux_container_type>(aux_indices)),
-        bra_net_rank_(ranges::count_if(
-            bra_, [](const Index &idx) { return static_cast<bool>(idx); })),
-        ket_net_rank_(ranges::count_if(
-            ket_, [](const Index &idx) { return static_cast<bool>(idx); })),
+        bra_net_rank_(to_net_rank(ranges::count_if(
+            bra_, [](const Index &idx) { return static_cast<bool>(idx); }))),
+        ket_net_rank_(to_net_rank(ranges::count_if(
+            ket_, [](const Index &idx) { return static_cast<bool>(idx); }))),
         symmetry_(rsym.symmetry),
         braket_symmetry_(rsym.braket_symmetry),
         hermiticity_(rsym.hermiticity),
-        column_symmetry_(rsym.column_symmetry) {
+        column_symmetry_(rsym.column_symmetry),
+        slot_variances_(detail::intern(fit_variances(rsym.variance))) {
     validate_indices();
     check_symmetries(rsym.column_symmetry_specified, rsym.symmetry_specified);
     canonicalize_slots();
@@ -410,14 +439,15 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
         bra_(std::move(bra_indices)),
         ket_(std::move(ket_indices)),
         aux_(std::move(aux_indices)),
-        bra_net_rank_(ranges::count_if(
-            bra_, [](const Index &idx) { return static_cast<bool>(idx); })),
-        ket_net_rank_(ranges::count_if(
-            ket_, [](const Index &idx) { return static_cast<bool>(idx); })),
+        bra_net_rank_(to_net_rank(ranges::count_if(
+            bra_, [](const Index &idx) { return static_cast<bool>(idx); }))),
+        ket_net_rank_(to_net_rank(ranges::count_if(
+            ket_, [](const Index &idx) { return static_cast<bool>(idx); }))),
         symmetry_(rsym.symmetry),
         braket_symmetry_(rsym.braket_symmetry),
         hermiticity_(rsym.hermiticity),
-        column_symmetry_(rsym.column_symmetry) {
+        column_symmetry_(rsym.column_symmetry),
+        slot_variances_(detail::intern(fit_variances(rsym.variance))) {
     validate_indices();
     check_symmetries(rsym.column_symmetry_specified, rsym.symmetry_specified);
     canonicalize_slots();
@@ -731,18 +761,36 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   /// @return the bra slot range (empty slots are occupied by null indices)
   const auto &bra() const { return bra_; }
   void set_bra(index_container_type indices) {
+    if (slot_variances_) {
+      SlotVariances variances = *slot_variances_;
+      variances.bra =
+          resized_variances(variances.bra, bra_.size(), indices.size());
+      slot_variances_ = detail::intern(variances);
+    }
     bra_ = sequant::bra(std::move(indices));
     reset_hash_value();
   }
   /// @return the ket slot range (empty slots are occupied by null indices)
   const auto &ket() const { return ket_; }
   void set_ket(index_container_type indices) {
+    if (slot_variances_) {
+      SlotVariances variances = *slot_variances_;
+      variances.ket =
+          resized_variances(variances.ket, ket_.size(), indices.size());
+      slot_variances_ = detail::intern(variances);
+    }
     ket_ = sequant::ket(std::move(indices));
     reset_hash_value();
   }
   /// @return the aux slot range (empty slots are occupied by null indices)
   const auto &aux() const { return aux_; }
   void set_aux(aux_container_type indices) {
+    if (slot_variances_) {
+      SlotVariances variances = *slot_variances_;
+      variances.aux =
+          resized_variances(variances.aux, aux_.size(), indices.size());
+      slot_variances_ = detail::intern(variances);
+    }
     aux_ = sequant::aux(std::move(indices));
     reset_hash_value();
   }
@@ -757,8 +805,12 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   /// @return concatenated view of all indices of this tensor (bra, ket and
   /// aux)
   auto braketaux() const { return ranges::views::concat(bra_, ket_, aux_); }
-  /// @return concatenated view of all slots (bra, ket, and aux)
-  auto slots() const { return detail::index_slots(bra_, ket_, aux_); }
+  /// @return view of all slots, whatever their types, bra then ket then aux,
+  /// each an IndexSlot that refers to the Index in the slot (null if the slot
+  /// is empty) and converts to it
+  auto slots() const {
+    return detail::index_slots(bra_, ket_, aux_, slot_variances());
+  }
   /// @return concatenated view of all nonnull indices of this tensor (bra, ket
   /// and aux)
   auto braketaux_indices() const {
@@ -831,6 +883,11 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   std::size_t ket_net_rank() const { return ket_net_rank_; }
   /// @return number of aux indices
   std::size_t aux_rank() const { return aux_.size(); }
+  /// @return the variances of each bra, ket and aux slot
+  /// @sa SlotVariance
+  SlotVariances slot_variances() const {
+    return slot_variances_ ? *slot_variances_ : SlotVariances{};
+  }
   /// @return number of slots
   std::size_t num_slots() const {
     return bra_.size() + ket_.size() + aux_.size();
@@ -970,8 +1027,8 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   sequant::aux<aux_container_type> aux_{};
   mutable std::optional<hash_type>
       bra_hash_value_;  // memoized byproduct of memoizing_hash()
-  std::uint32_t bra_net_rank_;
-  std::uint32_t ket_net_rank_;
+  std::uint16_t bra_net_rank_;
+  std::uint16_t ket_net_rank_;
   Symmetry symmetry_ = Symmetry::Nonsymm;
   BraKetSymmetry braket_symmetry_ = BraKetSymmetry::Nonsymm;
   // field-agnostic abstract trait; braket_symmetry_ is its resolution against
@@ -985,6 +1042,16 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   // distinct canonicalization behavior yet); revisit if that changes.
   Hermiticity hermiticity_ = Hermiticity::NonHermitian;
   ColumnSymmetry column_symmetry_ = ColumnSymmetry::Nonsymm;
+  /// the variances of the slots, interned (see detail::intern); null if none
+  /// is specified, which is the case for nearly every tensor
+  const SlotVariances *slot_variances_ = nullptr;
+
+  /// @return @p count as the storage type of the net ranks
+  static std::uint16_t to_net_rank(std::size_t count) {
+    SEQUANT_ENFORCE(count <= std::numeric_limits<std::uint16_t>::max(),
+                    "Tensor: too many bra or ket indices");
+    return static_cast<std::uint16_t>(count);
+  }
 
   /// @param column_symmetry_specified whether the column symmetry was spelled
   ///        out by the caller rather than defaulted; a *specified* value that
@@ -1047,6 +1114,25 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
     }
 
     check_identity_shape();
+
+    // canonicalization permutes the slots that a symmetry relates, and the
+    // variances stay where they are
+    if (slot_variances_) {
+      const SlotVariances &variances = *slot_variances_;
+      if ((symmetry_ != Symmetry::Nonsymm ||
+           column_symmetry_ != ColumnSymmetry::Nonsymm) &&
+          !(variances.bra.uniform(bra_.size()) &&
+            variances.ket.uniform(ket_.size())))
+        throw Exception(
+            "Tensor: the bra slots, and the ket slots, of a tensor that is "
+            "symmetric with respect to their permutation must have the same "
+            "variance");
+      if (braket_symmetry_ != BraKetSymmetry::Nonsymm &&
+          variances.bra != variances.ket)
+        throw Exception(
+            "Tensor: a bra-ket symmetric tensor must have the same variance "
+            "in each bra slot and the matching ket slot");
+    }
   }
 
   /// @throw Exception if this is an overlap or Kronecker delta (see
@@ -1061,6 +1147,33 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
       throw Exception(
           "Tensor: an overlap or Kronecker delta has exactly one bra and one "
           "ket index and no auxiliary index");
+  }
+
+  /// @return @p variances with each list made to fit the bundle of slots it
+  /// describes (see SlotVarianceList::fit)
+  SlotVariances fit_variances(const SlotVariances &variances) const {
+    return {.bra = variances.bra.fit(bra_.size()),
+            .ket = variances.ket.fit(ket_.size()),
+            .aux = variances.aux.fit(aux_.size())};
+  }
+
+  /// @return @p variances of a bundle of @p size slots, for the same bundle
+  /// resized to @p new_size slots: a bundle of one variance keeps it
+  static SlotVarianceList resized_variances(SlotVarianceList variances,
+                                            std::size_t size,
+                                            std::size_t new_size) {
+    return variances.specified() && variances.uniform(size)
+               ? SlotVarianceList(variances[0]).fit(new_size)
+               : variances.first(new_size);
+  }
+
+  /// @return a nonzero hash of the slot variances
+  /// @pre a variance is specified
+  std::size_t variance_key() const {
+    std::size_t key = hash::value(slot_variances_->bra.bits());
+    hash::combine(key, slot_variances_->ket.bits());
+    hash::combine(key, slot_variances_->aux.bits());
+    return key == 0 ? 1 : key;
   }
 
   /// @throw Exception unless this reference density (see
@@ -1080,6 +1193,9 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
       hash::combine(val, symmetry_);
       hash::combine(val, braket_symmetry_);
       hash::combine(val, column_symmetry_);
+      // only if specified, so that the hash of every other tensor is what it
+      // was before tensors had variances
+      if (slot_variances_) hash::combine(val, variance_key());
       // N.B. adjointness is baked into the label
       return val;
     };
@@ -1101,6 +1217,7 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
         this->symmetry() == that_cast.symmetry() &&
         this->braket_symmetry() == that_cast.braket_symmetry() &&
         this->column_symmetry() == that_cast.column_symmetry() &&
+        this->slot_variances_ == that_cast.slot_variances_ &&
         this->bra_rank() == that_cast.bra_rank() &&
         this->ket_rank() == that_cast.ket_rank() &&
         this->aux_rank() == that_cast.aux_rank()) {
@@ -1150,9 +1267,13 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
           that_cast.ket().end());
     }
 
-    return std::lexicographical_compare(this->aux().begin(), this->aux().end(),
-                                        that_cast.aux().begin(),
-                                        that_cast.aux().end());
+    if (this->aux() != that_cast.aux()) {
+      return std::lexicographical_compare(
+          this->aux().begin(), this->aux().end(), that_cast.aux().begin(),
+          that_cast.aux().end());
+    }
+
+    return this->slot_variances() < that_cast.slot_variances();
   }
 
   std::weak_ordering static_lexicographic_compare(
@@ -1207,7 +1328,13 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   ColumnSymmetry _column_symmetry() const override final {
     return column_symmetry_;
   }
+  SlotVariances _slot_variances() const override final {
+    return slot_variances();
+  }
   std::size_t _color() const override final { return 0; }
+  std::size_t _color_salt() const override final {
+    return slot_variances_ ? variance_key() : 0;
+  }
   bool _is_cnumber() const override final { return true; }
   std::wstring_view _label() const override final { return label_; }
   std::wstring _to_latex() const override final { return to_latex(); }
@@ -1238,6 +1365,11 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
     this->reset_hash_value();
     std::swap(bra_.value(), ket_.value());
     std::swap(bra_net_rank_, ket_net_rank_);
+    if (slot_variances_) {
+      SlotVariances variances = *slot_variances_;
+      std::swap(variances.bra, variances.ket);
+      slot_variances_ = detail::intern(variances);
+    }
 
     validate_indices();
     canonicalize_slots();

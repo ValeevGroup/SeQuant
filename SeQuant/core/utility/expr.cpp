@@ -202,6 +202,10 @@ std::string toplevel_diff(const Tensor &lhs, const Tensor &rhs) {
     return "Aux indices differ: " + diff_indices(lhs.ket(), rhs.ket());
   }
 
+  if (lhs.slot_variances() != rhs.slot_variances()) {
+    return "Slot variances differ";
+  }
+
   // Really, this shouldn't produce an empty diff as the objects compare as
   // non-equal but we have run out of ideas of what to check
   SEQUANT_ABORT("Unhandled difference between tensors");

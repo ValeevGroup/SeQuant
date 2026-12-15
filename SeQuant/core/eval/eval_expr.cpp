@@ -346,6 +346,13 @@ size_t hash_terminal_tensor(Tensor const& tnsr) noexcept {
   size_t h = 0;
   hash::combine(h, hash::value(tnsr.label()));
   hash::combine(h, hash_indices(tnsr.const_slots()));
+  // tensors of one label that differ in the variance of a slot hold
+  // different data
+  if (const auto variances = tnsr.slot_variances(); variances.specified()) {
+    hash::combine(h, hash::value(variances.bra.bits()));
+    hash::combine(h, hash::value(variances.ket.bits()));
+    hash::combine(h, hash::value(variances.aux.bits()));
+  }
   return h;
 }
 }  // namespace
@@ -434,8 +441,11 @@ ExprPtr factor_in_canonical_layout(EvalExprNode const& node) {
     a.push_back(ix);
   }
   return ex<Tensor>(std::move(label), bra(std::move(b)), ket(std::move(k)),
-                    aux(std::move(a)), t.symmetry(), t.braket_symmetry(),
-                    t.column_symmetry());
+                    aux(std::move(a)),
+                    TensorSymmetries{.perm = t.symmetry(),
+                                     .braket = t.braket_symmetry(),
+                                     .column = t.column_symmetry(),
+                                     .variance = t.slot_variances()});
 }
 
 ///
@@ -982,7 +992,8 @@ struct InlineContext {
   ///         that spells a bra-ket symmetric head with bra and ket swapped
   ///         names it too, unless another head with its label matches it as
   ///         written
-  /// \throw Exception if \p leaf matches a head but not its symmetries, or
+  /// \throw Exception if \p leaf matches a head but not its symmetries and
+  ///        slot variances, or
   ///        spells a conjugate-symmetric head swapped
   std::optional<TensorMatch> match(Tensor const& leaf) const {
     auto const it = by_label_.find(std::wstring(leaf.label()));
@@ -991,11 +1002,13 @@ struct InlineContext {
       Tensor const& head = heads_[k];
       if (leaf.symmetry() != head.symmetry() ||
           leaf.braket_symmetry() != head.braket_symmetry() ||
-          leaf.column_symmetry() != head.column_symmetry())
+          leaf.column_symmetry() != head.column_symmetry() ||
+          leaf.slot_variances() != head.slot_variances())
         throw Exception(
             "inline: leaf " + toUtf8(io::serialization::to_string(leaf)) +
             " names head " + toUtf8(io::serialization::to_string(head)) +
-            " but declares different symmetries; use result_as_tensor()");
+            " but declares different symmetries or slot variances; use "
+            "result_as_tensor()");
       return TensorMatch{.k = k, .swapped = swapped};
     };
     for (std::size_t k : it->second)
