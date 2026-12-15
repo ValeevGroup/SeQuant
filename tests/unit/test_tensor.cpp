@@ -16,14 +16,23 @@
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/meta.hpp>
 #include <SeQuant/core/op.hpp>
+#include <SeQuant/core/slotted_index.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
+#include <range/v3/algorithm/equal.hpp>
+#include <range/v3/iterator/operations.hpp>
+
+#include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <initializer_list>
 #include <map>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 // the `particle_symmetric` symmetry pack (column = Symm) is defined in
 // catch2_sequant.hpp and shared across the MBPT test TUs
@@ -895,4 +904,74 @@ TEST_CASE("overlap and Kronecker delta labels", "[elements]") {
     auto f = Tensor(L"f", bra{L"i_1"}, ket{L"i_2"});
     REQUIRE_NOTHROW(f.set_label(label));
   }
+}
+
+TEST_CASE("slots", "[elements]") {
+  using namespace sequant;
+
+  const Tensor t(L"B", bra{L"a_1", L"a_2"}, ket{L"i_1"}, aux{L"x_1"});
+  const auto check = [&](auto s) {
+    REQUIRE(s.size() == 4);
+    // each slot refers to the Index that the tensor holds
+    REQUIRE(&s[0].index() == &t.bra()[0]);
+    REQUIRE(&s[1].index() == &t.bra()[1]);
+    REQUIRE(&s[2].index() == &t.ket()[0]);
+    REQUIRE(&s[3].index() == &t.aux()[0]);
+    REQUIRE(s[0].type() == SlotType::Bra);
+    REQUIRE(s[1].type() == SlotType::Bra);
+    REQUIRE(s[2].type() == SlotType::Ket);
+    REQUIRE(s[3].type() == SlotType::Aux);
+    REQUIRE(s[0].ordinal() == 0);
+    REQUIRE(s[1].ordinal() == 1);
+    REQUIRE(s[2].ordinal() == 0);
+    REQUIRE(s[3].ordinal() == 0);
+    // a slot converts to its Index
+    const Index& i = s[2];
+    REQUIRE(i == Index{L"i_1"});
+    REQUIRE(SlottedIndex(s[2]) == SlottedIndex(Index{L"i_1"}, SlotType::Ket));
+  };
+  check(t.slots());
+  check(slots(static_cast<const AbstractTensor&>(t)));
+
+  // the indices alone
+  REQUIRE(ranges::equal(
+      t.slots(), container::svector<Index>{L"a_1", L"a_2", L"i_1", L"x_1"},
+      std::equal_to<Index>{}));
+  REQUIRE(
+      ranges::equal(as_indices(t.slots()),
+                    container::svector<Index>{L"a_1", L"a_2", L"i_1", L"x_1"}));
+  REQUIRE(&as_indices(slots(static_cast<const AbstractTensor&>(t)))[2] ==
+          &t.ket()[0]);
+  // a view of the slots can be held and iterated as const
+  const auto t_slots = t.slots();
+  std::size_t count = 0;
+  for (const Index& idx : t_slots) count += idx.nonnull();
+  REQUIRE(count == 4);
+
+  // the standard library accepts the view as a range and its iterators
+  static_assert(std::ranges::random_access_range<decltype(t.slots())>);
+  REQUIRE(std::ranges::all_of(t.slots(),
+                              [](const Index& idx) { return idx.nonnull(); }));
+  REQUIRE(std::vector<Index>(t_slots.begin(), t_slots.end()).size() == 4);
+
+  // an empty slot is a slot
+  const Tensor u(L"u", bra{Index{L"a_1"}, Index{}},
+                 ket{Index{L"i_1"}, Index{L"i_2"}});
+  const auto u_slots = u.slots();
+  REQUIRE(u_slots.size() == 4);
+  REQUIRE_FALSE(u_slots[1].index().nonnull());
+
+  // other tensor types have slots too
+  const auto op = ex<FNOperator>(cre{L"a_1"}, ann{L"i_1"});
+  auto op_slots = slots(op->as<AbstractTensor>());
+  REQUIRE(op_slots.size() == 2);
+  REQUIRE(op_slots[0].type() == SlotType::Bra);
+  REQUIRE(op_slots[0].index() == Index{L"i_1"});
+  REQUIRE(op_slots[1].type() == SlotType::Ket);
+  REQUIRE(op_slots[1].index() == Index{L"a_1"});
+
+  const auto p = ex<TensorPower>(ex<Tensor>(L"t", bra{L"a_1"}, ket{L"i_1"}), 2);
+  auto p_slots = slots(p->as<AbstractTensor>());
+  REQUIRE(p_slots.size() == 2);
+  REQUIRE(p_slots[1].index() == Index{L"i_1"});
 }

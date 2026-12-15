@@ -82,15 +82,17 @@ class ResultExpr {
   /// @return aux slots
   const IndexContainer &aux() const;
 
-  /// @return concatenated view of all slots (bra, ket, aux)
+  /// @return view of all slots, bra then ket then aux, each an IndexSlot that
+  /// refers to the Index in the slot and converts to it
   auto slots() const {
-    return ranges::views::concat(m_braIndices, m_ketIndices, m_auxIndices);
+    return detail::index_slots(m_braIndices, m_ketIndices, m_auxIndices);
   }
 
   /// @return view of all non-null indices across all slots (bra, ket, aux)
   auto indices() const {
     return ranges::views::filter(
-        slots(), [](const Index &idx) { return idx.nonnull(); });
+        ranges::views::concat(m_braIndices, m_ketIndices, m_auxIndices),
+        [](const Index &idx) { return idx.nonnull(); });
   }
 
   const ExprPtr &expression() const;

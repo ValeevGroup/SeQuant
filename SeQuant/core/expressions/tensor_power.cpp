@@ -142,7 +142,7 @@ AbstractTensor::const_any_view_rand TensorPower::_braketaux() const {
   return base_tensor()._braketaux();
 }
 
-AbstractTensor::const_any_view_rand TensorPower::_slots() const {
+AbstractTensor::const_any_slot_view_randsz TensorPower::_slots() const {
   return base_tensor()._slots();
 }
 

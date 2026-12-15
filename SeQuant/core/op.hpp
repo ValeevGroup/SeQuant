@@ -44,6 +44,7 @@
 #include <range/v3/range/traits.hpp>
 #include <range/v3/view/concat.hpp>
 #include <range/v3/view/counted.hpp>
+#include <range/v3/view/iota.hpp>
 #include <range/v3/view/reverse.hpp>
 #include <range/v3/view/transform.hpp>
 
@@ -1082,8 +1083,20 @@ class NormalOperator : public Operator<S>,
            ranges::views::transform(
                [](auto &&op) -> const Index & { return op.index(); });
   }
-  AbstractTensor::const_any_view_rand _slots() const override final {
+  AbstractTensor::const_any_view_rand _braketaux() const override final {
     return _braket();
+  }
+  AbstractTensor::const_any_slot_view_randsz _slots() const override final {
+    const std::size_t nbra = nannihilators();
+    // counts in 32 bits for the reason given in detail::index_slots
+    return ranges::views::iota(std::uint32_t{0},
+                               static_cast<std::uint32_t>(this->size())) |
+           ranges::views::transform([this, nbra](std::size_t i) {
+             return i < nbra
+                        ? IndexSlot(annihilators()[i].index(), SlotType::Bra, i)
+                        : IndexSlot(creators()[i - nbra].index(), SlotType::Ket,
+                                    i - nbra);
+           });
   }
   std::size_t _bra_rank() const override final { return nannihilators(); }
   std::size_t _bra_net_rank() const override final {

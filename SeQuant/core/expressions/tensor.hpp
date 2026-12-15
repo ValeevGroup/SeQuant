@@ -758,7 +758,7 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   /// aux)
   auto braketaux() const { return ranges::views::concat(bra_, ket_, aux_); }
   /// @return concatenated view of all slots (bra, ket, and aux)
-  auto slots() const { return ranges::views::concat(bra_, ket_, aux_); }
+  auto slots() const { return detail::index_slots(bra_, ket_, aux_); }
   /// @return concatenated view of all nonnull indices of this tensor (bra, ket
   /// and aux)
   auto braketaux_indices() const {
@@ -768,7 +768,8 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   /// @return concatenated view of all nonnull indices of this tensor
   auto indices() const {
     return ranges::views::filter(
-        slots(), [](const Index &idx) { return idx.nonnull(); });
+        ranges::views::concat(bra_, ket_, aux_),
+        [](const Index &idx) { return idx.nonnull(); });
   }
   /// @return view of the bra+ket slots
   /// @note this is to work around broken lookup rules
@@ -837,7 +838,7 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   /// @return number of indices
   std::size_t num_indices() const {
     return std::ranges::count_if(
-        slots(), [](const Index &idx) { return idx.nonnull(); });
+        braketaux(), [](const Index &idx) { return idx.nonnull(); });
   }
   /// @return number of indices in bra/ket
   /// @throw Exception if bra and ket ranks do not match
@@ -1188,7 +1189,7 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   AbstractTensor::const_any_view_rand _braketaux() const override final {
     return braketaux();
   }
-  AbstractTensor::const_any_view_rand _slots() const override final {
+  AbstractTensor::const_any_slot_view_randsz _slots() const override final {
     return slots();
   }
   std::size_t _bra_rank() const override final { return bra_rank(); }

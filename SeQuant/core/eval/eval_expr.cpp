@@ -325,7 +325,7 @@ namespace {
 template <typename T>
 size_t hash_indices(T const& indices) noexcept {
   size_t h = 0;
-  for (auto const& idx : indices) {
+  for (Index const& idx : indices) {
     hash::combine(h, hash::value(idx.space().type().to_int32()));
     hash::combine(h, hash::value(idx.space().qns().to_int32()));
     if (idx.basis().has_basis_instance()) {

@@ -12,6 +12,7 @@
 #include <SeQuant/core/expressions/expr_algorithms.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 
@@ -125,6 +126,9 @@ class AbstractTensor {
   using const_any_view_randsz =
       ranges::any_view<const Index&, ranges::category::random_access |
                                          ranges::category::sized>;
+  using const_any_slot_view_randsz =
+      ranges::any_view<IndexSlot, ranges::category::random_access |
+                                      ranges::category::sized>;
   using any_view_rand =
       ranges::any_view<Index&, ranges::category::random_access>;
   using any_view_randsz =
@@ -159,9 +163,10 @@ class AbstractTensor {
   virtual const_any_view_rand _braketaux() const {
     throw missing_instantiation_for("_braketaux");
   }
-  /// accesses all slots
-  /// @return view of a not necessarily contiguous range of Index objects
-  virtual const_any_view_rand _slots() const {
+  /// accesses all slots, whatever their types
+  /// @return view of the slots as IndexSlot objects, each of which refers to
+  /// the Index in the slot (null if the slot is empty) and converts to it
+  virtual const_any_slot_view_randsz _slots() const {
     throw missing_instantiation_for("_slots");
   }
   /// @return the number of bra slots (some may be empty, hence this is the
@@ -397,8 +402,9 @@ class AbstractTensor {
 /// objects.
 /// @{
 inline auto braket(const AbstractTensor& t) { return t._braket(); }
-inline auto braketaux(const AbstractTensor& t) { return t._slots(); }
-/// @return a view of all slots
+inline auto braketaux(const AbstractTensor& t) { return t._braketaux(); }
+/// @return a view of the slots of @p t , bra then ket then aux, each an
+/// IndexSlot that refers to the Index held by @p t and converts to it
 inline auto slots(const AbstractTensor& t) { return t._slots(); }
 inline auto bra_rank(const AbstractTensor& t) { return t._bra_rank(); }
 inline auto bra_net_rank(const AbstractTensor& t) { return t._bra_net_rank(); }

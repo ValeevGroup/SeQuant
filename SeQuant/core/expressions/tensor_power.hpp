@@ -92,7 +92,7 @@ class TensorPower : public Expr, public AbstractTensor {
   const_any_view_randsz _aux() const override;
   const_any_view_rand _braket() const override;
   const_any_view_rand _braketaux() const override;
-  const_any_view_rand _slots() const override;
+  const_any_slot_view_randsz _slots() const override;
   std::size_t _bra_rank() const override;
   std::size_t _bra_net_rank() const override;
   std::size_t _ket_rank() const override;

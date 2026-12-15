@@ -105,8 +105,10 @@ inline bool same_block(const Tensor &lhs, const Tensor &rhs) {
   for (auto lit = lhs_slots.begin(), rit = rhs_slots.begin();
        lit != lhs_slots.end(); ++lit, ++rit) {
     SEQUANT_ASSERT(rit != rhs_slots.end());
-    if (lit->nonnull() != rit->nonnull() ||
-        (lit->nonnull() && !same_slot_type(*lit, *rit))) {
+    const Index &lidx = *lit;
+    const Index &ridx = *rit;
+    if (lidx.nonnull() != ridx.nonnull() ||
+        (lidx.nonnull() && !same_slot_type(lidx, ridx))) {
       return false;
     }
   }

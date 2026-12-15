@@ -172,9 +172,9 @@ std::string toplevel_diff(const Tensor &lhs, const Tensor &rhs) {
            toUtf8(rhs.label());
   }
 
-  if (lhs.slots().size() != rhs.slots().size()) {
-    return std::to_string(lhs.slots().size()) + " indices vs. " +
-           std::to_string(rhs.slots().size()) + " indices";
+  if (lhs.num_slots() != rhs.num_slots()) {
+    return std::to_string(lhs.num_slots()) + " indices vs. " +
+           std::to_string(rhs.num_slots()) + " indices";
   }
 
   if (lhs.symmetry() != rhs.symmetry()) {
@@ -875,7 +875,8 @@ ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
     auto target_slots = slots(target.expr().as<AbstractTensor>());
     auto replacement_indices = get_used_indices(replacement);
 
-    for (const auto &[i, idx] : ranges::views::enumerate(target_slots)) {
+    for (const auto &[i, slot] : ranges::views::enumerate(target_slots)) {
+      const Index &idx = slot;
       if (!idx.nonnull()) {
         continue;
       }
@@ -916,8 +917,10 @@ ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
 
               container::map<Index, Index> replacements;
               for (std::size_t i : index_mapping) {
-                if (target_slots[i] != current_slots[i]) {
-                  replacements[target_slots[i]] = current_slots[i];
+                const Index &target_idx = target_slots[i];
+                const Index &current_idx = current_slots[i];
+                if (target_idx != current_idx) {
+                  replacements[target_idx] = current_idx;
                 }
               }
 

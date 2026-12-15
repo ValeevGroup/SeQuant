@@ -771,7 +771,7 @@ bool reduce_wick_impl(std::shared_ptr<Product> &expr,
       expr->visit([&all_noncovariant_indices](const ExprPtr &ex) {
         if (ex.is<AbstractTensor>()) {
           auto &t = ex.template as<AbstractTensor>();
-          for (auto &idx : slots(t)) {
+          for (const Index &idx : slots(t)) {
             if (idx.has_proto_indices()) all_noncovariant_indices.emplace(idx);
           }
           const auto tlabel = t._label();

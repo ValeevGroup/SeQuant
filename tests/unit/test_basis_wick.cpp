@@ -176,7 +176,7 @@ TEST_CASE("basis-wick-contractions", "[algorithms][wick][basis]") {
     const auto metrics = tensors_labelled(r, reserved::overlap_label());
     REQUIRE(metrics.size() == 1);
     container::svector<IndexBasis::optional_instance> instances;
-    for (auto const& idx : metrics[0]->_slots())
+    for (Index const& idx : metrics[0]->_slots())
       instances.push_back(idx.basis().basis_instance());
     CHECK(
         (instances == container::svector<IndexBasis::optional_instance>{1, 2} ||
@@ -202,7 +202,7 @@ TEST_CASE("basis-wick-contractions", "[algorithms][wick][basis]") {
     REQUIRE(deltas.size() == 2);
     std::size_t projected = 0;
     for (auto const* t : deltas)
-      for (auto const& idx : t->_slots())
+      for (Index const& idx : t->_slots())
         if (idx.basis().basis_instance() == 1 && idx != x) {
           CHECK(idx.basis().name() == L"ã");
           ++projected;
@@ -265,13 +265,13 @@ TEST_CASE("basis-wick-reduce", "[algorithms][wick][basis]") {
   };
   auto instances = [](AbstractTensor const& t) {
     container::svector<IndexBasis::optional_instance> result;
-    for (auto const& idx : t._slots())
+    for (Index const& idx : t._slots())
       result.push_back(idx.basis().basis_instance());
     return result;
   };
   auto slots = [](AbstractTensor const& t) {
     container::svector<Index> result;
-    for (auto const& idx : t._slots()) result.push_back(idx);
+    for (Index const& idx : t._slots()) result.push_back(idx);
     return result;
   };
 

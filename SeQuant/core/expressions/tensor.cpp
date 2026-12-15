@@ -89,7 +89,7 @@ namespace {
 /// protoindices included
 bool has_repeated_index(const AbstractTensor &t) {
   container::set<Index> seen;
-  for (const auto &idx : t._slots()) {
+  for (const Index &idx : t._slots()) {
     if (!seen.insert(idx).second) return true;
     for (const auto &proto : idx.proto_indices())
       if (!seen.insert(proto).second) return true;
