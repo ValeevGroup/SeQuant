@@ -126,7 +126,8 @@ V1
    IndexGroup      | '{' IndexList? ( ';' IndexList? ( ';' IndexList? )? )? '}'     | Meaning is {<bra>;<ket>;<aux>}
                    | '^{' IndexList? '}_{' IndexList '}'                            | Meaning is ^{<ket>}_{<bra>} (no aux)
                    | '_{' IndexList? '}^{' IndexList '}'                            | Meaning is _{<bra>}^{<ket>} (no aux)
-   IndexList       Index ( ',' Index )?
+   IndexList       SlotIndex ( ',' SlotIndex )?
+   SlotIndex       [˄^˅_]? Index                                                    The mark gives the variance of the slot: ˄ (or ^) contravariant, ˅ (or _) covariant; none if unspecified
    Index           BaseKey '_'? Integer IndexDomain?
    IndexDomain     '<' (ProtoLabel (',' ProtoLabel)*)? (';' Integer)? '>'           ';Integer' (signed, 32-bit) names a non-default index basis instance; absent when BaseKey is itself the label of a registered basis instance
    ProtoLabel      BaseKey '_'? Integer ( '<' ';' Integer '>' )?                    May carry only a domainless instance (no nested protos); same rule for a named basis
@@ -141,6 +142,10 @@ permutational :class:`Symmetry <sequant::Symmetry>` (``A`` = Antisymm, ``S`` = S
 :class:`BraKetSymmetry <sequant::BraKetSymmetry>` (``S`` = Symm, ``C`` = Conjugate, ``N`` = Nonsymm); and the final ``[SN]`` is its
 :class:`ColumnSymmetry <sequant::ColumnSymmetry>` (``S`` = Symm, ``N`` = Nonsymm — this field has no Conjugate case). A tensor's trailing
 ``:A-C-S`` in the example below therefore reads "antisymmetric, conjugate bra-ket symmetric, symmetric column".
+
+The :enum:`variance <sequant::SlotVariance>` of a slot is written as a mark before the index in it: ``t{˄a_1;˅i_1}`` has a contravariant
+bra slot and a covariant ket slot, and ``B{˄a_1,a_2;i_1}`` specifies the variance of its first bra slot only. The marks are ``˄`` (U+02C4)
+and ``˅`` (U+02C5); ``^`` and ``_`` are read as the same. The slots of an operator have no variance.
 
 A power is written ``base^(exponent)``, e.g. ``D{i_1,i_2;a_1,a_2}^(-1)``; besides a number or a variable, the base may also be a tensor, which yields a
 :class:`sequant::TensorPower`.

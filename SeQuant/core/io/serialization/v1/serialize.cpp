@@ -26,6 +26,28 @@ std::wstring serialize_indices(Range&& indices,
   });
 }
 
+/// like serialize_indices(), with each index preceded by the mark of the
+/// variance of its slot, if specified
+template <typename Range>
+std::wstring serialize_slots(Range&& indices, SlotVarianceList variances,
+                             const SerializationOptions& options) {
+  std::size_t slot = 0;
+  return join_strings<std::wstring>(indices, L",", [&](const Index& idx) {
+    std::wstring mark;
+    switch (variances[slot++]) {
+      case SlotVariance::Contravariant:
+        mark = L"\u02C4";
+        break;
+      case SlotVariance::Covariant:
+        mark = L"\u02C5";
+        break;
+      case SlotVariance::Unspecified:
+        break;
+    }
+    return mark + v1::to_string(idx, options);
+  });
+}
+
 template <typename Range>
 std::wstring serialize_ops(const Range& ops,
                            const SerializationOptions& options) {
@@ -287,16 +309,20 @@ std::wstring to_string(const Index& index, const SerializationOptions&) {
 
 std::wstring to_string(AbstractTensor const& tensor,
                        const SerializationOptions& options) {
+  const SlotVariances variances = tensor._slot_variances();
   std::wstring serialized(tensor._label());
-  serialized += L"{" + detail::serialize_indices(tensor._bra(), options);
+  serialized +=
+      L"{" + detail::serialize_slots(tensor._bra(), variances.bra, options);
   if (tensor._ket_rank() > 0) {
-    serialized += L";" + detail::serialize_indices(tensor._ket(), options);
+    serialized +=
+        L";" + detail::serialize_slots(tensor._ket(), variances.ket, options);
   }
   if (tensor._aux_rank() > 0) {
     if (tensor._ket_rank() == 0) {
       serialized += L";";
     }
-    serialized += L";" + detail::serialize_indices(tensor._aux(), options);
+    serialized +=
+        L";" + detail::serialize_slots(tensor._aux(), variances.aux, options);
   }
   serialized += L"}";
 

@@ -1240,4 +1240,71 @@ TEST_CASE("slot variance", "[elements]") {
     auto p_slots = slots(p->as<AbstractTensor>());
     REQUIRE(p_slots[0].variance() == X);
   }
+
+  SECTION("serialization") {
+    for (const auto* str :
+         {L"t{˄a_1;˄i_1}:N-N-N", L"B{˄a_1;˅i_1;˅x_1}:N-N-N",
+          L"h{˅p_1;˅p_2}:N-S-N", L"B{a_1;i_1;˄x_1}:N-N-N",
+          L"B{˄a_1,˅a_2;i_1,˄i_2}:N-N-N", L"t{˄a_1<i_1,i_2>;˅i_1<;2>}:N-N-N",
+          L"t{˄a_1;˄i_1}:N-N-N^(2)",
+          L"2 t{˄a_1;˄i_1}:N-N-N * g{˅i_1;˅a_1}:N-N-N"}) {
+      CAPTURE(toUtf8(std::wstring(str)));
+      REQUIRE(serialize(deserialize(str)) == str);
+    }
+    REQUIRE(deserialize(L"t{˄a_1;˄i_1}")->as<Tensor>().slot_variances() ==
+            contra);
+    REQUIRE(deserialize(L"B{˄a_1,˅a_2;i_1,˄i_2}:N-N-N")
+                ->as<Tensor>()
+                .slot_variances() ==
+            SlotVariances{.bra = {X, C}, .ket = {U, X}});
+    // ^ and _ are read as ˄ and ˅
+    REQUIRE(*deserialize(L"B{^a_1,_a_2;i_1,^i_2}:N-N-N") ==
+            *deserialize(L"B{˄a_1,˅a_2;i_1,˄i_2}:N-N-N"));
+    // in the other spelling of the slots too
+    REQUIRE(*deserialize(L"t_{˄a_1}^{˅i_1}") == *deserialize(L"t{˄a_1;˅i_1}"));
+    REQUIRE(*deserialize(L"t^{_i_1}_{^a_1}") == *deserialize(L"t{˄a_1;˅i_1}"));
+    // the marks are written whether or not the symmetries are
+    REQUIRE(serialize(deserialize(L"t{˄a_1;˅i_1}"), {.annot_symm = false}) ==
+            L"t{˄a_1;˅i_1}");
+    // a tensor without variances is written as before
+    REQUIRE(serialize(deserialize(L"t{a_1;i_1}:N-N-N")) == L"t{a_1;i_1}:N-N-N");
+
+    // only an index in a slot is marked
+    REQUIRE_THROWS_AS(deserialize(L"t{a_1<˄i_1>;i_1}"),
+                      io::serialization::SerializationError);
+    REQUIRE_THROWS_AS(deserialize(L"t{˄˄a_1;i_1}"),
+                      io::serialization::SerializationError);
+    REQUIRE_THROWS_AS(deserialize(L"t{a_1˄;i_1}"),
+                      io::serialization::SerializationError);
+    // more slots than a tensor can have variances of
+    {
+      std::wstring many = L"t{˄a_1";
+      for (std::size_t i = 2; i <= SlotVarianceList::max_size + 1; ++i)
+        many += L",a_" + std::to_wstring(i);
+      REQUIRE_THROWS_AS(deserialize(many + L";}:N-N-N"),
+                        io::serialization::SerializationError);
+    }
+    // the symmetries of the tensor constrain the variances
+    REQUIRE_THROWS_AS(deserialize(L"h{˄p_1;˅p_2}:N-S-N"), Exception);
+    REQUIRE_THROWS_AS(deserialize(L"g{˄a_1,˅a_2;i_1,i_2}:A"), Exception);
+    // operators have no variances
+    REQUIRE_THROWS_AS(deserialize(L"a{˄i_1;a_1}:A-N-S"),
+                      io::serialization::SerializationError);
+
+    // the head of a result carries them
+    const auto r = deserialize<ResultExpr>(L"R{˄a_1;˅i_1}:N-N-N = f{a_1;i_1}");
+    REQUIRE(r.slot_variances() == mixed);
+    REQUIRE(r.result_as_tensor().slot_variances() == r.slot_variances());
+    REQUIRE(r.clone() == r);
+    REQUIRE(serialize(r).starts_with(L"R{˄a_1;˅i_1}:N-N-N = "));
+    const auto groups =
+        r.index_particle_grouping<container::svector<SlottedIndex>>();
+    REQUIRE(groups.size() == 1);
+    REQUIRE(groups[0][0].variance() == X);
+    REQUIRE(groups[0][1].variance() == C);
+    const auto ext = external_indices(r.result_as_tensor());
+    REQUIRE(ext.size() == 1);
+    REQUIRE(ext[0][0].variance() == X);
+    REQUIRE(ext[0][1].variance() == C);
+  }
 }
