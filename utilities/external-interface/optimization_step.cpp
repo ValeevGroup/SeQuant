@@ -1,7 +1,10 @@
 #include "optimization_step.hpp"
+#include "merge_inputs.hpp"
 #include "processing_data.hpp"
 #include "processing_step_factory.hpp"
 #include "utils.hpp"
+
+#include <range/v3/view/concat.hpp>
 
 #include <SeQuant/core/eval/eval_expr.hpp>
 #include <SeQuant/core/eval/eval_node_compare.hpp>
@@ -19,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <iostream>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -95,6 +99,8 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
     } else if (key == "batch") {
       set_batch_options(value);
       batch_given = true;
+    } else if (key == "global") {
+      set_global_options(value);
     } else if (key == "prune_outer_products") {
       if (!value.is_boolean()) {
         throw Exception("Value for " + kind() + " option '" + key +
@@ -121,6 +127,12 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
                     " option 'cse' = 'subnet' requires the 'DenseFLOPs' "
                     "objective");
   }
+  if (global_.has_value()) {
+    if (!properties(objective).additive) {
+      throw Exception(kind() +
+                      " option 'global' requires an additive objective");
+    }
+  }
   if (options_.batch_policy.persistent_only && !replay_.has_value()) {
     throw Exception(kind() +
                     " option 'batch.persistent_only' requires the 'replay' "
@@ -136,6 +148,79 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
                     " objective 'DenseTimeSpaceBatched' requires the 'batch' "
                     "option");
   }
+}
+
+void OptimizationStep::set_global_options(const nlohmann::json &options) {
+  const std::string name = kind() + ".global";
+  GlobalSettings settings;
+
+  if (options.is_boolean()) {
+    if (!options.get<bool>()) {
+      global_.reset();
+      return;
+    }
+    global_ = std::move(settings);
+    return;
+  }
+  if (!options.is_object()) {
+    throw Exception("Value for " + kind() +
+                    " option 'global' must be a boolean or an object");
+  }
+
+  for (const auto &[key, value] : options.items()) {
+    if (key == "merge_inputs") {
+      settings.merge.set(value, key, name);
+    } else if (key == "report") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a boolean");
+      }
+      settings.report = value.get<bool>();
+    } else if (key == "method") {
+      std::string method_name;
+      nlohmann::json method_options = nlohmann::json::object();
+      if (value.is_string()) {
+        method_name = value.get<std::string>();
+      } else if (value.is_object() && value.contains("name") &&
+                 value.at("name").is_string()) {
+        method_name = value.at("name").get<std::string>();
+        method_options = value;
+        method_options.erase("name");
+      } else {
+        throw Exception("Value for option 'method' for " + name +
+                        " must be a string or an object with a string 'name'");
+      }
+
+      if (method_name == "coordinate_descent") {
+        opt::CoordinateDescent method;
+        for (const auto &[k, v] : method_options.items()) {
+          if (k == "max_iterations" && v.is_number_unsigned()) {
+            method.max_iterations = v.get<std::size_t>();
+          } else if (k == "max_iterations") {
+            throw Exception("Option 'max_iterations' of method '" +
+                            method_name + "' for " + name +
+                            " must be an unsigned integer");
+          } else if (k == "block_moves") {
+            if (!v.is_boolean()) {
+              throw Exception("Option 'block_moves' of method '" + method_name +
+                              "' for " + name + " must be a boolean");
+            }
+            method.block_moves = v.get<bool>();
+          } else {
+            throw Exception("Unknown option '" + k + "' for method '" +
+                            method_name + "' of " + name);
+          }
+        }
+        settings.method = method;
+      } else {
+        throw Exception("Unknown method '" + method_name + "' for " + name);
+      }
+    } else {
+      throw Exception("Unknown option key for " + name + ": '" + key + "'");
+    }
+  }
+
+  global_ = std::move(settings);
 }
 
 OptimizationStep::OptimizationStep() {
@@ -416,6 +501,9 @@ std::size_t OptimizationStep::run(std::string_view step_id,
                                   const std::vector<std::string_view> &inputs) {
   check_batch_spaces();
 
+  if (global_.has_value() && !replay_.has_value())
+    return run_global(step_id, ctx, inputs);
+
   if (!replay_.has_value()) {
     return OneByOneProcessingStep<ExpressionData, true,
                                   InputAccess::WorkingCopy>::run(step_id, ctx,
@@ -441,19 +529,17 @@ std::size_t OptimizationStep::run(std::string_view step_id,
   std::vector<std::optional<ExprPtr>> symmetrizers;
   // The inputs, which may have been consumed by now (their IDs are still valid)
   std::vector<ExecutionContext::Data<ProcessingData>> input_data;
+  std::vector<WorkingCopy<ExpressionData>> working;
   for (std::string_view input : inputs) {
     for (const ExecutionContext::Data<ProcessingData> &current :
          ctx.get_data(input)) {
       SEQUANT_ASSERT(!current.associated_ids.empty());
 
       try {
-        WorkingCopy<ExpressionData> working =
-            ctx.working_copy<ExpressionData>(current);
+        working.push_back(ctx.working_copy<ExpressionData>(current));
 
-        for (ResultExpr &expr : working.data.expressions) {
+        for (ResultExpr &expr : working.back().data.expressions) {
           symmetrizers.push_back(optimize_unsymmetrized(expr, options_));
-          trees.push_back(to_tree(expr));
-          tree_to_input.push_back(input_data.size());
         }
       } catch (const std::exception &e) {
         throw Exception("Error in " + kind() + " on input " +
@@ -462,6 +548,17 @@ std::size_t OptimizationStep::run(std::string_view step_id,
       }
 
       input_data.push_back(current);
+    }
+  }
+
+  if (global_.has_value()) {
+    apply_global(step_id, input_data, working);
+  }
+
+  for (std::size_t i = 0; i < working.size(); ++i) {
+    for (ResultExpr &expr : working[i].data.expressions) {
+      trees.push_back(to_tree(expr));
+      tree_to_input.push_back(i);
     }
   }
   const std::size_t n_inputs = input_data.size();
@@ -564,6 +661,108 @@ std::size_t OptimizationStep::run(std::string_view step_id,
   }
 
   return n_outputs;
+}
+
+void OptimizationStep::apply_global(
+    std::string_view step_id,
+    const std::vector<ExecutionContext::Data<ProcessingData>> &datasets,
+    std::vector<WorkingCopy<ExpressionData>> &working) {
+  const GlobalSettings &settings = *global_;
+
+  // The scope (pool) of each dataset. Datasets in no group are a scope of
+  // their own, like in the cse step.
+  std::size_t n_pools = settings.merge.size();
+  std::vector<std::size_t> pool_of =
+      settings.merge.assign(datasets, kind() + ".global");
+  for (std::size_t &pool : pool_of) {
+    if (pool == settings.merge.size()) pool = n_pools++;
+  }
+
+  opt::GlobalOptimizationOptions global_options;
+  global_options.optimize = options_;
+  global_options.method = settings.method;
+
+  for (std::size_t pool = 0; pool < n_pools; ++pool) {
+    std::vector<ExprPtr> roots;
+    std::vector<ResultExpr *> targets;
+    for (std::size_t i = 0; i < datasets.size(); ++i) {
+      if (pool_of[i] != pool) continue;
+      for (ResultExpr &expr : working[i].data.expressions) {
+        roots.push_back(expr.expression());
+        targets.push_back(&expr);
+      }
+    }
+    if (roots.empty()) continue;
+
+    const opt::GlobalOptimizationReport report =
+        opt::global_optimize(roots, global_options);
+    for (std::size_t k = 0; k < roots.size(); ++k) {
+      targets[k]->expression() = std::move(roots[k]);
+    }
+
+    if (settings.report) {
+      std::cerr << "[" << kind() << " " << step_id << " global] pool " << pool
+                << ": " << report.n_refactored << "/" << report.n_terms
+                << " terms, " << report.iterations << " sweeps, "
+                << report.n_changed << " changes (" << report.n_block_moves
+                << " block moves), unique cost " << report.cost_standalone
+                << " -> " << report.cost_global << "; " << report.n_shared_nets
+                << " subnetworks in >= 2 terms, " << report.n_shared_nets_split
+                << " of them factored in more than one way\n";
+    }
+  }
+}
+
+std::size_t OptimizationStep::run_global(
+    std::string_view step_id, ExecutionContext &ctx,
+    const std::vector<std::string_view> &inputs) {
+  SEQUANT_ASSERT(global_.has_value());
+
+  std::vector<ExecutionContext::Data<ProcessingData>> datasets;
+  for (std::string_view input : inputs) {
+    for (const ExecutionContext::Data<ProcessingData> &current :
+         ctx.get_data(input)) {
+      datasets.push_back(current);
+    }
+  }
+
+  std::vector<WorkingCopy<ExpressionData>> working;
+  working.reserve(datasets.size());
+  for (const auto &current : datasets) {
+    working.push_back(ctx.working_copy<ExpressionData>(current));
+  }
+
+  // Stage 1 is the regular optimization
+  std::vector<std::vector<std::optional<ExprPtr>>> symmetrizers(
+      datasets.size());
+  for (std::size_t i = 0; i < datasets.size(); ++i) {
+    try {
+      for (ResultExpr &expr : working[i].data.expressions) {
+        symmetrizers[i].push_back(optimize_unsymmetrized(expr, options_));
+      }
+    } catch (const std::exception &e) {
+      throw Exception("Error in " + kind() + " on input " +
+                      std::string(datasets[i].associated_ids.front()) + ": " +
+                      e.what());
+    }
+  }
+
+  apply_global(step_id, datasets, working);
+
+  detail::AliasPropagator propagator(ctx, step_id);
+  for (std::size_t i = 0; i < datasets.size(); ++i) {
+    for (std::size_t k = 0; k < working[i].data.expressions.size(); ++k) {
+      push_symmetrizer(working[i].data.expressions[k],
+                       std::move(symmetrizers[i][k]));
+    }
+    ctx.set_data(step_id, i, std::move(working[i].data));
+    propagator.record(datasets[i].associated_ids,
+                      datasets[i].associated_group_ids, i, 1,
+                      /* alias_source = */ false);
+  }
+  propagator.flush();
+
+  return datasets.size();
 }
 
 std::size_t OptimizationStep::process(std::string_view id_prefix,

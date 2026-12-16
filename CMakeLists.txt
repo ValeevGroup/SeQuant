@@ -577,6 +577,8 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/optimize.hpp
         SeQuant/core/optimize/schedule_pin.cpp
         SeQuant/core/optimize/schedule_pin.hpp
+        SeQuant/core/optimize/global_optimization.cpp
+        SeQuant/core/optimize/global_optimization.hpp
         SeQuant/core/optimize/single_term.hpp
         SeQuant/core/optimize/single_term_detail.hpp
         SeQuant/core/optimize/sum.cpp
