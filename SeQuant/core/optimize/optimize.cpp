@@ -104,26 +104,7 @@ ExprPtr single_term_dp(Product const& prod, OptimizeOptions const& opts,
   // Build the cost knobs field-by-field from OptimizeOptions / its BatchPolicy.
   // Batching config (both role predicates, batch_target_size, inner_pow,
   // batch_persistent_only) travels on CostParams.
-  CostParams cost;
-  cost.is_volatile_leaf = opts.batch_policy.is_volatile_leaf;
-  cost.volatile_weight = opts.volatile_weight;
-  cost.footprint_weight = opts.footprint_weight;
-  cost.peak_flops_tolerance = opts.peak_flops_tolerance;
-  cost.roofline = opts.roofline;
-  cost.accumulation_factor = opts.batch_policy.accumulation_factor;
-  cost.hold = opts.batch_policy.hold;
-  cost.infeasible_peak_slack = opts.batch_policy.infeasible_peak_slack;
-  cost.infeasible_is_error = opts.batch_policy.infeasible_is_error;
-  cost.peak_threshold = opts.batch_policy.peak_threshold;
-  cost.prune_outer_products = opts.prune_outer_products;
-  cost.batch_spectator_indices = opts.batch_policy.batch_spectator_indices;
-  cost.is_batchable_contracted_index =
-      opts.batch_policy.is_batchable_contracted_index;
-  cost.is_batchable_external_index =
-      opts.batch_policy.is_batchable_external_index;
-  cost.batch_target_size = opts.batch_policy.batch_target_size;
-  cost.inner_pow = opts.inner_pow;
-  cost.batch_persistent_only = opts.batch_policy.persistent_only;
+  CostParams const cost = cost_params(opts);
   if (opts.objective_function == ObjectiveFunction::DenseFLOPs)
     return opt::single_term_opt<ObjectiveFunction::DenseFLOPs>(
         prod, opts.idx_to_extent, subnet_cse, cost);
