@@ -62,7 +62,13 @@ void CSEStep::set_options(const nlohmann::json &options) {
                         " expects an unsigned integer");
       }
 
-      min_usage_ = value.get<std::size_t>();
+      settings_.min_usage = value.get<std::size_t>();
+    } else if (key == "nested") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + kind() +
+                        " expects a boolean");
+      }
+      settings_.nested = value.get<bool>();
     } else if (key == "merge_inputs") {
       merge_all_ = false;
       merge_groups_.clear();
@@ -131,7 +137,7 @@ template <std::ranges::random_access_range ExprRange,
           std::ranges::random_access_range Expr2Inp>
 std::optional<ExportTreeData> perform_cse(
     ExprRange &&exprs, InputRange &&inputs, Expr2Inp &&expr_to_input,
-    const std::vector<std::size_t> &root_ids, std::size_t min_usage) {
+    const std::vector<std::size_t> &root_ids, const CSESettings &settings) {
   if (std::ranges::empty(exprs)) {
     return {};
   }
@@ -140,7 +146,9 @@ std::optional<ExportTreeData> perform_cse(
   output.entries.reserve(exprs.size());
 
   opt::CSEOptions<ExportNode<>> cse_opts;
-  cse_opts.filter_predicate = opt::min_usage_filter<ExportNode<>>(min_usage);
+  cse_opts.filter_predicate =
+      opt::min_usage_filter<ExportNode<>>(settings.min_usage);
+  cse_opts.nested = settings.nested;
 
   // Expressions can only share subexpressions if they are batched identically
   std::vector<std::optional<std::vector<Index>>> expr_batch_indices;
@@ -276,7 +284,8 @@ std::optional<ExportTreeData> perform_cse(
 }
 
 std::optional<ExportTreeData> perform_merged_cse(
-    std::vector<WorkingCopy<ExportTreeData>> &inputs, std::size_t min_usage) {
+    std::vector<WorkingCopy<ExportTreeData>> &inputs,
+    const CSESettings &settings) {
   std::vector<ExportNode<>> expressions;
   std::vector<std::size_t> root_ids;
   std::vector<std::size_t> expr_to_input;
@@ -291,7 +300,7 @@ std::optional<ExportTreeData> perform_merged_cse(
   std::optional<ExportTreeData> result = perform_cse(
       expressions,
       inputs | std::views::transform(&WorkingCopy<ExportTreeData>::data),
-      expr_to_input, root_ids, min_usage);
+      expr_to_input, root_ids, settings);
 
   if (!result.has_value()) {
     // The inputs remain unchanged
@@ -428,7 +437,7 @@ std::size_t CSEStep::run(std::string_view step_id, ExecutionContext &ctx,
     }
 
     std::optional<ExportTreeData> result =
-        perform_merged_cse(group_inputs, min_usage_);
+        perform_merged_cse(group_inputs, settings_);
 
     const std::string output_id =
         std::string(step_id) + "." + std::to_string(total_outputs);
@@ -486,7 +495,7 @@ std::size_t CSEStep::process(std::string_view id_prefix, std::size_t id_start,
   std::optional<ExportTreeData> result = perform_cse(
       expressions, std::ranges::subrange(&input.data, &input.data + 1),
       ranges::views::repeat_n(0, input.data.entries.size()), root_ids,
-      min_usage_);
+      settings_);
 
   if (result.has_value()) {
     ctx.set_data(id_prefix, id_start, std::move(result.value()));

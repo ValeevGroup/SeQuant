@@ -326,6 +326,12 @@ step rather than after it (see the note under :code:`dependencies`).
      - Minimum number of times a given subexpression has to be used in order to be eligible for subexpression elimination.
      - 2
      - No
+   * - :code:`nested`
+     - Whether to look for common subexpressions also inside the definitions of the intermediates found so far (repeating the search until none is
+       left). Without it, only maximal common subtrees are extracted, and a subexpression that is shared but sits inside the definition of another
+       intermediate is computed once per such definition.
+     - true
+     - No
    * - :code:`merge_inputs`
      - Whether multiple inputs shall be merged together in order to undergo combined rather than individual CSE.
        Instead of a boolean, an array of input IDs/aliases can be given, in which case merging happens only within the
