@@ -97,6 +97,32 @@ enum class ObjectiveFunction : std::uint8_t {
   DensePeakSizeBatched = DenseSpaceTimeBatched
 };
 
+/// \brief Properties of an objective (cost) function.
+struct ObjectiveProperties {
+  /// Whether the cost of an evaluation tree is the sum of per-contraction costs
+  /// that depend on the contraction only. A secondary criterion that merely
+  /// breaks ties (e.g. peak memory for DenseTimeSpace, whose main cost is the
+  /// operation count) does not affect this. Only additive objectives allow to
+  /// optimize several terms jointly, where a contraction that has been
+  /// computed already costs nothing the next time.
+  bool additive = false;
+};
+
+/// \returns the properties of \p objective
+constexpr ObjectiveProperties properties(ObjectiveFunction objective) noexcept {
+  switch (objective) {
+    case ObjectiveFunction::DenseFLOPs:
+    case ObjectiveFunction::DenseSize:
+    case ObjectiveFunction::DenseTimeSpace:
+      return {.additive = true};
+    case ObjectiveFunction::DenseSpaceTime:
+    case ObjectiveFunction::DenseSpaceTimeBatched:
+    case ObjectiveFunction::DenseTimeSpaceBatched:
+      return {.additive = false};
+  }
+  return {};
+}
+
 /// Whether to reorder summands so terms with shared intermediates appear
 /// closer to each other.
 enum class ReorderSum : std::uint8_t { Reorder, NoReorder };
@@ -383,6 +409,32 @@ struct OptimizeOptions {
   /// added to the session, keyed by the optimized summand's pointer. Not owned.
   opt::schedule::RecordSession* recording = nullptr;
 };
+
+/// The cost knobs (\ref CostParams) that \p opts implies for the single-term
+/// optimization
+inline CostParams cost_params(OptimizeOptions const& opts) {
+  CostParams cost;
+  cost.is_volatile_leaf = opts.batch_policy.is_volatile_leaf;
+  cost.volatile_weight = opts.volatile_weight;
+  cost.footprint_weight = opts.footprint_weight;
+  cost.peak_flops_tolerance = opts.peak_flops_tolerance;
+  cost.roofline = opts.roofline;
+  cost.accumulation_factor = opts.batch_policy.accumulation_factor;
+  cost.hold = opts.batch_policy.hold;
+  cost.infeasible_peak_slack = opts.batch_policy.infeasible_peak_slack;
+  cost.infeasible_is_error = opts.batch_policy.infeasible_is_error;
+  cost.peak_threshold = opts.batch_policy.peak_threshold;
+  cost.prune_outer_products = opts.prune_outer_products;
+  cost.batch_spectator_indices = opts.batch_policy.batch_spectator_indices;
+  cost.is_batchable_contracted_index =
+      opts.batch_policy.is_batchable_contracted_index;
+  cost.is_batchable_external_index =
+      opts.batch_policy.is_batchable_external_index;
+  cost.batch_target_size = opts.batch_policy.batch_target_size;
+  cost.inner_pow = opts.inner_pow;
+  cost.batch_persistent_only = opts.batch_policy.persistent_only;
+  return cost;
+}
 
 }  // namespace sequant
 
