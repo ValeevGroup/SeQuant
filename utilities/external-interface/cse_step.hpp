@@ -15,6 +15,13 @@
 
 namespace sequant::util::extint {
 
+/// Settings of the cse step that are independent of how inputs are grouped
+struct CSESettings {
+  std::size_t min_usage = 2;
+  /// Look for common subexpressions inside intermediates too
+  bool nested = true;
+};
+
 class CSEStep : public OneByOneProcessingStep<ExportTreeData, true,
                                               InputAccess::WorkingCopy> {
  public:
@@ -37,7 +44,7 @@ class CSEStep : public OneByOneProcessingStep<ExportTreeData, true,
  private:
   bool merge_all_ = false;
   std::vector<std::vector<std::string>> merge_groups_;
-  std::size_t min_usage_ = 2;
+  CSESettings settings_;
 };
 
 }  // namespace sequant::util::extint

@@ -89,7 +89,8 @@ Two different questions are easy to conflate here, and are handled in two differ
   ``FullBinaryNode``/``EvalExpr`` tree shape export uses, and is meant to run *before* a tree ever reaches ``export_groups()``.
   ``utilities/external-interface/cse_step.cpp`` is the reference driver, running CSE as its own pipeline step ahead of the export step,
   filtered to subexpressions worth materializing (at least two tensors, so trivial subexpressions such as symmetrization terms are left
-  alone).
+  alone). By default the search is repeated until nothing new is found (``CSEOptions::nested``), so that a subexpression that is shared by the
+  definitions of several intermediates becomes an intermediate itself; the definitions are ordered such that every one precedes its uses.
 
 This is the precise scope of the "intermediate-reuse logic ... handled once, centrally" statement in the user guide: bookkeeping around
 already-decided intermediates, not the decision of which intermediates to introduce in the first place.
