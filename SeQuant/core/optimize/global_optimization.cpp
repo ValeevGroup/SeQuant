@@ -1,0 +1,580 @@
+#include <SeQuant/core/container.hpp>
+#include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/optimize/global_optimization.hpp>
+#include <SeQuant/core/optimize/single_term.hpp>
+#include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/indices.hpp>
+#include <algorithm>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+
+namespace sequant::opt {
+
+namespace {
+
+using detail::cost_t;
+using Key = std::size_t;
+
+/// Label prefix of the placeholder tensors that stand in for the sum factors
+/// of a product during the optimization of its tensor factors. The label
+/// carries the content hash of the sum, so equal sums have equal (and
+/// different sums different) placeholders.
+inline constexpr std::wstring_view placeholder_prefix = L"@__global_";
+
+/// A node of the structure of the expressions that are optimized
+struct Node {
+  enum class Kind { Sum, Term, Other };
+  Kind kind = Kind::Other;
+  /// Sum: nodes of the summands; Term: nodes of the sum factors (see
+  /// Term::sub_labels)
+  std::vector<std::size_t> children;
+  /// Term: index into the terms
+  std::size_t term = 0;
+  /// Other: the expression itself
+  ExprPtr expr;
+};
+
+/// A product of tensors, placeholders and scalars
+struct Term {
+  /// What is (re-)factorized; null if the term is left untouched
+  ExprPtr flat;
+  /// The current factorization (or the term with placeholders)
+  ExprPtr result;
+  /// Labels of the placeholders in result, in the order of Node::children
+  std::vector<std::wstring> sub_labels;
+  /// Nodes of the current factorization (pre-order) from the cost model
+  std::vector<detail::SubnetPool::Entry> nodes;
+  /// The nodes this term pays for, i.e. computes (and their costs)
+  std::vector<Key> owned;
+  std::vector<cost_t> owned_cost;
+  /// Canonical subnetworks of the factors of this term that occur in at least
+  /// two terms (sorted)
+  std::vector<std::size_t> nets;
+};
+
+struct Structure {
+  std::vector<Node> nodes;
+  std::vector<Term> terms;
+};
+
+/// Collects the factors of (nested) products. Sums are replaced by
+/// placeholder tensors whose own structure is collected recursively.
+class Collector {
+ public:
+  explicit Collector(Structure& s) : s_(s) {}
+
+  std::size_t collect(const ExprPtr& expr) {
+    const std::size_t me = s_.nodes.size();
+    s_.nodes.emplace_back();
+    if (expr->is<Sum>()) {
+      s_.nodes[me].kind = Node::Kind::Sum;
+      for (const ExprPtr& summand : expr->as<Sum>().summands()) {
+        const std::size_t c = collect(summand);
+        s_.nodes[me].children.push_back(c);
+      }
+    } else if (expr->is<Product>()) {
+      s_.nodes[me].kind = Node::Kind::Term;
+      s_.nodes[me].term = s_.terms.size();
+      s_.terms.emplace_back();
+      const std::size_t term_idx = s_.nodes[me].term;
+
+      container::svector<ExprPtr> tensors, scalars;
+      std::vector<std::pair<std::wstring, ExprPtr>> subs;
+      Product::scalar_type prefactor = 1;
+      flatten(expr, tensors, scalars, subs, prefactor);
+
+      container::svector<ExprPtr> factors;
+      for (auto& f : tensors) factors.push_back(f);
+      const std::size_t n_tensors = tensors.size();
+      for (auto& f : scalars) factors.push_back(f);
+
+      Term& term = s_.terms[term_idx];
+      for (const auto& [label, sum] : subs) term.sub_labels.push_back(label);
+      ExprPtr product = ex<Product>(Product{
+          prefactor, factors.begin(), factors.end(), Product::Flatten::No});
+      term.result = product;
+      if (n_tensors >= 3) term.flat = product;
+      // The sum factors are collected last: this may grow s_.terms
+      std::vector<std::size_t> children;
+      for (const auto& [label, sum] : subs) children.push_back(collect(sum));
+      s_.nodes[me].children = std::move(children);
+      if (subs.empty() && n_tensors < 3) s_.terms[term_idx].result = expr;
+    } else {
+      s_.nodes[me].kind = Node::Kind::Other;
+      s_.nodes[me].expr = expr;
+    }
+    return me;
+  }
+
+ private:
+  void flatten(const ExprPtr& expr, container::svector<ExprPtr>& tensors,
+               container::svector<ExprPtr>& scalars,
+               std::vector<std::pair<std::wstring, ExprPtr>>& subs,
+               Product::scalar_type& prefactor) {
+    if (is_tensor_factor(*expr)) {
+      tensors.push_back(expr);
+    } else if (expr->is<Product>()) {
+      const Product& prod = expr->as<Product>();
+      prefactor *= prod.scalar();
+      for (const ExprPtr& f : prod.factors())
+        flatten(f, tensors, scalars, subs, prefactor);
+    } else if (expr->is<Sum>()) {
+      const std::wstring label =
+          std::wstring(placeholder_prefix) +
+          std::to_wstring(static_cast<std::size_t>(expr->hash_value()));
+      auto idxs = get_unique_indices(expr);
+      tensors.push_back(
+          ex<Tensor>(label, bra(idxs.bra), ket(idxs.ket), aux(idxs.aux)));
+      subs.emplace_back(label, expr);
+    } else if (expr->is_scalar()) {
+      scalars.push_back(expr);
+    } else {
+      throw Exception("global_optimize: unsupported factor in a product: " +
+                      toUtf8(expr->to_latex()));
+    }
+  }
+
+  Structure& s_;
+};
+
+/// Rebuilds the expression of node \p n from the (optimized) terms
+ExprPtr rebuild(const Structure& s, std::size_t n) {
+  const Node& node = s.nodes[n];
+  switch (node.kind) {
+    case Node::Kind::Other:
+      return node.expr;
+    case Node::Kind::Sum: {
+      Sum::summands_type summands;
+      for (std::size_t c : node.children) summands.push_back(rebuild(s, c));
+      if (summands.size() == 1) return summands.front();
+      return ex<Sum>(std::move(summands));
+    }
+    case Node::Kind::Term: {
+      const Term& term = s.terms[node.term];
+      if (term.sub_labels.empty()) return term.result;
+      std::unordered_map<std::wstring, ExprPtr> subs;
+      for (std::size_t i = 0; i < term.sub_labels.size(); ++i)
+        subs.emplace(term.sub_labels[i], rebuild(s, node.children[i]));
+      ExprPtr result = term.result.clone();
+      result->visit(
+          [&subs](ExprPtr& out) {
+            if (!out->is<Tensor>()) return;
+            auto it = subs.find(std::wstring(out->as<Tensor>().label()));
+            if (it != subs.end()) out = it->second.clone();
+          },
+          /* atoms_only = */ true);
+      return result;
+    }
+  }
+  return {};
+}
+
+}  // namespace
+
+GlobalOptimizationReport global_optimize(
+    std::vector<ExprPtr>& roots, const GlobalOptimizationOptions& options) {
+  if (!properties(options.optimize.objective_function).additive) {
+    throw Exception(
+        "global_optimize requires an additive objective function (the chosen "
+        "one is not)");
+  }
+  const auto* method = std::get_if<CoordinateDescent>(&options.method);
+  if (!method) throw Exception("global_optimize: unknown method");
+
+  OptimizeOptions opts = options.optimize;
+  if (!opts.idx_to_extent) {
+    opts.idx_to_extent = [](const Index& ix) { return ix.basis().extent(); };
+  }
+  const CostParams cost = cost_params(opts);
+
+  GlobalOptimizationReport report;
+
+  Structure s;
+  std::vector<std::size_t> root_nodes;
+  {
+    Collector collector(s);
+    for (const ExprPtr& root : roots)
+      root_nodes.push_back(collector.collect(root));
+  }
+  report.n_terms = s.terms.size();
+  for (const Term& t : s.terms)
+    if (t.flat) ++report.n_refactored;
+
+  detail::SubnetPool pool;
+  // Total cost and the cost-bearing nodes the terms pay for. pool.available
+  // is always the set of the keys with a non-zero count.
+  struct Usage {
+    std::size_t count = 0;
+    cost_t cost = 0;
+  };
+  std::unordered_map<Key, Usage> usage;
+  cost_t total = 0;
+  // key -> terms that have a node with this key
+  std::unordered_map<Key, std::vector<std::size_t>> users;
+
+  const auto run_dp = [&](const Product& prod) -> ExprPtr {
+    const bool subnet_cse = opts.CSE.subnet;
+    switch (opts.objective_function) {
+      case ObjectiveFunction::DenseFLOPs:
+        return single_term_opt<ObjectiveFunction::DenseFLOPs>(
+            prod, opts.idx_to_extent, subnet_cse, cost, nullptr, &pool);
+      case ObjectiveFunction::DenseSize:
+        return single_term_opt<ObjectiveFunction::DenseSize>(
+            prod, opts.idx_to_extent, subnet_cse, cost, nullptr, &pool);
+      case ObjectiveFunction::DenseTimeSpace:
+        return single_term_opt<ObjectiveFunction::DenseTimeSpace>(
+            prod, opts.idx_to_extent, subnet_cse, cost, nullptr, &pool);
+      default:
+        throw Exception("global_optimize: unsupported objective function");
+    }
+  };
+  const auto optimize_term = [&](Term& t) {
+    pool.used.clear();
+    t.result = run_dp(t.flat->as<Product>());
+    t.nodes = pool.used;
+  };
+
+  // The nodes of \p t that have to be computed given what is available: a
+  // node that is available is free, and so is everything below it. The root
+  // is always evaluated. Each key counts once.
+  const auto charged = [&](const Term& t) {
+    std::vector<char> free_below(t.nodes.size(), 0);
+    std::vector<std::size_t> result;
+    std::vector<Key> seen;
+    for (std::size_t i = 0; i < t.nodes.size(); ++i) {
+      const auto& n = t.nodes[i];
+      const bool has_parent = n.parent >= 0;
+      free_below[i] = (has_parent &&
+                       (free_below[n.parent] || pool.available.contains(n.sid)))
+                          ? 1
+                          : 0;
+      if (!free_below[i] &&
+          std::find(seen.begin(), seen.end(), n.sid) == seen.end()) {
+        seen.push_back(n.sid);
+        result.push_back(i);
+      }
+    }
+    return result;
+  };
+  const auto marginal = [&](const Term& t) {
+    cost_t sum = 0;
+    for (std::size_t i : charged(t)) sum += t.nodes[i].cost;
+    return sum;
+  };
+  // Journal of the ownership changes of a tentative multi-term move
+  struct Saved {
+    std::size_t term;
+    std::vector<Key> owned;
+    std::vector<cost_t> owned_cost;
+  };
+  bool journaling = false;
+  std::vector<Saved> journal;
+  std::unordered_set<std::size_t> journaled;
+  const auto note = [&](const Term& t) {
+    if (!journaling) return;
+    const std::size_t ti = static_cast<std::size_t>(&t - s.terms.data());
+    if (journaled.insert(ti).second)
+      journal.push_back({ti, t.owned, t.owned_cost});
+  };
+  // Makes \p t pay for what it has to compute
+  const auto claim = [&](Term& t) {
+    note(t);
+    t.owned.clear();
+    t.owned_cost.clear();
+    for (std::size_t i : charged(t)) {
+      t.owned.push_back(t.nodes[i].sid);
+      t.owned_cost.push_back(t.nodes[i].cost);
+    }
+    for (std::size_t k = 0; k < t.owned.size(); ++k) {
+      Usage& u = usage[t.owned[k]];
+      if (u.count++ == 0) {
+        u.cost = t.owned_cost[k];
+        total += u.cost;
+        pool.available.insert(t.owned[k]);
+      }
+    }
+  };
+  // Takes back what \p t pays for. \returns the keys no one computes anymore
+  const auto release = [&](Term& t) {
+    note(t);
+    std::vector<Key> dropped;
+    for (const Key& k : t.owned) {
+      auto it = usage.find(k);
+      SEQUANT_ASSERT(it != usage.end() && it->second.count > 0);
+      if (--it->second.count == 0) {
+        total -= it->second.cost;
+        usage.erase(it);
+        pool.available.erase(k);
+        dropped.push_back(k);
+      }
+    }
+    t.owned.clear();
+    t.owned_cost.clear();
+    return dropped;
+  };
+  const auto set_owned = [&](Term& t, std::vector<Key> keys,
+                             std::vector<cost_t> costs) {
+    release(t);
+    t.owned = std::move(keys);
+    t.owned_cost = std::move(costs);
+    for (std::size_t k = 0; k < t.owned.size(); ++k) {
+      Usage& u = usage[t.owned[k]];
+      if (u.count++ == 0) {
+        u.cost = t.owned_cost[k];
+        total += u.cost;
+        pool.available.insert(t.owned[k]);
+      }
+    }
+  };
+  const auto index_term = [&](std::size_t ti) {
+    for (const auto& n : s.terms[ti].nodes) {
+      auto& v = users[n.sid];
+      if (std::find(v.begin(), v.end(), ti) == v.end()) v.push_back(ti);
+    }
+  };
+  const auto unindex_term = [&](std::size_t ti) {
+    for (const auto& n : s.terms[ti].nodes) {
+      auto it = users.find(n.sid);
+      if (it == users.end()) continue;
+      auto& v = it->second;
+      v.erase(std::remove(v.begin(), v.end(), ti), v.end());
+      if (v.empty()) users.erase(it);
+    }
+  };
+
+  // Stage 1: one term after the other, each against what the previous ones
+  // compute
+  for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
+    Term& t = s.terms[ti];
+    if (!t.flat) continue;
+    optimize_term(t);
+    t.nets = pool.seen_nets;
+    std::sort(t.nets.begin(), t.nets.end());
+    t.nets.erase(std::unique(t.nets.begin(), t.nets.end()), t.nets.end());
+    index_term(ti);
+    claim(t);
+  }
+  report.cost_standalone = total.convert_to<double>();
+  // Only subnetworks of at least two terms can be shared
+  std::unordered_map<std::size_t, std::vector<std::size_t>> net_terms;
+  for (std::size_t ti = 0; ti < s.terms.size(); ++ti)
+    for (std::size_t net : s.terms[ti].nets) net_terms[net].push_back(ti);
+  for (auto it = net_terms.begin(); it != net_terms.end();) {
+    if (it->second.size() < 2)
+      it = net_terms.erase(it);
+    else
+      ++it;
+  }
+  for (Term& t : s.terms) {
+    std::vector<std::size_t> keep;
+    for (std::size_t net : t.nets)
+      if (net_terms.contains(net)) keep.push_back(net);
+    t.nets = std::move(keep);
+  }
+
+  {
+    struct NetInfo {
+      std::size_t occurrences = 0;
+      std::unordered_map<Key, cost_t> sids;
+    };
+    std::unordered_map<std::size_t, NetInfo> nets;
+    for (const Term& t : s.terms)
+      for (const auto& e : t.nodes) {
+        NetInfo& ni = nets[e.net];
+        ++ni.occurrences;
+        ni.sids.emplace(e.sid, e.cost);
+      }
+    for (const auto& [net, ni] : nets) {
+      if (ni.occurrences < 2) continue;
+      ++report.n_shared_nets;
+      if (ni.sids.size() > 1) ++report.n_shared_nets_split;
+      cost_t sum = 0, best = 0;
+      bool first = true;
+      for (const auto& [sid, c] : ni.sids) {
+        sum += c;
+        if (first || c < best) best = c;
+        first = false;
+      }
+      report.cost_split_distinct += sum.convert_to<double>();
+      report.cost_split_best += best.convert_to<double>();
+    }
+  }
+
+  // Terms that relied on a node that no one computes anymore pay for it now;
+  // this may in turn drop what they computed for others, and so on
+  const auto repair = [&](std::vector<Key> worklist, std::size_t exclude) {
+    std::size_t guard = 0;
+    while (!worklist.empty() && ++guard <= 1000000) {
+      const Key x = worklist.back();
+      worklist.pop_back();
+      auto uit = users.find(x);
+      if (uit == users.end()) continue;
+      const std::vector<std::size_t> affected = uit->second;
+      for (std::size_t ui : affected) {
+        if (ui == exclude) continue;
+        Term& u = s.terms[ui];
+        std::vector<Key> before = u.owned;
+        const std::vector<Key> dropped = release(u);
+        claim(u);
+        if (u.owned != before) {
+          for (const Key& k : dropped)
+            if (!pool.available.contains(k)) worklist.push_back(k);
+        }
+      }
+    }
+  };
+
+  // Block moves: contract the subnetwork \p net as one block in every term that
+  // has it among its factors but does not compute it, keep that only if the
+  // total cost decreases. \returns whether the move was kept.
+  const auto block_move = [&](std::size_t net,
+                              const std::vector<std::size_t>& candidates) {
+    std::vector<std::size_t> targets;
+    for (std::size_t ti : candidates) {
+      const Term& t = s.terms[ti];
+      if (!t.flat) continue;
+      const bool has = std::any_of(
+          t.nodes.begin(), t.nodes.end(),
+          [net](const detail::SubnetPool::Entry& e) { return e.net == net; });
+      if (!has) targets.push_back(ti);
+    }
+    if (targets.empty() || targets.size() == candidates.size()) return false;
+
+    const cost_t old_total = total;
+    journaling = true;
+    journal.clear();
+    journaled.clear();
+    std::vector<std::pair<std::size_t, Term>> old_terms;
+    std::vector<Key> worklist;
+    bool ok = true;
+    pool.forced.clear();
+    pool.forced.insert(net);
+    try {
+      for (std::size_t ti : targets) {
+        Term& t = s.terms[ti];
+        old_terms.emplace_back(ti, t);
+        const std::vector<Key> dropped = release(t);
+        for (const Key& k : dropped) worklist.push_back(k);
+        Term candidate = t;
+        optimize_term(candidate);
+        unindex_term(ti);
+        t.nodes = std::move(candidate.nodes);
+        t.result = std::move(candidate.result);
+        index_term(ti);
+        claim(t);
+      }
+    } catch (const std::exception&) {
+      ok = false;
+    }
+    pool.forced.clear();
+    if (ok) {
+      std::vector<Key> pending;
+      for (const Key& k : worklist)
+        if (!pool.available.contains(k)) pending.push_back(k);
+      repair(std::move(pending), std::numeric_limits<std::size_t>::max());
+    }
+    journaling = false;
+
+    if (ok && total < old_total) return true;
+
+    // Undo
+    for (auto& [ti, old] : old_terms) {
+      Term& t = s.terms[ti];
+      unindex_term(ti);
+      t.nodes = std::move(old.nodes);
+      t.result = std::move(old.result);
+      index_term(ti);
+    }
+    for (auto it = journal.rbegin(); it != journal.rend(); ++it)
+      set_owned(s.terms[it->term], std::move(it->owned),
+                std::move(it->owned_cost));
+    SEQUANT_ASSERT(total == old_total);
+    return false;
+  };
+
+  // Stage 2: re-optimize each term against what all others compute. A switch
+  // can shift cost onto other terms, so the total is not monotone; the best
+  // state seen at the end of a sweep (stage 1 included) is what is returned.
+  cost_t best_total = total;
+  auto best_terms = s.terms;
+  for (std::size_t it = 0; it < method->max_iterations; ++it) {
+    ++report.iterations;
+    std::size_t changed = 0;
+    for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
+      Term& t = s.terms[ti];
+      if (!t.flat) continue;
+
+      std::vector<Key> old_owned = t.owned;
+      std::vector<cost_t> old_owned_cost = t.owned_cost;
+      release(t);
+
+      const cost_t old_cost = marginal(t);
+      Term candidate = t;
+      optimize_term(candidate);
+      const cost_t new_cost = marginal(candidate);
+      if (!(new_cost < old_cost)) {
+        set_owned(t, std::move(old_owned), std::move(old_owned_cost));
+        continue;
+      }
+
+      // Switch to the new factorization. Terms that relied on a node of the old
+      // one that no one computes anymore have to pay for it now.
+      unindex_term(ti);
+      t = std::move(candidate);
+      index_term(ti);
+      claim(t);
+
+      std::vector<Key> worklist;
+      for (const Key& k : old_owned)
+        if (!pool.available.contains(k)) worklist.push_back(k);
+      repair(std::move(worklist), ti);
+
+      // The new factorization is strictly cheaper for this term given what
+      // the others compute. The total may still rise if others had to take
+      // over what the old factorization computed for them; those terms
+      // re-optimize in the next sweep, which is how the iteration moves from
+      // one consistent sharing pattern to another.
+      ++changed;
+    }
+    if (method->block_moves) {
+      // most widely shared first
+      std::vector<std::pair<std::size_t, const std::vector<std::size_t>*>>
+          order;
+      for (const auto& [net, terms] : net_terms)
+        order.emplace_back(net, &terms);
+      std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
+        if (a.second->size() != b.second->size())
+          return a.second->size() > b.second->size();
+        return a.first < b.first;
+      });
+      for (const auto& [net, terms] : order) {
+        if (block_move(net, *terms)) {
+          ++changed;
+          ++report.n_block_moves;
+        }
+      }
+    }
+    report.n_changed += changed;
+    if (total < best_total) {
+      best_total = total;
+      best_terms = s.terms;
+    }
+    if (changed == 0) break;
+  }
+  s.terms = std::move(best_terms);
+  report.cost_global = best_total.convert_to<double>();
+
+  // Write back
+  for (std::size_t r = 0; r < roots.size(); ++r)
+    roots[r] = rebuild(s, root_nodes[r]);
+
+  return report;
+}
+
+}  // namespace sequant::opt

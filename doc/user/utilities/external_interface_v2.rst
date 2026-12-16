@@ -593,12 +593,6 @@ For :code:`language: itf`, :code:`meta` accepts the following properties:
      - No
 
 
-filter
-^^^^^^
-
-Filters the input expressions and assigns them into different named groups based on provided filter rules. For a summed expression, each summand is
-tested against every group's rules independently; for a non-summed expression, the expression as a whole is tested. Matching summands/expressions are
-accumulated into their group's output, so this step can (and typically does) produce more than one output per input - one for each configured group.
 factor_permuted_terms
 ^^^^^^^^^^^^^^^^^^^^^
 
@@ -641,6 +635,12 @@ once. Only groups are combined whose factored form the :code:`optimize` step is 
      - No
 
 
+filter
+^^^^^^
+
+Filters the input expressions and assigns them into different named groups based on provided filter rules. For a summed expression, each summand is
+tested against every group's rules independently; for a non-summed expression, the expression as a whole is tested. Matching summands/expressions are
+accumulated into their group's output, so this step can (and typically does) produce more than one output per input - one for each configured group.
 
 .. list-table::
    :header-rows: 1
@@ -786,6 +786,12 @@ tensor contractions, chosen so as to minimize the configured :code:`objective`.
      - Batching policy for the :code:`DenseTimeSpaceBatched` objective (and only valid together with it). See below.
      - -
      - Only for :code:`DenseTimeSpaceBatched`
+   * - :code:`global`
+     - Optimizes the factorizations of all summands of an expression together, so that subexpressions are shared between summands: a summand may be
+       factorized suboptimally on its own if what it computes is needed by others anyway. :code:`true` selects the defaults, otherwise an object with
+       the properties below. See :ref:`below <external_interface_global_optimization>`.
+     - false
+     - No
    * - :code:`replay`
      - Configures the treatment of expressions that are evaluated repeatedly (e.g. once per iteration of an iterative solver), in which only some
        tensors (the *volatile* ones, e.g. amplitudes) change between evaluations. See below.
@@ -835,6 +841,41 @@ labels given in :code:`index_spaces`:
 .. note::
    The batching only influences the choice of the evaluation order. The exported code is not sliced accordingly; use the :code:`batch_indices` step
    for batching the results of the generated code.
+
+.. _external_interface_global_optimization:
+
+:code:`global` is :code:`true` or an object with the following properties:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Option
+     - Description
+     - Default
+     - Required
+   * - :code:`method`
+     - Name of the method, or an object with the method's options and its name as :code:`name`. :code:`coordinate_descent`: repeatedly
+       re-factorizes one summand given what all others compute (options: :code:`max_iterations` (10), :code:`block_moves` (true: also try to contract
+       a subnetwork shared by several summands as a block in all of them), :code:`monotone` (false: only keep changes that lower the total cost),
+       :code:`temperature` (enables simulated annealing, in percent), :code:`cooling` (0.7, in (0, 1]) and :code:`seed`).
+       :code:`progressive_freeze`: fixes the summands one after the other, most expensive first (Hartono et al., ICCS 2006,
+       `doi:10.1007/11758501_39 <https://doi.org/10.1007/11758501_39>`_; option :code:`max_candidates`). :code:`genetic`: genetic algorithm
+       (Engels-Putzka and Hanrath, J. Chem. Phys. 134, 124106 (2011), `doi:10.1063/1.3561739 <https://doi.org/10.1063/1.3561739>`_; options
+       :code:`population`, :code:`generations`, :code:`reproduction`, :code:`mutation` and :code:`exchange` (percent) and :code:`seed`).
+     - :code:`coordinate_descent`
+     - No
+   * - :code:`report`
+     - Print a summary of the optimization to stderr.
+     - false
+     - No
+   * - :code:`merge_inputs`
+     - Optimize several inputs together (as for the :code:`cse` step).
+     - false
+     - No
+
+Methods with a random component draw a seed if none is given and report it (with :code:`report`); fix the :code:`seed` for reproducible results.
+The optimized cost is the cost of all distinct subexpressions, which is what a following :code:`cse` step can exploit. Whether a lower operation count
+means a shorter runtime has to be checked for the case at hand.
 
 :code:`replay` is an object with the following properties:
 

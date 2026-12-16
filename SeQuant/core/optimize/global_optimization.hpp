@@ -1,0 +1,87 @@
+#ifndef SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIMIZATION_HPP
+#define SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIMIZATION_HPP
+
+#include <SeQuant/core/expr_fwd.hpp>
+#include <SeQuant/core/optimize/options.hpp>
+
+#include <cstddef>
+#include <variant>
+#include <vector>
+
+namespace sequant::opt {
+
+/// \brief Global optimization method: coordinate descent over the summands.
+///
+/// Every summand starts from its own optimum. Then the summands are
+/// re-optimized one after the other with everything that all other summands
+/// compute counted as free (an already computed subexpression costs no
+/// operations and just occupies its result's memory). A new factorization of a
+/// summand is accepted only if it is strictly cheaper than the current one.
+/// Sweeps over all summands are repeated until one changes nothing or the
+/// limit is reached.
+struct CoordinateDescent {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Maximum number of sweeps over all summands
+  std::size_t max_iterations = 10;
+  /// Whether every sweep over the summands is followed by a pass of moves that
+  /// make a subnetwork shared by several summands a block in all of them at
+  /// once (accepted only if the total cost decreases)
+  bool block_moves = true;
+};
+
+/// The available global optimization methods
+using GlobalMethod = std::variant<CoordinateDescent>;
+
+struct GlobalOptimizationOptions {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Options of the underlying single-term optimization. The objective function
+  /// must be additive (see ObjectiveProperties); idx_to_extent defaults to
+  /// IndexBasis::extent().
+  OptimizeOptions optimize = {.objective_function =
+                                  ObjectiveFunction::DenseTimeSpace};
+  GlobalMethod method = CoordinateDescent{};
+};
+
+struct GlobalOptimizationReport {
+  /// Total number of summands considered
+  std::size_t n_terms = 0;
+  /// Summands that were (re-)factorized (products of >= 3 factors)
+  std::size_t n_refactored = 0;
+  /// Number of sweeps performed (including the final one without changes)
+  std::size_t iterations = 0;
+  /// Number of term re-factorizations that changed the chosen tree
+  std::size_t n_changed = 0;
+  /// Number of accepted block moves (included in n_changed)
+  std::size_t n_block_moves = 0;
+  /// Cost of all distinct subexpressions after the first pass, in which the
+  /// terms are optimized one after the other, each against the subexpressions
+  /// the previous ones compute (what sequential optimization achieves)
+  double cost_standalone = 0;
+  /// The same after the global optimization
+  double cost_global = 0;
+  /// Stage-1 diagnostics: subnetworks that occur in >= 2 terms, how many of
+  /// them were factorized in more than one way, and the cost of the distinct
+  /// factorizations vs. one (the cheapest) factorization per subnetwork
+  std::size_t n_shared_nets = 0;
+  std::size_t n_shared_nets_split = 0;
+  double cost_split_distinct = 0;
+  double cost_split_best = 0;
+};
+
+/// Jointly optimizes the factorization of the summands of all \p roots such
+/// that the total cost of the distinct subexpressions -- i.e. what remains
+/// after common subexpression elimination across all summands of all roots --
+/// is minimal. Sums nested in products stay sums (their summands take part as
+/// terms of their own), nested products are flattened. Terms with fewer than
+/// three factors are left untouched.
+///
+/// Each root is replaced by its optimized version.
+///
+/// \throws sequant::Exception if the objective function of the options is not
+///         additive
+GlobalOptimizationReport global_optimize(
+    std::vector<ExprPtr>& roots, const GlobalOptimizationOptions& options = {});
+
+}  // namespace sequant::opt
+
+#endif  // SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIMIZATION_HPP
