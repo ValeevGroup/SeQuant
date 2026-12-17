@@ -27,6 +27,10 @@ struct CoordinateDescent {
   /// make a subnetwork shared by several summands a block in all of them at
   /// once (accepted only if the total cost decreases)
   bool block_moves = true;
+  /// Whether a re-factorization of a single term is only kept if the total
+  /// cost decreases (rather than only the cost of this term given what the
+  /// others compute). Guarantees termination.
+  bool monotone = false;
 };
 
 /// The available global optimization methods

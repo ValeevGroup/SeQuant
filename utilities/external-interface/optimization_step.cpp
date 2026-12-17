@@ -200,12 +200,13 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
             throw Exception("Option 'max_iterations' of method '" +
                             method_name + "' for " + name +
                             " must be an unsigned integer");
-          } else if (k == "block_moves") {
+          } else if (k == "block_moves" || k == "monotone") {
             if (!v.is_boolean()) {
-              throw Exception("Option 'block_moves' of method '" + method_name +
+              throw Exception("Option '" + k + "' of method '" + method_name +
                               "' for " + name + " must be a boolean");
             }
-            method.block_moves = v.get<bool>();
+            (k == "block_moves" ? method.block_moves : method.monotone) =
+                v.get<bool>();
           } else {
             throw Exception("Unknown option '" + k + "' for method '" +
                             method_name + "' of " + name);
