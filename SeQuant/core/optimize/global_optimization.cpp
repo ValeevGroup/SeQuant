@@ -185,7 +185,8 @@ GlobalOptimizationReport global_optimize(
         "one is not)");
   }
   const auto* method = std::get_if<CoordinateDescent>(&options.method);
-  if (!method) throw Exception("global_optimize: unknown method");
+  const auto* freeze = std::get_if<ProgressiveFreeze>(&options.method);
+  if (!method && !freeze) throw Exception("global_optimize: unknown method");
 
   OptimizeOptions opts = options.optimize;
   if (!opts.idx_to_extent) {
@@ -504,7 +505,143 @@ GlobalOptimizationReport global_optimize(
   cost_t best_total = total;
   auto best_terms = s.terms;
 
-  for (std::size_t it = 0; it < method->max_iterations; ++it) {
+  if (freeze) {
+    // Progressive freezing. The stage-1 factorizations only provide the
+    // starting costs; nothing is computed until a term is fixed.
+    for (Term& t : s.terms)
+      if (t.flat) release(t);
+    SEQUANT_ASSERT(total == 0 && pool.available.empty());
+
+    std::vector<cost_t> base(s.terms.size(), 0);
+    std::vector<std::size_t> open;
+    for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
+      if (!s.terms[ti].flat) continue;
+      // stage 1 optimized each term against what the previous ones computed;
+      // start from the cost of each term on its own
+      Term c = s.terms[ti];
+      optimize_term(c);
+      base[ti] = marginal(c);
+      open.push_back(ti);
+    }
+    // The shared subnetworks (net ids) a factorization computes
+    const auto nets_of = [&](const Term& t) {
+      std::vector<std::size_t> result;
+      for (std::size_t i : charged(t))
+        if (t.nodes[i].cost > 0) result.push_back(t.nodes[i].net);
+      std::sort(result.begin(), result.end());
+      result.erase(std::unique(result.begin(), result.end()), result.end());
+      return result;
+    };
+    const auto signature = [&](const Term& t) {
+      std::vector<Key> result;
+      for (std::size_t i : charged(t)) result.push_back(t.nodes[i].sid);
+      std::sort(result.begin(), result.end());
+      return result;
+    };
+    // The open terms (other than \p ti) that can use a subnetwork of \p nets
+    const auto affected = [&](std::size_t ti,
+                              const std::vector<std::size_t>& nets) {
+      std::vector<std::size_t> result;
+      for (std::size_t net : nets) {
+        auto it = net_terms.find(net);
+        if (it == net_terms.end()) continue;
+        for (std::size_t tj : it->second)
+          if (tj != ti && std::find(open.begin(), open.end(), tj) != open.end())
+            result.push_back(tj);
+      }
+      std::sort(result.begin(), result.end());
+      result.erase(std::unique(result.begin(), result.end()), result.end());
+      return result;
+    };
+
+    while (!open.empty()) {
+      ++report.iterations;
+      // The most expensive term given what is fixed so far (first on ties)
+      std::size_t ti = open.front();
+      for (std::size_t tj : open)
+        if (base[tj] > base[ti]) ti = tj;
+      const Term& heaviest = s.terms[ti];
+
+      // Its factorizations of minimal cost: the optimum, and the optimum with
+      // each shared subnetwork as a block if that costs the same
+      std::vector<Term> candidates;
+      std::vector<std::vector<Key>> signatures;
+      {
+        Term c = heaviest;
+        optimize_term(c);
+        signatures.push_back(signature(c));
+        candidates.push_back(std::move(c));
+      }
+      const cost_t min_cost = marginal(candidates.front());
+      std::size_t tried = 0;
+      for (std::size_t net : heaviest.nets) {
+        if (freeze->max_candidates && tried >= freeze->max_candidates) break;
+        ++tried;
+        Term c = heaviest;
+        pool.forced.clear();
+        pool.forced.insert(net);
+        bool ok = true;
+        try {
+          optimize_term(c);
+        } catch (const std::exception&) {
+          ok = false;
+        }
+        pool.forced.clear();
+        if (!ok || marginal(c) != min_cost) continue;
+        auto sig = signature(c);
+        if (std::find(signatures.begin(), signatures.end(), sig) !=
+            signatures.end())
+          continue;
+        signatures.push_back(std::move(sig));
+        candidates.push_back(std::move(c));
+      }
+
+      // Choose the one that lowers the cost of the remaining terms the most
+      std::size_t best = 0;
+      cost_t best_profit = 0;
+      if (candidates.size() > 1) {
+        for (std::size_t ci = 0; ci < candidates.size(); ++ci) {
+          const Term& c = candidates[ci];
+          std::vector<Key> added;
+          for (std::size_t i : charged(c))
+            if (pool.available.insert(c.nodes[i].sid).second)
+              added.push_back(c.nodes[i].sid);
+          cost_t profit = 0;
+          for (std::size_t tj : affected(ti, nets_of(c))) {
+            Term other = s.terms[tj];
+            optimize_term(other);
+            profit += base[tj] - marginal(other);
+          }
+          for (const Key& k : added) pool.available.erase(k);
+          if (ci == 0 || profit > best_profit) {
+            best = ci;
+            best_profit = profit;
+          }
+        }
+      }
+
+      // Fix it
+      Term& t = s.terms[ti];
+      const std::vector<std::size_t> fixed_nets = nets_of(candidates[best]);
+      if (best != 0) ++report.n_changed;
+      unindex_term(ti);
+      t = std::move(candidates[best]);
+      index_term(ti);
+      claim(t);
+      open.erase(std::find(open.begin(), open.end(), ti));
+      for (std::size_t tj : affected(ti, fixed_nets)) {
+        Term other = s.terms[tj];
+        optimize_term(other);
+        base[tj] = marginal(other);
+      }
+    }
+    if (total < best_total) {
+      best_total = total;
+      best_terms = s.terms;
+    }
+  }
+
+  for (std::size_t it = 0; it < (method ? method->max_iterations : 0); ++it) {
     ++report.iterations;
     std::size_t changed = 0;
     for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {

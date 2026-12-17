@@ -21,6 +21,26 @@ std::size_t count_tensors(const sequant::ExprPtr& expr) {
   }
   return n;
 }
+
+/// Whether \p expr contains a product whose factors are exactly the tensors
+/// with the labels \p x and \p y
+bool has_block(const sequant::ExprPtr& expr, std::wstring_view x,
+               std::wstring_view y) {
+  using namespace sequant;
+  if (expr.is<Product>()) {
+    const auto& p = expr.as<Product>();
+    if (p.factors().size() == 2 && p.factors()[0].is<Tensor>() &&
+        p.factors()[1].is<Tensor>()) {
+      const auto a = p.factors()[0].as<Tensor>().label();
+      const auto b = p.factors()[1].as<Tensor>().label();
+      if ((a == x && b == y) || (a == y && b == x)) return true;
+    }
+  }
+  if (expr.is<Product>() || expr.is<Sum>())
+    for (const auto& f : *expr)
+      if (has_block(f, x, y)) return true;
+  return false;
+}
 }  // namespace
 
 TEST_CASE("objective function properties", "[optimize][global]") {
@@ -54,5 +74,38 @@ TEST_CASE("global optimization", "[optimize][global]") {
     REQUIRE(roots.size() == 3);
     for (std::size_t i = 0; i < roots.size(); ++i)
       REQUIRE(count_tensors(roots[i]) == leaves[i]);
+  }
+}
+
+TEST_CASE("progressive freezing", "[optimize][global]") {
+  using namespace sequant;
+
+  // The example of Hartono et al.: v = c a d can be factorized as (c a) d or
+  // c (a d) at the same cost. Only (c a) is shared with w = c a e (which on its
+  // own prefers (a e)), so v (the more expensive term, fixed first) has to
+  // choose (c a), and w then uses it.
+  for (const bool reversed : {false, true}) {
+    std::vector<ExprPtr> roots;
+    if (!reversed) {
+      roots = {deserialize(L"C{i1;a1} A{a1;a2} D{a2;i2}"),
+               deserialize(L"C{i1;a1} A{a1;a2} E{a2;a3}")};
+    } else {
+      roots = {deserialize(L"E{a2;a3} A{a1;a2} C{i1;a1}"),
+               deserialize(L"D{a2;i2} A{a1;a2} C{i1;a1}")};
+    }
+    opt::GlobalOptimizationOptions opts;
+    opts.optimize.idx_to_extent = [](const Index& ix) -> std::size_t {
+      const auto label = ix.label();
+      if (label == L"a3") return 5;
+      return label.front() == L'i' ? 10 : 50;
+    };
+    opts.method = opt::ProgressiveFreeze{};
+    const opt::GlobalOptimizationReport report =
+        opt::global_optimize(roots, opts);
+    REQUIRE(report.n_terms == 2);
+    REQUIRE(report.iterations == 2);
+    // both use the shared block; the cheap alternative (a d) is not taken
+    for (const auto& r : roots) REQUIRE(has_block(r, L"C", L"A"));
+    REQUIRE(!has_block(roots[reversed ? 1 : 0], L"A", L"D"));
   }
 }
