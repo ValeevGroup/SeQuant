@@ -421,16 +421,26 @@ ExprPtr factor_in_canonical_layout(EvalExprNode const& node) {
   };
   std::wstring label{t.label()};
   label += L'#' + std::to_wstring(node->hash_value());
-  auto const sorted = [&position, &label](auto const& slots) {
+  SlotVariances variances = t.slot_variances();
+  // the variance of a slot moves with its index
+  auto const sorted = [&position, &label](auto const& slots,
+                                          SlotVarianceList& variances) {
     auto indices = slots | ranges::to<container::svector<Index>>;
-    std::ranges::sort(indices, std::less{}, position);
-    for (Index const& ix : indices)
-      label += L'.' + std::to_wstring(position(ix));
-    return indices;
+    auto perm = ranges::views::iota(std::size_t{0}, indices.size()) |
+                ranges::to<container::svector<std::size_t>>;
+    std::ranges::sort(perm, std::less{},
+                      [&](std::size_t i) { return position(indices[i]); });
+    variances = variances.permuted(perm);
+    container::svector<Index> result;
+    for (std::size_t const i : perm) {
+      label += L'.' + std::to_wstring(position(indices[i]));
+      result.push_back(std::move(indices[i]));
+    }
+    return result;
   };
-  auto b = sorted(t.bra());
-  auto k = sorted(t.ket());
-  auto a = sorted(t.aux());
+  auto b = sorted(t.bra(), variances.bra);
+  auto k = sorted(t.ket(), variances.ket);
+  auto a = sorted(t.aux(), variances.aux);
   // the canonical indices that are in no slot are there only as proto-indices
   // of those that are
   for (std::size_t pos = 0; pos != layout.size(); ++pos) {
@@ -445,7 +455,7 @@ ExprPtr factor_in_canonical_layout(EvalExprNode const& node) {
                     TensorSymmetries{.perm = t.symmetry(),
                                      .braket = t.braket_symmetry(),
                                      .column = t.column_symmetry(),
-                                     .variance = t.slot_variances()});
+                                     .variance = variances});
 }
 
 ///

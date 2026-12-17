@@ -214,6 +214,26 @@ void TensorPower::_swap_bra_ket() {
   reset_hash_value();
 }
 
+void TensorPower::_permute_bra(std::span<const std::size_t> perm) {
+  base_tensor_mut()._permute_bra(perm);
+  reset_hash_value();
+}
+
+void TensorPower::_permute_ket(std::span<const std::size_t> perm) {
+  base_tensor_mut()._permute_ket(perm);
+  reset_hash_value();
+}
+
+void TensorPower::_permute_aux(std::span<const std::size_t> perm) {
+  base_tensor_mut()._permute_aux(perm);
+  reset_hash_value();
+}
+
+void TensorPower::_permute_columns(std::span<std::size_t> perm) {
+  base_tensor_mut()._permute_columns(perm);
+  reset_hash_value();
+}
+
 AbstractTensor::any_view_randsz TensorPower::_bra_mutable() {
   reset_hash_value();
   return base_tensor_mut()._bra_mutable();

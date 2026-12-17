@@ -29,9 +29,10 @@ functions, as the slots of a matrix element do, or expansion coefficients, which
 basis with a general metric states that separately, as the *variance* of each of its bra, ket and aux slots
 (:enum:`sequant::SlotVariance`, the ``variance`` member of :class:`sequant::TensorSymmetries`): covariant for the former, contravariant
 for the latter. It is unspecified by default, which is all that tensors over orthonormal bases need. The slots of a tensor may differ in
-variance, as those of an intermediate that contracts tensors of different variance do, except for slots that a symmetry of the tensor
-relates: those must have the same variance. Tensors that differ in the variance of a slot are different tensors in expressions and in
-evaluation; code export does not tell them apart yet. In LaTeX the index of a contravariant slot is overlined and that of a covariant
+variance, as those of an intermediate that contracts tensors of different variance do. The variance is part of what a slot is, like the
+space of its index: a symmetry of the tensor permutes slots together with the indices in them, so ``B{˄a_1,˅a_2}`` of a symmetric ``B``
+equals ``B{˅a_2,˄a_1}`` and not ``B{˄a_2,˅a_1}``, and canonicalization moves the variances with the indices. Tensors that differ in the
+variance of a slot are different tensors in expressions and in evaluation; code export does not tell them apart yet. In LaTeX the index of a contravariant slot is overlined and that of a covariant
 slot underlined; whether it is a superscript or a subscript depends only on the slot being a ket or a bra slot. :doc:`io` describes how
 variances are written in serialized expressions.
 

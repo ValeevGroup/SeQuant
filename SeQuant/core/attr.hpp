@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <ostream>
+#include <span>
 #include <string>
 #include <type_traits>
 
@@ -299,6 +300,16 @@ class SlotVarianceList {
                     "SlotVarianceList: a variance is given for a slot that "
                     "the tensor does not have");
     return *this;
+  }
+
+  /// @param perm a from-permutation of the first `perm.size()` slots
+  /// @return this list with the variance of slot `perm[i]` in slot `i`
+  constexpr SlotVarianceList permuted(std::span<const std::size_t> perm) const {
+    if (!specified()) return *this;
+    SlotVarianceList result = *this;
+    for (std::size_t i = 0; i != perm.size() && i != max_size; ++i)
+      result.set(i, (*this)[perm[i]]);
+    return result;
   }
 
   /// @return the variances as one number, 2 bits per slot, slot 0 lowest; 0

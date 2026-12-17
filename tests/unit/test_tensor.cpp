@@ -1034,27 +1034,104 @@ TEST_CASE("slot variance", "[elements]") {
     REQUIRE(op_slots[1].variance() == U);
   }
 
-  SECTION("slots that a symmetry relates have one variance") {
+  SECTION("a symmetry permutes slots with their variances") {
     const auto make = [](TensorSymmetries syms) {
       return Tensor(L"g", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"}, syms);
     };
     const SlotVariances uneven_bra{.bra = {X, C}, .ket = {C, C}};
     const SlotVariances uneven_ket{.bra = {X, X}, .ket = {C, U}};
     const SlotVariances even{.bra = {X, X}, .ket = {C, C}};
-    for (const auto perm : {Symmetry::Symm, Symmetry::Antisymm}) {
-      REQUIRE_THROWS_AS(make({.perm = perm, .variance = uneven_bra}),
-                        Exception);
-      REQUIRE_THROWS_AS(make({.perm = perm, .variance = uneven_ket}),
-                        Exception);
-      REQUIRE_NOTHROW(make({.perm = perm, .variance = even}));
+    // the slots that a symmetry relates need not have the same variance
+    for (const auto& variance : {uneven_bra, uneven_ket, even}) {
+      for (const auto perm : {Symmetry::Symm, Symmetry::Antisymm})
+        REQUIRE_NOTHROW(make({.perm = perm, .variance = variance}));
+      REQUIRE_NOTHROW(
+          make({.column = ColumnSymmetry::Symm, .variance = variance}));
+      for (const auto bks : {BraKetSymmetry::Symm, BraKetSymmetry::Conjugate})
+        REQUIRE_NOTHROW(make({.braket = bks, .variance = variance}));
     }
-    REQUIRE_THROWS_AS(
-        make({.column = ColumnSymmetry::Symm, .variance = uneven_bra}),
-        Exception);
-    REQUIRE_NOTHROW(make({.column = ColumnSymmetry::Symm, .variance = even}));
-    REQUIRE_NOTHROW(make({.perm = Symmetry::Nonsymm,
-                          .column = ColumnSymmetry::Nonsymm,
-                          .variance = uneven_bra}));
+
+    for (const auto method :
+         {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
+          CanonicalizationMethod::Lexicographic}) {
+      auto scope = scoped_canonicalize_options(
+          CanonicalizeOptions::default_options().copy_and_set(method));
+      const auto canonical = [](std::wstring_view str) {
+        auto expr = deserialize(str);
+        canonicalize(expr);
+        return expr;
+      };
+      const auto simplified = [](std::wstring_view str) {
+        auto expr = deserialize(str);
+        simplify(expr);
+        return expr;
+      };
+
+      // permuting slots moves the variances with the indices ...
+      REQUIRE(canonical(L"B{˄a_2,˅a_1;i_1,i_2}:S-N-S") ==
+              canonical(L"B{˅a_1,˄a_2;i_1,i_2}:S-N-S"));
+      REQUIRE(serialize(canonical(L"B{˄a_2,˅a_1;i_1,i_2}:S-N-S")) ==
+              L"B{˅a_1,˄a_2;i_1,i_2}:S-N-S");
+      // ... and not the indices alone
+      REQUIRE(canonical(L"B{˄a_2,˅a_1;i_1,i_2}:S-N-S") !=
+              canonical(L"B{˄a_1,˅a_2;i_1,i_2}:S-N-S"));
+      REQUIRE(simplified(L"g{˄a_2,˅a_1;i_1,i_2}:A-N-S + "
+                         L"g{˅a_1,˄a_2;i_1,i_2}:A-N-S")
+                  ->is_zero());
+      REQUIRE(!simplified(L"g{˄a_2,˅a_1;i_1,i_2}:A-N-S + "
+                          L"g{˄a_1,˅a_2;i_1,i_2}:A-N-S")
+                   ->is_zero());
+
+      // columns move with the variances of both of their slots
+      REQUIRE(canonical(L"t{˄a_2,a_1;i_2,˅i_1}:N-N-S") ==
+              canonical(L"t{a_1,˄a_2;˅i_1,i_2}:N-N-S"));
+      REQUIRE(canonical(L"t{˄a_2,a_1;i_2,˅i_1}:N-N-S") !=
+              canonical(L"t{˄a_1,a_2;i_1,˅i_2}:N-N-S"));
+
+      // the bra and the ket of a bra-ket symmetric tensor swap with them
+      REQUIRE(canonical(L"h{˄p_1;p_2}:N-S-N") ==
+              canonical(L"h{p_2;˄p_1}:N-S-N"));
+      REQUIRE(canonical(L"h{˄p_1;p_2}:N-S-N") !=
+              canonical(L"h{˄p_2;p_1}:N-S-N"));
+
+      // tensors of one label whose slots differ in variance are ordered the
+      // same before and after their indices are relabeled
+      for (const std::wstring_view str :
+           {L"B{a_1,a_2;i_3,˄i_4}:S-N-S * B{a_3,a_4;˅i_2,˄i_1}:S-N-S",
+            L"B{a_1,a_2;i_3,˄i_4}:S-N-S * B{a_3,a_4;˅i_2,˄i_1}:S-N-S * "
+            L"x{i_1,i_2;a_1,a_2}:N-N-N"})
+        REQUIRE_NOTHROW(canonical(str));
+      // the layout of the slots does not depend on the labels of the indices
+      REQUIRE(serialize(canonical(L"B{˄a_1,˅a_2;i_1,i_2}:S-N-S")) ==
+              L"B{˅a_2,˄a_1;i_1,i_2}:S-N-S");
+      if (method != CanonicalizationMethod::Lexicographic) {
+        // in a tensor network, where the indices are relabeled as well
+        const auto w = canonical(
+            L"W{a_1,a_2;˄i_1,˅i_2}:S-N-S * x{i_1;a_1}:N-N-N * "
+            L"y{i_2;a_2}:N-N-N");
+        REQUIRE(w ==
+                canonical(L"W{a_1,a_2;˅i_2,˄i_1}:S-N-S * x{i_1;a_1}:N-N-N * "
+                          L"y{i_2;a_2}:N-N-N"));
+        REQUIRE(w ==
+                canonical(L"W{a_3,a_4;˅i_3,˄i_4}:S-N-S * x{i_4;a_3}:N-N-N * "
+                          L"y{i_3;a_4}:N-N-N"));
+        // x is contracted with the other slot of W
+        REQUIRE(w !=
+                canonical(L"W{a_1,a_2;˅i_1,˄i_2}:S-N-S * x{i_1;a_1}:N-N-N * "
+                          L"y{i_2;a_2}:N-N-N"));
+        REQUIRE(simplified(L"W{a_1,a_2;˄i_1,˅i_2}:A-N-S * x{i_1;a_1}:N-N-N * "
+                           L"y{i_2;a_2}:N-N-N + W{a_1,a_2;˅i_2,˄i_1}:A-N-S * "
+                           L"x{i_1;a_1}:N-N-N * y{i_2;a_2}:N-N-N")
+                    ->is_zero());
+        REQUIRE(!simplified(L"W{a_1,a_2;˄i_1,˅i_2}:A-N-S * x{i_1;a_1}:N-N-N * "
+                            L"y{i_2;a_2}:N-N-N + W{a_1,a_2;˅i_1,˄i_2}:A-N-S * "
+                            L"x{i_1;a_1}:N-N-N * y{i_2;a_2}:N-N-N")
+                     ->is_zero());
+      }
+      // a power of a tensor permutes the slots of its base
+      REQUIRE(canonical(L"B{˄a_2,˅a_1;i_1,i_2}:S-N-S^(2)") ==
+              canonical(L"B{˅a_1,˄a_2;i_1,i_2}:S-N-S^(2)"));
+    }
 
     // empty slots of a column-symmetric tensor are moved; the tensor is the
     // same however it was written
@@ -1066,38 +1143,32 @@ TEST_CASE("slot variance", "[elements]") {
     const Tensor direct(L"t", bra{L"i_1", L"i_3"}, ket{L"a_1", L"", L"a_2"},
                         bk);
     REQUIRE(moved.bra_rank() == 2);
+    // an empty slot has no variance
     REQUIRE(moved.slot_variances() ==
-            SlotVariances{.bra = {C, C}, .ket = {X, X, X}});
+            SlotVariances{.bra = {C, C}, .ket = {X, U, X}});
     REQUIRE(moved == direct);
     REQUIRE(moved.hash_value() == direct.hash_value());
+    // the variances move with the indices
+    const TensorSymmetries column_symm{.perm = Symmetry::Nonsymm,
+                                       .column = ColumnSymmetry::Symm};
+    auto with_variances = [&column_symm](const SlotVariances& variances) {
+      auto symmetries = column_symm;
+      symmetries.variance = variances;
+      return symmetries;
+    };
+    REQUIRE(Tensor(L"t", bra{L"a_1", L"a_2"}, ket{L"", L"i_2"},
+                   with_variances({.bra = {X, C}})) ==
+            Tensor(L"t", bra{L"a_2", L"a_1"}, ket{L"i_2", L""},
+                   with_variances({.bra = {C, X}})));
+    REQUIRE(Tensor(L"t", bra{L"", L"a_2", L"a_3"}, ket{L"i_1", L"i_2", L"i_3"},
+                   with_variances({.ket = {X, C, C}}))
+                .slot_variances() == SlotVariances{.ket = {C, C, X}});
 
-    // a bra-ket symmetry relates each bra slot to the matching ket slot
-    const SlotVariances matched{.bra = {X, C}, .ket = {X, C}};
-    for (const auto bks : {BraKetSymmetry::Symm, BraKetSymmetry::Conjugate}) {
-      REQUIRE_THROWS_AS(make({.braket = bks, .variance = even}), Exception);
-      REQUIRE_NOTHROW(make({.braket = bks, .variance = matched}));
-    }
-    REQUIRE_THROWS_AS(
-        Tensor(L"h", bra{L"p_1"}, ket{L"p_2"},
-               TensorSymmetries{.hermiticity = Hermiticity::Hermitian,
-                                .variance = mixed}),
-        Exception);
     auto h = ex<Tensor>(
         L"h", bra{L"p_2"}, ket{L"p_1"},
         TensorSymmetries{.braket = BraKetSymmetry::Symm, .variance = contra});
     canonicalize(h);
     REQUIRE(h->as<Tensor>().slot_variances() == contra);
-
-    // canonicalization permutes the indices of an antisymmetric tensor, not
-    // the variances
-    auto g = ex<Tensor>(
-        L"g", bra{L"a_2", L"a_1"}, ket{L"i_1", L"i_2"},
-        TensorSymmetries{.perm = Symmetry::Antisymm, .variance = even});
-    canonicalize(g);
-    const auto& g_tensor = g->is<Tensor>()
-                               ? g->as<Tensor>()
-                               : g->as<Product>().factor(0)->as<Tensor>();
-    REQUIRE(g_tensor.slot_variances() == even);
   }
 
   SECTION("identity") {
@@ -1257,9 +1328,11 @@ TEST_CASE("slot variance", "[elements]") {
       REQUIRE_THROWS_AS(deserialize(many + L";}:N-N-N"),
                         io::serialization::SerializationError);
     }
-    // the symmetries of the tensor constrain the variances
-    REQUIRE_THROWS_AS(deserialize(L"h{˄p_1;˅p_2}:N-S-N"), Exception);
-    REQUIRE_THROWS_AS(deserialize(L"g{˄a_1,˅a_2;i_1,i_2}:A"), Exception);
+    // the symmetries of the tensor do not constrain the variances
+    for (const std::wstring_view str :
+         {L"h{˄p_1;˅p_2}:N-S-N", L"g{˄a_1,˅a_2;i_1,i_2}:A-N-S"})
+      REQUIRE(serialize(deserialize(str)) == str);
+    REQUIRE_NOTHROW(deserialize(L"B{˄a_1,a_2;i_1}"));
     // operators have no variances
     REQUIRE_THROWS_AS(deserialize(L"a{˄i_1;a_1}:A-N-S"),
                       io::serialization::SerializationError);

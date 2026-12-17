@@ -1220,6 +1220,9 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
     const std::size_t num_paired_cols =
         std::min(bra_rank(tensor), ket_rank(tensor));
     const bool is_braket_symm = braket_symmetry(tensor) == BraKetSymmetry::Symm;
+    // the identity of a slot includes its variance, which hence is part of the
+    // color of the slot's vertex
+    const SlotVariances slot_variances = tensor._slot_variances();
 
     // vertices for braket bundles:
     // - antisymmetric/symmetric tensors only need 1 bundle for {bra,ket}
@@ -1316,6 +1319,7 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
           is_bra ? VertexType::TensorBra : VertexType::TensorKet;
       const auto nslots = is_bra ? bra_rank(tensor) : ket_rank(tensor);
       auto slots = is_bra ? tensor._bra() : tensor._ket();
+      const SlotVarianceList variances = slot_variances[slot_type];
       for (std::size_t i = 0; i < nslots; ++i) {
         // N.B. currently AbstractTensor only supports "left"-aligned bra/ket
         // slot sets (i.e. bra[0] is paired with ket[0], etc.), gaps between
@@ -1351,9 +1355,10 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
         // see color_id definition for handling of bra, ket, and column
         // bundle symmetries. if symmetric wrt bra<->ket swap use same color
         // for bra and ket bundles, else use distinct colors
-        graph.vertex_colors.emplace_back((is_bra || is_braket_symm)
-                                             ? colorizer(BraGroup{color_id})
-                                             : colorizer(KetGroup{color_id}));
+        graph.vertex_colors.emplace_back(
+            (is_bra || is_braket_symm)
+                ? colorizer(BraGroup{color_id, variances[i]})
+                : colorizer(KetGroup{color_id, variances[i]}));
 
         // connect to bra bundle vertex, regardless of symmetry
         {
@@ -1394,7 +1399,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
       if (options.make_texlabels)
         make_texlabel(std::wstring(L"aux") + L"\\_" + std::to_wstring(i + 1));
       graph.vertex_types.emplace_back(VertexType::TensorAux);
-      graph.vertex_colors.emplace_back(colorizer(AuxGroup{i}));
+      graph.vertex_colors.emplace_back(
+          colorizer(AuxGroup{i, slot_variances.aux[i]}));
       edges.emplace_back(std::make_pair(tensor_vertex, nvertex));
       ++nvertex;
     }

@@ -114,6 +114,10 @@ class TensorPower : public Expr, public AbstractTensor {
   bool _transform_indices(
       const container::map<Index, Index>& index_map) override;
   void _swap_bra_ket() override;
+  void _permute_bra(std::span<const std::size_t> perm) override;
+  void _permute_ket(std::span<const std::size_t> perm) override;
+  void _permute_aux(std::span<const std::size_t> perm) override;
+  void _permute_columns(std::span<std::size_t> perm) override;
   any_view_randsz _bra_mutable() override;
   any_view_randsz _ket_mutable() override;
   any_view_randsz _aux_mutable() override;
