@@ -589,6 +589,8 @@ set(SeQuant_export_src
         SeQuant/core/export/compute_selection.hpp
         SeQuant/core/export/context.cpp
         SeQuant/core/export/context.hpp
+        SeQuant/core/export/contracted_batching.cpp
+        SeQuant/core/export/contracted_batching.hpp
         SeQuant/core/export/export.cpp
         SeQuant/core/export/export.hpp
         SeQuant/core/export/export_expr.cpp
