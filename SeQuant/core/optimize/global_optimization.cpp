@@ -186,9 +186,23 @@ GlobalOptimizationReport global_optimize(
         "global_optimize requires an additive objective function (the chosen "
         "one is not)");
   }
-  const auto* method = std::get_if<CoordinateDescent>(&options.method);
+  const CoordinateDescent* method =
+      std::get_if<CoordinateDescent>(&options.method);
   const auto* freeze = std::get_if<ProgressiveFreeze>(&options.method);
-  if (!method && !freeze) throw Exception("global_optimize: unknown method");
+  const auto* genetic = std::get_if<Genetic>(&options.method);
+  // The genetic algorithm starts from the result of the default coordinate
+  // descent
+  const CoordinateDescent default_descent;
+  if (genetic) method = &default_descent;
+  if (!method && !freeze && !genetic)
+    throw Exception("global_optimize: unknown method");
+  if (genetic && !(genetic->population >= 2 && genetic->generations >= 1 &&
+                   genetic->reproduction >= 1 && genetic->mutation >= 0 &&
+                   genetic->mutation <= 100 && genetic->exchange >= 0 &&
+                   genetic->exchange <= 100)) {
+    throw Exception(
+        "global_optimize: invalid parameters of the genetic method");
+  }
   if (method && method->temperature &&
       !(*method->temperature > 0 && method->cooling > 0 &&
         method->cooling <= 1)) {
@@ -659,9 +673,11 @@ GlobalOptimizationReport global_optimize(
   // et al., Science 220, 671 (1983), doi:10.1126/science.220.4598.671).
   const bool anneal = method && method->temperature.has_value();
   const bool guarded = method && (method->monotone || anneal);
-  if (anneal) {
-    if (method->seed) {
-      report.seed = *method->seed;
+  const std::optional<std::uint64_t> given_seed =
+      anneal ? method->seed : (genetic ? genetic->seed : std::nullopt);
+  if (anneal || genetic) {
+    if (given_seed) {
+      report.seed = *given_seed;
     } else {
       std::random_device device;
       report.seed = (static_cast<std::uint64_t>(device()) << 32) | device();
@@ -775,6 +791,196 @@ GlobalOptimizationReport global_optimize(
     if (changed == 0 && !hot) break;
   }
   s.terms = std::move(best_terms);
+
+  if (genetic) {
+    // Genetic algorithm after A. Engels-Putzka and M. Hanrath, J. Chem. Phys.
+    // 134, 124106 (2011), doi:10.1063/1.3561739, Sec. III D. A state picks one
+    // of the candidate factorizations of every term. The coordinate descent
+    // result is the starting point (and the first candidate of every term).
+    pool.available.clear();
+    struct Cand {
+      ExprPtr result;
+      std::vector<detail::SubnetPool::Entry> nodes;
+      /// distinct (id, cost) of the nodes, sorted by id
+      std::vector<std::pair<Key, cost_t>> sig;
+    };
+    std::vector<std::size_t> flat_terms;
+    for (std::size_t ti = 0; ti < s.terms.size(); ++ti)
+      if (s.terms[ti].flat) flat_terms.push_back(ti);
+    std::vector<std::vector<Cand>> cands(s.terms.size());
+    const auto add_cand = [&](std::size_t ti, const Term& t) -> std::size_t {
+      Cand c;
+      c.result = t.result;
+      c.nodes = t.nodes;
+      for (const auto& n : t.nodes) c.sig.emplace_back(n.sid, n.cost);
+      std::sort(c.sig.begin(), c.sig.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+      c.sig.erase(std::unique(c.sig.begin(), c.sig.end(),
+                              [](const auto& a, const auto& b) {
+                                return a.first == b.first;
+                              }),
+                  c.sig.end());
+      auto& v = cands[ti];
+      for (std::size_t i = 0; i < v.size(); ++i) {
+        if (v[i].sig.size() != c.sig.size()) continue;
+        bool same = true;
+        for (std::size_t j = 0; j < c.sig.size() && same; ++j)
+          same = v[i].sig[j].first == c.sig[j].first;
+        if (same) return i;
+      }
+      v.push_back(std::move(c));
+      return v.size() - 1;
+    };
+    // Candidates: the stage-1 factorization, the optimum of the term on its
+    // own and the optimum with each shared subnetwork as a block
+    for (std::size_t ti : flat_terms) {
+      add_cand(ti, s.terms[ti]);
+      {
+        Term c = s.terms[ti];
+        optimize_term(c);
+        add_cand(ti, c);
+      }
+      for (std::size_t net : s.terms[ti].nets) {
+        Term c = s.terms[ti];
+        pool.forced.clear();
+        pool.forced.insert(net);
+        bool ok = true;
+        try {
+          optimize_term(c);
+        } catch (const std::exception&) {
+          ok = false;
+        }
+        pool.forced.clear();
+        if (ok) add_cand(ti, c);
+      }
+    }
+
+    using Genome = std::vector<std::size_t>;
+    struct Individual {
+      Genome genes;
+      cost_t cost = 0;
+    };
+    const std::size_t n = flat_terms.size();
+    const auto cost_of = [&](const Genome& g) {
+      std::unordered_set<Key> seen;
+      cost_t sum = 0;
+      for (std::size_t k = 0; k < n; ++k)
+        for (const auto& [sid, c] : cands[flat_terms[k]][g[k]].sig)
+          if (seen.insert(sid).second) sum += c;
+      return sum;
+    };
+    const auto pick = [&](std::size_t bound) {
+      return std::uniform_int_distribution<std::size_t>(0, bound - 1)(rng);
+    };
+    // The best factorization of term k given what the others of g compute
+    const auto greedy = [&](Genome& g, std::size_t k) {
+      pool.available.clear();
+      for (std::size_t j = 0; j < n; ++j)
+        if (j != k)
+          for (const auto& e : cands[flat_terms[j]][g[j]].sig)
+            pool.available.insert(e.first);
+      Term c = s.terms[flat_terms[k]];
+      optimize_term(c);
+      pool.available.clear();
+      g[k] = add_cand(flat_terms[k], c);
+    };
+    const auto make = [&](Genome g) {
+      Individual ind;
+      ind.cost = cost_of(g);
+      ind.genes = std::move(g);
+      return ind;
+    };
+    const auto random_genome = [&]() {
+      Genome g(n);
+      for (std::size_t k = 0; k < n; ++k)
+        g[k] = pick(cands[flat_terms[k]].size());
+      return g;
+    };
+
+    std::vector<Individual> population;
+    population.push_back(make(Genome(n, 0)));  // the descent result
+    if (genetic->population > 1) {
+      Genome g(n, 0);
+      for (std::size_t k = 0; k < n; ++k)
+        g[k] = std::min<std::size_t>(1, cands[flat_terms[k]].size() - 1);
+      population.push_back(make(std::move(g)));  // every term on its own
+    }
+    while (population.size() < genetic->population)
+      population.push_back(make(random_genome()));
+
+    const auto by_cost = [](const Individual& a, const Individual& b) {
+      return a.cost < b.cost;
+    };
+    std::sort(population.begin(), population.end(), by_cost);
+    for (std::size_t gen = 0; gen < genetic->generations && n > 0; ++gen) {
+      ++report.iterations;
+      const double rate =
+          genetic->generations > 1
+              ? genetic->mutation / 100.0 *
+                    (1.0 - static_cast<double>(gen) /
+                               static_cast<double>(genetic->generations - 1))
+              : 0.0;
+      std::vector<Individual> all = population;
+      const std::size_t n_children = genetic->reproduction * population.size();
+      for (std::size_t c = 0; c < n_children; ++c) {
+        const Genome& a = population[pick(population.size())].genes;
+        const Genome& b = population[pick(population.size())].genes;
+        Genome child(n);
+        for (std::size_t k = 0; k < n; ++k)
+          child[k] = uniform(rng) < 0.5 ? a[k] : b[k];
+        if (uniform(rng) < rate) {
+          const std::size_t k = pick(n);
+          if (uniform(rng) < 0.5)
+            child[k] = pick(cands[flat_terms[k]].size());
+          else
+            greedy(child, k);
+        }
+        all.push_back(make(std::move(child)));
+      }
+      // equal genomes must be adjacent to be removed: order by genes on a tie
+      std::stable_sort(all.begin(), all.end(),
+                       [&](const Individual& a, const Individual& b) {
+                         if (by_cost(a, b)) return true;
+                         if (by_cost(b, a)) return false;
+                         return a.genes < b.genes;
+                       });
+      all.erase(std::unique(all.begin(), all.end(),
+                            [](const Individual& a, const Individual& b) {
+                              return a.genes == b.genes;
+                            }),
+                all.end());
+      // The best states, with a share of the remaining ones mixed in
+      // (the best state is always kept)
+      const std::size_t keep_other = std::min(
+          {all.size() > genetic->population ? all.size() - genetic->population
+                                            : 0,
+           genetic->population - 1,
+           static_cast<std::size_t>(genetic->exchange / 100.0 *
+                                    static_cast<double>(genetic->population))});
+      const std::size_t n_best =
+          std::min(all.size(), genetic->population) - keep_other;
+      std::vector<Individual> next(all.begin(), all.begin() + n_best);
+      std::vector<Individual> rest(all.begin() + n_best, all.end());
+      for (std::size_t i = 0; i < keep_other; ++i) {
+        const std::size_t j = pick(rest.size());
+        next.push_back(std::move(rest[j]));
+        rest.erase(rest.begin() + j);
+      }
+      while (next.size() < genetic->population)
+        next.push_back(make(random_genome()));
+      std::sort(next.begin(), next.end(), by_cost);
+      population = std::move(next);
+    }
+    const Individual& winner = population.front();
+    for (std::size_t k = 0; k < n; ++k) {
+      Term& t = s.terms[flat_terms[k]];
+      const Cand& c = cands[flat_terms[k]][winner.genes[k]];
+      t.result = c.result;
+      t.nodes = c.nodes;
+    }
+    best_total = winner.cost;
+  }
+
   report.cost_global = best_total.convert_to<double>();
 
   // Write back
