@@ -19,7 +19,6 @@
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
-#include <SeQuant/external/bliss/graph.hh>
 
 #include <range/v3/algorithm/contains.hpp>
 #include <range/v3/algorithm/find.hpp>
@@ -455,7 +454,7 @@ struct SubNetEqual {
   bool operator()(
       TensorNetwork::SlotCanonicalizationMetadata const& left,
       TensorNetwork::SlotCanonicalizationMetadata const& right) const {
-    return bliss::ConstGraphCmp::cmp(*left.graph, *right.graph) == 0;
+    return left.equivalent(right);
   }
 };
 

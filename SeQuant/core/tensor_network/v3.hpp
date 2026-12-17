@@ -309,11 +309,16 @@ class TensorNetworkV3 {
     /// then by canonical order; iterators point to named_indices
     container::svector<NamedIndexSet::const_iterator> named_indices_canonical;
 
-    /// canonicalized colored graph, use graph->cmp to compare against another
-    /// to detect equivalence
+    /// canonicalized colored graph, use equivalent() to compare against another
     std::shared_ptr<bliss::Graph> graph;
 
     [[nodiscard]] size_t hash_value() const;
+
+    /// @return whether the canonical graph of @p other is the same as that of
+    /// this, i.e. both tensor networks are equivalent (not accounting for the
+    /// phase)
+    [[nodiscard]] bool equivalent(
+        const SlotCanonicalizationMetadata &other) const;
 
     [[nodiscard]] inline auto get_index_view() const {
       return named_indices_canonical  //
