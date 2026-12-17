@@ -102,6 +102,18 @@ std::optional<ExportTreeData> perform_cse(
     return {};
   }
 
+  for (const auto &input : inputs) {
+    for (const auto &entry : input.entries) {
+      if (!entry.contracted_batch_indices.empty()) {
+        // The rebuilt entries would silently lose them
+        throw Exception(
+            "CSE can't be performed on expressions that have contracted "
+            "indices to batch over already. Run the batch_contracted_indices "
+            "step after the cse step instead");
+      }
+    }
+  }
+
   ExportTreeData output;
   output.entries.reserve(exprs.size());
 

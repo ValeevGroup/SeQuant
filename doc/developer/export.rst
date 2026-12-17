@@ -148,3 +148,14 @@ every registered generator, each fixture pairing a SeQuant expression with one e
 ``tests/unit/test_export_python.cpp`` covers the Python/NumPy/PyTorch backends. For a full real-world example of assembling
 ``ExpressionGroup``\ s, a ``Context``, and a (possibly ``GenerationOptimizer``-wrapped) ``Generator`` end to end — including running CSE
 as a preceding pipeline step — see ``utilities/external-interface/export_step.cpp``.
+
+Batching over contracted indices
+--------------------------------
+
+``ExportContext::contracted_batch_indices()`` names indices of an expression that are summed over inside its contractions. A backend that
+supports it (ITF) wraps the computation of such an expression into a loop over them: the result is allocated before and stored after the loop,
+and the contributions of the iterations are accumulated in it, so that intermediates that contain the index only exist in slices. Different
+slices of one tensor are distinguished by ``distinguish_tensor_uses_by`` in the export tree. Which expressions to batch over which index is a
+separate question that ``select_contracted_batch_indices()`` (``SeQuant/core/export/contracted_batching.hpp``) answers from an estimate of the peak
+memory of every expression, by one of three criteria (absolute intermediate size, size relative to the median or mean tensor, or the gap in the
+sorted peaks); the ``batch_contracted_indices`` step of the external interface is a thin wrapper around it.

@@ -881,6 +881,12 @@ std::vector<ExpressionGroup<>> ExportStep::prepare_expressions(
         genctx.set_batch_indices(current.batch_indices, current.tree->id());
       }
 
+      if (!current.contracted_batch_indices.empty()) {
+        // Note: this throws on generators that don't support this
+        genctx.set_contracted_batch_indices(current.contracted_batch_indices,
+                                            current.tree->id());
+      }
+
       if (current.symm_contribution_target.has_value()) {
         auto symm_it = std::ranges::find(
             symms, current.tree->as_tensor(),
