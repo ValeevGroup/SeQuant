@@ -240,6 +240,65 @@ Available Processing Step Kinds
 -------------------------------
 
 
+batch_contracted_indices
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Selects, for expressions whose largest intermediate is too big, a *contracted* index to loop over: the result is accumulated over the iterations of
+that loop, which shrinks the intermediates that contain the index by the number of batches without changing the FLOP count. In contrast to
+:code:`batch_indices`, which slices the result indices, this works for results that are too small to be sliced. Expressions that are sums (their
+summands are accumulated into the result) and results that are not tensors are not batched. Which of the criteria below selects the expressions is
+chosen by giving one of :code:`min_intermediate_size`, :code:`relative_threshold` and :code:`gap_factor`; they exclude each other. This step only
+annotates the indices; the :code:`export` step realizes the loops (currently supported by the ITF backend). Run it *after* the :code:`cse` step: the
+latter rejects expressions that carry such an annotation already.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Input
+     - Output
+   * - ExportTree
+     - ExportTree
+
+
+.. list-table:: Options
+   :header-rows: 1
+
+   * - Option
+     - Description
+     - Default
+     - Required
+   * - :code:`min_intermediate_size`
+     - Expressions with an intermediate of at least this many elements are batched.
+     - 1e9
+     - No
+   * - :code:`relative_threshold`
+     - Replaces the absolute threshold: expressions with an intermediate larger than this factor times the median (or mean) size of all tensors in the
+       processed expressions are batched.
+     - -
+     - No
+   * - :code:`relative_baseline`
+     - :code:`median` or :code:`mean`, the statistic that :code:`relative_threshold` refers to. Requires :code:`relative_threshold`.
+     - :code:`median`
+     - No
+   * - :code:`gap_factor`
+     - Replaces the other criteria: the expressions with the largest estimated peak memory are batched, up to the first point where the peak of the next
+       expression is smaller by at least this factor (larger than 1).
+     - -
+     - No
+   * - :code:`first_gap`
+     - Use the first gap in the sorted peaks rather than the global floor. Requires :code:`gap_factor`.
+     - false
+     - No
+   * - :code:`report_peaks`
+     - Print the estimated peaks to stderr. Requires :code:`gap_factor`.
+     - false
+     - No
+   * - :code:`max_batched`
+     - Maximum number of contracted indices to batch over per expression.
+     - 1
+     - No
+
+
 batch_indices
 ^^^^^^^^^^^^^
 

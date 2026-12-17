@@ -42,6 +42,10 @@ struct ExportTreeData {
     std::vector<std::size_t> dependencies = {};
     /// List of indices this expression shall be batched over
     std::vector<Index> batch_indices = {};
+    /// List of (contracted) indices the computation of this expression shall
+    /// be looped over, accumulating into a result that is allocated outside of
+    /// the loop
+    std::vector<Index> contracted_batch_indices = {};
 
     bool operator==(const Entry &) const = default;
   };
