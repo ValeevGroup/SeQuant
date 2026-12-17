@@ -2,6 +2,7 @@
 #define SEQUANT_EXTERNAL_INTERFACE_CSESTEP_HPP
 
 #include "execution_context.hpp"
+#include "merge_inputs.hpp"
 #include "processing_data.hpp"
 #include "processing_step.hpp"
 
@@ -42,8 +43,7 @@ class CSEStep : public OneByOneProcessingStep<ExportTreeData, true,
   bool alias_unchanged_inputs() const override;
 
  private:
-  bool merge_all_ = false;
-  std::vector<std::vector<std::string>> merge_groups_;
+  MergeInputs merge_;
   CSESettings settings_;
 };
 
