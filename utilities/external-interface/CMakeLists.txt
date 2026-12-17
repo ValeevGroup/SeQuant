@@ -16,6 +16,7 @@ add_library(external_interface-obj OBJECT
 
     canonicalize_step.cpp
     cse_step.cpp
+    merge_inputs.cpp
     density_fitting_step.cpp
     dependency_step.cpp
     execution_context.cpp
