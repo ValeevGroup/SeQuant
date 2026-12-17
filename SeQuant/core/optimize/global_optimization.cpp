@@ -5,9 +5,11 @@
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -187,6 +189,12 @@ GlobalOptimizationReport global_optimize(
   const auto* method = std::get_if<CoordinateDescent>(&options.method);
   const auto* freeze = std::get_if<ProgressiveFreeze>(&options.method);
   if (!method && !freeze) throw Exception("global_optimize: unknown method");
+  if (method && method->temperature &&
+      !(*method->temperature > 0 && method->cooling > 0 &&
+        method->cooling <= 1)) {
+    throw Exception(
+        "global_optimize: temperature must be positive and cooling in (0, 1]");
+  }
 
   OptimizeOptions opts = options.optimize;
   if (!opts.idx_to_extent) {
@@ -645,7 +653,30 @@ GlobalOptimizationReport global_optimize(
     }
   }
 
-  for (std::size_t it = 0; it < (method ? method->max_iterations : 0); ++it) {
+  // Simulated annealing: uphill moves are accepted with the Metropolis
+  // criterion (N. Metropolis et al., J. Chem. Phys. 21, 1087 (1953),
+  // doi:10.1063/1.1699114) under a geometric cooling schedule (S. Kirkpatrick
+  // et al., Science 220, 671 (1983), doi:10.1126/science.220.4598.671).
+  const bool anneal = method && method->temperature.has_value();
+  const bool guarded = method && (method->monotone || anneal);
+  if (anneal) {
+    if (method->seed) {
+      report.seed = *method->seed;
+    } else {
+      std::random_device device;
+      report.seed = (static_cast<std::uint64_t>(device()) << 32) | device();
+    }
+  }
+  std::mt19937_64 rng(report.seed);
+  std::uniform_real_distribution<double> uniform(0.0, 1.0);
+  const std::size_t n_sweeps =
+      method ? method->max_iterations + (anneal ? 20 : 0) : 0;
+  for (std::size_t it = 0; it < n_sweeps; ++it) {
+    const bool hot = anneal && it < method->max_iterations;
+    const double temperature =
+        hot ? *method->temperature *
+                  std::pow(method->cooling, static_cast<double>(it))
+            : 0.0;
     ++report.iterations;
     std::size_t changed = 0;
     for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
@@ -655,7 +686,7 @@ GlobalOptimizationReport global_optimize(
       std::vector<Key> old_owned = t.owned;
       std::vector<cost_t> old_owned_cost = t.owned_cost;
       const cost_t total_before = total;
-      journaling = method->monotone;
+      journaling = guarded;
       journal.clear();
       journaled.clear();
       release(t);
@@ -670,7 +701,7 @@ GlobalOptimizationReport global_optimize(
         continue;
       }
       Term old_term;
-      if (method->monotone) old_term = t;
+      if (guarded) old_term = t;
 
       // Switch to the new factorization. Terms that relied on a node of the old
       // one that no one computes anymore have to pay for it now.
@@ -690,7 +721,18 @@ GlobalOptimizationReport global_optimize(
       // over what the old factorization computed for them. With monotone
       // sweeps such a switch is undone, so that the total strictly decreases
       // with every accepted change (and the iteration cannot cycle).
-      if (method->monotone && !(total < total_before)) {
+      bool keep = true;
+      if (guarded && !(total < total_before)) {
+        // Metropolis: a move that leaves the total unchanged is always kept
+        keep = hot && total == total_before;
+        if (hot && total > total_before) {
+          const double percent = 100.0 *
+                                 (total - total_before).convert_to<double>() /
+                                 total_before.convert_to<double>();
+          keep = uniform(rng) < std::exp(-percent / temperature);
+        }
+      }
+      if (!keep) {
         unindex_term(ti);
         t.nodes = std::move(old_term.nodes);
         t.result = std::move(old_term.result);
@@ -702,6 +744,10 @@ GlobalOptimizationReport global_optimize(
         continue;
       }
       ++changed;
+      if (guarded && total < best_total) {
+        best_total = total;
+        best_terms = s.terms;
+      }
     }
     if (method->block_moves) {
       // most widely shared first
@@ -726,7 +772,7 @@ GlobalOptimizationReport global_optimize(
       best_total = total;
       best_terms = s.terms;
     }
-    if (changed == 0) break;
+    if (changed == 0 && !hot) break;
   }
   s.terms = std::move(best_terms);
   report.cost_global = best_total.convert_to<double>();

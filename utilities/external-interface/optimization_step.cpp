@@ -207,6 +207,22 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
             }
             (k == "block_moves" ? method.block_moves : method.monotone) =
                 v.get<bool>();
+          } else if (k == "temperature" || k == "cooling") {
+            if (!v.is_number() || !(v.get<double>() > 0)) {
+              throw Exception("Option '" + k + "' of method '" + method_name +
+                              "' for " + name + " must be a positive number");
+            }
+            if (k == "temperature") {
+              method.temperature = v.get<double>();
+            } else {
+              method.cooling = v.get<double>();
+            }
+          } else if (k == "seed") {
+            if (!v.is_number_unsigned()) {
+              throw Exception("Option 'seed' of method '" + method_name +
+                              "' for " + name + " must be an unsigned integer");
+            }
+            method.seed = v.get<std::uint64_t>();
           } else {
             throw Exception("Unknown option '" + k + "' for method '" +
                             method_name + "' of " + name);
@@ -724,7 +740,9 @@ void OptimizationStep::apply_global(
                 << " block moves), unique cost " << report.cost_standalone
                 << " -> " << report.cost_global << "; " << report.n_shared_nets
                 << " subnetworks in >= 2 terms, " << report.n_shared_nets_split
-                << " of them factored in more than one way\n";
+                << " of them factored in more than one way"
+                << (report.seed ? ", seed " + std::to_string(report.seed) : "")
+                << "\n";
     }
   }
 }

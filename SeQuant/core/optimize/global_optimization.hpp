@@ -5,6 +5,8 @@
 #include <SeQuant/core/optimize/options.hpp>
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -31,6 +33,21 @@ struct CoordinateDescent {
   /// cost decreases (rather than only the cost of this term given what the
   /// others compute). Guarantees termination.
   bool monotone = false;
+  /// Simulated annealing (Metropolis acceptance, doi:10.1063/1.1699114;
+  /// Kirkpatrick et al., doi:10.1126/science.220.4598.671): if set, a
+  /// re-factorization that raises the total cost is still kept with probability
+  /// exp(-p / temperature), where p is the increase of the total cost in
+  /// percent (a temperature of 10 keeps a 10% increase with probability 1/e).
+  /// Useful values are 1 to 100; it must be positive. The temperature of sweep
+  /// k is temperature * cooling^k. After max_iterations sweeps, further sweeps
+  /// without uphill moves (monotone ones) follow until nothing changes. The
+  /// best state seen is returned.
+  std::optional<double> temperature;
+  /// Factor by which the temperature decreases with every sweep
+  double cooling = 0.7;
+  /// Seed of the random number generator. Random if not set; the seed that was
+  /// used is part of the report, so that a run can be reproduced.
+  std::optional<std::uint64_t> seed;
 };
 
 /// \brief Global optimization method: progressive freezing of the summands
@@ -65,6 +82,8 @@ struct GlobalOptimizationOptions {
 };
 
 struct GlobalOptimizationReport {
+  /// Seed of the random number generator (0 if none was used)
+  std::uint64_t seed = 0;
   /// Total number of summands considered
   std::size_t n_terms = 0;
   /// Summands that were (re-)factorized (products of >= 3 factors)

@@ -9,6 +9,8 @@
 #include <SeQuant/core/utility/exception.hpp>
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace {
@@ -108,4 +110,36 @@ TEST_CASE("progressive freezing", "[optimize][global]") {
     for (const auto& r : roots) REQUIRE(has_block(r, L"C", L"A"));
     REQUIRE(!has_block(roots[reversed ? 1 : 0], L"A", L"D"));
   }
+}
+
+TEST_CASE("simulated annealing", "[optimize][global]") {
+  using namespace sequant;
+
+  const auto run = [](std::optional<std::uint64_t> seed) {
+    std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                               deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
+                               deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
+    opt::GlobalOptimizationOptions opts;
+    opts.method = opt::CoordinateDescent{.temperature = 10.0, .seed = seed};
+    return opt::global_optimize(roots, opts);
+  };
+
+  const auto first = run(7);
+  const auto second = run(7);
+  REQUIRE(first.seed == 7);
+  REQUIRE(first.cost_global == second.cost_global);
+  REQUIRE(first.cost_global <= first.cost_standalone);
+  opt::GlobalOptimizationOptions bad;
+  opt::CoordinateDescent cold;
+  cold.temperature = 0.0;
+  bad.method = cold;
+  std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};
+  REQUIRE_THROWS_AS(opt::global_optimize(roots, bad), sequant::Exception);
+  opt::CoordinateDescent heating;
+  heating.temperature = 10.0;
+  heating.cooling = 1.5;
+  bad.method = heating;
+  REQUIRE_THROWS_AS(opt::global_optimize(roots, bad), sequant::Exception);
+  // without a seed a random one is drawn (and reported)
+  REQUIRE(run(std::nullopt).seed != 0);
 }
