@@ -1563,6 +1563,63 @@ TEST_CASE("binarize-system-strict-braket", "[EvalExpr][inline]") {
   REQUIRE(e.right()->hash_value() == e_lax.right()->hash_value());
 }
 
+TEST_CASE("an intermediate has the slot variances of its factors",
+          "[EvalExpr]") {
+  using namespace sequant;
+  constexpr auto U = SlotVariance::Unspecified;
+  constexpr auto C = SlotVariance::Covariant;
+  constexpr auto X = SlotVariance::Contravariant;
+  auto root = [](std::wstring_view expr, BinarizationOptions opts = {}) {
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize(deserialize(expr), {}, opts)->as_tensor();
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  auto labels = [](const auto& indices) {
+    std::wstring result;
+    for (const Index& index : indices) result += index.label();
+    return result;
+  };
+
+  // each index of the result brings the variance of its slot in a factor,
+  // wherever sorting the indices of the intermediate puts it
+  auto t = root(L"t{˅a_2,˄a_1;i_1,˄i_2}:N-N-N * g{˅i_1,˅i_2;a_3,˄a_4}:N-N-N");
+  REQUIRE(labels(t.bra()) == L"a_1a_2");
+  REQUIRE(labels(t.ket()) == L"a_3a_4");
+  REQUIRE(t.slot_variances() == SlotVariances{.bra = {X, C}, .ket = {U, X}});
+
+  // also through a scalar factor, a sum and a power
+  for (const auto* expr :
+       {L"2 t{˅a_2,˄a_1;i_1,˄i_2}:N-N-N",
+        L"t{˅a_2,˄a_1;i_1,˄i_2}:N-N-N + u{˅a_2,˄a_1;i_1,˄i_2}:N-N-N",
+        L"t{˅a_2,˄a_1;i_1,˄i_2}:N-N-N^(2)"}) {
+    CAPTURE(toUtf8(std::wstring(expr)));
+    t = root(expr);
+    REQUIRE(labels(t.bra()) == L"a_1a_2");
+    REQUIRE(t.slot_variances() == SlotVariances{.bra = {X, C}, .ket = {U, X}});
+  }
+
+  // with all indices merged into the aux slots
+  t = root(L"t{˅a_2;˄i_1}:N-N-N * g{i_1;˄a_1}:N-N-N",
+           BinarizationOptions{.merge_indices = true});
+  REQUIRE(labels(t.aux()) == L"a_1a_2");
+  REQUIRE(t.slot_variances() == SlotVariances{.aux = {X, C}});
+
+  // an index that the factors hold in slots of different variance has none
+  // in the intermediate, whatever the order of the factors
+  for (const auto* expr : {L"t{i_1;˄a_1}:N-N-N * g{i_2;˅a_1}:N-N-N",
+                           L"g{i_2;˅a_1}:N-N-N * t{i_1;˄a_1}:N-N-N"}) {
+    CAPTURE(toUtf8(std::wstring(expr)));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    t = binarize(deserialize(expr), IndexSet{Index{L"a_1"}})->as_tensor();
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    REQUIRE(labels(t.aux()) == L"a_1");
+    REQUIRE(!t.slot_variances().specified());
+  }
+
+  // tensors without variances make intermediates without
+  REQUIRE(!root(L"t{a_2;i_1} * g{i_1;a_1}").slot_variances().specified());
+}
+
 TEST_CASE("to_expr of a leaf written out of canonical order", "[EvalExpr]") {
   using namespace sequant;
   // the canonical order of the bra is i_3, a_1: the leaf as written is the

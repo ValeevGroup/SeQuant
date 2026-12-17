@@ -56,11 +56,13 @@ namespace detail {
 inline constexpr std::wstring_view label_tensor{L"I"};
 inline constexpr std::wstring_view label_scalar{L"Z"};
 
+/// @param variances_of maps the indices of the bra, ket and aux slots of the
+/// intermediate to the variances of those slots
 template <std::ranges::range Bra, std::ranges::range Ket,
-          std::ranges::range Aux>
+          std::ranges::range Aux, typename VariancesOf>
 ExprPtr make_tensor(const BinarizationOptions& opts, bra<Bra> b, ket<Ket> k,
                     aux<Aux> a, Symmetry symm, BraKetSymmetry bksymm,
-                    ColumnSymmetry csymm) {
+                    ColumnSymmetry csymm, VariancesOf const& variances_of) {
   // This function is creating intermediate tensors, which don't come with
   // an externally provided "correct"/canonical order of its indices.
   // Hence, we are free to define our own canonical order, which we
@@ -75,25 +77,51 @@ ExprPtr make_tensor(const BinarizationOptions& opts, bra<Bra> b, ket<Ket> k,
     indices.insert(indices.end(), begin(a), end(a));
 
     std::ranges::sort(indices);
-    return ex<Tensor>(label_tensor, bra(), ket(), aux(std::move(indices)), symm,
-                      bksymm, csymm);
+    const Index::index_vector none;
+    const SlotVariances variances = variances_of(none, none, indices);
+    return ex<Tensor>(label_tensor, bra(), ket(), aux(std::move(indices)),
+                      TensorSymmetries{.perm = symm,
+                                       .braket = bksymm,
+                                       .column = csymm,
+                                       .variance = variances});
   } else {
     std::ranges::sort(b);
     std::ranges::sort(k);
     std::ranges::sort(a);
 
+    const SlotVariances variances = variances_of(b, k, a);
     return ex<Tensor>(label_tensor, std::move(b), std::move(k), std::move(a),
-                      symm, bksymm, csymm);
+                      TensorSymmetries{.perm = symm,
+                                       .braket = bksymm,
+                                       .column = csymm,
+                                       .variance = variances});
   }
 }
 
 template <std::ranges::range Bra, std::ranges::range Ket,
-          std::ranges::range Aux>
+          std::ranges::range Aux, typename VariancesOf>
 ExprPtr make_tensor_wo_symmetries(const BinarizationOptions& opts, bra<Bra>&& b,
-                                  ket<Ket>&& k, aux<Aux>&& a) {
-  return make_tensor<Bra, Ket, Aux>(opts, b, k, a, Symmetry::Nonsymm,
-                                    BraKetSymmetry::Nonsymm,
-                                    ColumnSymmetry::Nonsymm);
+                                  ket<Ket>&& k, aux<Aux>&& a,
+                                  VariancesOf const& variances_of) {
+  return make_tensor<Bra, Ket, Aux, VariancesOf>(
+      opts, b, k, a, Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
+      ColumnSymmetry::Nonsymm, variances_of);
+}
+
+/// @return a function that gives an intermediate made of the indices of
+/// @p t the variances of its slots: each index brings the variance of its
+/// slot of @p t
+auto variances_of_indices_of(Tensor const& t) {
+  return [&t](auto const& b, auto const& k, auto const& a) {
+    return t.slot_variances_of(b, k, a);
+  };
+}
+
+/// an intermediate with the slots of @p t and no symmetry
+ExprPtr make_tensor_wo_symmetries(Tensor const& t,
+                                  const BinarizationOptions& opts) {
+  return make_tensor_wo_symmetries(opts, bra(t.bra()), ket(t.ket()),
+                                   aux(t.aux()), variances_of_indices_of(t));
 }
 
 ExprPtr make_tensor(Tensor const& t, bool with_symm,
@@ -105,7 +133,7 @@ ExprPtr make_tensor(Tensor const& t, bool with_symm,
       with_symm ? t.column_symmetry() : ColumnSymmetry::Nonsymm;
 
   return make_tensor(opts, bra(t.bra()), ket(t.ket()), aux(t.aux()), symm,
-                     bksymm, csymm);
+                     bksymm, csymm, variances_of_indices_of(t));
 }
 
 ExprPtr make_variable() { return ex<Variable>(label_scalar); }
@@ -592,8 +620,7 @@ EvalExprNode binarize(TensorPower const& power, IndexSet const& uncontract,
   auto operand =
       impl::binarize(power.base(), uncontract, opts, node_counter, inline_ctx);
   auto const& t = operand->as_tensor();
-  auto expr = detail::make_tensor_wo_symmetries(opts, bra(t.bra()),
-                                                ket(t.ket()), aux(t.aux()));
+  auto expr = detail::make_tensor_wo_symmetries(t, opts);
   auto canon_indices = operand->canon_indices();
   // base = phase * canonical operand, so base^e = phase^e * operand^e; a
   // non-integer exponent never meets phase -1 (pow() rejects antisymmetric
@@ -656,15 +683,13 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
     auto h = ranges::at(hs, ++i);
     if (all_tensors) {
       auto const& t = left.as_tensor();
-      EvalExpr result{
-          EvalOp::Sum,         //
-          ResultType::Tensor,  //
-          detail::make_tensor_wo_symmetries(opts, bra(t.bra()), ket(t.ket()),
-                                            aux(t.aux())),  //
-          left.canon_indices(),                             //
-          1,                                                //
-          h,                                                //
-          nullptr};
+      EvalExpr result{EvalOp::Sum,                                 //
+                      ResultType::Tensor,                          //
+                      detail::make_tensor_wo_symmetries(t, opts),  //
+                      left.canon_indices(),                        //
+                      1,                                           //
+                      h,                                           //
+                      nullptr};
       result.set_accumulate_in_place(true);
       return result;
     } else {
@@ -750,16 +775,14 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
       // scalar * tensor or tensor * scalar
       auto const& tl = left->is_tensor() ? left : right;
       auto const& t = tl->as_tensor();
-      return {
-          EvalOp::Product,     //
-          ResultType::Tensor,  //
-          detail::make_tensor_wo_symmetries(opts, bra(t.bra()), ket(t.ket()),
-                                            aux(t.aux())),  //
-          tl->canon_indices(),                              //
-          static_cast<std::int8_t>(left->canon_phase() *
-                                   right->canon_phase()),  //
-          h,
-          nullptr};
+      return {EvalOp::Product,                             //
+              ResultType::Tensor,                          //
+              detail::make_tensor_wo_symmetries(t, opts),  //
+              tl->canon_indices(),                         //
+              static_cast<std::int8_t>(left->canon_phase() *
+                                       right->canon_phase()),  //
+              h,
+              nullptr};
     } else {
       // tensor * tensor
       container::svector<ExprWithHash> subfacs;
@@ -788,6 +811,19 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
         return result;
       }();
 
+      // an index of the result brings the variance of its slot in a factor;
+      // one that factors hold in slots of different variance has none
+      auto const variances_of_factors = [&subfacs](auto const& b, auto const& k,
+                                                   auto const& a) {
+        container::svector<IndexSlot> slots;
+        for (auto const& factor : subfacs)
+          if (auto const& t = factor.expr->as<Tensor>();
+              t.slot_variances().specified())
+            for (const IndexSlot slot : t.slots()) slots.push_back(slot);
+        return slots.empty() ? SlotVariances{}
+                             : variances_of_indices(slots, b, k, a);
+      };
+
       auto tn = TensorNetwork(ts);
       auto named_indices = tn.ext_indices();
       for (auto&& ix : uncontracted_idxs) named_indices.emplace(ix);
@@ -807,15 +843,16 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
                          phase,                    //
                          h,
                          std::move(canon.graph)}
-              : EvalExpr{EvalOp::Product,     //
-                         ResultType::Tensor,  //
-                         detail::make_tensor_wo_symmetries(
-                             opts, bra(target_indices.bra),
-                             ket(target_indices.ket), aux(target_indices.aux)),
-                         canon.get_indices<Index::index_vector>(),  //
-                         phase,                                     //
-                         h,
-                         std::move(canon.graph)};
+              : EvalExpr{
+                    EvalOp::Product,     //
+                    ResultType::Tensor,  //
+                    detail::make_tensor_wo_symmetries(
+                        opts, bra(target_indices.bra), ket(target_indices.ket),
+                        aux(target_indices.aux), variances_of_factors),
+                    canon.get_indices<Index::index_vector>(),  //
+                    phase,                                     //
+                    h,
+                    std::move(canon.graph)};
       // This is a genuine contraction (DP) node: the optimizer's
       // node_batch_axes carries one entry per such node, in the same
       // left-first post-order (children -- built by the recursive
