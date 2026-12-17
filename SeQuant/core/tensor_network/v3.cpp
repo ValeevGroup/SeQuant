@@ -1415,6 +1415,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
 
   const bool strict_braket_symmetry =
       get_default_context().assert_strict_braket_symmetry();
+  const bool strict_slot_variance =
+      get_default_context().assert_strict_slot_variance();
   for (std::size_t i = 0; i < edges_.size(); ++i) {
     const Edge &current_edge = edges_[i];
 
@@ -1532,6 +1534,39 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
           }
         }
       }
+    }
+
+    // strict slot variance checks: in a basis with a general metric the
+    // components of a tensor along the basis functions differ from its
+    // projections onto them
+    if (strict_slot_variance &&
+        current_edge.idx().basis().metric() == IndexBasisMetric::General) {
+      std::size_t ncovariant = 0;
+      std::size_t ncontravariant = 0;
+      for (std::size_t v = 0; v < current_edge.vertex_count(); ++v) {
+        const Vertex &vertex = current_edge.vertex(v);
+        const SlotVariance variance =
+            tensors_[vertex.getTerminalIndex()]
+                ->_slot_variances()[vertex.getOrigin()][vertex.getIndexSlot()];
+        if (variance == SlotVariance::Unspecified)
+          throw Exception(
+              "TensorNetworkV3: index " +
+              toUtf8(current_edge.idx().full_label()) +
+              " of a basis with a general metric is in a slot without a "
+              "variance");
+        ++(variance == SlotVariance::Covariant ? ncovariant : ncontravariant);
+      }
+      // a sum over an index does not depend on the basis only if it pairs
+      // components with projections
+      if (current_edge.vertex_count() == 2 &&
+          !named_indices.contains(current_edge.idx()) &&
+          (ncovariant != 1 || ncontravariant != 1))
+        throw Exception(
+            "TensorNetworkV3: index " +
+            toUtf8(current_edge.idx().full_label()) +
+            " of a basis with a general metric is summed over two " +
+            (ncovariant == 2 ? "covariant" : "contravariant") +
+            " slots; a sum pairs a covariant slot with a contravariant slot");
     }
 
     // Connect index to the tensor(s) it is connected to

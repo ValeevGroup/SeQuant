@@ -4,9 +4,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include "catch2_sequant.hpp"
 #include "csv_test_utils.hpp"
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
@@ -24,6 +26,9 @@
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
 
 TEST_CASE("basis-wick-contractions", "[algorithms][wick][basis]") {
   using namespace sequant;
@@ -541,5 +546,58 @@ TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
     CHECK(tensors_labelled(r, reserved::kronecker_label()).empty());
     CHECK(tensors_labelled(r, reserved::overlap_label()).size() == 1);
     CHECK(tensors_labelled(r, reserved::rdm_label()).size() == 1);
+  }
+}
+
+TEST_CASE("strict slot variance", "[tensor_network][basis]") {
+  using namespace sequant;
+  auto ibr = mbpt::make_min_sr_spaces();
+  ibr->add(L"ã", L"a", 1, {.metric = IndexBasisMetric::General});
+  auto ctx = get_default_context();
+  ctx.set(std::move(ibr));
+  REQUIRE(!ctx.assert_strict_slot_variance());
+  auto canonical = [](std::wstring_view str) {
+    auto expr = deserialize(str);
+    canonicalize(expr);
+    return expr;
+  };
+  for (const bool strict : {false, true}) {
+    CAPTURE(strict);
+    ctx.set(strict ? AssertStrictSlotVariance::Yes
+                   : AssertStrictSlotVariance::No);
+    REQUIRE(ctx.assert_strict_slot_variance() == strict);
+    auto resetter = set_scoped_default_context(ctx);
+    REQUIRE(Index(L"ã_1").basis().metric() == IndexBasisMetric::General);
+
+    // slots of indices of orthonormal bases need no variances, and a sum
+    // can pair any two of them
+    REQUIRE_NOTHROW(canonical(L"t{i_1;a_1} * g{a_1;i_2}"));
+    REQUIRE_NOTHROW(canonical(L"t{i_1;˄a_1} * g{˄a_1;i_2}"));
+    // a sum pairs a covariant slot with a contravariant one, of any type
+    REQUIRE_NOTHROW(canonical(L"t{i_1;˄ã_1} * g{˅ã_1;˄ã_2}"));
+    REQUIRE_NOTHROW(canonical(L"t{i_1;˄ã_1;˅ã_2} * g{˅ã_1;i_2;˄ã_2}"));
+
+    using Catch::Matchers::ContainsSubstring;
+    // an external index or a summed one in a slot without a variance
+    for (const auto* str :
+         {L"t{i_1;ã_1} * g{a_1;i_2}", L"t{i_1;ã_1} * g{˅ã_1;i_2}",
+          L"t{i_1;ã_1} * g{ã_1;i_2}"}) {
+      CAPTURE(toUtf8(std::wstring(str)));
+      if (strict)
+        REQUIRE_THROWS_WITH(canonical(str),
+                            ContainsSubstring("slot without a variance"));
+      else
+        REQUIRE_NOTHROW(canonical(str));
+    }
+    // a sum over two slots of one variance
+    for (const auto& [str, what] :
+         {std::pair{L"t{i_1;˄ã_1} * g{˄ã_1;i_2}", "two contravariant slots"},
+          std::pair{L"t{i_1;˅ã_1} * g{˅ã_1;i_2}", "two covariant slots"}}) {
+      CAPTURE(toUtf8(std::wstring(str)));
+      if (strict)
+        REQUIRE_THROWS_WITH(canonical(str), ContainsSubstring(what));
+      else
+        REQUIRE_NOTHROW(canonical(str));
+    }
   }
 }

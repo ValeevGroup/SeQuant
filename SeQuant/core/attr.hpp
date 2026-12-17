@@ -120,6 +120,11 @@ inline Hermiticity to_hermiticity(BraKetSymmetry braket_symmetry) {
 /// @sa Context::assert_strict_braket_symmetry
 enum class AssertStrictBraKetSymmetry : std::uint8_t { Yes, No };
 
+/// describes whether tensor networks require the slots that hold an index of
+/// a basis with a general metric to have a variance
+/// @sa Context::assert_strict_slot_variance
+enum class AssertStrictSlotVariance : std::uint8_t { Yes, No };
+
 /// describes type of single-particle basis
 enum class SPBasis : std::uint8_t { Spinor, Spinfree };
 

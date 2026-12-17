@@ -177,6 +177,8 @@ bool operator==(const Context& ctx1, const Context& ctx2) {
   return ctx1.vacuum() == ctx2.vacuum() &&
          ctx1.assert_strict_braket_symmetry() ==
              ctx2.assert_strict_braket_symmetry() &&
+         ctx1.assert_strict_slot_variance() ==
+             ctx2.assert_strict_slot_variance() &&
          ctx1.spbasis() == ctx2.spbasis() &&
          ctx1.first_dummy_index_ordinal() == ctx2.first_dummy_index_ordinal() &&
          ctx1.braket_slot_typesetting() == ctx2.braket_slot_typesetting() &&
@@ -393,6 +395,7 @@ Context::Context(Options options)
     : idx_basis_reg_(take_registry(options)),
       vacuum_(options.vacuum),
       assert_strict_braket_symmetry_(options.assert_strict_braket_symmetry),
+      assert_strict_slot_variance_(options.assert_strict_slot_variance),
       spbasis_(options.spbasis),
       first_dummy_index_ordinal_(options.first_dummy_index_ordinal),
       braket_slot_typesetting_(options.braket_slot_typesetting),
@@ -483,6 +486,10 @@ std::shared_ptr<const IndexBasisRegistry> Context::index_basis_registry()
 
 bool Context::assert_strict_braket_symmetry() const {
   return assert_strict_braket_symmetry_;
+}
+
+bool Context::assert_strict_slot_variance() const {
+  return assert_strict_slot_variance_;
 }
 
 SPBasis Context::spbasis() const { return spbasis_; }
@@ -578,6 +585,12 @@ Context& Context::set(
     AssertStrictBraKetSymmetry assert_strict_braket_symmetry) {
   assert_strict_braket_symmetry_ =
       assert_strict_braket_symmetry == AssertStrictBraKetSymmetry::Yes;
+  return *this;
+}
+
+Context& Context::set(AssertStrictSlotVariance assert_strict_slot_variance) {
+  assert_strict_slot_variance_ =
+      assert_strict_slot_variance == AssertStrictSlotVariance::Yes;
   return *this;
 }
 
