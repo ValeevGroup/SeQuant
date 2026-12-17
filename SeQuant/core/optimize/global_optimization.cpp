@@ -503,6 +503,7 @@ GlobalOptimizationReport global_optimize(
   // state seen at the end of a sweep (stage 1 included) is what is returned.
   cost_t best_total = total;
   auto best_terms = s.terms;
+
   for (std::size_t it = 0; it < method->max_iterations; ++it) {
     ++report.iterations;
     std::size_t changed = 0;
@@ -512,6 +513,10 @@ GlobalOptimizationReport global_optimize(
 
       std::vector<Key> old_owned = t.owned;
       std::vector<cost_t> old_owned_cost = t.owned_cost;
+      const cost_t total_before = total;
+      journaling = method->monotone;
+      journal.clear();
+      journaled.clear();
       release(t);
 
       const cost_t old_cost = marginal(t);
@@ -519,9 +524,12 @@ GlobalOptimizationReport global_optimize(
       optimize_term(candidate);
       const cost_t new_cost = marginal(candidate);
       if (!(new_cost < old_cost)) {
+        journaling = false;
         set_owned(t, std::move(old_owned), std::move(old_owned_cost));
         continue;
       }
+      Term old_term;
+      if (method->monotone) old_term = t;
 
       // Switch to the new factorization. Terms that relied on a node of the old
       // one that no one computes anymore have to pay for it now.
@@ -534,12 +542,24 @@ GlobalOptimizationReport global_optimize(
       for (const Key& k : old_owned)
         if (!pool.available.contains(k)) worklist.push_back(k);
       repair(std::move(worklist), ti);
+      journaling = false;
 
       // The new factorization is strictly cheaper for this term given what
       // the others compute. The total may still rise if others had to take
-      // over what the old factorization computed for them; those terms
-      // re-optimize in the next sweep, which is how the iteration moves from
-      // one consistent sharing pattern to another.
+      // over what the old factorization computed for them. With monotone
+      // sweeps such a switch is undone, so that the total strictly decreases
+      // with every accepted change (and the iteration cannot cycle).
+      if (method->monotone && !(total < total_before)) {
+        unindex_term(ti);
+        t.nodes = std::move(old_term.nodes);
+        t.result = std::move(old_term.result);
+        index_term(ti);
+        for (auto jt = journal.rbegin(); jt != journal.rend(); ++jt)
+          set_owned(s.terms[jt->term], std::move(jt->owned),
+                    std::move(jt->owned_cost));
+        SEQUANT_ASSERT(total == total_before);
+        continue;
+      }
       ++changed;
     }
     if (method->block_moves) {
