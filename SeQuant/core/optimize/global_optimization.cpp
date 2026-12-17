@@ -506,8 +506,12 @@ GlobalOptimizationReport global_optimize(
   auto best_terms = s.terms;
 
   if (freeze) {
-    // Progressive freezing. The stage-1 factorizations only provide the
-    // starting costs; nothing is computed until a term is fixed.
+    // Progressive freezing, following Fig. 2 of A. Hartono et al.,
+    // "Identifying Cost-Effective Common Subexpressions to Reduce Operation
+    // Count in Tensor Contraction Evaluations", ICCS 2006, LNCS 3991, 267-275,
+    // doi:10.1007/11758501_39 (the set of optimal parenthesizations of a term
+    // is approximated, see ProgressiveFreeze). The stage-1 factorizations only
+    // provide the starting costs; nothing is computed until a term is fixed.
     for (Term& t : s.terms)
       if (t.flat) release(t);
     SEQUANT_ASSERT(total == 0 && pool.available.empty());
