@@ -11,12 +11,16 @@
 #include <SeQuant/core/utility/macros.hpp>
 
 #include <range/v3/algorithm/for_each.hpp>
-#include <range/v3/algorithm/sort.hpp>
-#include <range/v3/view/counted.hpp>
+#include <range/v3/algorithm/is_sorted.hpp>
+#include <range/v3/range/conversion.hpp>
+#include <range/v3/view/iota.hpp>
 #include <range/v3/view/take.hpp>
-#include <range/v3/view/zip.hpp>
 
+#include <algorithm>
+#include <cstddef>
 #include <memory>
+#include <type_traits>
+#include <utility>
 
 namespace sequant {
 
@@ -98,11 +102,50 @@ class DefaultTensorCanonicalizer : public TensorCanonicalizer {
   ///       indices) than the internal indices
   ExprPtr apply(AbstractTensor& t) const override;
 
-  /// Core of DefaultTensorCanonicalizer::apply, only does the canonicalization
-  /// (sorting) with the given comparers
+  /// Canonicalizes (sorts the slots of) @p t with the given comparers; slots
+  /// that these do not order are ordered by their variances
   template <typename IndexComp, typename IndexPairComp>
   ExprPtr apply(AbstractTensor& t, const IndexComp& idxcmp,
                 const IndexPairComp& paircmp) const {
+    using index_pair_ref = std::pair<const Index&, const Index&>;
+    auto pair_less = [&paircmp](const index_pair_ref& lhs,
+                                const index_pair_ref& rhs) {
+      if constexpr (std::is_invocable_r_v<bool, const IndexPairComp&,
+                                          const index_pair_ref&,
+                                          const index_pair_ref&>) {
+        return paircmp(lhs, rhs);
+      } else {
+        if (paircmp(lhs.first, rhs.first)) return true;
+        if (paircmp(rhs.first, lhs.first)) return false;
+        return paircmp(lhs.second, rhs.second);
+      }
+    };
+    auto order = [](const auto& less) {
+      return [&less](const auto& lhs, const auto& rhs) {
+        return less(lhs, rhs) ? -1 : (less(rhs, lhs) ? 1 : 0);
+      };
+    };
+    auto no_tie_break = [](const auto&, const auto&) { return false; };
+    return this->apply(t, order(idxcmp), order(pair_less), no_tie_break,
+                       no_tie_break);
+  }
+
+  /// Core of DefaultTensorCanonicalizer::apply, only does the canonicalization
+  /// (sorting of the slots)
+  ///
+  /// What a slot is, the space of its index and its variance, comes before
+  /// the label of the index in it, so that the layout of the slots of the
+  /// canonical tensor does not depend on the labels.
+  /// @param idx_order 3-way comparison of two indices (negative, 0, positive)
+  /// @param pair_order 3-way comparison of two {bra index, ket index} pairs
+  /// @param idx_tie less-than comparison of two indices, orders the slots
+  ///        that neither @p idx_order nor their variances do
+  /// @param pair_tie same as @p idx_tie , for pairs
+  template <typename IndexOrder, typename IndexPairOrder, typename IndexTie,
+            typename IndexPairTie>
+  ExprPtr apply(AbstractTensor& t, const IndexOrder& idx_order,
+                const IndexPairOrder& pair_order, const IndexTie& idx_tie,
+                const IndexPairTie& pair_tie) const {
     // nothing to do for non-particle-symmetric tensors
     if (t._column_symmetry() == ColumnSymmetry::Nonsymm) return nullptr;
 
@@ -116,42 +159,72 @@ class DefaultTensorCanonicalizer : public TensorCanonicalizer {
     // nothing to do for rank-1 tensors
     if (_bra_rank == 1 && _ket_rank == 1) return nullptr;
 
-    using ranges::begin;
-    using ranges::end;
-    using ranges::views::counted;
-    using ranges::views::take;
-    using ranges::views::zip;
+    // slots are sorted through their ordinals and then permuted, since a slot
+    // is more than the index in it
+    // N.B. indexing the type-erased views of the slots is slow
+    auto pointers_to = [](auto&& indices) {
+      container::svector<const Index*> result;
+      result.reserve(indices.size());
+      for (const Index& idx : indices) result.push_back(&idx);
+      return result;
+    };
+    const auto _bra = pointers_to(t._bra());
+    const auto _ket = pointers_to(t._ket());
+    const SlotVariances variances = t._slot_variances();
+    const bool has_variances = variances.specified();
+
+    auto slot_less = [&idx_order, &idx_tie, has_variances](
+                         const auto& indices, SlotVarianceList vars) {
+      return [&indices, &idx_order, &idx_tie, has_variances, vars](
+                 std::size_t i, std::size_t j) {
+        const Index& lhs = *indices[i];
+        const Index& rhs = *indices[j];
+        if (const int res = idx_order(lhs, rhs); res != 0) return res < 0;
+        if (has_variances && vars[i] != vars[j]) return vars[i] < vars[j];
+        return idx_tie(lhs, rhs);
+      };
+    };
 
     bool even = true;
     switch (s) {
       case Symmetry::Antisymm:
       case Symmetry::Symm: {
-        auto _bra = mutable_bra_range(t);
-        auto _ket = mutable_ket_range(t);
-        // std::{stable_}sort does not necessarily use swap! so must implement
-        // sort ourselves .. thankfully ranks will be low so can stick with
-        // bubble
+        auto bra_perm = identity_permutation(_bra_rank);
+        auto ket_perm = identity_permutation(_ket_rank);
         const int parity =
-            bubble_sort_parity(_bra, idxcmp) * bubble_sort_parity(_ket, idxcmp);
+            bubble_sort_parity(bra_perm, slot_less(_bra, variances.bra)) *
+            bubble_sort_parity(ket_perm, slot_less(_ket, variances.ket));
         if (is_antisymm) even = parity == 1;
+        permute_slots(t, bra_perm, ket_perm);
       } break;
 
       case Symmetry::Nonsymm: {
         // sort particles with bra and ket functions first,
         // then the particles with either bra or ket index
-        auto _bra = mutable_bra_range(t);
-        auto _ket = mutable_ket_range(t);
-        auto _zip_braket = zip(take(_bra, _rank), take(_ket, _rank));
-        bubble_sort(begin(_zip_braket), end(_zip_braket), paircmp);
-        if (_bra_rank > _rank) {
-          auto size_of_rest = _bra_rank - _rank;
-          auto rest_of = counted(begin(_bra) + _rank, size_of_rest);
-          bubble_sort(begin(rest_of), end(rest_of), idxcmp);
-        } else if (_ket_rank > _rank) {
-          auto size_of_rest = _ket_rank - _rank;
-          auto rest_of = counted(begin(_ket) + _rank, size_of_rest);
-          bubble_sort(begin(rest_of), end(rest_of), idxcmp);
-        }
+        using index_pair_ref = std::pair<const Index&, const Index&>;
+        auto column_less = [&](std::size_t i, std::size_t j) {
+          const index_pair_ref lhs{*_bra[i], *_ket[i]};
+          const index_pair_ref rhs{*_bra[j], *_ket[j]};
+          if (const int res = pair_order(lhs, rhs); res != 0) return res < 0;
+          if (has_variances) {
+            const std::pair lhs_variances{variances.bra[i], variances.ket[i]};
+            const std::pair rhs_variances{variances.bra[j], variances.ket[j]};
+            if (lhs_variances != rhs_variances)
+              return lhs_variances < rhs_variances;
+          }
+          return pair_tie(lhs, rhs);
+        };
+
+        auto perm = identity_permutation(std::max(_bra_rank, _ket_rank));
+        bubble_sort(perm.begin(), perm.begin() + _rank, column_less);
+        if (_bra_rank > _rank)
+          bubble_sort(perm.begin() + _rank, perm.end(),
+                      slot_less(_bra, variances.bra));
+        else if (_ket_rank > _rank)
+          bubble_sort(perm.begin() + _rank, perm.end(),
+                      slot_less(_ket, variances.ket));
+        permute_slots(t, perm | ranges::views::take(_bra_rank),
+                      perm | ranges::views::take(_ket_rank));
       } break;
     }
 
@@ -167,6 +240,25 @@ class DefaultTensorCanonicalizer : public TensorCanonicalizer {
  protected:
   /// @return the external indices among the indices of @p t
   container::set<Index> external_indices_of(const AbstractTensor& t) const;
+
+  /// @return the ordinals `0, 1, ... n-1`, with counted swaps
+  static container::svector<SwapCountable<std::size_t>> identity_permutation(
+      std::size_t n) {
+    return ranges::views::iota(std::size_t{0}, n) |
+           ranges::to<container::svector<SwapCountable<std::size_t>>>();
+  }
+
+  /// permutes the bra and the ket slots of @p t by the from-permutations
+  /// @p bra_perm and @p ket_perm , unless they are the identity
+  template <typename BraPerm, typename KetPerm>
+  static void permute_slots(AbstractTensor& t, const BraPerm& bra_perm,
+                            const KetPerm& ket_perm) {
+    using perm_t = container::svector<std::size_t>;
+    if (!ranges::is_sorted(bra_perm))
+      t._permute_bra(bra_perm | ranges::to<perm_t>());
+    if (!ranges::is_sorted(ket_perm))
+      t._permute_ket(ket_perm | ranges::to<perm_t>());
+  }
 
  private:
   container::set<Index> external_indices_;
