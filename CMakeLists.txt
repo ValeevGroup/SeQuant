@@ -405,6 +405,8 @@ set(SeQuant_symb_src
         SeQuant/core/op.hpp
         SeQuant/core/options.cpp
         SeQuant/core/options.hpp
+        SeQuant/core/permuted_factoring.cpp
+        SeQuant/core/permuted_factoring.hpp
         SeQuant/core/io/serialization/serialization.cpp
         SeQuant/core/io/serialization/serialization.hpp
         SeQuant/core/io/serialization/v1/ast.cpp
