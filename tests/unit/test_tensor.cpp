@@ -1255,6 +1255,39 @@ TEST_CASE("slot variance", "[elements]") {
     REQUIRE(t.slot_variances().ket == SlotVarianceList{C});
   }
 
+  SECTION("an index brings the variance of its slot to another tensor") {
+    const auto t = deserialize(L"B{˄a_1,a_2;˅i_1;˄x_1}")->as<Tensor>();
+    const container::svector<Index> a1a2{L"a_1", L"a_2"}, i1x1{L"i_1", L"x_1"},
+        a3{L"a_3"}, none;
+    // slots can move between bundles; an index that is not there has none
+    REQUIRE(t.slot_variances_of(i1x1, a3, a1a2) ==
+            SlotVariances{.bra = {C, X}, .ket = {U}, .aux = {X, U}});
+    REQUIRE(t.slot_variances_of(none, none, none) == SlotVariances{});
+    REQUIRE(Tensor(L"B", bra{L"a_1"}, ket{L"i_1"})
+                .slot_variances_of(a1a2, i1x1, none) == SlotVariances{});
+    // an index in a bra and a ket slot: each slot follows that of its type
+    const auto tr = deserialize(L"t{˄a_1,a_2;˅a_1,a_3}:N-N-N")->as<Tensor>();
+    const container::svector<Index> a1{L"a_1"};
+    REQUIRE(tr.slot_variances_of(a1, a1, none) ==
+            SlotVariances{.bra = {X}, .ket = {C}});
+    // in another type of slot it has no variance, as the two differ
+    REQUIRE(tr.slot_variances_of(none, none, a1) == SlotVariances{});
+    // the slots of several tensors: in any order, those with a variance count
+    // and must agree
+    const auto u = deserialize(L"C{a_1;˅a_2}")->as<Tensor>();
+    const auto v = deserialize(L"C{˅a_1;˄a_2}")->as<Tensor>();
+    for (const Tensor* other : {&u, &v}) {
+      const SlotVariances expected = other == &u ? SlotVariances{.bra = {X, C}}
+                                                 : SlotVariances{.bra = {U, X}};
+      REQUIRE(
+          variances_of_indices(ranges::views::concat(other->slots(), t.slots()),
+                               a1a2, none, none) == expected);
+      REQUIRE(
+          variances_of_indices(ranges::views::concat(t.slots(), other->slots()),
+                               a1a2, none, none) == expected);
+    }
+  }
+
   SECTION("LaTeX") {
     const Tensor t(
         L"B", bra{L"a_1", L"a_2"}, ket{L"i_1"}, aux{L"x_1"},

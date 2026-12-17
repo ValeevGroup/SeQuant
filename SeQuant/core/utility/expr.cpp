@@ -1,6 +1,8 @@
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/reserved.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/expr_matcher.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -804,11 +806,16 @@ ExprPtr result_symmetrization(
       sym_ket.push_back(externals.ket[(i + j) % externals.ket.size()]);
     }
 
+    const SlotVariances variances =
+        ref.slot_variances_of(sym_bra, sym_ket, externals.aux);
     symmetrization +=
         rational(1, externals.bra.size()) *
         ex<Tensor>(precursor_name, bra(std::move(sym_bra)),
-                   ket(std::move(sym_ket)), aux(externals.aux), ref.symmetry(),
-                   ref.braket_symmetry(), ref.column_symmetry());
+                   ket(std::move(sym_ket)), aux(externals.aux),
+                   TensorSymmetries{.perm = ref.symmetry(),
+                                    .braket = ref.braket_symmetry(),
+                                    .column = ref.column_symmetry(),
+                                    .variance = variances});
   }
 
   return symmetrization;
@@ -960,6 +967,30 @@ ResultExpr &replace(ResultExpr &expr, const ExprMatcher &target,
     // TODO: Is retaining result symmetry a reasonable thing to do? Generally
     // speaking, replacements could also change the result symmetry so in
     // principle we'd need a way to deduce result symmetry.
+    // an index that is still external brings the variance of its slot; like
+    // the symmetries, the other slots keep theirs
+    SlotVariances variances;
+    if (const SlotVariances old = expr.slot_variances(); old.specified()) {
+      auto follow = [&expr](const auto &indices, SlotVarianceList kept) {
+        SlotVarianceList result;
+        std::size_t ordinal = 0;
+        for (const Index &index : indices) {
+          SlotVariance variance = kept[ordinal];
+          for (const IndexSlot slot : expr.slots())
+            if (slot.index() == index) {
+              variance = slot.variance();
+              break;
+            }
+          if (variance != SlotVariance::Unspecified)
+            result.set(ordinal, variance);
+          ++ordinal;
+        }
+        return result;
+      };
+      variances = {.bra = follow(externals.bra, old.bra),
+                   .ket = follow(externals.ket, old.ket),
+                   .aux = follow(externals.aux, old.aux)};
+    }
     expr =
         ResultExpr(bra(std::move(externals.bra)), ket(std::move(externals.ket)),
                    aux(std::move(externals.aux)), expr.symmetry(),
@@ -967,6 +998,7 @@ ResultExpr &replace(ResultExpr &expr, const ExprMatcher &target,
                    expr.has_label() ? std::optional<std::wstring>(expr.label())
                                     : std::nullopt,
                    std::move(expr.expression()));
+    expr.set_slot_variances(variances);
   }
 
   return expr;

@@ -59,6 +59,55 @@ auto as_indices(Slots &&slots) {
          ranges::views::transform(&IndexSlot::index);
 }
 
+/// The variances of the slots of a tensor that is built from the indices of
+/// other tensors, when each index brings the variance of its slot with it.
+/// @param slots a range of IndexSlot objects, e.g. the slots of a tensor
+/// @param bra,ket,aux ranges of the Index objects that the bra, ket and aux
+/// slots of the new tensor hold
+/// @return the variances of the slots of the new tensor. A slot has the
+/// variance of those of @p slots that hold the same index and have a
+/// variance: of the ones of its own type if there are any (an index can be
+/// in a bra and in a ket slot of one tensor), else of all of them. It is
+/// unspecified if there are none, or if they differ in variance.
+template <typename Slots, typename Bra, typename Ket, typename Aux>
+SlotVariances variances_of_indices(Slots &&slots, const Bra &bra,
+                                   const Ket &ket, const Aux &aux) {
+  constexpr auto unspecified = SlotVariance::Unspecified;
+  // the one variance of the slots seen so far
+  struct Common {
+    SlotVariance variance = unspecified;
+    bool differ = false;
+    void add(SlotVariance other) {
+      if (variance == unspecified)
+        variance = other;
+      else if (variance != other)
+        differ = true;
+    }
+    SlotVariance get() const { return differ ? unspecified : variance; }
+  };
+  SlotVariances result;
+  auto follow = [&slots](const auto &indices, SlotVarianceList &variances,
+                         SlotType type) {
+    std::size_t ordinal = 0;
+    for (const Index &index : indices) {
+      Common same_type, any_type;
+      for (const IndexSlot slot : slots) {
+        if (slot.variance() == unspecified || slot.index() != index) continue;
+        any_type.add(slot.variance());
+        if (slot.type() == type) same_type.add(slot.variance());
+      }
+      const SlotVariance variance =
+          same_type.variance != unspecified ? same_type.get() : any_type.get();
+      if (variance != unspecified) variances.set(ordinal, variance);
+      ++ordinal;
+    }
+  };
+  follow(bra, result.bra, SlotType::Bra);
+  follow(ket, result.ket, SlotType::Ket);
+  follow(aux, result.aux, SlotType::Aux);
+  return result;
+}
+
 namespace detail {
 
 /// @param bra,ket,aux random-access sized ranges of the Index objects that

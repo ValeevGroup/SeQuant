@@ -1,6 +1,7 @@
 #ifndef SEQUANT_CORE_OPTIMIZE_NAME_RECYCLING_HPP
 #define SEQUANT_CORE_OPTIMIZE_NAME_RECYCLING_HPP
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
 #include <SeQuant/core/expr.hpp>
@@ -191,9 +192,30 @@ inline Tensor relabeled(const Tensor &tensor, std::wstring_view label,
                                   tensor.const_slots().end());
   SEQUANT_ASSERT(slot_map.size() == slots.size());
 
+  // the variance of a slot moves with its index
+  const SlotVariances source_variances = tensor.slot_variances();
+  auto source_variance = [&](std::size_t source) {
+    if (source < tensor.bra_rank()) return source_variances.bra[source];
+    source -= tensor.bra_rank();
+    return source < tensor.ket_rank()
+               ? source_variances.ket[source]
+               : source_variances.aux[source - tensor.ket_rank()];
+  };
+  SlotVariances variances;
   container::svector<Index> rearranged;
   rearranged.reserve(slots.size());
   for (std::size_t source : slot_map) {
+    if (const SlotVariance variance = source_variance(source);
+        variance != SlotVariance::Unspecified) {
+      const std::size_t slot = rearranged.size();
+      if (slot < tensor.bra_rank())
+        variances.bra.set(slot, variance);
+      else if (slot < tensor.bra_rank() + tensor.ket_rank())
+        variances.ket.set(slot - tensor.bra_rank(), variance);
+      else
+        variances.aux.set(slot - tensor.bra_rank() - tensor.ket_rank(),
+                          variance);
+    }
     rearranged.push_back(slots.at(source));
   }
 
@@ -208,7 +230,7 @@ inline Tensor relabeled(const Tensor &tensor, std::wstring_view label,
                                  .braket = tensor.braket_symmetry(),
                                  .hermiticity = tensor.hermiticity(),
                                  .column = tensor.column_symmetry(),
-                                 .variance = tensor.slot_variances()});
+                                 .variance = variances});
 }
 
 /// @returns A copy of @p variable that is labeled @p label

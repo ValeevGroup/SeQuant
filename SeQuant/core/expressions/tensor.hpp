@@ -920,6 +920,17 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   SlotVariances slot_variances() const {
     return slot_variances_ ? *slot_variances_ : SlotVariances{};
   }
+  /// @param bra,ket,aux ranges of the Index objects that the bra, ket and aux
+  /// slots of another tensor hold
+  /// @return the variances of the slots of that tensor if every index of this
+  /// tensor brings the variance of its slot with it
+  /// @sa variances_of_indices
+  template <typename Bra, typename Ket, typename Aux>
+  SlotVariances slot_variances_of(const Bra &bra, const Ket &ket,
+                                  const Aux &aux) const {
+    if (!slot_variances_) return {};
+    return variances_of_indices(slots(), bra, ket, aux);
+  }
   /// @return number of slots
   std::size_t num_slots() const {
     return bra_.size() + ket_.size() + aux_.size();
