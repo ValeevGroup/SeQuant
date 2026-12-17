@@ -33,8 +33,26 @@ struct CoordinateDescent {
   bool monotone = false;
 };
 
+/// \brief Global optimization method: progressive freezing of the summands
+/// (Hartono et al., ICCS 2006, doi:10.1007/11758501_39).
+///
+/// The factorization of the summands is fixed one after the other, the most
+/// expensive one first. In every round the summand that is the most expensive
+/// given what the already fixed summands compute is selected; among its
+/// factorizations of that minimal cost the one is fixed that lowers the cost of
+/// the remaining summands the most (all of these factorizations are tried: the
+/// unconstrained optimum, and for each subnetwork it shares with other
+/// summands the optimum that contracts it as a block, if this is not more
+/// expensive).
+struct ProgressiveFreeze {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Maximum number of shared subnetworks per round for which the
+  /// factorization containing it is tried (0: all)
+  std::size_t max_candidates = 0;
+};
+
 /// The available global optimization methods
-using GlobalMethod = std::variant<CoordinateDescent>;
+using GlobalMethod = std::variant<CoordinateDescent, ProgressiveFreeze>;
 
 struct GlobalOptimizationOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;

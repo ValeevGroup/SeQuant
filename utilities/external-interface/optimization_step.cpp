@@ -213,6 +213,21 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
           }
         }
         settings.method = method;
+      } else if (method_name == "progressive_freeze") {
+        opt::ProgressiveFreeze method;
+        for (const auto &[k, v] : method_options.items()) {
+          if (k == "max_candidates" && v.is_number_unsigned()) {
+            method.max_candidates = v.get<std::size_t>();
+          } else if (k == "max_candidates") {
+            throw Exception("Option 'max_candidates' of method '" +
+                            method_name + "' for " + name +
+                            " must be an unsigned integer");
+          } else {
+            throw Exception("Unknown option '" + k + "' for method '" +
+                            method_name + "' of " + name);
+          }
+        }
+        settings.method = method;
       } else {
         throw Exception("Unknown method '" + method_name + "' for " + name);
       }
