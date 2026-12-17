@@ -229,6 +229,38 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
           }
         }
         settings.method = method;
+      } else if (method_name == "genetic") {
+        opt::Genetic method;
+        for (const auto &[k, v] : method_options.items()) {
+          if (k == "population" || k == "generations" || k == "reproduction") {
+            if (!v.is_number_unsigned() || v.get<std::size_t>() == 0) {
+              throw Exception("Option '" + k + "' of method '" + method_name +
+                              "' for " + name + " must be a positive integer");
+            }
+            (k == "population"    ? method.population
+             : k == "generations" ? method.generations
+                                  : method.reproduction) = v.get<std::size_t>();
+          } else if (k == "mutation" || k == "exchange") {
+            if (!v.is_number() || v.get<double>() < 0 ||
+                v.get<double>() > 100) {
+              throw Exception("Option '" + k + "' of method '" + method_name +
+                              "' for " + name +
+                              " must be a percentage between 0 and 100");
+            }
+            (k == "mutation" ? method.mutation : method.exchange) =
+                v.get<double>();
+          } else if (k == "seed") {
+            if (!v.is_number_unsigned()) {
+              throw Exception("Option 'seed' of method '" + method_name +
+                              "' for " + name + " must be an unsigned integer");
+            }
+            method.seed = v.get<std::uint64_t>();
+          } else {
+            throw Exception("Unknown option '" + k + "' for method '" +
+                            method_name + "' of " + name);
+          }
+        }
+        settings.method = method;
       } else if (method_name == "progressive_freeze") {
         opt::ProgressiveFreeze method;
         for (const auto &[k, v] : method_options.items()) {

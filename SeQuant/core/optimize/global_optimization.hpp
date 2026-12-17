@@ -68,8 +68,41 @@ struct ProgressiveFreeze {
   std::size_t max_candidates = 0;
 };
 
+/// \brief Global optimization method: genetic algorithm (after A. Engels-Putzka
+/// and M. Hanrath, J. Chem. Phys. 134, 124106 (2011), doi:10.1063/1.3561739).
+///
+/// The result of the default coordinate descent is the starting point (and the
+/// first candidate of every summand). A state selects one factorization out of
+/// a list of candidates for every summand; its cost is the cost of all distinct
+/// subexpressions. Every generation, \c reproduction new states per state of
+/// the population are made by crossover of two random members and mutated with
+/// a probability that decreases linearly from \c mutation to zero over the
+/// generations (a mutation replaces the factorization of one summand by another
+/// candidate or by the best one given what the other summands compute, which is
+/// a new candidate). The population is then sorted by cost; the next generation
+/// consists of the best states except for a share of \c exchange percent, which
+/// is drawn from the remaining ones to keep the genetic variability. The best
+/// state is returned.
+struct Genetic {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Number of states in the population
+  std::size_t population = 20;
+  /// Number of generations
+  std::size_t generations = 50;
+  /// New states per state of the population in every generation
+  std::size_t reproduction = 2;
+  /// Initial mutation probability in percent
+  double mutation = 50;
+  /// Share of the next population in percent that is not taken from the best
+  double exchange = 20;
+  /// Seed of the random number generator. Random if not set; the seed that was
+  /// used is part of the report, so that a run can be reproduced.
+  std::optional<std::uint64_t> seed;
+};
+
 /// The available global optimization methods
-using GlobalMethod = std::variant<CoordinateDescent, ProgressiveFreeze>;
+using GlobalMethod =
+    std::variant<CoordinateDescent, ProgressiveFreeze, Genetic>;
 
 struct GlobalOptimizationOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;

@@ -143,3 +143,49 @@ TEST_CASE("simulated annealing", "[optimize][global]") {
   // without a seed a random one is drawn (and reported)
   REQUIRE(run(std::nullopt).seed != 0);
 }
+
+TEST_CASE("genetic algorithm", "[optimize][global]") {
+  using namespace sequant;
+
+  const auto run = [](std::uint64_t seed) {
+    std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                               deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
+                               deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
+    opt::Genetic method;
+    method.population = 6;
+    method.generations = 5;
+    method.seed = seed;
+    opt::GlobalOptimizationOptions opts;
+    opts.method = method;
+    auto report = opt::global_optimize(roots, opts);
+    REQUIRE(roots.size() == 3);
+    return report;
+  };
+  const auto first = run(3);
+  REQUIRE(first.seed == 3);
+  REQUIRE(first.cost_global <= first.cost_standalone);
+  REQUIRE(first.cost_global == run(3).cost_global);
+
+  // the best state survives even if all others are exchanged
+  for (std::uint64_t seed : {1, 2, 3}) {
+    std::vector<ExprPtr> exchanged{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                                   deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
+                                   deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
+    opt::Genetic all_exchanged;
+    all_exchanged.population = 4;
+    all_exchanged.generations = 4;
+    all_exchanged.exchange = 100;
+    all_exchanged.seed = seed;
+    opt::GlobalOptimizationOptions options;
+    options.method = all_exchanged;
+    const auto report = opt::global_optimize(exchanged, options);
+    REQUIRE(report.cost_global <= report.cost_standalone);
+  }
+
+  opt::GlobalOptimizationOptions bad;
+  opt::Genetic method;
+  method.population = 1;
+  bad.method = method;
+  std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};
+  REQUIRE_THROWS_AS(opt::global_optimize(roots, bad), sequant::Exception);
+}
