@@ -4,6 +4,7 @@
 
 #include <SeQuant/domain/mbpt/rules/csv.hpp>
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/utility/exception.hpp>
@@ -114,8 +115,10 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
   }
 
   auto xtnsr = ex<Tensor>(tnsr.label(), bra(rbra), ket(rket), tnsr.aux(),
-                          tnsr.symmetry(), tnsr.braket_symmetry(),
-                          tnsr.column_symmetry());
+                          TensorSymmetries{.perm = tnsr.symmetry(),
+                                           .braket = tnsr.braket_symmetry(),
+                                           .column = tnsr.column_symmetry(),
+                                           .variance = tnsr.slot_variances()});
   result.prepend(1, std::move(xtnsr));
 
   return ex<Product>(std::move(result));
