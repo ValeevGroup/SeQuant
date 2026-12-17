@@ -90,6 +90,7 @@ target_compile_definitions(unit_tests-sequant-optimize-obj PRIVATE
 # OBJECT library: Export tests (SeQuant-export)
 ##########################
 set(export_test_sources
+    "test_contracted_batching.cpp"
     "test_export.cpp"
     "test_export.hpp"
     "test_export_python.cpp"
