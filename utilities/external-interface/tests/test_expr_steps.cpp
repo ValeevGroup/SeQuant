@@ -5,6 +5,7 @@
 #include "filter_step.hpp"
 #include "optimization_step.hpp"
 #include "output_step.hpp"
+#include "permuted_factoring_step.hpp"
 #include "projection_step.hpp"
 #include "simplify_step.hpp"
 #include "sort_step.hpp"
@@ -611,5 +612,41 @@ TEST_CASE("optimize step", "[extint]") {
     REQUIRE(ctx.has_data("opt.energy"));
     REQUIRE(ctx.has_data("opt.energy.persistent"));
     REQUIRE(ctx.has_data("opt.energy.volatile"));
+  }
+}
+
+TEST_CASE("factor_permuted_terms step", "[extint]") {
+  SECTION("option validation") {
+    PermutedFactoringStep step;
+    REQUIRE_THROWS_AS(step.set_options(json::array()), Exception);
+    REQUIRE_THROWS_AS(step.set_options(json{{"verify", 1}}), Exception);
+    REQUIRE_THROWS_AS(step.set_options(json{{"unknown", true}}), Exception);
+    REQUIRE_NOTHROW(
+        step.set_options(json{{"verify", true}, {"report", false}}));
+  }
+
+  SECTION(
+      "terms differing by an index permutation of one tensor are factored") {
+    ExecutionContext ctx;
+    seed_expr(ctx, {L"R1{a1;i1} = + 4 g{i2,i1;a2,a1}:N-S-S T1{a2;i2}:N-N-N "
+                    L"- 2 g{i1,i2;a2,a1}:N-S-S T1{a2;i2}:N-N-N "
+                    L"+ f{a1;i1}:N-S-S"});
+    PermutedFactoringStep step;
+    step.set_options(json{{"verify", true}, {"check_optimizable", false}});
+    REQUIRE(step.run("pf", ctx, {"in.0"}) == 1);
+    const auto data =
+        convert_data<ExpressionData>(ctx.get_data("pf.0").front().data.get());
+    REQUIRE(data.expressions.size() == 1);
+    const ExprPtr &expr = data.expressions.front().expression();
+    REQUIRE(expr->is<Sum>());
+    REQUIRE(expr->as<Sum>().size() == 2);
+  }
+
+  SECTION("expressions without such terms are left unchanged") {
+    ExecutionContext ctx;
+    seed_expr(ctx, {L"R1{a1;i1} = + f{i2;a2}:N-S-S T2{a1,a2;i1,i2}:N-N-N "
+                    L"+ f{a1;i1}:N-S-S"});
+    PermutedFactoringStep step;
+    REQUIRE(step.run("pf", ctx, {"in.0"}) == 0);
   }
 }

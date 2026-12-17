@@ -593,6 +593,48 @@ filter
 Filters the input expressions and assigns them into different named groups based on provided filter rules. For a summed expression, each summand is
 tested against every group's rules independently; for a non-summed expression, the expression as a whole is tested. Matching summands/expressions are
 accumulated into their group's output, so this step can (and typically does) produce more than one output per input - one for each configured group.
+factor_permuted_terms
+^^^^^^^^^^^^^^^^^^^^^
+
+Looks for terms that are identical except that one tensor appears with a permuted index order and combines them into one product with a sum of the
+permuted tensors: :math:`c_1 R T_{p_1} + c_2 R T_{p_2} \to R (c_1 T_{p_1} + c_2 T_{p_2})`. The remainder :math:`R` then only has to be contracted
+once. Only groups are combined whose factored form the :code:`optimize` step is able to process (see :code:`check_optimizable`). Run it before the
+:code:`optimize` step.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Input
+     - Output
+   * - Expression
+     - Expression
+
+
+.. list-table:: Options
+   :header-rows: 1
+
+   * - Option
+     - Description
+     - Default
+     - Required
+   * - :code:`verify`
+     - Check that the transformed expression equals the original one (expensive).
+     - false
+     - No
+   * - :code:`report`
+     - Print the number of factored groups and merged terms to stderr.
+     - false
+     - No
+   * - :code:`check_optimizable`
+     - Leave groups untouched if the optimizer can't process their factored form.
+     - true
+     - No
+   * - :code:`dump`
+     - Path of a file to which the factored expressions are appended.
+     - -
+     - No
+
+
 
 .. list-table::
    :header-rows: 1

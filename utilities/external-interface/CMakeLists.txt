@@ -24,6 +24,7 @@ add_library(external_interface-obj OBJECT
     filter_step.cpp
     index_batching_step.cpp
     optimization_step.cpp
+    permuted_factoring_step.cpp
     output_step.cpp
     processing_data.cpp
     processing_step.cpp
