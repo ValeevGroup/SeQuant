@@ -333,6 +333,18 @@ TEST_CASE("cse step input handling", "[extint]") {
         REQUIRE(convert_data<ExportTreeData>(passed_on[1].data.get()) ==
                 second);
       }
+
+      SECTION("a passed-on group can be processed by a following step") {
+        ctx.set_needed_later_predicate(consumed);
+        REQUIRE(step.run("cse", ctx, {"in.0", "in.1"}) == 1);
+
+        // The members of the group have no ID of their own
+        CSEStep following;
+        ctx.set_needed_later_predicate(needed);
+        REQUIRE(following.run("again", ctx, {"cse.0"}) == 2);
+        REQUIRE(ctx.has_data("again.0"));
+        REQUIRE(ctx.has_data("again.1"));
+      }
     }
 
     SECTION("with common subexpressions") {
