@@ -233,6 +233,13 @@ void ExportStep::set_options(const nlohmann::json &options) {
       }
 
       optimize_ = value.get<bool>();
+    } else if (key == "inline_sums") {
+      if (!value.is_number_unsigned()) {
+        throw Exception("Value for " + kind() + " option '" + key +
+                        "' must be a non-negative integer");
+      }
+
+      inline_sums_ = value.get<std::size_t>();
     } else if (key == "check_stack_order") {
       if (!value.is_boolean()) {
         throw Exception("Value for " + kind() + " option '" + key +
@@ -528,6 +535,13 @@ std::size_t ExportStep::run(std::string_view, ExecutionContext &exctx,
     MetaAwareIftContext genctx(meta);
     if (irrep_context_.has_value()) {
       genctx.set_irrep_context(irrep_context_.value());
+    }
+    if (inline_sums_ > 0) {
+      if (!optimize_) {
+        throw Exception("Option 'inline_sums' of " + kind() +
+                        " requires 'optimize' to be enabled");
+      }
+      genctx.set_inline_sum_terms(inline_sums_);
     }
 
     auto export_with = [&](auto &&gen) {

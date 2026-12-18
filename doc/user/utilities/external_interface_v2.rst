@@ -525,6 +525,11 @@ given, they are merged and jointly ordered before being exported together.
      - Whether to run a further optimization pass (eliminating redundant operations) over the intermediate representation before generating code.
      - true
      - No
+   * - :code:`inline_sums`
+     - ITF only. Maximum number of terms of a sum of (scaled, possibly permuted) tensors that is written as an operand of a contraction, e.g.
+       :code:`R += A (2*B[abcd] - B[bacd])`, instead of accumulating it into an intermediate first. 0 disables this. Requires :code:`optimize`.
+     - 0
+     - No
    * - :code:`check_stack_order`
      - Whether to verify that the generated memory operations (create, load, unload, destroy, persist) obey a stack-like order, as required by the
        target language (and throw an error if they do not). The check is applied to the final operations, after :code:`optimize`.
