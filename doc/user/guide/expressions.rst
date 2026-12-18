@@ -46,7 +46,10 @@ contravariant slots) if both are contravariant, and the Kronecker delta ``δ`` i
 :doc:`the mbpt module <operator>` mark the slots of a tensor of matrix elements covariant and those of a tensor of amplitudes
 contravariant, and give each creator and annihilator the variance opposite to that of the tensor slot it is summed with. A contraction of
 the Hamiltonian with an amplitude operator is then a Kronecker delta, as in an orthonormal basis, and only contractions within one of the
-two kinds leave the metric or its inverse behind. In LaTeX the index of a contravariant slot is overlined and that of a covariant
+two kinds leave the metric or its inverse behind. An operator that is written over a whole space, like the Hamiltonian, has no basis
+and hence no variances until a contraction ties one of its indices to a basis; the operator and the slot of its tensor then take the
+variances that make the contraction an identity, which are those of matrix elements when the other operator is that of an amplitude. In
+LaTeX the index of a contravariant slot is overlined and that of a covariant
 slot underlined; whether it is a superscript or a subscript depends only on the slot being a ket or a bra slot. :doc:`io` describes how
 variances are written in serialized expressions.
 

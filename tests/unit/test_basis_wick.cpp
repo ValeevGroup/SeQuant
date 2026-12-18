@@ -738,6 +738,54 @@ TEST_CASE("a contraction has the variances of its operators", "[wick][basis]") {
         tensors_labelled(projected, reserved::overlap_label());
     REQUIRE(projected_metrics.size() == 1);
     CHECK(variances_of(projected_metrics[0]) == std::pair{C, C});
+
+    // the legs of the integrals have no basis until a contraction ties them
+    // to one; their slots then get the variance that the sum requires, which
+    // is that of matrix elements
+    const auto residual =
+        op::tensor::vac_av(op::tensor::A(nₚ(-1), nₕ(-1), L"t") *
+                           op::tensor::h(1) * op::tensor::t(1));
+    INFO(toUtf8(serialize(residual)));
+    std::size_t nmarked = 0;
+    residual->visit(
+        [&](const ExprPtr& e) {
+          if (!e->is<Tensor>()) return;
+          const auto& tensor = e->as<Tensor>();
+          if (tensor.label() == reserved::antisymm_label()) return;
+          for (const IndexSlot slot : tensor.slots()) {
+            if (slot.index().basis().metric() != IndexBasisMetric::General)
+              continue;
+            ++nmarked;
+            if (tensor.label() == L"h" || tensor.label() == L"f")
+              CHECK(slot.variance() == C);
+            else if (tensor.label() == L"t")
+              CHECK(slot.variance() == X);
+            else
+              CHECK(slot.variance() != U);
+          }
+        },
+        /* atoms_only = */ true);
+    CHECK(nmarked > 0);
+  }
+
+  SECTION("a projector without a basis keeps projecting onto its own") {
+    using namespace sequant::mbpt;
+    // t is in ã, the projector is not: its slots cannot record a variance,
+    // so its operators are not given one, and every term of the residual is
+    // projected onto the same basis
+    auto registry = make_minimal_registry();
+    registry->grant_basis(L"t", get_particle_space(Spin::any), 1);
+    auto mbpt_resetter = set_scoped_default_mbpt_context(mbpt::Context(
+        {.csv = CSV::No, .op_registry_ptr = std::move(registry)}));
+    const auto residual = op::tensor::vac_av(
+        op::tensor::A(nₚ(-1), nₕ(-1)) * op::tensor::h(1) * op::tensor::t(1));
+    INFO(toUtf8(serialize(residual)));
+    const auto projectors =
+        tensors_labelled(residual, reserved::antisymm_label());
+    REQUIRE(projectors.size() == 2);
+    for (const auto* projector : projectors)
+      for (const Index& idx : projector->_braket())
+        CHECK(idx.basis().metric() == IndexBasisMetric::Unit);
   }
 
   SECTION("canonicalization moves an operator's variance with its index") {

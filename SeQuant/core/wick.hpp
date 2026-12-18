@@ -492,6 +492,24 @@ class WickTheorem {
   // if nonnull, apply wick to the whole expression recursively, else input_ is
   // set this is mutated by compute
   mutable ExprPtr expr_input_;
+  // the indices in the slots of the (anti)symmetrizers of expr_input_; such a
+  // slot is not summed with its index and cannot record a variance, so the
+  // operator that holds the index is not given one either
+  mutable container::set<Index> pseudotensor_indices_;
+
+  /// @return the variance that @p op is taken to have in its contraction
+  /// with @p partner : its own, unless it has none and its index has no basis
+  /// yet (no basis instance). Such an operator gets its basis from @p partner
+  /// and with it the opposite variance, so that the contraction is the
+  /// identity.
+  SlotVariance deduced_variance(const Op<S> &op, const Op<S> &partner) const {
+    if (op.variance() != SlotVariance::Unspecified ||
+        partner.variance() == SlotVariance::Unspecified ||
+        op.index().basis().has_basis_instance() ||
+        pseudotensor_indices_.contains(op.index()))
+      return op.variance();
+    return opposite(partner.variance());
+  }
 
   mutable std::shared_ptr<NormalOperatorSequence<S>> input_;
   mutable ExprPtr prefactor_;
@@ -1596,8 +1614,10 @@ class WickTheorem {
                 Product sp_copy = state.sp;
                 state.sp.append(
                     static_cast<int64_t>(nop_top_degen) * phase,
-                    contract(*op_left_iter, *op_right_iter, ctx.vacuum(),
-                             ctx.index_basis_registry()));
+                    contract(*op_left_iter, *op_right_iter,
+                             deduced_variance(*op_left_iter, *op_right_iter),
+                             deduced_variance(*op_right_iter, *op_left_iter),
+                             ctx.vacuum(), ctx.index_basis_registry()));
 
                 // update the stats
                 ++stats_.num_attempted_contractions;
@@ -1791,6 +1811,16 @@ class WickTheorem {
                           Vacuum vacuum = get_default_context(S).vacuum(),
                           const std::shared_ptr<const IndexBasisRegistry> &ibr =
                               get_default_context(S).index_basis_registry()) {
+    return contract(left, right, left.variance(), right.variance(), vacuum,
+                    ibr);
+  }
+
+  /// @param left_variance,right_variance the variances that @p left and
+  /// @p right are taken to have
+  static ExprPtr contract(
+      const Op<S> &left, const Op<S> &right, SlotVariance left_variance,
+      SlotVariance right_variance, Vacuum vacuum,
+      const std::shared_ptr<const IndexBasisRegistry> &ibr) {
     SEQUANT_ASSERT(can_contract(left, right, vacuum, ibr));
     // contraction result depends on whether the left/right (L, R) spaces
     // are pure qp annihilator (hole, H) or qp creator (particle, P) subspaces
@@ -1851,9 +1881,9 @@ class WickTheorem {
     const auto &bra_qp_idx_opt = left_is_ann ? left_qp_idx : right_qp_idx;
     const auto &ket_qp_idx_opt = left_is_ann ? right_qp_idx : left_qp_idx;
     const SlotVariance bra_variance =
-        left_is_ann ? left.variance() : right.variance();
+        left_is_ann ? left_variance : right_variance;
     const SlotVariance ket_variance =
-        left_is_ann ? right.variance() : left.variance();
+        left_is_ann ? right_variance : left_variance;
 
     if (bra_is_pure && ket_is_pure) {
       return contraction_value(bra_idx, ket_idx, bra_variance, ket_variance,

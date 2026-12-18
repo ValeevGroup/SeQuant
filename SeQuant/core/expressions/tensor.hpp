@@ -924,6 +924,27 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   SlotVariances slot_variances() const {
     return slot_variances_ ? *slot_variances_ : SlotVariances{};
   }
+  /// sets the variance of a nonempty slot
+  /// @param type the type of the slot: SlotType::Bra, SlotType::Ket or
+  /// SlotType::Aux
+  /// @param ordinal the position of the slot among the slots of @p type
+  /// @param variance the variance of the slot
+  void set_slot_variance(SlotType type, std::size_t ordinal,
+                         SlotVariance variance) {
+    SlotVariances variances = slot_variances();
+    SlotVarianceList &list = type == SlotType::Bra   ? variances.bra
+                             : type == SlotType::Ket ? variances.ket
+                                                     : variances.aux;
+    SEQUANT_ASSERT(type == SlotType::Bra || type == SlotType::Ket ||
+                   type == SlotType::Aux);
+    SEQUANT_ASSERT(ordinal < (type == SlotType::Bra   ? bra_.size()
+                              : type == SlotType::Ket ? ket_.size()
+                                                      : aux_.size()));
+    list.set(ordinal, variance);
+    slot_variances_ = detail::intern(variances);
+    drop_variances_of_empty_slots();
+    this->reset_hash_value();
+  }
   /// @param bra,ket,aux ranges of the Index objects that the bra, ket and aux
   /// slots of another tensor hold
   /// @return the variances of the slots of that tensor if every index of this

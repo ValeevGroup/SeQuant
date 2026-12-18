@@ -220,9 +220,8 @@ class Context {
   /// an expression that never does (a single tensor, a sum of tensors, a
   /// product canonicalized by a method that does not use the graph) is not
   /// checked. Not everything the library makes over a basis with a general
-  /// metric has variances yet, hence passes the checks: an operator of the
-  /// mbpt module whose indices are narrowed to such a basis only by a
-  /// contraction, the overlaps and coefficients of the CSV and PNO
+  /// metric has variances yet, hence passes the checks: the overlaps and
+  /// coefficients of the CSV and PNO
   /// transformations, and the operators and densities rebuilt by the
   /// antisymmetrizer and cumulant decompositions of the mbpt module do not.
   bool assert_strict_slot_variance() const;
