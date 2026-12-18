@@ -176,8 +176,12 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   struct reserved_tag {};
 
   // list of friends who can make Tensor objects with reserved labels
-  friend ExprPtr make_overlap(const Index &bra_index, const Index &ket_index);
-  friend ExprPtr make_kronecker(const Index &bra_index, const Index &ket_index);
+  friend ExprPtr make_overlap(const Index &bra_index, const Index &ket_index,
+                              SlotVariance bra_variance,
+                              SlotVariance ket_variance);
+  friend ExprPtr make_kronecker(const Index &bra_index, const Index &ket_index,
+                                SlotVariance bra_variance,
+                                SlotVariance ket_variance);
 
   /// validates bra, ket, and aux indices
 
@@ -1452,46 +1456,98 @@ ExprPtr canonicalize_tensor_leaf(
     Expr &leaf, CanonicalizeOptions opts,
     const std::function<void(const AbstractTensor &)> &assign);
 
-inline ExprPtr make_overlap(const Index &bra_index, const Index &ket_index) {
+namespace detail {
+inline SlotVariances metric_variances(SlotVariance bra_variance,
+                                      SlotVariance ket_variance) {
+  SlotVariances variances;
+  if (bra_variance != SlotVariance::Unspecified)
+    variances.bra.set(0, bra_variance);
+  if (ket_variance != SlotVariance::Unspecified)
+    variances.ket.set(0, ket_variance);
+  return variances;
+}
+}  // namespace detail
+
+/// The metric tensor of a basis is one tensor whose components depend on the
+/// variances of its two slots: the overlap of the basis functions if both are
+/// covariant, the inverse of that overlap if both are contravariant, and the
+/// Kronecker delta if they differ. make_overlap() makes the first two (and
+/// the overlap of two different bases), make_kronecker() the last.
+
+/// @param bra_index,ket_index the indices in the bra and the ket slot
+/// @param bra_variance,ket_variance the variances of the two slots
+/// @return the overlap of @p bra_index and @p ket_index
+inline ExprPtr make_overlap(
+    const Index &bra_index, const Index &ket_index,
+    SlotVariance bra_variance = SlotVariance::Unspecified,
+    SlotVariance ket_variance = SlotVariance::Unspecified) {
   // an overlap is Hermitian and particle (column) symmetric by definition;
   // both are stated here so that it compares equal to the same overlap
   // obtained by deserialization
-  return ex<Tensor>(
-      Tensor(reserved::overlap_label(), bra{bra_index}, ket{ket_index}, aux{},
-             Tensor::reserved_tag{},
-             TensorSymmetries{.perm = Symmetry::Nonsymm,
-                              .hermiticity = Hermiticity::Hermitian,
-                              .column = ColumnSymmetry::Symm}));
+  return ex<Tensor>(Tensor(
+      reserved::overlap_label(), bra{bra_index}, ket{ket_index}, aux{},
+      Tensor::reserved_tag{},
+      TensorSymmetries{
+          .perm = Symmetry::Nonsymm,
+          .hermiticity = Hermiticity::Hermitian,
+          .column = ColumnSymmetry::Symm,
+          .variance = detail::metric_variances(bra_variance, ket_variance)}));
 }
 
-inline ExprPtr make_kronecker(const Index &bra_index, const Index &ket_index) {
+/// @param bra_index,ket_index the indices in the bra and the ket slot
+/// @param bra_variance,ket_variance the variances of the two slots; a
+/// Kronecker delta over a basis with a general metric is the same in every
+/// basis only if one slot is covariant and the other contravariant
+/// @return the Kronecker delta of @p bra_index and @p ket_index
+inline ExprPtr make_kronecker(
+    const Index &bra_index, const Index &ket_index,
+    SlotVariance bra_variance = SlotVariance::Unspecified,
+    SlotVariance ket_variance = SlotVariance::Unspecified) {
   // a Kronecker delta is 0 or 1, so it is bra-ket symmetric whatever the
   // field of its indices (its Hermiticity derives from that); as in
   // make_overlap it is particle (column) symmetric
-  return ex<Tensor>(Tensor(reserved::kronecker_label(), bra{bra_index},
-                           ket{ket_index}, aux{}, Tensor::reserved_tag{},
-                           TensorSymmetries{.perm = Symmetry::Nonsymm,
-                                            .braket = BraKetSymmetry::Symm,
-                                            .column = ColumnSymmetry::Symm}));
+  return ex<Tensor>(Tensor(
+      reserved::kronecker_label(), bra{bra_index}, ket{ket_index}, aux{},
+      Tensor::reserved_tag{},
+      TensorSymmetries{
+          .perm = Symmetry::Nonsymm,
+          .braket = BraKetSymmetry::Symm,
+          .column = ColumnSymmetry::Symm,
+          .variance = detail::metric_variances(bra_variance, ket_variance)}));
 }
 
+/// @param bra,ket the indices in the bra and the ket slot
+/// @param bra_variance,ket_variance the variances of the two slots
 /// @return true if an overlap between @p bra and @p ket is a Kronecker delta:
-/// the indices are in one orthonormal basis, i.e. have the same protoindices
-/// (compared in order, as by Index::operator==; symmetric ones are kept
-/// sorted), are not in two different basis instances, and neither basis has
-/// a general metric (IndexBasis::metric())
-inline bool is_kronecker_equivalent(const Index &bra, const Index &ket) {
-  return bra.proto_indices() == ket.proto_indices() &&
-         !different_instances(bra.basis(), ket.basis()) &&
-         bra.basis().metric() == IndexBasisMetric::Unit &&
-         ket.basis().metric() == IndexBasisMetric::Unit;
+/// the indices are in one basis, i.e. have the same protoindices (compared in
+/// order, as by Index::operator==; symmetric ones are kept sorted) and are
+/// not in two different basis instances, and either neither basis has a
+/// general metric (IndexBasis::metric()) or one slot is covariant and the
+/// other contravariant
+inline bool is_kronecker_equivalent(
+    const Index &bra, const Index &ket,
+    SlotVariance bra_variance = SlotVariance::Unspecified,
+    SlotVariance ket_variance = SlotVariance::Unspecified) {
+  if (bra.proto_indices() != ket.proto_indices() ||
+      different_instances(bra.basis(), ket.basis()))
+    return false;
+  return (bra.basis().metric() == IndexBasisMetric::Unit &&
+          ket.basis().metric() == IndexBasisMetric::Unit) ||
+         (bra_variance != SlotVariance::Unspecified &&
+          ket_variance == opposite(bra_variance));
 }
 
+/// @param bra,ket the indices in the bra and the ket slot
+/// @param bra_variance,ket_variance the variances of the two slots
 /// @return the identity between @p bra and @p ket: their Kronecker delta if
-/// is_kronecker_equivalent(bra, ket), else their overlap
-inline ExprPtr make_identity(const Index &bra, const Index &ket) {
-  return is_kronecker_equivalent(bra, ket) ? make_kronecker(bra, ket)
-                                           : make_overlap(bra, ket);
+/// is_kronecker_equivalent() of the arguments, else their overlap
+inline ExprPtr make_identity(
+    const Index &bra, const Index &ket,
+    SlotVariance bra_variance = SlotVariance::Unspecified,
+    SlotVariance ket_variance = SlotVariance::Unspecified) {
+  return is_kronecker_equivalent(bra, ket, bra_variance, ket_variance)
+             ? make_kronecker(bra, ket, bra_variance, ket_variance)
+             : make_overlap(bra, ket, bra_variance, ket_variance);
 }
 
 /// @name (anti)symmetrization operator factories

@@ -234,6 +234,19 @@ enum class SlotVariance : std::uint8_t {
   Contravariant
 };
 
+/// @return the variance opposite to @p variance ; unspecified if it is
+inline SlotVariance opposite(SlotVariance variance) {
+  switch (variance) {
+    case SlotVariance::Covariant:
+      return SlotVariance::Contravariant;
+    case SlotVariance::Contravariant:
+      return SlotVariance::Covariant;
+    case SlotVariance::Unspecified:
+      break;
+  }
+  return SlotVariance::Unspecified;
+}
+
 /// the variances of the slots of one type (bra, ket or aux) of a tensor, in
 /// slot order; holds up to #max_size slots
 ///

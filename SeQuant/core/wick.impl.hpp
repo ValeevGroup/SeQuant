@@ -444,6 +444,12 @@ compute_index_replacement_rules(
     const auto &bra = tensor.bra().at(0);
     const auto &ket = tensor.ket().at(0);
 
+    const SlotVariance bra_variance = tensor.slot_variances().bra[0];
+    const SlotVariance ket_variance = tensor.slot_variances().ket[0];
+    // one covariant and one contravariant slot
+    const bool mixed_variance = bra_variance != SlotVariance::Unspecified &&
+                                ket_variance == opposite(bra_variance);
+
     // skip if
     // - self-kronecker (fold_deltas decides whether it is 1 or a standing sum)
     bool do_skip = bra == ket;
@@ -453,7 +459,8 @@ compute_index_replacement_rules(
       // to match the basis of the other. An overlap equivalent to a
       // Kronecker delta (its indices in one basis) is one, whatever makes
       // its indices noncovariant, so only unpaired indices keep it
-      const bool kronecker_equivalent = is_kronecker_equivalent(bra, ket);
+      const bool kronecker_equivalent =
+          is_kronecker_equivalent(bra, ket, bra_variance, ket_variance);
       auto keeps_overlap = [&](const Index &idx) {
         return kronecker_equivalent ? unpaired_indices.contains(idx)
                                     : noncovariant_indices.contains(idx);
@@ -481,8 +488,9 @@ compute_index_replacement_rules(
     }
     // - overlap inside a non-orthonormal basis: the metric, not an identity,
     //   so it stands (zero if the spaces are disjoint); a Kronecker delta in
-    //   it is still an identity between basis functions
-    if (is_overlap && !do_skip &&
+    //   it, or an overlap whose slots differ in variance, is still an
+    //   identity between basis functions
+    if (is_overlap && !do_skip && !mixed_variance &&
         (resolved_metric(bra) != IndexBasisMetric::Unit ||
          resolved_metric(ket) != IndexBasisMetric::Unit)) {
       if (!ibr->intersection(resolved_space(bra), resolved_space(ket)))
@@ -634,8 +642,11 @@ inline bool fold_deltas(std::shared_ptr<Product> &product,
     if (t._label() != kronecker_label() && t._label() != overlap_label())
       return nullptr;
     SEQUANT_ASSERT(t._bra_rank() == 1 && t._ket_rank() == 1);
-    const bool is_kronecker = t._label() == kronecker_label() ||
-                              is_kronecker_equivalent(t._bra()[0], t._ket()[0]);
+    const SlotVariances variances = t._slot_variances();
+    const bool is_kronecker =
+        t._label() == kronecker_label() ||
+        is_kronecker_equivalent(t._bra()[0], t._ket()[0], variances.bra[0],
+                                variances.ket[0]);
     return is_kronecker ? &t : nullptr;
   };
   // the index of a self-delta factor, null for any other factor
@@ -694,7 +705,8 @@ inline bool fold_deltas(std::shared_ptr<Product> &product,
     } else if (t._label() != kronecker_label()) {
       auto bra = t._bra();
       auto ket = t._ket();
-      *it = make_kronecker(bra[0], ket[0]);
+      const SlotVariances variances = t._slot_variances();
+      *it = make_kronecker(bra[0], ket[0], variances.bra[0], variances.ket[0]);
       mutated = true;
     }
   }
@@ -775,10 +787,12 @@ bool reduce_wick_impl(std::shared_ptr<Product> &expr,
             if (idx.has_proto_indices()) all_noncovariant_indices.emplace(idx);
           }
           const auto tlabel = t._label();
+          const SlotVariances variances = t._slot_variances();
           const auto is_kronecker =
               tlabel == kronecker_label() ||
               (tlabel == overlap_label() &&
-               is_kronecker_equivalent(t._bra()[0], t._ket()[0]));
+               is_kronecker_equivalent(t._bra()[0], t._ket()[0],
+                                       variances.bra[0], variances.ket[0]));
           if (is_kronecker) {
             SEQUANT_ASSERT(t._bra_rank() == 1);
             Index b = t._bra()[0];
