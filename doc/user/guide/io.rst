@@ -145,7 +145,8 @@ permutational :class:`Symmetry <sequant::Symmetry>` (``A`` = Antisymm, ``S`` = S
 
 The :enum:`variance <sequant::SlotVariance>` of a slot is written as a mark before the index in it: ``t{˄a_1;˅i_1}`` has a contravariant
 bra slot and a covariant ket slot, and ``B{˄a_1,a_2;i_1}`` specifies the variance of its first bra slot only. The marks are ``˄`` (U+02C4)
-and ``˅`` (U+02C5); ``^`` and ``_`` are read as the same. The slots of an operator have no variance.
+and ``˅`` (U+02C5); ``^`` and ``_`` are read as the same. The indices of a normal operator are marked the
+same way.
 
 A power is written ``base^(exponent)``, e.g. ``D{i_1,i_2;a_1,a_2}^(-1)``; besides a number or a variable, the base may also be a tensor, which yields a
 :class:`sequant::TensorPower`.

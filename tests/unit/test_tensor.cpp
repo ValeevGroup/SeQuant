@@ -1028,10 +1028,17 @@ TEST_CASE("slot variance", "[elements]") {
                                TensorSymmetries{.variance = {.bra = {X, C}}}),
                         Exception);
 
-    // the slots of an operator have no variance
+    // the slots of an operator have the variances of its creators and
+    // annihilators, none by default
     const auto op = ex<FNOperator>(cre{L"a_1"}, ann{L"i_1"});
     auto op_slots = slots(op->as<AbstractTensor>());
     REQUIRE(op_slots[1].variance() == U);
+    const auto marked = ex<FNOperator>(cre{fcre(L"a_1", C)}, ann{fann(L"i_1")});
+    auto marked_slots = slots(marked->as<AbstractTensor>());
+    REQUIRE(marked_slots[0].variance() == U);
+    REQUIRE(marked_slots[1].variance() == C);
+    REQUIRE(*marked != *op);
+    REQUIRE(marked->hash_value() != op->hash_value());
   }
 
   SECTION("a symmetry permutes slots with their variances") {
@@ -1366,9 +1373,14 @@ TEST_CASE("slot variance", "[elements]") {
          {L"h{˄p_1;˅p_2}:N-S-N", L"g{˄a_1,˅a_2;i_1,i_2}:A-N-S"})
       REQUIRE(serialize(deserialize(str)) == str);
     REQUIRE_NOTHROW(deserialize(L"B{˄a_1,a_2;i_1}"));
-    // operators have no variances
-    REQUIRE_THROWS_AS(deserialize(L"a{˄i_1;a_1}:A-N-S"),
-                      io::serialization::SerializationError);
+    // the creators and annihilators of a normal operator carry them
+    for (const std::wstring_view str :
+         {L"a{˄i_1;a_1}", L"a{˅i_1,˄i_2;˅a_1,a_2}"})
+      REQUIRE(serialize(deserialize(str)) == str);
+    REQUIRE(deserialize(L"a{˄i_1;˅a_1}")->as<FNOperator>().creators()[0] ==
+            fcre(L"a_1", SlotVariance::Covariant));
+    REQUIRE(deserialize(L"a{˄i_1;˅a_1}")->as<FNOperator>().annihilators()[0] ==
+            fann(L"i_1", SlotVariance::Contravariant));
 
     // the head of a result carries them
     const auto r = deserialize<ResultExpr>(L"R{˄a_1;˅i_1}:N-N-N = f{a_1;i_1}");

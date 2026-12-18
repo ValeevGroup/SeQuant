@@ -26,6 +26,19 @@ std::wstring serialize_indices(Range&& indices,
   });
 }
 
+/// @return the mark of @p variance , empty if it is unspecified
+std::wstring variance_mark(SlotVariance variance) {
+  switch (variance) {
+    case SlotVariance::Contravariant:
+      return L"\u02C4";
+    case SlotVariance::Covariant:
+      return L"\u02C5";
+    case SlotVariance::Unspecified:
+      break;
+  }
+  return {};
+}
+
 /// like serialize_indices(), with each index preceded by the mark of the
 /// variance of its slot, if specified
 template <typename Range>
@@ -33,18 +46,7 @@ std::wstring serialize_slots(Range&& indices, SlotVarianceList variances,
                              const SerializationOptions& options) {
   std::size_t slot = 0;
   return join_strings<std::wstring>(indices, L",", [&](const Index& idx) {
-    std::wstring mark;
-    switch (variances[slot++]) {
-      case SlotVariance::Contravariant:
-        mark = L"\u02C4";
-        break;
-      case SlotVariance::Covariant:
-        mark = L"\u02C5";
-        break;
-      case SlotVariance::Unspecified:
-        break;
-    }
-    return mark + v1::to_string(idx, options);
+    return variance_mark(variances[slot++]) + v1::to_string(idx, options);
   });
 }
 
@@ -52,7 +54,7 @@ template <typename Range>
 std::wstring serialize_ops(const Range& ops,
                            const SerializationOptions& options) {
   return join_strings<std::wstring>(ops, L",", [&](const auto& op) {
-    return v1::to_string(op.index(), options);
+    return variance_mark(op.variance()) + v1::to_string(op.index(), options);
   });
 }
 

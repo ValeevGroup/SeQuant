@@ -212,18 +212,16 @@ SlotVariances make_variances(
           .aux = to_list(groups.auxiliaries)};
 }
 
-/// @throw SerializationError if an index of @p groups has a variance mark
-template <typename PositionCache, typename Iterator>
-void reject_variances(const io::serialization::v1::ast::IndexGroups &groups,
-                      const PositionCache &position_cache,
-                      const Iterator &begin) {
-  for (const auto *indices : {&groups.bra, &groups.ket, &groups.auxiliaries})
-    for (const auto &index : *indices)
-      if (index.variance != io::serialization::v1::ast::Index::unmarked) {
-        auto [offset, length] = get_pos(index.label, position_cache, begin);
-        throw SerializationError(offset, length,
-                                 "The slots of an operator have no variance");
-      }
+/// @return the creators or annihilators (as @p action says) that hold
+/// @p indices , in order, with @p variances
+template <Statistics S, typename Indices>
+container::svector<Op<S>> make_ops(Indices &&indices, Action action,
+                                   const SlotVarianceList &variances) {
+  container::svector<Op<S>> ops;
+  std::size_t slot = 0;
+  for (auto &index : indices)
+    ops.emplace_back(std::move(index), action, variances[slot++]);
+  return ops;
 }
 
 template <typename Iterator>
@@ -418,12 +416,17 @@ struct Transformer {
                       (tensor.symmetry.value().column_symm ==
                            ast::SymmetrySpec::unspecified ||
                        tensor.symmetry.value().column_symm == 'S')));
-      reject_variances(tensor.indices, position_cache.get(), begin.get());
+      const SlotVariances variances =
+          make_variances(tensor.indices, position_cache.get(), begin.get());
       Vacuum vac = fit == ranges::begin(FNOperator::labels())
                        ? Vacuum::Physical
                        : tilde_vacuum(Statistics::FermiDirac);
-      return ex<FNOperator>(cre(std::move(ketIndices)),
-                            ann(std::move(braIndices)), vac);
+      return ex<FNOperator>(
+          cre(make_ops<Statistics::FermiDirac>(std::move(ketIndices),
+                                               Action::Create, variances.ket)),
+          ann(make_ops<Statistics::FermiDirac>(
+              std::move(braIndices), Action::Annihilate, variances.bra)),
+          vac);
     }
     decltype(ranges::begin(BNOperator::labels())) bit;
     if ((bit = ranges::find(BNOperator::labels(), tensor.name)) !=
@@ -436,12 +439,17 @@ struct Transformer {
                       (tensor.symmetry.value().column_symm ==
                            ast::SymmetrySpec::unspecified ||
                        tensor.symmetry.value().column_symm == 'S')));
-      reject_variances(tensor.indices, position_cache.get(), begin.get());
+      const SlotVariances variances =
+          make_variances(tensor.indices, position_cache.get(), begin.get());
       Vacuum vac = bit == ranges::begin(BNOperator::labels())
                        ? Vacuum::Physical
                        : tilde_vacuum(Statistics::BoseEinstein);
-      return ex<BNOperator>(cre(std::move(ketIndices)),
-                            ann(std::move(braIndices)), vac);
+      return ex<BNOperator>(
+          cre(make_ops<Statistics::BoseEinstein>(
+              std::move(ketIndices), Action::Create, variances.ket)),
+          ann(make_ops<Statistics::BoseEinstein>(
+              std::move(braIndices), Action::Annihilate, variances.bra)),
+          vac);
     }
 
     const SlotVariances variances =
