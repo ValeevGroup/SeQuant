@@ -47,7 +47,11 @@ The creators and annihilators of a normal operator have variances too: covariant
 contravariant if a function of its dual. A contraction of two of them is the metric tensor of the basis with their variances in its two
 slots, which is one tensor in three forms: the overlap ``s`` if both are covariant, the inverse of the overlap (``s`` with two
 contravariant slots) if both are contravariant, and the Kronecker delta ``δ`` if they differ; ``make_overlap()``, ``make_kronecker()`` and
-``make_identity()`` take the variances of the two slots accordingly. Over a basis with a general metric the operators of
+``make_identity()`` take the variances of the two slots accordingly. Between two bases :math:`A` and :math:`B` the contraction is an
+``s`` in every form, the overlap of the functions that its slots refer to, where a contravariant slot refers to a function of the dual of
+its basis: :math:`S_{AB}` if both slots are covariant, :math:`S_A^{-1} S_{AB}` if the slot in :math:`A` is contravariant and the other
+covariant, and :math:`S_A^{-1} S_{AB} S_B^{-1}` if both are contravariant, with :math:`S_A` and :math:`S_B` the metrics of the two
+bases. Over a basis with a general metric the operators of
 :doc:`the mbpt module <operator>` mark the slots of a tensor of matrix elements covariant and those of a tensor of amplitudes
 contravariant, and give each creator and annihilator the variance opposite to that of the tensor slot it is summed with. A contraction of
 the Hamiltonian with an amplitude operator is then a Kronecker delta, as in an orthonormal basis, and only contractions within one of the
