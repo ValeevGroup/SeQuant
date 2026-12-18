@@ -1009,6 +1009,64 @@ TEST_CASE("export-broadcast-sum", "[export]") {
   }
 }
 
+TEST_CASE("export-inline-sums-itf", "[export]") {
+  using Catch::Matchers::ContainsSubstring;
+
+  auto resetter = to_export_context();
+
+  const auto expr = deserialize<ResultExpr>(
+      L"R{a_1;i_1} = f{a_1;a_2} (2 t{a_2;i_1} - t{i_1;a_2})");
+
+  auto run = [&](std::size_t max_terms) {
+    GenerationOptimizer<ItfGenerator<ItfContext>> generator{
+        ItfGenerator<ItfContext>{}};
+    ItfContext ctx;
+    configure_context_defaults(ctx);
+    ctx.set_inline_sum_terms(max_terms);
+    export_expression(to_export_tree(expr), generator, ctx);
+    return generator.get_generated_code();
+  };
+
+  SECTION("disabled") {
+    // The sum is accumulated in an intermediate first
+    CHECK_THAT(run(0), !ContainsSubstring("(2*"));
+  }
+
+  SECTION("enabled") {
+    const std::string code = run(2);
+    INFO(code);
+    CHECK_THAT(code, ContainsSubstring("(2*") && ContainsSubstring(" - "));
+  }
+
+  SECTION("too many terms") { CHECK_THAT(run(1), !ContainsSubstring("(2*")); }
+
+  SECTION("a tensor used in several terms") {
+    const auto permuted = deserialize<ResultExpr>(
+        L"R{a_1,a_3;i_1,i_2} = f{a_3;a_2} (t{a_1,a_2;i_1,i_2} - "
+        L"t{a_2,a_1;i_1,i_2})");
+
+    GenerationOptimizer<StackCheckingGenerator<ItfGenerator<ItfContext>>>
+        generator{StackCheckingGenerator<ItfGenerator<ItfContext>>{
+            ItfGenerator<ItfContext>{}}};
+    ItfContext ctx;
+    configure_context_defaults(ctx);
+    ctx.set_inline_sum_terms(4);
+    export_expression(to_export_tree(permuted), generator, ctx);
+
+    const std::string code = generator.get_generated_code();
+    INFO(code);
+    CHECK_THAT(code, ContainsSubstring("(-1*"));
+    // Loaded (and dropped) once for both terms
+    CHECK_THAT(code, ContainsSubstring("drop t:eecc[cbjk]"));
+    std::size_t loads = 0;
+    for (std::size_t pos = code.find("load t"); pos != std::string::npos;
+         pos = code.find("load t", pos + 1)) {
+      ++loads;
+    }
+    CHECK(loads == 1);
+  }
+}
+
 TEST_CASE("generation_optimizer with crossing unload/load pairs", "[export]") {
   // The second term loads its operands in the opposite order of the first one,
   // so that the pairs (Unload v2, Load v2) and (Unload v3, Load v3) cross.

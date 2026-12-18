@@ -106,7 +106,16 @@ class ItfContext : public ReorderingContext {
   std::span<const Index> contracted_batch_indices(
       std::optional<std::size_t> id = {}) const override;
 
+  /// Sets the maximum number of terms of a sum that are written as an operand
+  /// of a contraction rather than being stored in an intermediate first (0:
+  /// never). Only effective in combination with a GenerationOptimizer.
+  void set_inline_sum_terms(std::size_t max_terms) {
+    m_inline_sum_terms = max_terms;
+  }
+  std::size_t inline_sum_terms() const { return m_inline_sum_terms; }
+
  private:
+  std::size_t m_inline_sum_terms = 0;
   NameMap m_space_names;
   TagMap m_tags;
   TensorImportMap m_tensor_imports;
@@ -138,6 +147,10 @@ class ItfGenerator : public Generator<Context> {
   bool requires_named_sections() const override { return true; }
 
   bool supports_index_batching() const override { return true; }
+
+  std::size_t max_inline_sum_terms(const Context &ctx) const override {
+    return ctx.inline_sum_terms();
+  }
 
   DeclarationScope index_declaration_scope() const override {
     return DeclarationScope::Global;
@@ -594,8 +607,45 @@ class ItfGenerator : public Generator<Context> {
 
       return repr;
     } else if (expr.is<Sum>()) {
-      // TODO: Handle on-the-fly antisymmetrization (K[abij] - K[baij])
-      throw Exception("ITF doesn't support explicit summation");
+      // Sums of (scaled) tensors can be written as an operand of a
+      // contraction: (2*K[abij] - K[baij])
+      std::string repr = "(";
+      bool first = true;
+      for (const ExprPtr &summand : expr.as<Sum>().summands()) {
+        const Tensor *tensor = nullptr;
+        std::string coefficient;
+        bool negative = false;
+        if (summand->is<Tensor>()) {
+          tensor = &summand->as<Tensor>();
+        } else if (summand->is<Product>() &&
+                   summand->as<Product>().size() == 1 &&
+                   summand->as<Product>().factor(0)->is<Tensor>()) {
+          const Product &product = summand->as<Product>();
+          tensor = &product.factor(0)->as<Tensor>();
+          if (!product.scalar().is_identity()) {
+            coefficient = represent(Constant(product.scalar()), ctx);
+            if (coefficient.starts_with('-')) {
+              negative = true;
+              coefficient.erase(0, 1);
+            }
+          }
+        }
+        if (!tensor) {
+          throw Exception(
+              "ITF can only sum up (scaled) tensors within a contraction");
+        }
+        if (first) {
+          repr += negative ? "-" : "";
+        } else {
+          repr += negative ? " - " : " + ";
+        }
+        if (!coefficient.empty()) {
+          repr += coefficient + "*";
+        }
+        repr += represent(*tensor, ctx);
+        first = false;
+      }
+      return repr + ")";
     }
 
     throw Exception("Unsupported expression type in ItfGenerator::compute");

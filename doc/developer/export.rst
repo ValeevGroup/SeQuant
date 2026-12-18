@@ -149,6 +149,14 @@ every registered generator, each fixture pairing a SeQuant expression with one e
 ``ExpressionGroup``\ s, a ``Context``, and a (possibly ``GenerationOptimizer``-wrapped) ``Generator`` end to end — including running CSE
 as a preceding pipeline step — see ``utilities/external-interface/export_step.cpp``.
 
+Sums as contraction operands
+----------------------------
+
+A generator that can write a sum of scaled tensors as an operand of a contraction reports the largest supported number of terms via
+``Generator::max_inline_sum_terms()`` (default 0: unsupported). If it is non-zero, ``GenerationOptimizer`` replaces an intermediate that merely
+accumulates such a sum and is consumed by exactly one contraction by the sum itself, avoiding the intermediate and its memory traffic. The ITF
+generator enables this via ``ItfContext::set_inline_sum_terms()``.
+
 Batching over contracted indices
 --------------------------------
 
