@@ -96,7 +96,8 @@ inline bool same_slot_groups(const Tensor &lhs, const Tensor &rhs) {
 /// @returns Whether @p lhs and @p rhs have the same block structure (ignoring
 /// their labels)
 inline bool same_block(const Tensor &lhs, const Tensor &rhs) {
-  if (!same_slot_groups(lhs, rhs) || !same_symmetries(lhs, rhs)) {
+  if (!same_slot_groups(lhs, rhs) || !same_symmetries(lhs, rhs) ||
+      lhs.slot_variances() != rhs.slot_variances()) {
     return false;
   }
 
@@ -147,6 +148,15 @@ inline std::optional<SlotMap> slot_map_onto(const Tensor &layout,
   container::svector<Index> candidate_slots(candidate.const_slots().begin(),
                                             candidate.const_slots().end());
 
+  auto variances_of = [](const Tensor &tensor) {
+    container::svector<SlotVariance> variances;
+    for (const IndexSlot slot : tensor.const_slots())
+      variances.push_back(slot.variance());
+    return variances;
+  };
+  const auto layout_variances = variances_of(layout);
+  const auto candidate_variances = variances_of(candidate);
+
   SlotMap slot_map(layout_slots.size());
   container::svector<bool> taken(candidate_slots.size(), false);
 
@@ -159,7 +169,8 @@ inline std::optional<SlotMap> slot_map_onto(const Tensor &layout,
     for (std::size_t k = group_begin; k < group_end; ++k) {
       bool found = false;
       for (std::size_t j = group_begin; j < group_end; ++j) {
-        if (!taken[j] && same_slot_type(layout_slots[k], candidate_slots[j])) {
+        if (!taken[j] && layout_variances[k] == candidate_variances[j] &&
+            same_slot_type(layout_slots[k], candidate_slots[j])) {
           taken[j] = true;
           slot_map[k] = j;
           found = true;

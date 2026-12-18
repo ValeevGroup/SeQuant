@@ -688,6 +688,25 @@ TEST_CASE("utilities", "[utilities]") {
       CHECK(TensorBlockLessThanComparator{}(t(1), t(2)));
       CHECK_FALSE(TensorBlockLessThanComparator{}(t(2), t(1)));
     }
+
+    SECTION("slot variance") {
+      auto tensor = [](std::wstring_view spec) {
+        return deserialize(spec)->as<Tensor>();
+      };
+      const Tensor overlap = tensor(L"s{˅a1;˅a2}");
+      const Tensor inverse = tensor(L"s{˄a1;˄a2}");
+      const Tensor unmarked = tensor(L"s{a1;a2}");
+      const TensorBlockEqualComparator equal;
+      const TensorBlockLessThanComparator less;
+      CHECK(equal(inverse, tensor(L"s{˄a3;˄a4}")));
+      CHECK_FALSE(less(inverse, tensor(L"s{˄a3;˄a4}")));
+      for (const auto& [lhs, rhs] :
+           {std::pair{overlap, inverse}, std::pair{overlap, unmarked},
+            std::pair{inverse, unmarked}}) {
+        CHECK_FALSE(equal(lhs, rhs));
+        CHECK(less(lhs, rhs) != less(rhs, lhs));
+      }
+    }
   }
 
   SECTION("ExprMatcher") {
