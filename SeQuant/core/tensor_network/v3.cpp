@@ -14,6 +14,7 @@
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/logger.hpp>
+#include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/tensor_network/utils.hpp>
 #include <SeQuant/core/tensor_network/v3.hpp>
@@ -1543,22 +1544,43 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
         current_edge.idx().basis().metric() == IndexBasisMetric::General) {
       std::size_t ncovariant = 0;
       std::size_t ncontravariant = 0;
+      // whether the index is in a slot of an (anti)symmetrizer, which permutes
+      // the labels of external indices rather than being summed with them
+      bool permuted = false;
       for (std::size_t v = 0; v < current_edge.vertex_count(); ++v) {
         const Vertex &vertex = current_edge.vertex(v);
+        const AbstractTensor &tensor = *tensors_[vertex.getTerminalIndex()];
+        const auto label = tensor._label();
+        if (label == reserved::antisymm_label() ||
+            label == reserved::symm_label()) {
+          permuted = true;
+          continue;
+        }
+        const SlotVariances variances = tensor._slot_variances();
         const SlotVariance variance =
-            tensors_[vertex.getTerminalIndex()]
-                ->_slot_variances()[vertex.getOrigin()][vertex.getIndexSlot()];
+            variances[vertex.getOrigin()][vertex.getIndexSlot()];
         if (variance == SlotVariance::Unspecified)
           throw Exception(
               "TensorNetworkV3: index " +
               toUtf8(current_edge.idx().full_label()) +
               " of a basis with a general metric is in a slot without a "
               "variance");
+        // with two slots of one variance the identity is the overlap or its
+        // inverse, whose components are not those of a Kronecker delta
+        if (label == reserved::kronecker_label() && tensor._bra_rank() == 1 &&
+            tensor._ket_rank() == 1 && variances.bra[0] == variances.ket[0])
+          throw Exception(
+              "TensorNetworkV3: the Kronecker delta of index " +
+              toUtf8(current_edge.idx().full_label()) +
+              " of a basis with a general metric has two " +
+              (variance == SlotVariance::Covariant ? "covariant"
+                                                   : "contravariant") +
+              " slots; one must be covariant and the other contravariant");
         ++(variance == SlotVariance::Covariant ? ncovariant : ncontravariant);
       }
       // a sum over an index does not depend on the basis only if it pairs
       // components with projections
-      if (current_edge.vertex_count() == 2 &&
+      if (current_edge.vertex_count() == 2 && !permuted &&
           !named_indices.contains(current_edge.idx()) &&
           (ncovariant != 1 || ncontravariant != 1))
         throw Exception(

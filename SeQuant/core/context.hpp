@@ -208,17 +208,23 @@ class Context {
   /// \return true if tensor network construction checks the variances
   /// (SlotVariance) of the slots that hold an index of a basis with a general
   /// metric (IndexBasisMetric::General): every such slot must have a
-  /// variance, and an index summed over a pair of them must sit in one
-  /// covariant and one contravariant slot. Off by default; turn on via
+  /// variance, an index summed over a pair of them must sit in one
+  /// covariant and one contravariant slot, and the two slots of a Kronecker
+  /// delta must differ in variance. The slots of the (anti)symmetrizers are
+  /// exempt: they permute the labels of external indices and are not summed
+  /// with them. Off by default; turn on via
   /// `Context::set(AssertStrictSlotVariance::Yes)`.
   /// \note without the checks such slots can be left without variances,
   /// and what a sum over their index means is up to the user
   /// \warning the checks are made when a tensor network builds its graph, so
   /// an expression that never does (a single tensor, a sum of tensors, a
   /// product canonicalized by a method that does not use the graph) is not
-  /// checked. Normal operators, and the overlaps and Kronecker deltas that
-  /// the library makes, do not have variances yet, hence are rejected over a
-  /// basis with a general metric.
+  /// checked. Not everything the library makes over a basis with a general
+  /// metric has variances yet, hence passes the checks: an operator of the
+  /// mbpt module whose indices are narrowed to such a basis only by a
+  /// contraction, the overlaps and coefficients of the CSV and PNO
+  /// transformations, and the operators and densities rebuilt by the
+  /// antisymmetrizer and cumulant decompositions of the mbpt module do not.
   bool assert_strict_slot_variance() const;
   /// \return SPBasis of this context
   SPBasis spbasis() const;

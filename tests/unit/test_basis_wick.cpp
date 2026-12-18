@@ -601,3 +601,178 @@ TEST_CASE("strict slot variance", "[tensor_network][basis]") {
     }
   }
 }
+
+TEST_CASE("a contraction has the variances of its operators", "[wick][basis]") {
+  using namespace sequant;
+  using sequant::tests::csv::tensors_labelled;
+  constexpr auto U = SlotVariance::Unspecified;
+  constexpr auto C = SlotVariance::Covariant;
+  constexpr auto X = SlotVariance::Contravariant;
+
+  auto ibr = mbpt::make_min_sr_spaces();
+  ibr->add(L"ã", L"a", 1, {.metric = IndexBasisMetric::General});
+  auto ctx = get_default_context();
+  ctx.set(std::move(ibr));
+  auto resetter = set_scoped_default_context(ctx);
+  ctx.set(AssertStrictSlotVariance::Yes);
+  const Index x1(L"ã_1"), x2(L"ã_2"), a1(L"a_1"), a2(L"a_2");
+  REQUIRE(x1.basis().metric() == IndexBasisMetric::General);
+
+  // the one tensor of ⟨a_bra a†_ket⟩
+  auto contraction = [](const Index& bra, SlotVariance bra_variance,
+                        const Index& ket, SlotVariance ket_variance) {
+    const auto expr =
+        ex<FNOperator>(cre<std::vector<FOp>>{}, ann{fann(bra, bra_variance)}) *
+        ex<FNOperator>(cre{fcre(ket, ket_variance)}, ann<std::vector<FOp>>{});
+    return FWickTheorem{expr}.full_contractions(true).compute();
+  };
+  auto variances_of = [](const AbstractTensor* t) {
+    return std::pair{t->_slot_variances().bra[0], t->_slot_variances().ket[0]};
+  };
+
+  SECTION("the metric in its three forms") {
+    // two functions of the basis, or two of its dual: the overlap or its
+    // inverse
+    for (const auto v : {C, X}) {
+      const auto r = contraction(x1, v, x2, v);
+      CHECK(tensors_labelled(r, reserved::kronecker_label()).empty());
+      const auto metrics = tensors_labelled(r, reserved::overlap_label());
+      REQUIRE(metrics.size() == 1);
+      CHECK(variances_of(metrics[0]) == std::pair{v, v});
+    }
+    // one of each: the identity, each of its indices in a slot of the
+    // variance of its operator
+    for (const auto v : {C, X}) {
+      const auto r = contraction(x1, v, x2, opposite(v));
+      CHECK(tensors_labelled(r, reserved::overlap_label()).empty());
+      const auto deltas = tensors_labelled(r, reserved::kronecker_label());
+      REQUIRE(deltas.size() == 1);
+      for (const IndexSlot slot : deltas[0]->_slots())
+        CHECK(slot.variance() == (slot.index() == x1 ? v : opposite(v)));
+    }
+    // without variances the overlap, as without them altogether
+    {
+      const auto r = contraction(x1, U, x2, U);
+      CHECK(*r == *make_overlap(x1, x2));
+    }
+    // in an orthonormal basis the identity whatever the variances, which it
+    // keeps
+    {
+      const auto r = contraction(a1, C, a2, C);
+      const auto deltas = tensors_labelled(r, reserved::kronecker_label());
+      REQUIRE(deltas.size() == 1);
+      CHECK(variances_of(deltas[0]) == std::pair{C, C});
+      CHECK(*contraction(a1, U, a2, U) == *make_kronecker(a1, a2));
+    }
+  }
+
+  SECTION("the Kronecker delta of a basis with a general metric") {
+    auto strict = set_scoped_default_context(ctx);
+    auto canonical = [](ExprPtr expr) {
+      canonicalize(expr);
+      return expr;
+    };
+    auto g = [&](SlotVariance v) {
+      return ex<Tensor>(L"g", bra{L"i_1"}, ket{x1},
+                        TensorSymmetries{.variance = {.ket = {v}}});
+    };
+    using Catch::Matchers::ContainsSubstring;
+    REQUIRE_NOTHROW(canonical(g(C) * make_kronecker(x1, x2, X, C)));
+    // with two slots of one variance it is the overlap or its inverse
+    REQUIRE_THROWS_WITH(canonical(g(X) * make_kronecker(x1, x2, C, C)),
+                        ContainsSubstring("has two covariant slots"));
+    REQUIRE_THROWS_WITH(canonical(g(C) * make_kronecker(x1, x2, X, X)),
+                        ContainsSubstring("has two contravariant slots"));
+    REQUIRE_NOTHROW(canonical(g(X) * make_overlap(x1, x2, C, C)));
+    // an (anti)symmetrizer permutes the labels of external indices
+    REQUIRE_NOTHROW(canonical(deserialize(L"Â{ã_1;i_1}") * g(X)));
+    REQUIRE_NOTHROW(canonical(deserialize(L"Ŝ{ã_1;i_1}") * g(C)));
+  }
+
+  SECTION("operators of the mbpt module") {
+    using namespace sequant::mbpt;
+    auto strict = set_scoped_default_context(ctx);
+    const auto particles = get_particle_space(Spin::any);
+    auto registry = make_minimal_registry();
+    registry->grant_basis(L"t", particles, 1);
+    registry->grant_basis(L"λ", particles, 1);
+    auto mbpt_resetter = set_scoped_default_mbpt_context(mbpt::Context(
+        {.csv = CSV::No, .op_registry_ptr = std::move(registry)}));
+
+    // amplitudes are contravariant, so their operators are covariant; slots
+    // of an orthonormal basis have no variance
+    for (const auto& op : {op::tensor::t(1), op::tensor::λ(1)}) {
+      const auto amplitudes = tensors_labelled(
+          op, op == op::tensor::t(1) ? std::wstring_view(L"t") : L"λ");
+      std::size_t ngeneral = 0;
+      op->visit(
+          [&](const ExprPtr& e) {
+            if (!e->is<AbstractTensor>()) return;
+            const bool is_nop = e->is<FNOperator>();
+            for (const IndexSlot slot : e->as<AbstractTensor>()._slots()) {
+              const bool general =
+                  slot.index().basis().metric() == IndexBasisMetric::General;
+              ngeneral += general;
+              CHECK(slot.variance() == (!general ? U : is_nop ? C : X));
+            }
+          },
+          /* atoms_only = */ true);
+      CHECK(ngeneral == 2);
+    }
+
+    // ⟨λ t⟩ leaves the overlap of the two amplitude bases behind
+    const auto r = FWickTheorem{op::tensor::λ(1) * op::tensor::t(1)}
+                       .full_contractions(true)
+                       .compute();
+    const auto metrics = tensors_labelled(r, reserved::overlap_label());
+    REQUIRE(metrics.size() == 1);
+    CHECK(variances_of(metrics[0]) == std::pair{C, C});
+    auto canonical = r;
+    REQUIRE_NOTHROW(canonicalize(canonical));
+
+    // so does the projection of t onto its own basis: the operators of an
+    // (anti)symmetrizer are those of functions of the basis
+    const auto projected = op::tensor::vac_av(
+        op::tensor::A(nₚ(-1), nₕ(-1), L"t") * op::tensor::t(1));
+    const auto projected_metrics =
+        tensors_labelled(projected, reserved::overlap_label());
+    REQUIRE(projected_metrics.size() == 1);
+    CHECK(variances_of(projected_metrics[0]) == std::pair{C, C});
+  }
+
+  SECTION("canonicalization moves an operator's variance with its index") {
+    auto strict = set_scoped_default_context(ctx);
+    auto expr =
+        deserialize(L"a{˄ã_1,˅ã_2;i_1,i_2} * X{i_1;˄ã_2} * Y{i_2;˅ã_1}");
+    REQUIRE_NOTHROW(canonicalize(expr));
+    // the canonical form is as valid as the input, and stable
+    auto again = deserialize(serialize(expr));
+    REQUIRE_NOTHROW(canonicalize(again));
+    CHECK(*again == *expr);
+
+    const auto nop = deserialize(L"a{˄ã_2,˅ã_1;i_2,i_1}");
+    auto sorted = nop->clone();
+    DefaultTensorCanonicalizer{}.apply(sorted->as<AbstractTensor>());
+    for (const IndexSlot slot : sorted->as<AbstractTensor>()._slots())
+      if (slot.type() == SlotType::Bra)
+        CHECK(slot.variance() == (slot.index() == x2 ? X : C));
+
+    // an operator is Hermitian only if each index is in a creator and an
+    // annihilator of one variance
+    CHECK(deserialize(L"a{˄ã_1;˄ã_1}")->as<AbstractTensor>()._hermiticity() ==
+          Hermiticity::Hermitian);
+    CHECK(deserialize(L"a{˄ã_1;˅ã_1}")->as<AbstractTensor>()._hermiticity() ==
+          Hermiticity::NonHermitian);
+  }
+
+  SECTION("an overlap narrowed to a basis with a general metric stands") {
+    // no variances: the overlap of two generic indices, one of which a delta
+    // narrows to ã, is the metric of ã and not an identity
+    auto expr =
+        deserialize(L"δ{a_1;ã_1} * s{a_1;a_2} * t{i_1;ã_1} * g{a_2;i_2}");
+    FWickTheorem(expr).reduce(expr);
+    const auto metrics = tensors_labelled(expr, reserved::overlap_label());
+    REQUIRE(metrics.size() == 1);
+    CHECK(metrics[0]->_bra()[0] != metrics[0]->_ket()[0]);
+  }
+}
