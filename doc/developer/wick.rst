@@ -64,7 +64,8 @@ from ``Index::make_tmp_index`` when a space needs projecting; such a projection 
 (a subset of a basis is still that basis), so with legs in two instances the overlap between the projections is one between the
 instances. Its metric is that of the subspace instance as registered, which need not be that of the leg's (see
 :doc:`../user/getting_started/index_spaces`): an unregistered one is orthonormal. The middle factor :math:`s` comes from ``WickTheorem::contraction_value``: the overlap between its indices, which is a
-Kronecker delta if both are in one basis instance of unit metric (:func:`sequant::make_identity`), except under
+Kronecker delta if both are in one basis instance and either its metric is unit or the two operators differ in variance
+(:func:`sequant::make_identity`; the slots of the factor have the variances of the operators, see :doc:`../user/guide/expressions`), except under
 ``Vacuum::MultiProduct`` (see :ref:`below <wick-extended>`). An index without a basis instance may yet be narrowed to one by a delta
 of the input, so whether its overlap is an identity is left to the reduction below. For fermionic statistics, each contraction
 additionally picks up a sign of :math:`-1` for every operator that sat strictly between ``left`` and ``right`` at the time of
@@ -191,7 +192,7 @@ and eliminating deltas wherever the internal/external status of the indices they
 its indices is *covariant*, a dummy that appears exactly twice and neither has nor is a protoindex, since such an index can be rotated
 into the basis of the other; between two noncovariant indices it stands. The exception is an overlap that is itself a Kronecker delta
 (:func:`sequant::is_kronecker_equivalent`: both indices in one orthonormal basis, i.e. with the same protoindices, not in two
-different basis instances and neither in a basis of general metric): it identifies
+different basis instances and neither in a basis of general metric, unless its slots differ in variance): it identifies
 its indices, through the indices they are protoindices of as well, so it is applied unless both are unpaired dummies (not
 appearing exactly twice); unlike a Kronecker delta between them, which is applied, it then stands. These rules apply only if the
 input of Wick's theorem has noncovariant indices; otherwise every overlap is applied. A *self-delta*, a Kronecker delta (or

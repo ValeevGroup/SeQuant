@@ -6,6 +6,8 @@
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/math.hpp>
 #include <SeQuant/core/op.hpp>
+#include <SeQuant/core/reserved.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
@@ -1399,35 +1401,36 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
             term.is<Product>()
                 ? term.as<Product>().clone().as_shared_ptr<Product>()
                 : std::make_shared<Product>(ExprPtrList{term->clone()});
-        // visit every bra and ket index of every tensor in the TN
-        auto for_each_index_in_tn = [](const auto& product_ptr,
-                                       const auto& op) {
+        // visit every bra and ket slot of every tensor in the TN
+        auto for_each_slot_in_tn = [](const auto& product_ptr, const auto& op) {
           ranges::for_each(product_ptr->factors(), [&](auto& factor) {
             auto tensor_ptr = std::dynamic_pointer_cast<AbstractTensor>(factor);
             if (tensor_ptr) {
-              ranges::for_each(tensor_ptr->_bra(), [&](auto& idx) {
-                op(idx, *tensor_ptr, /* in_bra = */ true);
-              });
-              ranges::for_each(tensor_ptr->_ket(), [&](auto& idx) {
-                op(idx, *tensor_ptr, /* in_bra = */ false);
-              });
+              for (const IndexSlot slot : tensor_ptr->_slots())
+                if (slot.type() != SlotType::Aux) op(slot, *tensor_ptr);
             }
           });
         };
 
         // extract RDM-only (with their slot) and all indices
-        container::map<Index, bool> rdm_index_in_bra;
+        struct RDMSlot {
+          bool in_bra;
+          SlotVariance variance;
+        };
+        container::map<Index, RDMSlot> rdm_slots;
         std::set<Index, Index::LabelCompare> all_indices;
-        auto retrieve_rdm_and_all_indices =
-            [&rdm_index_in_bra, &all_indices, &rdm_label](
-                const auto& idx, const auto& tensor, bool in_bra) {
-              all_indices.insert(idx);
-              if (tensor._label() == rdm_label) {
-                rdm_index_in_bra.emplace(idx, in_bra);
-              }
-            };
-        for_each_index_in_tn(product_ptr, retrieve_rdm_and_all_indices);
-        if (rdm_index_in_bra.empty()) return product_ptr;
+        auto retrieve_rdm_and_all_indices = [&rdm_slots, &all_indices,
+                                             &rdm_label](const IndexSlot& slot,
+                                                         const auto& tensor) {
+          all_indices.insert(slot.index());
+          if (tensor._label() == rdm_label) {
+            rdm_slots.emplace(
+                slot.index(),
+                RDMSlot{slot.type() == SlotType::Bra, slot.variance()});
+          }
+        };
+        for_each_slot_in_tn(product_ptr, retrieve_rdm_and_all_indices);
+        if (rdm_slots.empty()) return product_ptr;
 
         // compute RDM->target replacement rules. An RDM index is external if
         // it is named in the context or, without named indices, occurs in a
@@ -1461,7 +1464,7 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
         container::map<Index, Index> replacement_rules;
         container::map<Index, Index> rdm_replacement_rules;
         container::svector<ExprPtr> restrictions;
-        for (const auto& [idx, in_bra] : rdm_index_in_bra) {
+        for (const auto& [idx, rdm_slot] : rdm_slots) {
           const auto target_type =
               ibr->intersection(idx.space(), target_rdm_space_type);
           if (!target_type) continue;
@@ -1470,9 +1473,16 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
           Index target = Index::make_tmp_index(target_type);
           (external ? rdm_replacement_rules : replacement_rules)
               .emplace(idx, target);
-          if (external)
-            restrictions.emplace_back(in_bra ? make_kronecker(idx, target)
-                                             : make_kronecker(target, idx));
+          // the slot of idx stands for the RDM's slot, that of target is
+          // summed with it
+          if (external) {
+            const SlotVariance variance = rdm_slot.variance;
+            restrictions.emplace_back(
+                rdm_slot.in_bra
+                    ? make_kronecker(idx, target, variance, opposite(variance))
+                    : make_kronecker(target, idx, opposite(variance),
+                                     variance));
+          }
         }
 
         if (!replacement_rules.empty()) {

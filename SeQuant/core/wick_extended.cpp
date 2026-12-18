@@ -222,6 +222,17 @@ OpProvenance make_provenance(const Expr &expr) {
 /// renames, in every NormalOperator<S> of @p term after the first one
 /// carrying it, an op index that an earlier one carries, so that each op index
 /// belongs to one operator
+/// @return the δ that binds @p j , the index that replaces the index of @p op
+/// in it, to the replaced index: the slot of the replaced index stands for
+/// @p op where that index is summed, the slot of @p j is summed with @p op
+template <Statistics S>
+ExprPtr binding_delta(const Op<S> &op, const Index &j) {
+  const SlotVariance variance = op.variance();
+  return op.action() == Action::Create
+             ? make_kronecker(j, op.index(), opposite(variance), variance)
+             : make_kronecker(op.index(), j, variance, opposite(variance));
+}
+
 /// @return the δs binding each new index to the one it replaces
 template <Statistics S>
 container::svector<ExprPtr> separate_shared_indices(Expr &term) {
@@ -238,9 +249,8 @@ container::svector<ExprPtr> separate_shared_indices(Expr &term) {
         continue;
       }
       const auto j = idxfac.make(idx);
-      ops.emplace_back(j, op.action());
-      deltas.push_back(op.action() == Action::Create ? make_kronecker(j, idx)
-                                                     : make_kronecker(idx, j));
+      ops.emplace_back(j, op.action(), op.variance());
+      deltas.push_back(binding_delta(op, j));
       renamed = true;
     }
     for (const auto &op : nop) seen.insert(op.index());
@@ -284,9 +294,12 @@ using Alternatives = container::svector<container::svector<ExprPtr>>;
 /// input γ over the complete space)
 /// @pre if @p bra or @p ket carries protoindices, their common space does not
 ///      reach the active space (see assert_protoindexed_not_active())
+/// @param bra_variance,ket_variance the variances of the slots of the γ or η
 std::optional<Alternatives> split_density(const IndexBasisRegistry &ibr,
                                           IndexFactory &idxfac,
                                           const Index &bra, const Index &ket,
+                                          SlotVariance bra_variance,
+                                          SlotVariance ket_variance,
                                           bool is_gamma) {
   const auto &common = ibr.intersection(bra.space(), ket.space());
   assert_protoindexed_not_active(ibr, common, bra, ket);
@@ -299,16 +312,19 @@ std::optional<Alternatives> split_density(const IndexBasisRegistry &ibr,
   for (const auto &sp : registered_pieces(
            ibr, common.type().intersection(inactive), common.qns())) {
     const auto d = make_in_basis_of(idxfac, sp, bra);
-    result.push_back({make_kronecker(bra, d), make_identity(d, ket)});
+    result.push_back(
+        {make_kronecker(bra, d, bra_variance, opposite(bra_variance)),
+         make_identity(d, ket, bra_variance, ket_variance)});
   }
   if (const auto active = common.type().intersection(parts.active)) {
     const auto &sp = ibr.retrieve_space(active, common.qns());
     const auto b = idxfac.make(sp);
     const auto k = idxfac.make(sp);
     result.push_back(
-        {make_kronecker(bra, b),
-         is_gamma ? density::make_rdm(b, k) : density::make_hole_rdm(b, k),
-         make_kronecker(k, ket)});
+        {make_kronecker(bra, b, bra_variance, opposite(bra_variance)),
+         is_gamma ? density::make_rdm(b, k, bra_variance, ket_variance)
+                  : density::make_hole_rdm(b, k, bra_variance, ket_variance),
+         make_kronecker(k, ket, opposite(ket_variance), ket_variance)});
   }
   return result;
 }
@@ -347,10 +363,8 @@ Alternatives split_survivors(const IndexBasisRegistry &ibr,
       for (const auto &sp : targets) {
         const auto j = make_in_basis_of(idxfac, sp, idx);
         auto &[ops2, deltas2] = next.emplace_back(ops, deltas);
-        ops2.emplace_back(j, op.action());
-        deltas2.push_back(op.action() == Action::Create
-                              ? make_kronecker(j, idx)
-                              : make_kronecker(idx, j));
+        ops2.emplace_back(j, op.action(), op.variance());
+        deltas2.push_back(binding_delta(op, j));
       }
     }
     partials = std::move(next);
@@ -384,8 +398,9 @@ container::svector<std::shared_ptr<Product>> split_mixed_spaces(
       const bool is_gamma = t.label() == density::rdm_label();
       if ((is_gamma || t.label() == density::hole_rdm_label()) &&
           t.bra_rank() == 1 && t.ket_rank() == 1)
-        alternatives =
-            split_density(ibr, idxfac, t.bra()[0], t.ket()[0], is_gamma);
+        alternatives = split_density(ibr, idxfac, t.bra()[0], t.ket()[0],
+                                     t.slot_variances().bra[0],
+                                     t.slot_variances().ket[0], is_gamma);
     } else if (f->is<NormalOperator<S>>()) {
       alternatives =
           split_survivors<S>(ibr, idxfac, f->as<NormalOperator<S>>(), full);
@@ -500,7 +515,9 @@ void rewrite_eta(ExprPtr &expr) {
             e->as<Tensor>().rank() == 1) {
           const auto &t = e->as<Tensor>();
           const Index &b = t.bra()[0], &k = t.ket()[0];
-          e = make_identity(b, k) - density::make_rdm(b, k);
+          const SlotVariance bv = t.slot_variances().bra[0];
+          const SlotVariance kv = t.slot_variances().ket[0];
+          e = make_identity(b, k, bv, kv) - density::make_rdm(b, k, bv, kv);
         }
       },
       /*atoms_only=*/true);

@@ -1766,20 +1766,25 @@ class WickTheorem {
   /// the value of a single contraction between @p bra (the annihilator's
   /// index) and @p ket (the creator's index), both already projected onto
   /// the common quasiparticle space: their overlap, which is a Kronecker
-  /// delta if both are in one basis instance of unit metric, unless the
-  /// vacuum is a multiproduct; this is where a spin-free variant would
-  /// substitute its own tensors. An index without a basis instance may yet be
-  /// narrowed to one by a delta of the input, so its overlap is left to
-  /// reduce().
+  /// delta if both are in one basis instance and either its metric is unit or
+  /// the two operators differ in variance, unless the vacuum is a
+  /// multiproduct; this is where a spin-free variant would substitute its own
+  /// tensors. An index without a basis instance may yet be narrowed to one by
+  /// a delta of the input, so its overlap is left to reduce().
+  /// @param bra_variance,ket_variance the variances of the annihilator and of
+  /// the creator, which become those of the bra and ket slots of the value
   static ExprPtr contraction_value(const Index &bra, const Index &ket,
+                                   SlotVariance bra_variance,
+                                   SlotVariance ket_variance,
                                    bool left_is_annihilator, Vacuum vacuum) {
     if (vacuum != Vacuum::MultiProduct)
       return bra.basis().has_basis_instance() &&
                      ket.basis().has_basis_instance()
-                 ? make_identity(bra, ket)
-                 : make_overlap(bra, ket);
-    return left_is_annihilator ? density::make_hole_rdm(bra, ket)
-                               : density::make_rdm(bra, ket);
+                 ? make_identity(bra, ket, bra_variance, ket_variance)
+                 : make_overlap(bra, ket, bra_variance, ket_variance);
+    return left_is_annihilator
+               ? density::make_hole_rdm(bra, ket, bra_variance, ket_variance)
+               : density::make_rdm(bra, ket, bra_variance, ket_variance);
   }
 
   static ExprPtr contract(const Op<S> &left, const Op<S> &right,
@@ -1845,20 +1850,31 @@ class WickTheorem {
     const auto &ket_idx = left_is_ann ? right.index() : left.index();
     const auto &bra_qp_idx_opt = left_is_ann ? left_qp_idx : right_qp_idx;
     const auto &ket_qp_idx_opt = left_is_ann ? right_qp_idx : left_qp_idx;
+    const SlotVariance bra_variance =
+        left_is_ann ? left.variance() : right.variance();
+    const SlotVariance ket_variance =
+        left_is_ann ? right.variance() : left.variance();
 
     if (bra_is_pure && ket_is_pure) {
-      return contraction_value(bra_idx, ket_idx, left_is_ann, vacuum);
+      return contraction_value(bra_idx, ket_idx, bra_variance, ket_variance,
+                               left_is_ann, vacuum);
     } else {
       auto result = std::make_shared<Product>();
       SEQUANT_ASSERT(bra_is_pure || bra_qp_idx_opt);
       SEQUANT_ASSERT(ket_is_pure || ket_qp_idx_opt);
-      result->append(1, contraction_value(bra_qp_idx_opt.value_or(bra_idx),
-                                          ket_qp_idx_opt.value_or(ket_idx),
-                                          left_is_ann, vacuum));
+      result->append(
+          1, contraction_value(bra_qp_idx_opt.value_or(bra_idx),
+                               ket_qp_idx_opt.value_or(ket_idx), bra_variance,
+                               ket_variance, left_is_ann, vacuum));
+      // a delta that binds an operator's index to its projection stands for
+      // the operator where the index is summed, and is summed with the value
+      // of the contraction over the projection
       if (!bra_is_pure)
-        result->append(1, make_kronecker(bra_idx, *bra_qp_idx_opt));
+        result->append(1, make_kronecker(bra_idx, *bra_qp_idx_opt, bra_variance,
+                                         opposite(bra_variance)));
       if (!ket_is_pure)
-        result->append(1, make_kronecker(*ket_qp_idx_opt, ket_idx));
+        result->append(1, make_kronecker(*ket_qp_idx_opt, ket_idx,
+                                         opposite(ket_variance), ket_variance));
       return result;
     }
   }
