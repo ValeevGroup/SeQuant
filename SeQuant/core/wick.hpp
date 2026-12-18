@@ -492,6 +492,24 @@ class WickTheorem {
   // if nonnull, apply wick to the whole expression recursively, else input_ is
   // set this is mutated by compute
   mutable ExprPtr expr_input_;
+  // the indices in the slots of the (anti)symmetrizers of expr_input_; such a
+  // slot is not summed with its index and cannot record a variance, so the
+  // operator that holds the index is not given one either
+  mutable container::set<Index> pseudotensor_indices_;
+
+  /// @return the variance that @p op is taken to have in its contraction
+  /// with @p partner : its own, unless it has none and its index has no basis
+  /// yet (no basis instance). Such an operator gets its basis from @p partner
+  /// and with it the opposite variance, so that the contraction is the
+  /// identity.
+  SlotVariance deduced_variance(const Op<S> &op, const Op<S> &partner) const {
+    if (op.variance() != SlotVariance::Unspecified ||
+        partner.variance() == SlotVariance::Unspecified ||
+        op.index().basis().has_basis_instance() ||
+        pseudotensor_indices_.contains(op.index()))
+      return op.variance();
+    return opposite(partner.variance());
+  }
 
   mutable std::shared_ptr<NormalOperatorSequence<S>> input_;
   mutable ExprPtr prefactor_;
@@ -1596,8 +1614,10 @@ class WickTheorem {
                 Product sp_copy = state.sp;
                 state.sp.append(
                     static_cast<int64_t>(nop_top_degen) * phase,
-                    contract(*op_left_iter, *op_right_iter, ctx.vacuum(),
-                             ctx.index_basis_registry()));
+                    contract(*op_left_iter, *op_right_iter,
+                             deduced_variance(*op_left_iter, *op_right_iter),
+                             deduced_variance(*op_right_iter, *op_left_iter),
+                             ctx.vacuum(), ctx.index_basis_registry()));
 
                 // update the stats
                 ++stats_.num_attempted_contractions;
@@ -1766,26 +1786,41 @@ class WickTheorem {
   /// the value of a single contraction between @p bra (the annihilator's
   /// index) and @p ket (the creator's index), both already projected onto
   /// the common quasiparticle space: their overlap, which is a Kronecker
-  /// delta if both are in one basis instance of unit metric, unless the
-  /// vacuum is a multiproduct; this is where a spin-free variant would
-  /// substitute its own tensors. An index without a basis instance may yet be
-  /// narrowed to one by a delta of the input, so its overlap is left to
-  /// reduce().
+  /// delta if both are in one basis instance and either its metric is unit or
+  /// the two operators differ in variance, unless the vacuum is a
+  /// multiproduct; this is where a spin-free variant would substitute its own
+  /// tensors. An index without a basis instance may yet be narrowed to one by
+  /// a delta of the input, so its overlap is left to reduce().
+  /// @param bra_variance,ket_variance the variances of the annihilator and of
+  /// the creator, which become those of the bra and ket slots of the value
   static ExprPtr contraction_value(const Index &bra, const Index &ket,
+                                   SlotVariance bra_variance,
+                                   SlotVariance ket_variance,
                                    bool left_is_annihilator, Vacuum vacuum) {
     if (vacuum != Vacuum::MultiProduct)
       return bra.basis().has_basis_instance() &&
                      ket.basis().has_basis_instance()
-                 ? make_identity(bra, ket)
-                 : make_overlap(bra, ket);
-    return left_is_annihilator ? density::make_hole_rdm(bra, ket)
-                               : density::make_rdm(bra, ket);
+                 ? make_identity(bra, ket, bra_variance, ket_variance)
+                 : make_overlap(bra, ket, bra_variance, ket_variance);
+    return left_is_annihilator
+               ? density::make_hole_rdm(bra, ket, bra_variance, ket_variance)
+               : density::make_rdm(bra, ket, bra_variance, ket_variance);
   }
 
   static ExprPtr contract(const Op<S> &left, const Op<S> &right,
                           Vacuum vacuum = get_default_context(S).vacuum(),
                           const std::shared_ptr<const IndexBasisRegistry> &ibr =
                               get_default_context(S).index_basis_registry()) {
+    return contract(left, right, left.variance(), right.variance(), vacuum,
+                    ibr);
+  }
+
+  /// @param left_variance,right_variance the variances that @p left and
+  /// @p right are taken to have
+  static ExprPtr contract(
+      const Op<S> &left, const Op<S> &right, SlotVariance left_variance,
+      SlotVariance right_variance, Vacuum vacuum,
+      const std::shared_ptr<const IndexBasisRegistry> &ibr) {
     SEQUANT_ASSERT(can_contract(left, right, vacuum, ibr));
     // contraction result depends on whether the left/right (L, R) spaces
     // are pure qp annihilator (hole, H) or qp creator (particle, P) subspaces
@@ -1845,20 +1880,31 @@ class WickTheorem {
     const auto &ket_idx = left_is_ann ? right.index() : left.index();
     const auto &bra_qp_idx_opt = left_is_ann ? left_qp_idx : right_qp_idx;
     const auto &ket_qp_idx_opt = left_is_ann ? right_qp_idx : left_qp_idx;
+    const SlotVariance bra_variance =
+        left_is_ann ? left_variance : right_variance;
+    const SlotVariance ket_variance =
+        left_is_ann ? right_variance : left_variance;
 
     if (bra_is_pure && ket_is_pure) {
-      return contraction_value(bra_idx, ket_idx, left_is_ann, vacuum);
+      return contraction_value(bra_idx, ket_idx, bra_variance, ket_variance,
+                               left_is_ann, vacuum);
     } else {
       auto result = std::make_shared<Product>();
       SEQUANT_ASSERT(bra_is_pure || bra_qp_idx_opt);
       SEQUANT_ASSERT(ket_is_pure || ket_qp_idx_opt);
-      result->append(1, contraction_value(bra_qp_idx_opt.value_or(bra_idx),
-                                          ket_qp_idx_opt.value_or(ket_idx),
-                                          left_is_ann, vacuum));
+      result->append(
+          1, contraction_value(bra_qp_idx_opt.value_or(bra_idx),
+                               ket_qp_idx_opt.value_or(ket_idx), bra_variance,
+                               ket_variance, left_is_ann, vacuum));
+      // a delta that binds an operator's index to its projection stands for
+      // the operator where the index is summed, and is summed with the value
+      // of the contraction over the projection
       if (!bra_is_pure)
-        result->append(1, make_kronecker(bra_idx, *bra_qp_idx_opt));
+        result->append(1, make_kronecker(bra_idx, *bra_qp_idx_opt, bra_variance,
+                                         opposite(bra_variance)));
       if (!ket_is_pure)
-        result->append(1, make_kronecker(*ket_qp_idx_opt, ket_idx));
+        result->append(1, make_kronecker(*ket_qp_idx_opt, ket_idx,
+                                         opposite(ket_variance), ket_variance));
       return result;
     }
   }

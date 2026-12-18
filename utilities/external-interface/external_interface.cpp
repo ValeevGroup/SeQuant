@@ -4,6 +4,7 @@
 #include "template_expansion.hpp"
 #include "utils.hpp"
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/export/export.hpp>
 #include <SeQuant/core/export/export_expr.hpp>
@@ -426,10 +427,13 @@ void generateITF(const json &blocks, std::string_view out_file,
                 pop_tensor(current.expression(), reserved::symm_label());
             SEQUANT_ASSERT(symmetrizer.has_value());
 
-            Tensor resultTensor(current.label(), bra(current.bra()),
-                                ket(current.ket()), aux(current.aux()),
-                                current.symmetry(), current.braket_symmetry(),
-                                current.column_symmetry());
+            Tensor resultTensor(
+                current.label(), bra(current.bra()), ket(current.ket()),
+                aux(current.aux()),
+                TensorSymmetries{.perm = current.symmetry(),
+                                 .braket = current.braket_symmetry(),
+                                 .column = current.column_symmetry(),
+                                 .variance = current.slot_variances()});
             tensorsToSymmetrize.insert(resultTensor);
 
             current.set_label(current.label() + L"u");

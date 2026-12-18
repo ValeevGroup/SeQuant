@@ -14,6 +14,7 @@
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/logger.hpp>
+#include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/tensor_network/utils.hpp>
 #include <SeQuant/core/tensor_network/v3.hpp>
@@ -1220,6 +1221,9 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
     const std::size_t num_paired_cols =
         std::min(bra_rank(tensor), ket_rank(tensor));
     const bool is_braket_symm = braket_symmetry(tensor) == BraKetSymmetry::Symm;
+    // the identity of a slot includes its variance, which hence is part of the
+    // color of the slot's vertex
+    const SlotVariances slot_variances = tensor._slot_variances();
 
     // vertices for braket bundles:
     // - antisymmetric/symmetric tensors only need 1 bundle for {bra,ket}
@@ -1316,6 +1320,7 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
           is_bra ? VertexType::TensorBra : VertexType::TensorKet;
       const auto nslots = is_bra ? bra_rank(tensor) : ket_rank(tensor);
       auto slots = is_bra ? tensor._bra() : tensor._ket();
+      const SlotVarianceList variances = slot_variances[slot_type];
       for (std::size_t i = 0; i < nslots; ++i) {
         // N.B. currently AbstractTensor only supports "left"-aligned bra/ket
         // slot sets (i.e. bra[0] is paired with ket[0], etc.), gaps between
@@ -1351,9 +1356,10 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
         // see color_id definition for handling of bra, ket, and column
         // bundle symmetries. if symmetric wrt bra<->ket swap use same color
         // for bra and ket bundles, else use distinct colors
-        graph.vertex_colors.emplace_back((is_bra || is_braket_symm)
-                                             ? colorizer(BraGroup{color_id})
-                                             : colorizer(KetGroup{color_id}));
+        graph.vertex_colors.emplace_back(
+            (is_bra || is_braket_symm)
+                ? colorizer(BraGroup{color_id, variances[i]})
+                : colorizer(KetGroup{color_id, variances[i]}));
 
         // connect to bra bundle vertex, regardless of symmetry
         {
@@ -1394,7 +1400,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
       if (options.make_texlabels)
         make_texlabel(std::wstring(L"aux") + L"\\_" + std::to_wstring(i + 1));
       graph.vertex_types.emplace_back(VertexType::TensorAux);
-      graph.vertex_colors.emplace_back(colorizer(AuxGroup{i}));
+      graph.vertex_colors.emplace_back(
+          colorizer(AuxGroup{i, slot_variances.aux[i]}));
       edges.emplace_back(std::make_pair(tensor_vertex, nvertex));
       ++nvertex;
     }
@@ -1409,6 +1416,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
 
   const bool strict_braket_symmetry =
       get_default_context().assert_strict_braket_symmetry();
+  const bool strict_slot_variance =
+      get_default_context().assert_strict_slot_variance();
   for (std::size_t i = 0; i < edges_.size(); ++i) {
     const Edge &current_edge = edges_[i];
 
@@ -1526,6 +1535,60 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
           }
         }
       }
+    }
+
+    // strict slot variance checks: in a basis with a general metric the
+    // components of a tensor along the basis functions differ from its
+    // projections onto them
+    if (strict_slot_variance &&
+        current_edge.idx().basis().metric() == IndexBasisMetric::General) {
+      std::size_t ncovariant = 0;
+      std::size_t ncontravariant = 0;
+      // whether the index is in a slot of an (anti)symmetrizer, which permutes
+      // the labels of external indices rather than being summed with them
+      bool permuted = false;
+      for (std::size_t v = 0; v < current_edge.vertex_count(); ++v) {
+        const Vertex &vertex = current_edge.vertex(v);
+        const AbstractTensor &tensor = *tensors_[vertex.getTerminalIndex()];
+        const auto label = tensor._label();
+        if (label == reserved::antisymm_label() ||
+            label == reserved::symm_label()) {
+          permuted = true;
+          continue;
+        }
+        const SlotVariances variances = tensor._slot_variances();
+        const SlotVariance variance =
+            variances[vertex.getOrigin()][vertex.getIndexSlot()];
+        if (variance == SlotVariance::Unspecified)
+          throw Exception(
+              "TensorNetworkV3: index " +
+              toUtf8(current_edge.idx().full_label()) +
+              " of a basis with a general metric is in a slot without a "
+              "variance");
+        // with two slots of one variance the identity is the overlap or its
+        // inverse, whose components are not those of a Kronecker delta
+        if (label == reserved::kronecker_label() && tensor._bra_rank() == 1 &&
+            tensor._ket_rank() == 1 && variances.bra[0] == variances.ket[0])
+          throw Exception(
+              "TensorNetworkV3: the Kronecker delta of index " +
+              toUtf8(current_edge.idx().full_label()) +
+              " of a basis with a general metric has two " +
+              (variance == SlotVariance::Covariant ? "covariant"
+                                                   : "contravariant") +
+              " slots; one must be covariant and the other contravariant");
+        ++(variance == SlotVariance::Covariant ? ncovariant : ncontravariant);
+      }
+      // a sum over an index does not depend on the basis only if it pairs
+      // components with projections
+      if (current_edge.vertex_count() == 2 && !permuted &&
+          !named_indices.contains(current_edge.idx()) &&
+          (ncovariant != 1 || ncontravariant != 1))
+        throw Exception(
+            "TensorNetworkV3: index " +
+            toUtf8(current_edge.idx().full_label()) +
+            " of a basis with a general metric is summed over two " +
+            (ncovariant == 2 ? "covariant" : "contravariant") +
+            " slots; a sum pairs a covariant slot with a contravariant slot");
     }
 
     // Connect index to the tensor(s) it is connected to

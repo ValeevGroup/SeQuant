@@ -739,9 +739,79 @@ concept leaf_node_evaluator =
       { f(n) } -> std::same_as<ResultPtr>;
     };
 
+/// true if a leaf evaluator of type \tparam F declares that it supplies
+/// every leaf tensor in the form that the variances of its slots
+/// (Tensor::slot_variances()) call for, e.g. the inverse of the overlap for
+/// an overlap with two contravariant slots. Evaluation asks a leaf evaluator
+/// that does not declare this for no such leaf. Declared by wrapping the
+/// evaluator with variance_aware(), or by specializing this for its type
+/// (before the type is first used for evaluation). A const or reference
+/// type, and a std::reference_wrapper, declare what the type they refer to
+/// does; any other wrapper, e.g. a std::function, declares nothing.
+template <typename F>
+inline constexpr bool variance_aware_leaf_evaluator = false;
+template <typename F>
+  requires(!std::same_as<F, std::remove_cvref_t<F>>)
+inline constexpr bool variance_aware_leaf_evaluator<F> =
+    variance_aware_leaf_evaluator<std::remove_cvref_t<F>>;
+template <typename F>
+inline constexpr bool variance_aware_leaf_evaluator<std::reference_wrapper<F>> =
+    variance_aware_leaf_evaluator<F>;
+
 }  // namespace meta
 
+/// A leaf evaluator that forwards to another and declares for it that it is
+/// meta::variance_aware_leaf_evaluator. Made by variance_aware().
+template <typename F>
+class VarianceAwareLeafEvaluator {
+ public:
+  explicit VarianceAwareLeafEvaluator(F evaluator)
+      : evaluator_(std::move(evaluator)) {}
+
+  template <typename Node>
+    requires meta::leaf_node_evaluator<Node, F const&>
+  ResultPtr operator()(Node const& node) const {
+    return evaluator_(node);
+  }
+
+ private:
+  F evaluator_;
+};
+
+namespace meta {
+template <typename F>
+inline constexpr bool
+    variance_aware_leaf_evaluator<VarianceAwareLeafEvaluator<F>> = true;
+}  // namespace meta
+
+/// \param evaluator a leaf evaluator that reads the slot variances of the leaf
+///        tensors it is asked for; held by value
+/// \return \p evaluator , declared to be
+///         meta::variance_aware_leaf_evaluator
+template <typename F>
+VarianceAwareLeafEvaluator<std::remove_cvref_t<F>> variance_aware(
+    F&& evaluator) {
+  return VarianceAwareLeafEvaluator<std::remove_cvref_t<F>>(
+      std::forward<F>(evaluator));
+}
+
 namespace detail {
+/// \return \p evaluator behind the type-erased interface \tparam Erased ,
+/// e.g. a std::function, declared to be meta::variance_aware_leaf_evaluator
+/// if \tparam F is
+template <typename Erased, typename F>
+auto erase_leaf_evaluator(F const& evaluator) {
+  if constexpr (meta::variance_aware_leaf_evaluator<F>)
+    return variance_aware(Erased{evaluator});
+  else
+    return Erased{evaluator};
+}
+
+/// \throw Exception if \p leaf is a tensor with a specified slot variance;
+/// called for a leaf evaluator that is not
+/// meta::variance_aware_leaf_evaluator
+void reject_slot_variances(EvalExpr const& leaf);
+
 /// the definitions a system binarization inlines; see
 /// binarize(std::span<const ResultExpr>, const BinarizationOptions&)
 struct InlineContext;

@@ -16,14 +16,24 @@
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/meta.hpp>
 #include <SeQuant/core/op.hpp>
+#include <SeQuant/core/slotted_index.hpp>
+#include <SeQuant/core/utility/expr.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
+#include <range/v3/algorithm/equal.hpp>
+#include <range/v3/iterator/operations.hpp>
+
+#include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <initializer_list>
 #include <map>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 // the `particle_symmetric` symmetry pack (column = Symm) is defined in
 // catch2_sequant.hpp and shared across the MBPT test TUs
@@ -386,35 +396,12 @@ TEST_CASE("tensor", "[elements]") {
               L"{{F^{{i_2}}_{{i_1}}}{\\tilde{a}^{{i_1}}_{{i_2}}}}");
     }
 
-    SECTION("ketsub naive typesetting") {
+    SECTION("tensor typesetting") {
       Context ctx = get_default_context();
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::KetSuper);
-      ctx.set(BraKetTypesetting::KetSub);
-      auto resetter = set_scoped_default_context(ctx);
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::KetSub);
-
-      REQUIRE(to_latex(t1) == L"{F_{{i_2}}^{{i_1}}}");
-      REQUIRE(to_latex(t2) == L"{F_{{i_2}}^{{i_1}}[{i_3}]}");
-      REQUIRE(to_latex(t3) == L"{F_{{i_2}}^{{i_1}}[{i_3},{i_4}]}");
-      REQUIRE(to_latex(t4) ==
-              L"{F_{\\textvisiblespace{i_2}}^{{i_1^{{i_5}{i_6}}}"
-              L"}[{i_3},{i_4}]}");
-      REQUIRE(to_latex(h1) ==
-              L"{{F_{{i_2}}^{{i_1}}}{\\tilde{a}_{{i_1}}^{{i_2}}}}");
-    }
-
-    SECTION("brasub tensor typesetting") {
-      Context ctx = get_default_context();
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::BraSub);
       REQUIRE(get_default_context().braket_slot_typesetting() ==
               BraKetSlotTypesetting::Naive);
       ctx.set(BraKetSlotTypesetting::TensorPackage);
       auto resetter = set_scoped_default_context(ctx);
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::BraSub);
       REQUIRE(get_default_context().braket_slot_typesetting() ==
               BraKetSlotTypesetting::TensorPackage);
 
@@ -427,31 +414,6 @@ TEST_CASE("tensor", "[elements]") {
       REQUIRE(to_latex(h1) ==
               L"{{\\tensor*{F}{*^{i_2}_{i_1}}}{\\tensor*{\\tilde{a}}{*^{i_1}_{"
               L"i_2}}}}");
-    }
-
-    SECTION("ketsub tensor typesetting") {
-      Context ctx = get_default_context();
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::BraSub);
-      REQUIRE(get_default_context().braket_slot_typesetting() ==
-              BraKetSlotTypesetting::Naive);
-      ctx.set(BraKetTypesetting::KetSub);
-      ctx.set(BraKetSlotTypesetting::TensorPackage);
-      auto resetter = set_scoped_default_context(ctx);
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::KetSub);
-      REQUIRE(get_default_context().braket_slot_typesetting() ==
-              BraKetSlotTypesetting::TensorPackage);
-
-      REQUIRE(to_latex(t1) == L"{\\tensor*{F}{*^{i_1}_{i_2}}}");
-      REQUIRE(to_latex(t2) == L"{\\tensor*{F}{*^{i_1}_{i_2}}[{i_3}]}");
-      REQUIRE(to_latex(t3) == L"{\\tensor*{F}{*^{i_1}_{i_2}}[{i_3},{i_4}]}");
-      REQUIRE(
-          to_latex(t4) ==
-          L"{\\tensor*{F}{*^{i_1^{{i_5}{i_6}}}_{}*^{}_{i_2}}[{i_3},{i_4}]}");
-      REQUIRE(to_latex(h1) ==
-              L"{{\\tensor*{F}{*^{i_1}_{i_2}}}{\\tensor*{\\tilde{a}}{*^{i_2}_{"
-              L"i_1}}}}");
     }
 
   }  // SECTION("latex")
@@ -894,5 +856,546 @@ TEST_CASE("overlap and Kronecker delta labels", "[elements]") {
     REQUIRE(t.label() == L"t");
     auto f = Tensor(L"f", bra{L"i_1"}, ket{L"i_2"});
     REQUIRE_NOTHROW(f.set_label(label));
+  }
+}
+
+TEST_CASE("slots", "[elements]") {
+  using namespace sequant;
+
+  const Tensor t(L"B", bra{L"a_1", L"a_2"}, ket{L"i_1"}, aux{L"x_1"});
+  const auto check = [&](auto s) {
+    REQUIRE(s.size() == 4);
+    // each slot refers to the Index that the tensor holds
+    REQUIRE(&s[0].index() == &t.bra()[0]);
+    REQUIRE(&s[1].index() == &t.bra()[1]);
+    REQUIRE(&s[2].index() == &t.ket()[0]);
+    REQUIRE(&s[3].index() == &t.aux()[0]);
+    REQUIRE(s[0].type() == SlotType::Bra);
+    REQUIRE(s[1].type() == SlotType::Bra);
+    REQUIRE(s[2].type() == SlotType::Ket);
+    REQUIRE(s[3].type() == SlotType::Aux);
+    REQUIRE(s[0].ordinal() == 0);
+    REQUIRE(s[1].ordinal() == 1);
+    REQUIRE(s[2].ordinal() == 0);
+    REQUIRE(s[3].ordinal() == 0);
+    // a slot converts to its Index
+    const Index& i = s[2];
+    REQUIRE(i == Index{L"i_1"});
+    REQUIRE(SlottedIndex(s[2]) == SlottedIndex(Index{L"i_1"}, SlotType::Ket));
+  };
+  check(t.slots());
+  check(slots(static_cast<const AbstractTensor&>(t)));
+
+  // the indices alone
+  REQUIRE(ranges::equal(
+      t.slots(), container::svector<Index>{L"a_1", L"a_2", L"i_1", L"x_1"},
+      std::equal_to<Index>{}));
+  REQUIRE(
+      ranges::equal(as_indices(t.slots()),
+                    container::svector<Index>{L"a_1", L"a_2", L"i_1", L"x_1"}));
+  REQUIRE(&as_indices(slots(static_cast<const AbstractTensor&>(t)))[2] ==
+          &t.ket()[0]);
+  // a view of the slots can be held and iterated as const
+  const auto t_slots = t.slots();
+  std::size_t count = 0;
+  for (const Index& idx : t_slots) count += idx.nonnull();
+  REQUIRE(count == 4);
+
+  // the standard library accepts the view as a range and its iterators
+  static_assert(std::ranges::random_access_range<decltype(t.slots())>);
+  REQUIRE(std::ranges::all_of(t.slots(),
+                              [](const Index& idx) { return idx.nonnull(); }));
+  REQUIRE(std::vector<Index>(t_slots.begin(), t_slots.end()).size() == 4);
+
+  // an empty slot is a slot
+  const Tensor u(L"u", bra{Index{L"a_1"}, Index{}},
+                 ket{Index{L"i_1"}, Index{L"i_2"}});
+  const auto u_slots = u.slots();
+  REQUIRE(u_slots.size() == 4);
+  REQUIRE_FALSE(u_slots[1].index().nonnull());
+
+  // other tensor types have slots too
+  const auto op = ex<FNOperator>(cre{L"a_1"}, ann{L"i_1"});
+  auto op_slots = slots(op->as<AbstractTensor>());
+  REQUIRE(op_slots.size() == 2);
+  REQUIRE(op_slots[0].type() == SlotType::Bra);
+  REQUIRE(op_slots[0].index() == Index{L"i_1"});
+  REQUIRE(op_slots[1].type() == SlotType::Ket);
+  REQUIRE(op_slots[1].index() == Index{L"a_1"});
+
+  const auto p = ex<TensorPower>(ex<Tensor>(L"t", bra{L"a_1"}, ket{L"i_1"}), 2);
+  auto p_slots = slots(p->as<AbstractTensor>());
+  REQUIRE(p_slots.size() == 2);
+  REQUIRE(p_slots[1].index() == Index{L"i_1"});
+}
+
+TEST_CASE("slot variance", "[elements]") {
+  using namespace sequant;
+  constexpr auto U = SlotVariance::Unspecified;
+  constexpr auto C = SlotVariance::Covariant;
+  constexpr auto X = SlotVariance::Contravariant;
+  // for a tensor with 1 bra and 1 ket slot
+  const SlotVariances contra{.bra = {X}, .ket = {X}};
+  const SlotVariances mixed{.bra = {X}, .ket = {C}};
+
+  SECTION("SlotVarianceList") {
+    const SlotVarianceList none;
+    REQUIRE_FALSE(none.specified());
+    REQUIRE(none[0] == U);
+    REQUIRE(none.fit(3) == none);
+
+    // one entry per slot; the slots past the end of the list are unspecified
+    const SlotVarianceList list{X, U, C};
+    REQUIRE(list.specified());
+    REQUIRE(list[0] == X);
+    REQUIRE(list[1] == U);
+    REQUIRE(list[2] == C);
+    REQUIRE(list[3] == U);
+    REQUIRE(list[SlotVarianceList::max_size] == U);
+    REQUIRE(list == SlotVarianceList{X, U, C, U});
+    REQUIRE(list != SlotVarianceList{X, C, U});
+    REQUIRE_FALSE(list.uniform(3));
+    REQUIRE(list.uniform(1));
+    REQUIRE(list.first(2) == SlotVarianceList{X});
+    REQUIRE(list.fit(3) == list);
+    REQUIRE(list.fit(5) == list);
+
+    // a single variance means every slot
+    const SlotVarianceList all = X;
+    REQUIRE(all[0] == X);
+    REQUIRE(all[SlotVarianceList::max_size - 1] == X);
+    REQUIRE(all.fit(2) == SlotVarianceList{X, X});
+    REQUIRE(all.fit(0) == none);
+    REQUIRE(SlotVarianceList{X, X}.uniform(2));
+    REQUIRE(none.uniform(4));
+
+    SlotVarianceList changed = list;
+    changed.set(1, C);
+    REQUIRE(changed == SlotVarianceList{X, C, C});
+    changed.set(SlotVarianceList::max_size - 1, X);
+    REQUIRE(changed[SlotVarianceList::max_size - 1] == X);
+
+    if (assert_behavior() != AssertBehavior::Abort) {
+      // a variance for a slot that the bundle does not have
+      REQUIRE_THROWS_AS(list.fit(2), Exception);
+      REQUIRE_THROWS_AS(all.fit(SlotVarianceList::max_size + 1), Exception);
+      REQUIRE_NOTHROW(none.fit(SlotVarianceList::max_size + 1));
+      REQUIRE_THROWS_AS(changed.set(SlotVarianceList::max_size, X), Exception);
+    }
+
+    const SlotVariances v{.bra = {X, C}, .ket = C, .aux = {}};
+    REQUIRE(v.specified());
+    REQUIRE(v[SlotType::Bra] == SlotVarianceList{X, C});
+    REQUIRE(v[SlotType::Ket] == SlotVarianceList(C));
+    REQUIRE(v[SlotType::Aux] == SlotVarianceList{});
+    REQUIRE(v[SlotType::Proto] == SlotVarianceList{});
+  }
+
+  SECTION("unspecified by default") {
+    const Tensor t(L"t", bra{L"a_1"}, ket{L"i_1"});
+    REQUIRE(t.slot_variances() == SlotVariances{});
+    REQUIRE_FALSE(t.slot_variances().specified());
+    REQUIRE(slot_variances(static_cast<const AbstractTensor&>(t)) ==
+            SlotVariances{});
+  }
+
+  SECTION("each slot has its own") {
+    const Tensor t(
+        L"B", bra{L"a_1", L"a_2"}, ket{L"i_1"}, aux{L"x_1"},
+        TensorSymmetries{.variance = {.bra = {X, C}, .ket = {U}, .aux = {C}}});
+    const auto check = [&](auto s) {
+      REQUIRE(s.size() == 4);
+      REQUIRE(s[0].variance() == X);
+      REQUIRE(s[1].variance() == C);
+      REQUIRE(s[2].variance() == U);
+      REQUIRE(s[3].variance() == C);
+      REQUIRE(SlottedIndex(s[1]) ==
+              SlottedIndex(Index{L"a_2"}, SlotType::Bra, C));
+    };
+    check(t.slots());
+    check(slots(static_cast<const AbstractTensor&>(t)));
+
+    // a single variance is that of every slot of the type
+    const Tensor u(L"B", bra{L"a_1", L"a_2"}, ket{L"i_1"}, aux{L"x_1"},
+                   TensorSymmetries{.variance = {.bra = X, .ket = C}});
+    REQUIRE(u.slot_variances() ==
+            SlotVariances{.bra = {X, X}, .ket = {C}, .aux = {}});
+    REQUIRE(u != t);
+
+    // a variance for a slot that the tensor does not have
+    if (assert_behavior() != AssertBehavior::Abort)
+      REQUIRE_THROWS_AS(Tensor(L"t", bra{L"a_1"}, ket{L"i_1"},
+                               TensorSymmetries{.variance = {.bra = {X, C}}}),
+                        Exception);
+
+    // the slots of an operator have the variances of its creators and
+    // annihilators, none by default
+    const auto op = ex<FNOperator>(cre{L"a_1"}, ann{L"i_1"});
+    auto op_slots = slots(op->as<AbstractTensor>());
+    REQUIRE(op_slots[1].variance() == U);
+    const auto marked = ex<FNOperator>(cre{fcre(L"a_1", C)}, ann{fann(L"i_1")});
+    auto marked_slots = slots(marked->as<AbstractTensor>());
+    REQUIRE(marked_slots[0].variance() == U);
+    REQUIRE(marked_slots[1].variance() == C);
+    REQUIRE(*marked != *op);
+    REQUIRE(marked->hash_value() != op->hash_value());
+  }
+
+  SECTION("a symmetry permutes slots with their variances") {
+    const auto make = [](TensorSymmetries syms) {
+      return Tensor(L"g", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"}, syms);
+    };
+    const SlotVariances uneven_bra{.bra = {X, C}, .ket = {C, C}};
+    const SlotVariances uneven_ket{.bra = {X, X}, .ket = {C, U}};
+    const SlotVariances even{.bra = {X, X}, .ket = {C, C}};
+    // the slots that a symmetry relates need not have the same variance
+    for (const auto& variance : {uneven_bra, uneven_ket, even}) {
+      for (const auto perm : {Symmetry::Symm, Symmetry::Antisymm})
+        REQUIRE_NOTHROW(make({.perm = perm, .variance = variance}));
+      REQUIRE_NOTHROW(
+          make({.column = ColumnSymmetry::Symm, .variance = variance}));
+      for (const auto bks : {BraKetSymmetry::Symm, BraKetSymmetry::Conjugate})
+        REQUIRE_NOTHROW(make({.braket = bks, .variance = variance}));
+    }
+
+    for (const auto method :
+         {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
+          CanonicalizationMethod::Lexicographic}) {
+      auto scope = scoped_canonicalize_options(
+          CanonicalizeOptions::default_options().copy_and_set(method));
+      const auto canonical = [](std::wstring_view str) {
+        auto expr = deserialize(str);
+        canonicalize(expr);
+        return expr;
+      };
+      const auto simplified = [](std::wstring_view str) {
+        auto expr = deserialize(str);
+        simplify(expr);
+        return expr;
+      };
+
+      // permuting slots moves the variances with the indices ...
+      REQUIRE(canonical(L"B{˄a_2,˅a_1;i_1,i_2}:S-N-S") ==
+              canonical(L"B{˅a_1,˄a_2;i_1,i_2}:S-N-S"));
+      REQUIRE(serialize(canonical(L"B{˄a_2,˅a_1;i_1,i_2}:S-N-S")) ==
+              L"B{˅a_1,˄a_2;i_1,i_2}:S-N-S");
+      // ... and not the indices alone
+      REQUIRE(canonical(L"B{˄a_2,˅a_1;i_1,i_2}:S-N-S") !=
+              canonical(L"B{˄a_1,˅a_2;i_1,i_2}:S-N-S"));
+      REQUIRE(simplified(L"g{˄a_2,˅a_1;i_1,i_2}:A-N-S + "
+                         L"g{˅a_1,˄a_2;i_1,i_2}:A-N-S")
+                  ->is_zero());
+      REQUIRE(!simplified(L"g{˄a_2,˅a_1;i_1,i_2}:A-N-S + "
+                          L"g{˄a_1,˅a_2;i_1,i_2}:A-N-S")
+                   ->is_zero());
+
+      // columns move with the variances of both of their slots
+      REQUIRE(canonical(L"t{˄a_2,a_1;i_2,˅i_1}:N-N-S") ==
+              canonical(L"t{a_1,˄a_2;˅i_1,i_2}:N-N-S"));
+      REQUIRE(canonical(L"t{˄a_2,a_1;i_2,˅i_1}:N-N-S") !=
+              canonical(L"t{˄a_1,a_2;i_1,˅i_2}:N-N-S"));
+
+      // the bra and the ket of a bra-ket symmetric tensor swap with them
+      REQUIRE(canonical(L"h{˄p_1;p_2}:N-S-N") ==
+              canonical(L"h{p_2;˄p_1}:N-S-N"));
+      REQUIRE(canonical(L"h{˄p_1;p_2}:N-S-N") !=
+              canonical(L"h{˄p_2;p_1}:N-S-N"));
+
+      // tensors of one label whose slots differ in variance are ordered the
+      // same before and after their indices are relabeled
+      for (const std::wstring_view str :
+           {L"B{a_1,a_2;i_3,˄i_4}:S-N-S * B{a_3,a_4;˅i_2,˄i_1}:S-N-S",
+            L"B{a_1,a_2;i_3,˄i_4}:S-N-S * B{a_3,a_4;˅i_2,˄i_1}:S-N-S * "
+            L"x{i_1,i_2;a_1,a_2}:N-N-N"})
+        REQUIRE_NOTHROW(canonical(str));
+      // the layout of the slots does not depend on the labels of the indices
+      REQUIRE(serialize(canonical(L"B{˄a_1,˅a_2;i_1,i_2}:S-N-S")) ==
+              L"B{˅a_2,˄a_1;i_1,i_2}:S-N-S");
+      if (method != CanonicalizationMethod::Lexicographic) {
+        // in a tensor network, where the indices are relabeled as well
+        const auto w = canonical(
+            L"W{a_1,a_2;˄i_1,˅i_2}:S-N-S * x{i_1;a_1}:N-N-N * "
+            L"y{i_2;a_2}:N-N-N");
+        REQUIRE(w ==
+                canonical(L"W{a_1,a_2;˅i_2,˄i_1}:S-N-S * x{i_1;a_1}:N-N-N * "
+                          L"y{i_2;a_2}:N-N-N"));
+        REQUIRE(w ==
+                canonical(L"W{a_3,a_4;˅i_3,˄i_4}:S-N-S * x{i_4;a_3}:N-N-N * "
+                          L"y{i_3;a_4}:N-N-N"));
+        // x is contracted with the other slot of W
+        REQUIRE(w !=
+                canonical(L"W{a_1,a_2;˅i_1,˄i_2}:S-N-S * x{i_1;a_1}:N-N-N * "
+                          L"y{i_2;a_2}:N-N-N"));
+        REQUIRE(simplified(L"W{a_1,a_2;˄i_1,˅i_2}:A-N-S * x{i_1;a_1}:N-N-N * "
+                           L"y{i_2;a_2}:N-N-N + W{a_1,a_2;˅i_2,˄i_1}:A-N-S * "
+                           L"x{i_1;a_1}:N-N-N * y{i_2;a_2}:N-N-N")
+                    ->is_zero());
+        REQUIRE(!simplified(L"W{a_1,a_2;˄i_1,˅i_2}:A-N-S * x{i_1;a_1}:N-N-N * "
+                            L"y{i_2;a_2}:N-N-N + W{a_1,a_2;˅i_1,˄i_2}:A-N-S * "
+                            L"x{i_1;a_1}:N-N-N * y{i_2;a_2}:N-N-N")
+                     ->is_zero());
+      }
+      // a power of a tensor permutes the slots of its base
+      REQUIRE(canonical(L"B{˄a_2,˅a_1;i_1,i_2}:S-N-S^(2)") ==
+              canonical(L"B{˅a_1,˄a_2;i_1,i_2}:S-N-S^(2)"));
+    }
+
+    // empty slots of a column-symmetric tensor are moved; the tensor is the
+    // same however it was written
+    const TensorSymmetries bk{.perm = Symmetry::Nonsymm,
+                              .column = ColumnSymmetry::Symm,
+                              .variance = {.bra = C, .ket = X}};
+    const Tensor moved(L"t", bra{L"i_1", L"", L"i_3"}, ket{L"a_1", L"a_2", L""},
+                       bk);
+    const Tensor direct(L"t", bra{L"i_1", L"i_3"}, ket{L"a_1", L"", L"a_2"},
+                        bk);
+    REQUIRE(moved.bra_rank() == 2);
+    // an empty slot has no variance
+    REQUIRE(moved.slot_variances() ==
+            SlotVariances{.bra = {C, C}, .ket = {X, U, X}});
+    REQUIRE(moved == direct);
+    REQUIRE(moved.hash_value() == direct.hash_value());
+    // the variances move with the indices
+    const TensorSymmetries column_symm{.perm = Symmetry::Nonsymm,
+                                       .column = ColumnSymmetry::Symm};
+    auto with_variances = [&column_symm](const SlotVariances& variances) {
+      auto symmetries = column_symm;
+      symmetries.variance = variances;
+      return symmetries;
+    };
+    REQUIRE(Tensor(L"t", bra{L"a_1", L"a_2"}, ket{L"", L"i_2"},
+                   with_variances({.bra = {X, C}})) ==
+            Tensor(L"t", bra{L"a_2", L"a_1"}, ket{L"i_2", L""},
+                   with_variances({.bra = {C, X}})));
+    REQUIRE(Tensor(L"t", bra{L"", L"a_2", L"a_3"}, ket{L"i_1", L"i_2", L"i_3"},
+                   with_variances({.ket = {X, C, C}}))
+                .slot_variances() == SlotVariances{.ket = {C, C, X}});
+
+    auto h = ex<Tensor>(
+        L"h", bra{L"p_2"}, ket{L"p_1"},
+        TensorSymmetries{.braket = BraKetSymmetry::Symm, .variance = contra});
+    canonicalize(h);
+    REQUIRE(h->as<Tensor>().slot_variances() == contra);
+  }
+
+  SECTION("identity") {
+    const Tensor t(L"t", bra{L"a_1"}, ket{L"i_1"});
+    const Tensor t_contra(L"t", bra{L"a_1"}, ket{L"i_1"},
+                          TensorSymmetries{.variance = contra});
+    const Tensor t_mixed(L"t", bra{L"a_1"}, ket{L"i_1"},
+                         TensorSymmetries{.variance = mixed});
+    REQUIRE(t_contra == Tensor(L"t", bra{L"a_1"}, ket{L"i_1"},
+                               TensorSymmetries{.variance = contra}));
+    REQUIRE(t != t_contra);
+    REQUIRE(t_contra != t_mixed);
+    REQUIRE(t.hash_value() != t_contra.hash_value());
+    REQUIRE(t_contra.hash_value() != t_mixed.hash_value());
+    // exactly one of two unequal tensors precedes the other
+    REQUIRE((t < t_contra) != (t_contra < t));
+    REQUIRE((t_mixed < t_contra) != (t_contra < t_mixed));
+
+    // the variance of one slot is enough to tell two tensors apart
+    const auto b = [](SlotVarianceList bra_variances) {
+      return Tensor(L"B", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"},
+                    TensorSymmetries{.variance = {.bra = bra_variances}});
+    };
+    REQUIRE(b({X, C}) != b({C, X}));
+    REQUIRE(b({X, C}).hash_value() != b({C, X}).hash_value());
+    REQUIRE(b({X, C}) != b({X, U}));
+    REQUIRE((b({X, C}) < b({C, X})) != (b({C, X}) < b({X, C})));
+
+    // tensors that differ in variance are not like terms
+    auto sum = ex<Tensor>(t) + ex<Tensor>(t_contra) + ex<Tensor>(t_contra);
+    simplify(sum);
+    REQUIRE(sum->is<Sum>());
+    REQUIRE(sum->size() == 2);
+    auto difference = ex<Tensor>(t_contra) - ex<Tensor>(t_contra);
+    simplify(difference);
+    REQUIRE(difference->is_zero());
+    REQUIRE(diff(t, t_contra) == "Slot variances differ");
+    REQUIRE(diff(t_contra, t_contra).empty());
+
+    // nor are they interchangeable in a tensor network
+    const auto g = ex<Tensor>(L"g", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"});
+    const auto make = [&](const SlotVariances& v1, const SlotVariances& v2) {
+      auto p = g *
+               ex<Tensor>(L"t", bra{L"a_1"}, ket{L"i_1"},
+                          TensorSymmetries{.variance = v1}) *
+               ex<Tensor>(L"t", bra{L"a_2"}, ket{L"i_2"},
+                          TensorSymmetries{.variance = v2});
+      canonicalize(p);
+      return p;
+    };
+    REQUIRE(make(contra, contra) == make(contra, contra));
+    REQUIRE(make(contra, contra) != make(contra, mixed));
+    REQUIRE(make(contra, {}) != make(contra, contra));
+    // canonicalization keeps the variances
+    std::size_t n_contra = 0;
+    const auto product = make(contra, {});
+    for (const auto& factor : *product)
+      if (factor->is<Tensor>() && factor->as<Tensor>().label() == L"t")
+        n_contra += factor->as<Tensor>().slot_variances() == contra;
+    REQUIRE(n_contra == 1);
+  }
+
+  SECTION("adjoint") {
+    Tensor t(
+        L"t", bra{L"a_1", L"a_2"}, ket{L"i_1"}, aux{L"x_1"},
+        TensorSymmetries{.variance = {.bra = {X, C}, .ket = {C}, .aux = {C}}});
+    const auto before = t.slot_variances();
+    t.adjoint();
+    REQUIRE(t.bra()[0] == Index{L"i_1"});
+    REQUIRE(t.slot_variances() ==
+            SlotVariances{.bra = {C}, .ket = {X, C}, .aux = {C}});
+    t.adjoint();
+    REQUIRE(t.slot_variances() == before);
+  }
+
+  SECTION("replacing the indices of a bundle") {
+    Tensor t(L"t", bra{L"a_1"}, ket{L"i_1", L"i_2"},
+             TensorSymmetries{.variance = {.bra = {X}, .ket = {C, X}}});
+    // a bundle of one variance keeps it at any size
+    t.set_bra({Index{L"a_1"}, Index{L"a_2"}});
+    REQUIRE(t.slot_variances().bra == SlotVarianceList{X, X});
+    // else the slots that remain keep theirs
+    t.set_ket({Index{L"i_3"}});
+    REQUIRE(t.slot_variances().ket == SlotVarianceList{C});
+  }
+
+  SECTION("an index brings the variance of its slot to another tensor") {
+    const auto t = deserialize(L"B{˄a_1,a_2;˅i_1;˄x_1}")->as<Tensor>();
+    const container::svector<Index> a1a2{L"a_1", L"a_2"}, i1x1{L"i_1", L"x_1"},
+        a3{L"a_3"}, none;
+    // slots can move between bundles; an index that is not there has none
+    REQUIRE(t.slot_variances_of(i1x1, a3, a1a2) ==
+            SlotVariances{.bra = {C, X}, .ket = {U}, .aux = {X, U}});
+    REQUIRE(t.slot_variances_of(none, none, none) == SlotVariances{});
+    REQUIRE(Tensor(L"B", bra{L"a_1"}, ket{L"i_1"})
+                .slot_variances_of(a1a2, i1x1, none) == SlotVariances{});
+    // an index in a bra and a ket slot: each slot follows that of its type
+    const auto tr = deserialize(L"t{˄a_1,a_2;˅a_1,a_3}:N-N-N")->as<Tensor>();
+    const container::svector<Index> a1{L"a_1"};
+    REQUIRE(tr.slot_variances_of(a1, a1, none) ==
+            SlotVariances{.bra = {X}, .ket = {C}});
+    // in another type of slot it has no variance, as the two differ
+    REQUIRE(tr.slot_variances_of(none, none, a1) == SlotVariances{});
+    // the slots of several tensors: in any order, those with a variance count
+    // and must agree
+    const auto u = deserialize(L"C{a_1;˅a_2}")->as<Tensor>();
+    const auto v = deserialize(L"C{˅a_1;˄a_2}")->as<Tensor>();
+    for (const Tensor* other : {&u, &v}) {
+      const SlotVariances expected = other == &u ? SlotVariances{.bra = {X, C}}
+                                                 : SlotVariances{.bra = {U, X}};
+      REQUIRE(
+          variances_of_indices(ranges::views::concat(other->slots(), t.slots()),
+                               a1a2, none, none) == expected);
+      REQUIRE(
+          variances_of_indices(ranges::views::concat(t.slots(), other->slots()),
+                               a1a2, none, none) == expected);
+    }
+  }
+
+  SECTION("LaTeX") {
+    const Tensor t(
+        L"B", bra{L"a_1", L"a_2"}, ket{L"i_1"}, aux{L"x_1"},
+        TensorSymmetries{.variance = {.bra = {X, U}, .ket = {C}, .aux = {C}}});
+    Context ctx = get_default_context();
+    ctx.set(BraKetSlotTypesetting::Naive);
+    {
+      auto resetter = set_scoped_default_context(ctx);
+      REQUIRE(to_latex(t) ==
+              L"{B^{{\\underline{{i_1}}}}_{{\\overline{{a_1}}}{a_2}}"
+              L"[{\\underline{{x_1}}}]}");
+    }
+    ctx.set(BraKetSlotTypesetting::TensorPackage);
+    {
+      auto resetter = set_scoped_default_context(ctx);
+      REQUIRE(to_latex(t) ==
+              L"{\\tensor*{B}{*^{\\underline{{i_1}}}_{\\overline{{a_1}}}*^{}_"
+              L"{a_2}}[{\\underline{{x_1}}}]}");
+    }
+  }
+
+  SECTION("TensorPower") {
+    const auto t = ex<Tensor>(L"t", bra{L"a_1"}, ket{L"i_1"},
+                              TensorSymmetries{.variance = contra});
+    const auto p = ex<TensorPower>(t, 2);
+    REQUIRE(slot_variances(p->as<AbstractTensor>()) == contra);
+    auto p_slots = slots(p->as<AbstractTensor>());
+    REQUIRE(p_slots[0].variance() == X);
+  }
+
+  SECTION("serialization") {
+    for (const auto* str :
+         {L"t{˄a_1;˄i_1}:N-N-N", L"B{˄a_1;˅i_1;˅x_1}:N-N-N",
+          L"h{˅p_1;˅p_2}:N-S-N", L"B{a_1;i_1;˄x_1}:N-N-N",
+          L"B{˄a_1,˅a_2;i_1,˄i_2}:N-N-N", L"t{˄a_1<i_1,i_2>;˅i_1<;2>}:N-N-N",
+          L"t{˄a_1;˄i_1}:N-N-N^(2)",
+          L"2 t{˄a_1;˄i_1}:N-N-N * g{˅i_1;˅a_1}:N-N-N"}) {
+      CAPTURE(toUtf8(std::wstring(str)));
+      REQUIRE(serialize(deserialize(str)) == str);
+    }
+    REQUIRE(deserialize(L"t{˄a_1;˄i_1}")->as<Tensor>().slot_variances() ==
+            contra);
+    REQUIRE(deserialize(L"B{˄a_1,˅a_2;i_1,˄i_2}:N-N-N")
+                ->as<Tensor>()
+                .slot_variances() ==
+            SlotVariances{.bra = {X, C}, .ket = {U, X}});
+    // ^ and _ are read as ˄ and ˅
+    REQUIRE(*deserialize(L"B{^a_1,_a_2;i_1,^i_2}:N-N-N") ==
+            *deserialize(L"B{˄a_1,˅a_2;i_1,˄i_2}:N-N-N"));
+    // in the other spelling of the slots too
+    REQUIRE(*deserialize(L"t_{˄a_1}^{˅i_1}") == *deserialize(L"t{˄a_1;˅i_1}"));
+    REQUIRE(*deserialize(L"t^{_i_1}_{^a_1}") == *deserialize(L"t{˄a_1;˅i_1}"));
+    // the marks are written whether or not the symmetries are
+    REQUIRE(serialize(deserialize(L"t{˄a_1;˅i_1}"), {.annot_symm = false}) ==
+            L"t{˄a_1;˅i_1}");
+    // a tensor without variances is written as before
+    REQUIRE(serialize(deserialize(L"t{a_1;i_1}:N-N-N")) == L"t{a_1;i_1}:N-N-N");
+
+    // only an index in a slot is marked
+    REQUIRE_THROWS_AS(deserialize(L"t{a_1<˄i_1>;i_1}"),
+                      io::serialization::SerializationError);
+    REQUIRE_THROWS_AS(deserialize(L"t{˄˄a_1;i_1}"),
+                      io::serialization::SerializationError);
+    REQUIRE_THROWS_AS(deserialize(L"t{a_1˄;i_1}"),
+                      io::serialization::SerializationError);
+    // more slots than a tensor can have variances of
+    {
+      std::wstring many = L"t{˄a_1";
+      for (std::size_t i = 2; i <= SlotVarianceList::max_size + 1; ++i)
+        many += L",a_" + std::to_wstring(i);
+      REQUIRE_THROWS_AS(deserialize(many + L";}:N-N-N"),
+                        io::serialization::SerializationError);
+    }
+    // the symmetries of the tensor do not constrain the variances
+    for (const std::wstring_view str :
+         {L"h{˄p_1;˅p_2}:N-S-N", L"g{˄a_1,˅a_2;i_1,i_2}:A-N-S"})
+      REQUIRE(serialize(deserialize(str)) == str);
+    REQUIRE_NOTHROW(deserialize(L"B{˄a_1,a_2;i_1}"));
+    // the creators and annihilators of a normal operator carry them
+    for (const std::wstring_view str :
+         {L"a{˄i_1;a_1}", L"a{˅i_1,˄i_2;˅a_1,a_2}"})
+      REQUIRE(serialize(deserialize(str)) == str);
+    REQUIRE(deserialize(L"a{˄i_1;˅a_1}")->as<FNOperator>().creators()[0] ==
+            fcre(L"a_1", SlotVariance::Covariant));
+    REQUIRE(deserialize(L"a{˄i_1;˅a_1}")->as<FNOperator>().annihilators()[0] ==
+            fann(L"i_1", SlotVariance::Contravariant));
+
+    // the head of a result carries them
+    const auto r = deserialize<ResultExpr>(L"R{˄a_1;˅i_1}:N-N-N = f{a_1;i_1}");
+    REQUIRE(r.slot_variances() == mixed);
+    REQUIRE(r.result_as_tensor().slot_variances() == r.slot_variances());
+    REQUIRE(r.clone() == r);
+    REQUIRE(serialize(r).starts_with(L"R{˄a_1;˅i_1}:N-N-N = "));
+    const auto groups =
+        r.index_particle_grouping<container::svector<SlottedIndex>>();
+    REQUIRE(groups.size() == 1);
+    REQUIRE(groups[0][0].variance() == X);
+    REQUIRE(groups[0][1].variance() == C);
+    const auto ext = external_indices(r.result_as_tensor());
+    REQUIRE(ext.size() == 1);
+    REQUIRE(ext[0][0].variance() == X);
+    REQUIRE(ext[0][1].variance() == C);
   }
 }

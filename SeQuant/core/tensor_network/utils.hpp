@@ -72,6 +72,10 @@ struct TensorBlockCompare {
     SEQUANT_CHECK_IDX_GROUP(ket);
     SEQUANT_CHECK_IDX_GROUP(aux);
 
+    // a block is made of slots, which have variances
+    if (const auto cmp = slot_variances(lhs) <=> slot_variances(rhs); cmp != 0)
+      return cmp < 0;
+
     // the blocks are identical; tell apart tensors of different types, e.g.
     // a TensorPower from its base, then decorations of one type, e.g. powers
     // of one base with different exponents

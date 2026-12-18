@@ -1073,6 +1073,8 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename F,
 [[nodiscard]] ResultPtr fetch_leaf_traced(Node const& node,
                                           F const& leaf_evaluator,
                                           CacheManager<N, FHC>& cache) {
+  if constexpr (!meta::variance_aware_leaf_evaluator<F>)
+    sequant::detail::reject_slot_variances(*node);
   ResultPtr result;
   auto time =
       detail::timed_eval_inplace([&]() { result = leaf_evaluator(node); });
@@ -2202,9 +2204,18 @@ template <Trace EvalTrace = Trace::Default, typename F,
     // extent and re-batch it). The main value path does not use this: it re-
     // enters evaluate() with the raw leaf_evaluator and lets the Enter-stage
     // slice_to_use do the slicing.
-    auto sliced_leaf = [&](auto const& ln) -> ResultPtr {
+    auto slice_leaf = [&](auto const& ln) -> ResultPtr {
+      if constexpr (!meta::variance_aware_leaf_evaluator<F>)
+        sequant::detail::reject_slot_variances(*ln);
       return slice_to_use(leaf_evaluator(ln), ln, cache.batch_context().size());
     };
+    // declares what leaf_evaluator does
+    auto sliced_leaf = [&slice_leaf]() {
+      if constexpr (meta::variance_aware_leaf_evaluator<F>)
+        return variance_aware(slice_leaf);
+      else
+        return slice_leaf;
+    }();
     // Synthesized DAG-scope level for a forest-evaluator push: this firing
     // realizes exactly one loop over `cache`'s own enclosing context, so every
     // push site below shares the same depth (`cache.batch_context().size() +
@@ -2550,7 +2561,8 @@ template <Trace EvalTrace = Trace::Default, typename F,
         ctx.push_back({K, synth_level(K), {e_lo, e_hi}, K});
         bs.cache.set_batch_context(std::move(ctx));
         bs.cache.set_custom_evaluator(make_batched_custom_evaluator<EvalTrace>(
-            std::function<ResultPtr(node_t const&)>{leaf_evaluator},
+            sequant::detail::erase_leaf_evaluator<
+                std::function<ResultPtr(node_t const&)>>(leaf_evaluator),
             target_batch_size, accept, make_scope_guard, is_volatile,
             persistent_only, depth + 1, peak));
         ResultPtr part =
@@ -2733,7 +2745,8 @@ template <Trace EvalTrace = Trace::Default, typename F,
           bs.cache.set_batch_context(std::move(ctx));
           bs.cache.set_custom_evaluator(
               make_batched_custom_evaluator<EvalTrace>(
-                  std::function<ResultPtr(node_t const&)>{leaf_evaluator},
+                  sequant::detail::erase_leaf_evaluator<
+                      std::function<ResultPtr(node_t const&)>>(leaf_evaluator),
                   target_batch_size, accept, make_scope_guard, is_volatile,
                   persistent_only, depth + 1, peak));
           ResultPtr part =

@@ -4645,7 +4645,7 @@ TEST_CASE("single-term-tensor-power-base", "[optimize][tensor-power]") {
       for (auto lbl : {L"i_1", L"i_2", L"i_3", L"i_4"}) {
         std::size_t i = 0;
         for (auto&& v : net.tensors()) {
-          if (ranges::contains(slots(*v), Index{lbl})) break;
+          if (ranges::contains(slots(*v), Index{lbl}, &IndexSlot::index)) break;
           ++i;
         }
         REQUIRE(i < ts.size());

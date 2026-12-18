@@ -22,6 +22,8 @@ to a permutation the network's declared symmetries allow. Concretely:
   this coloring, not any special-cased logic, is what lets bliss's automorphism search permute bra (or ket) indices among themselves
   freely, and is therefore how permutational symmetry actually gets exploited. Column-symmetric (particle-symmetric) asymmetric tensors
   get matching colors across their braket-bundle vertices instead.
+- What a slot is includes its variance (:enum:`sequant::SlotVariance`), so the variance is part of the color of the slot's vertex: only
+  slots of the same variance are swapped, and a permutation of slots found by the search moves their variances with their indices.
 - ``Index`` vertices are added last and connected to whichever slot vertices reference them: an internal (contracted) index connects to
   exactly two slot vertices, an external one to a single slot vertex, and a shared auxiliary index (e.g. a Laplace-transform or
   density-fitting index) can connect to more than two. Indices are colored by their basis and the bases of their protoindices, via

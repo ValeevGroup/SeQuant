@@ -23,6 +23,49 @@ Leaves: ``Tensor``, ``Constant``, ``Variable``
 indices), carrying its own permutational and particle symmetry. Registering the :doc:`index spaces <context>` those indices belong to is
 covered separately.
 
+Whether a slot is a bra or a ket slot says that a change of basis acts on a bra slot with the complex conjugate of the matrix that acts on
+a ket slot, and its position among them says which particle it belongs to. Neither says whether the slot holds projections onto the basis
+functions, as the slots of a matrix element do, or expansion coefficients, which differ unless the basis is orthonormal. A tensor over a
+basis with a general metric states that separately, as the *variance* of each of its bra, ket and aux slots
+(:enum:`sequant::SlotVariance`, the ``variance`` member of :class:`sequant::TensorSymmetries`): covariant for the former, contravariant
+for the latter. It is unspecified by default, which is all that tensors over orthonormal bases need. The slots of a tensor may differ in
+variance, as those of an intermediate that contracts tensors of different variance do. The variance is part of what a slot is, like the
+space of its index: a symmetry of the tensor permutes slots together with the indices in them, so ``B{˄a_1,˅a_2}`` of a symmetric ``B``
+equals ``B{˅a_2,˄a_1}`` and not ``B{˄a_2,˅a_1}``, and canonicalization moves the variances with the indices. Tensors that differ in the
+variance of a slot are different tensors in expressions and in evaluation; in generated code the name of a tensor with a variance
+ends in ``_`` and one letter per index, ``u`` for a contravariant slot, ``d`` for a covariant one and ``n`` for one without a variance
+(e.g. ``s_vv_uu`` for the inverse of the overlap ``s_vv_dd``). Since the data of
+a leaf tensor depends on the variances of its slots (an overlap with two contravariant slots is the inverse of the overlap), evaluation
+asks a leaf evaluator for a tensor with variances only if the evaluator declares that it reads them, by being wrapped with
+:func:`sequant::variance_aware`; otherwise it throws. A tensor built
+from the indices of others, such as an intermediate of evaluation, gives each index the variance of the slot it comes from. Variances are
+optional unless the context asks for them: with ``Context::set(AssertStrictSlotVariance::Yes)`` a tensor network rejects a slot without a
+variance that holds an index of a basis with a general metric, and a sum over such an index that does not pair a covariant slot with a
+contravariant one.
+
+The creators and annihilators of a normal operator have variances too: covariant if they create or annihilate a function of the basis,
+contravariant if a function of its dual. A contraction of two of them is the metric tensor of the basis with their variances in its two
+slots, which is one tensor in three forms: the overlap ``s`` if both are covariant, the inverse of the overlap (``s`` with two
+contravariant slots) if both are contravariant, and the Kronecker delta ``δ`` if they differ; ``make_overlap()``, ``make_kronecker()`` and
+``make_identity()`` take the variances of the two slots accordingly. Between two bases :math:`A` and :math:`B` the contraction is an
+``s`` in every form, the overlap of the functions that its slots refer to, where a contravariant slot refers to a function of the dual of
+its basis: :math:`S_{AB}` if both slots are covariant, :math:`S_A^{-1} S_{AB}` if the slot in :math:`A` is contravariant and the other
+covariant, and :math:`S_A^{-1} S_{AB} S_B^{-1}` if both are contravariant, with :math:`S_A` and :math:`S_B` the metrics of the two
+bases. Over a basis with a general metric the operators of
+:doc:`the mbpt module <operator>` mark the slots of a tensor of matrix elements covariant and those of a tensor of amplitudes
+contravariant, and give each creator and annihilator the variance opposite to that of the tensor slot it is summed with. A contraction of
+the Hamiltonian with an amplitude operator is then a Kronecker delta, as in an orthonormal basis, and only contractions within one of the
+two kinds leave the metric or its inverse behind. An operator that is written over a whole space, like the Hamiltonian, has no basis
+and hence no variances until a contraction ties one of its indices to a basis; the operator and the slot of its tensor then take the
+variances that make the contraction an identity, which are those of matrix elements when the other operator is that of an amplitude. In
+LaTeX the index of a contravariant slot is overlined and that of a covariant
+slot underlined; whether it is a superscript or a subscript depends only on the slot being a ket or a bra slot. :doc:`io` describes how
+variances are written in serialized expressions.
+
+``Tensor::slots()`` returns the slots of a tensor, each with the index in it, its type, its position and its variance
+(:class:`sequant::IndexSlot`); a slot converts to its index, so code that only needs the indices can iterate over the slots as indices,
+or view them as a range of indices with ``as_indices()``.
+
 Scalar quantities are represented by two different leaf types, depending on whether their value is known while building the expression:
 
 - :class:`sequant::Constant` holds a fixed complex-rational number, e.g. the :math:`\frac{1}{2}` prefactor of a commutator expansion.

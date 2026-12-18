@@ -83,7 +83,7 @@ inline std::size_t moved_legs(ExprPtr const& before, ExprPtr const& after) {
   std::size_t n = 0;
   for (std::size_t k = 0; k != a.size(); ++k)
     for (std::size_t s = 0; s != a[k]->_num_slots(); ++s)
-      if (!(a[k]->_slots()[s] == b[k]->_slots()[s])) ++n;
+      if (!(a[k]->_slots()[s].index() == b[k]->_slots()[s].index())) ++n;
   return n;
 }
 

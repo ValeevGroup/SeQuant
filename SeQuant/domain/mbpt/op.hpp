@@ -804,6 +804,16 @@ class OpMaker {
     }
   }
 
+  /// @param[in] t the tensor (or the expression of tensors) that the normal
+  /// operator is summed with
+  /// @param[in] creidxs,annidxs the indices of the creators and annihilators
+  /// @return the normal operator with respect to the default vacuum; each of
+  /// its operators has the variance opposite to that of the slot of @p t that
+  /// holds its index, unless @p t is an (anti)symmetrizer, whose operators
+  /// are covariant if their index is in a basis with a general metric
+  static ExprPtr make_nop(const ExprPtr& t, const IndexContainer& creidxs,
+                          const IndexContainer& annidxs);
+
   /// @tparam TensorGenerator callable with signature
   /// `TensorGenerator(range<Index>, range<Index>, Symmetry)` that returns a
   /// Tensor with the respective bra/cre and ket/ann indices and of the given
@@ -824,9 +834,7 @@ class OpMaker {
 
     const auto t =
         tensor_generator(op_info.creidxs, op_info.annidxs, op_info.opsymm);
-    auto result =
-        t * ex<NormalOperator<S>>(cre(op_info.creidxs), ann(op_info.annidxs),
-                                  get_default_context().vacuum());
+    auto result = t * make_nop(t, op_info.creidxs, op_info.annidxs);
     return apply_normalization(result, normalization, op_info.mult);
   }
 
@@ -861,9 +869,7 @@ class OpMaker {
     const auto t = tensor_generator(op_info.creidxs, op_info.annidxs,
                                     batch_indices, op_info.opsymm);
 
-    auto result =
-        t * ex<NormalOperator<S>>(cre(op_info.creidxs), ann(op_info.annidxs),
-                                  get_default_context().vacuum());
+    auto result = t * make_nop(t, op_info.creidxs, op_info.annidxs);
     return apply_normalization(result, normalization, op_info.mult);
   }
 

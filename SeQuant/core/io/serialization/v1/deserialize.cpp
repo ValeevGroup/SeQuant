@@ -118,8 +118,14 @@ auto proto_label_def   = index_label >> -('<' >> x3::lit(';') >> inst >> '>');
 
 // a domain is <protos>, <protos;N> or <;N>; the empty domain <> is rejected
 // in to_index
+// an index in a slot may be preceded by the variance of the slot: ˄ (or ^)
+// for a contravariant slot, ˅ (or _) for a covariant one
+auto variance_mark    =   (x3::omit[x3::unicode::char_(to_char_type(0x02C4)) | x3::unicode::char_(to_char_type('^'))] >> x3::attr(ast::Index::contravariant))
+                        | (x3::omit[x3::unicode::char_(to_char_type(0x02C5)) | x3::unicode::char_(to_char_type('_'))] >> x3::attr(ast::Index::covariant))
+                        | x3::attr(ast::Index::unmarked);
+
 auto index_def        = x3::lexeme[
-                            index_label >> -x3::skip['<' >> -(proto_label % ',') >> -(';' >> inst) >> '>']
+                            variance_mark >> index_label >> -x3::skip['<' >> -(proto_label % ',') >> -(';' >> inst) >> '>']
                         ];
 
 const std::vector<ast::Index> noIndices;

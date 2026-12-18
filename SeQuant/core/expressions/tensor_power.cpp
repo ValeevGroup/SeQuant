@@ -142,7 +142,7 @@ AbstractTensor::const_any_view_rand TensorPower::_braketaux() const {
   return base_tensor()._braketaux();
 }
 
-AbstractTensor::const_any_view_rand TensorPower::_slots() const {
+AbstractTensor::const_any_slot_view_randsz TensorPower::_slots() const {
   return base_tensor()._slots();
 }
 
@@ -179,7 +179,13 @@ std::size_t TensorPower::_color() const { return base_tensor()._color(); }
 std::size_t TensorPower::_color_salt() const {
   auto salt = hash::value(exponent_);
   hash::combine(salt, static_cast<std::size_t>(get_type_id<TensorPower>()));
+  if (const auto base_salt = base_tensor()._color_salt(); base_salt != 0)
+    hash::combine(salt, base_salt);
   return salt ? salt : 1;
+}
+
+SlotVariances TensorPower::_slot_variances() const {
+  return base_tensor()._slot_variances();
 }
 
 bool TensorPower::_is_cnumber() const { return base_tensor()._is_cnumber(); }
@@ -205,6 +211,26 @@ bool TensorPower::_transform_indices(
 
 void TensorPower::_swap_bra_ket() {
   base_tensor_mut()._swap_bra_ket();
+  reset_hash_value();
+}
+
+void TensorPower::_permute_bra(std::span<const std::size_t> perm) {
+  base_tensor_mut()._permute_bra(perm);
+  reset_hash_value();
+}
+
+void TensorPower::_permute_ket(std::span<const std::size_t> perm) {
+  base_tensor_mut()._permute_ket(perm);
+  reset_hash_value();
+}
+
+void TensorPower::_permute_aux(std::span<const std::size_t> perm) {
+  base_tensor_mut()._permute_aux(perm);
+  reset_hash_value();
+}
+
+void TensorPower::_permute_columns(std::span<std::size_t> perm) {
+  base_tensor_mut()._permute_columns(perm);
   reset_hash_value();
 }
 

@@ -177,9 +177,10 @@ bool operator==(const Context& ctx1, const Context& ctx2) {
   return ctx1.vacuum() == ctx2.vacuum() &&
          ctx1.assert_strict_braket_symmetry() ==
              ctx2.assert_strict_braket_symmetry() &&
+         ctx1.assert_strict_slot_variance() ==
+             ctx2.assert_strict_slot_variance() &&
          ctx1.spbasis() == ctx2.spbasis() &&
          ctx1.first_dummy_index_ordinal() == ctx2.first_dummy_index_ordinal() &&
-         ctx1.braket_typesetting() == ctx2.braket_typesetting() &&
          ctx1.braket_slot_typesetting() == ctx2.braket_slot_typesetting() &&
          ctx1.deserialization_symmetry() == ctx2.deserialization_symmetry() &&
          ctx1.deserialization_hermiticity() ==
@@ -394,9 +395,9 @@ Context::Context(Options options)
     : idx_basis_reg_(take_registry(options)),
       vacuum_(options.vacuum),
       assert_strict_braket_symmetry_(options.assert_strict_braket_symmetry),
+      assert_strict_slot_variance_(options.assert_strict_slot_variance),
       spbasis_(options.spbasis),
       first_dummy_index_ordinal_(options.first_dummy_index_ordinal),
-      braket_typesetting_(options.braket_typesetting),
       braket_slot_typesetting_(options.braket_slot_typesetting),
       deserialization_symmetry_(options.deserialization_symmetry),
       deserialization_hermiticity_(options.deserialization_hermiticity),
@@ -487,6 +488,10 @@ bool Context::assert_strict_braket_symmetry() const {
   return assert_strict_braket_symmetry_;
 }
 
+bool Context::assert_strict_slot_variance() const {
+  return assert_strict_slot_variance_;
+}
+
 SPBasis Context::spbasis() const { return spbasis_; }
 
 std::size_t Context::first_dummy_index_ordinal() const {
@@ -494,10 +499,6 @@ std::size_t Context::first_dummy_index_ordinal() const {
 }
 std::optional<CanonicalizeOptions> Context::canonicalization_options() const {
   return canonicalization_config_->options;
-}
-
-BraKetTypesetting Context::braket_typesetting() const {
-  return braket_typesetting_;
 }
 
 BraKetSlotTypesetting Context::braket_slot_typesetting() const {
@@ -587,6 +588,12 @@ Context& Context::set(
   return *this;
 }
 
+Context& Context::set(AssertStrictSlotVariance assert_strict_slot_variance) {
+  assert_strict_slot_variance_ =
+      assert_strict_slot_variance == AssertStrictSlotVariance::Yes;
+  return *this;
+}
+
 Context& Context::set(SPBasis spbasis) {
   spbasis_ = spbasis;
   invalidate_version();
@@ -602,11 +609,6 @@ Context& Context::set_first_dummy_index_ordinal(
 Context& Context::set(CanonicalizeOptions copt) {
   mutable_canonicalization_config().options = copt;
   invalidate_version();
-  return *this;
-}
-
-Context& Context::set(BraKetTypesetting bkt) {
-  braket_typesetting_ = bkt;
   return *this;
 }
 

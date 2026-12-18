@@ -3,7 +3,10 @@
 //
 
 #include <SeQuant/core/algorithm.hpp>
+#include <SeQuant/core/attr.hpp>
+#include <SeQuant/core/container.hpp>
 #include <SeQuant/core/density.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/domain/mbpt/antisymmetrizer.hpp>
@@ -46,6 +49,14 @@ antisymm_element::antisymm_element(ExprPtr ex_) {
           "NormalOperator with FermiDirac statistics");
     }
   }
+
+  // the slots of the tensors of the product that have variances
+  container::svector<IndexSlot> slots_with_variances;
+  for (const ExprPtr& factor : *ex_)
+    if (factor->is<Tensor>() &&
+        factor->as<Tensor>().slot_variances().specified())
+      for (const IndexSlot slot : factor->as<Tensor>().slots())
+        slots_with_variances.push_back(slot);
 
   unique_bras_list = gen_antisymm_unique(sorted_bra_indices);
   unique_kets_list = gen_antisymm_unique(sorted_ket_indices);
@@ -95,11 +106,19 @@ antisymm_element::antisymm_element(ExprPtr ex_) {
             new_kets.push_back(unique_kets_list[j].second[index_label_pos]);
             index_label_pos++;
           }
+          // the antisymmetrizer permutes the indices over the slots of the
+          // product; each brings the variance of its slot
+          const SlotVariances variances =
+              slots_with_variances.empty()
+                  ? SlotVariances{}
+                  : variances_of_indices(slots_with_variances, new_bras,
+                                         new_kets, std::vector<Index>{});
           auto new_tensor = ex<Tensor>(
               label, bra(std::move(new_bras)), ket(std::move(new_kets)),
               TensorSymmetries{.perm = old_tensor.symmetry(),
                                .braket = old_tensor.braket_symmetry(),
-                               .column = old_tensor.column_symmetry()});
+                               .column = old_tensor.column_symmetry(),
+                               .variance = variances});
           new_product = new_tensor * new_product;
           new_product->canonicalize(canon_opts);
         }
@@ -314,6 +333,9 @@ ExprPtr max_similarity(const std::vector<Index>& original_upper,
           }
         }
         if (new_pairs > og_pairs) {
+          const SlotVariances variances =
+              factor->as<Tensor>().slot_variances_of(
+                  current_lower, current_upper, std::vector<Index>{});
           factor =
               ex<Constant>(-1) *
               ex<Tensor>(factor->as<Tensor>().label(),
@@ -322,7 +344,8 @@ ExprPtr max_similarity(const std::vector<Index>& original_upper,
                          TensorSymmetries{
                              .perm = Symmetry::Nonsymm,
                              .braket = factor->as<Tensor>().braket_symmetry(),
-                             .column = ColumnSymmetry::Symm});
+                             .column = ColumnSymmetry::Symm,
+                             .variance = variances});
         }
       } else if (factor->is<FNOperator>()) {
         std::vector<Index> current_upper;

@@ -5229,3 +5229,54 @@ TEST_CASE("meter-roots-of-different-shapes", "[meter][batch]") {
     }
   }
 }
+
+TEST_CASE("slot variances reach a leaf evaluator through nested batching",
+          "[eval][dryrun]") {
+  using namespace sequant::eval::dryrun;
+  SizeRegime regime;
+  regime.space_extent = {{L"i", 10}, {L"a", 20}};
+  const auto cm = std::make_shared<CostModel const>(regime);
+  const auto aops = make_dryrun_array_ops(cm);
+  const DryRunLeafEvaluator dry{cm};
+  const std::wstring_view marked = L"t{a1;˄a2} * f{˅a2;a3} * g{a3;a1}";
+  auto node_of = [](std::wstring_view spec) {
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize<EvalExprDryRun>(deserialize<ExprPtr>(spec));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+
+  // batched over two indices, so that the batched evaluator re-enters itself
+  // with the leaf evaluator behind a std::function
+  auto batched = [&](const auto& leaf_evaluator) {
+    auto node = node_of(marked);
+    container::svector<std::pair<Index, BatchModeType>> modes;
+    modes.push_back({Index(L"a_2"), BatchModeType::Contracted});
+    modes.push_back({Index(L"a_3"), BatchModeType::Contracted});
+    node->set_node_slice_mask(modes);
+    auto cache = CacheManager<EvalNodeDryRun>::empty();
+    cache.set_array_ops(&aops);
+    cache.set_custom_evaluator(make_batched_custom_evaluator(
+        leaf_evaluator, [](Index const&) -> std::size_t { return 5; }));
+    return evaluate(node, leaf_evaluator, cache);
+  };
+  std::size_t nfetched = 0;
+  auto counting = [&](EvalNodeDryRun const& n) -> ResultPtr {
+    ++nfetched;
+    return dry(n);
+  };
+  REQUIRE_NOTHROW(batched(variance_aware(counting)));
+  CHECK(nfetched > 0);
+  // one that does not declare that it reads the variances is never called
+  nfetched = 0;
+  REQUIRE_THROWS_AS(batched(counting), Exception);
+  CHECK(nfetched == 0);
+
+  // the dry-run leaf evaluator makes sizes, which variances do not change
+  std::vector<EvalNodeDryRun> forest{node_of(L"t{a1;˄a2} * f{˅a2;a1}")};
+  BatchPolicy policy;
+  policy.batch_target_size = [](Index const&) -> std::size_t { return 5; };
+  for (const auto scheduler : {BatchScheduler::ordered, BatchScheduler{}}) {
+    policy.scheduler = scheduler;
+    REQUIRE_NOTHROW(meter(forest, policy, regime, CacheConfig{}));
+  }
+}
