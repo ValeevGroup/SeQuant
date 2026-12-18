@@ -84,4 +84,9 @@ struct DryRunLeafEvaluator {
 
 }  // namespace sequant::eval::dryrun
 
+// the size of a leaf does not depend on the variances of its slots
+template <>
+inline constexpr bool sequant::meta::variance_aware_leaf_evaluator<
+    sequant::eval::dryrun::DryRunLeafEvaluator> = true;
+
 #endif  // SEQUANT_CORE_EVAL_BACKENDS_DRYRUN_EVAL_EXPR_HPP

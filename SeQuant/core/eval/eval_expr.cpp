@@ -1336,4 +1336,19 @@ container::svector<EvalExprNode> binarize_system(
 
 }  // namespace impl
 
+namespace detail {
+
+void reject_slot_variances(EvalExpr const& leaf) {
+  if (leaf.is_tensor() && leaf.as_tensor().slot_variances().specified())
+    throw Exception(
+        "evaluation needs the leaf tensor " +
+        toUtf8(io::serialization::to_string(leaf.as_tensor(),
+                                            {.annot_symm = false})) +
+        " in the form that the variances of its slots call for, but the leaf "
+        "evaluator does not declare that it reads them; see "
+        "sequant::variance_aware()");
+}
+
+}  // namespace detail
+
 }  // namespace sequant

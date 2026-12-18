@@ -32,7 +32,10 @@ for the latter. It is unspecified by default, which is all that tensors over ort
 variance, as those of an intermediate that contracts tensors of different variance do. The variance is part of what a slot is, like the
 space of its index: a symmetry of the tensor permutes slots together with the indices in them, so ``B{˄a_1,˅a_2}`` of a symmetric ``B``
 equals ``B{˅a_2,˄a_1}`` and not ``B{˄a_2,˅a_1}``, and canonicalization moves the variances with the indices. Tensors that differ in the
-variance of a slot are different tensors in expressions and in evaluation; code export does not tell them apart yet. A tensor built
+variance of a slot are different tensors in expressions and in evaluation; code export does not tell them apart yet. Since the data of
+a leaf tensor depends on the variances of its slots (an overlap with two contravariant slots is the inverse of the overlap), evaluation
+asks a leaf evaluator for a tensor with variances only if the evaluator declares that it reads them, by being wrapped with
+:func:`sequant::variance_aware`; otherwise it throws. A tensor built
 from the indices of others, such as an intermediate of evaluation, gives each index the variance of the slot it comes from. Variances are
 optional unless the context asks for them: with ``Context::set(AssertStrictSlotVariance::Yes)`` a tensor network rejects a slot without a
 variance that holds an index of a basis with a general metric, and a sum over such an index that does not pair a covariant slot with a
