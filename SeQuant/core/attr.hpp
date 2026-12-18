@@ -224,10 +224,11 @@ static constexpr const SlotTypes AnySlotType =
 ///   covariant and a contravariant slot does not depend on the basis.
 ///
 /// Converting one into the other takes the metric of the basis or its
-/// inverse. In an orthonormal basis the two coincide, so tensors over
-/// orthonormal bases need not specify a variance: #Unspecified is the default.
-/// An operation whose result depends on the variance of a slot must reject
-/// #Unspecified for a slot whose basis has a general metric.
+/// inverse. #Unspecified, the default, covers two cases: the basis is
+/// orthonormal, where the two coincide, or the variance follows from the
+/// context (see WickTheorem). An operation whose result depends on the
+/// variance of a slot must reject #Unspecified for a slot whose basis has a
+/// general metric, unless it deduces the variance.
 enum class SlotVariance : std::uint8_t {
   Unspecified,
   Covariant,

@@ -91,6 +91,14 @@ class TensorCanonicalizer;
 ///
 /// Empty aux slots are not permitted.
 ///
+/// A slot can have a _variance_ (SlotVariance), which says how it transforms
+/// under a change of a basis that is not orthonormal: as the basis does
+/// (covariant) or with the inverse (contravariant). The variance is part of
+/// what a slot is, so the symmetries above permute slots together with the
+/// indices and the variances in them. It is unspecified by default, which
+/// is what tensors over orthonormal bases need. `_slots()` returns the slots
+/// with their variances.
+///
 /// \note This interface class defines a Tensor _concept_. All Tensor objects
 /// must fulfill the is_tensor trait (see below). To adapt an existing class
 /// intrusively derive it from AbstractTensor and implement all member
