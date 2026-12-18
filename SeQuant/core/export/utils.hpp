@@ -34,6 +34,13 @@ std::string basis_instance_tag(const Index &idx);
 /// digit or `_`, which would make the instance indistinguishable from the tag
 std::string block_tag(std::string space_tag, const Index &idx);
 
+/// @return the suffix of the name of @p tensor that tells it from the tensors
+/// of the same label and block whose slots have other variances: `_`
+/// followed by one letter per mode, in the order of its block tags, `u` for
+/// a contravariant slot, `d` for a covariant one and `n` for one of
+/// unspecified variance; empty if no slot of @p tensor has a variance
+std::string variance_tag(const Tensor &tensor);
+
 /// @return the dimension name of the mode @p idx: @p space_dim followed by
 /// `_` and basis_instance_tag(idx) if @p idx has a basis instance, since each
 /// basis has its own extent

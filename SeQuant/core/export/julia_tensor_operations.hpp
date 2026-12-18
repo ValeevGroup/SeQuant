@@ -511,7 +511,7 @@ class JuliaTensorOperationsGenerator : public Generator<Context> {
     representation += "_";
     representation += ctx.get_tags(tensor);
 
-    return representation;
+    return representation + detail::variance_tag(tensor);
   }
 
   std::string zero_initialization(const Tensor &tensor,

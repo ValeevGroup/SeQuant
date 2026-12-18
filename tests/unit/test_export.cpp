@@ -1239,6 +1239,71 @@ TEST_CASE("PythonEinsumGenerator", "[export]") {
   }
 }
 
+TEST_CASE("export-slot-variance", "[export]") {
+  using Catch::Matchers::ContainsSubstring;
+  auto resetter = to_export_context();
+  auto registry = get_default_context().index_basis_registry();
+  const IndexSpace occ = registry->retrieve_space("i");
+  const IndexSpace virt = registry->retrieve_space("a");
+  auto tensor = [](std::wstring_view spec) {
+    return deserialize(spec)->as<Tensor>();
+  };
+  const Tensor overlap = tensor(L"s{˅a1;˅a2}");
+  const Tensor inverse = tensor(L"s{˄a1;˄a2}");
+  const Tensor unmarked = tensor(L"s{a1;a2}");
+  const Tensor mixed = tensor(L"t{˄a1;i1}");
+
+  // tensors that differ in the variance of a slot have different data, hence
+  // different names; a tensor without variances is named as before
+  SECTION("ITF") {
+    ItfContext ctx;
+    ctx.set_tag(occ, "o");
+    ctx.set_tag(virt, "v");
+    const ItfGenerator<ItfContext> generator;
+    CHECK_THAT(generator.represent(overlap, ctx),
+               ContainsSubstring("s:vv_dd["));
+    CHECK_THAT(generator.represent(inverse, ctx),
+               ContainsSubstring("s:vv_uu["));
+    CHECK_THAT(generator.represent(unmarked, ctx), ContainsSubstring("s:vv["));
+    CHECK_THAT(generator.represent(mixed, ctx), ContainsSubstring("t:vo_un["));
+  }
+  SECTION("Julia") {
+    JuliaTensorOperationsGeneratorContext ctx;
+    ctx.set_tag(occ, "o");
+    ctx.set_tag(virt, "v");
+    const JuliaTensorOperationsGenerator<> generator;
+    CHECK_THAT(generator.represent(inverse, ctx),
+               ContainsSubstring("s_vv_uu["));
+    CHECK_THAT(generator.represent(unmarked, ctx), ContainsSubstring("s_vv["));
+  }
+  SECTION("text") {
+    const TextGenerator<TextGeneratorContext> generator;
+    CHECK(generator.represent(inverse, TextGeneratorContext{}) ==
+          "s_uu[a_1, a_2]");
+    CHECK(generator.represent(unmarked, TextGeneratorContext{}) ==
+          "s[a_1, a_2]");
+  }
+  // the two forms of one label and block are two tensors of an expression
+  SECTION("Python einsum") {
+    NumPyEinsumGenerator generator;
+    NumPyEinsumGeneratorContext ctx;
+    ctx.set_shape(occ, "nocc");
+    ctx.set_shape(virt, "nvirt");
+    ctx.set_tag(occ, "o");
+    ctx.set_tag(virt, "v");
+    ResultExpr result(Tensor(L"R", bra{L"a_1"}, ket{L"a_4"}),
+                      deserialize(L"s{˄a1;˄a2} * f{˅a2;˅a3} * s{˄a3;˄a4} + "
+                                  L"s{˅a1;˅a2} * g{˄a2;˄a3} * s{˅a3;˅a4}"));
+    export_expression(to_export_tree(result), generator, ctx);
+    const auto code = generator.get_generated_code();
+    CHECK_THAT(code,
+               ContainsSubstring("s_vv_uu") && ContainsSubstring("s_vv_dd") &&
+                   ContainsSubstring("f_vv_dd") &&
+                   ContainsSubstring("g_vv_uu") && ContainsSubstring("R_vv"));
+    CHECK_THAT(code, !ContainsSubstring("R_vv_"));
+  }
+}
+
 TEST_CASE("export-basis-instance", "[export][basis]") {
   using Catch::Matchers::ContainsSubstring;
   auto resetter = to_export_context();

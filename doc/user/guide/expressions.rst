@@ -32,7 +32,9 @@ for the latter. It is unspecified by default, which is all that tensors over ort
 variance, as those of an intermediate that contracts tensors of different variance do. The variance is part of what a slot is, like the
 space of its index: a symmetry of the tensor permutes slots together with the indices in them, so ``B{˄a_1,˅a_2}`` of a symmetric ``B``
 equals ``B{˅a_2,˄a_1}`` and not ``B{˄a_2,˅a_1}``, and canonicalization moves the variances with the indices. Tensors that differ in the
-variance of a slot are different tensors in expressions and in evaluation; code export does not tell them apart yet. Since the data of
+variance of a slot are different tensors in expressions and in evaluation; in generated code the name of a tensor with a variance
+ends in ``_`` and one letter per index, ``u`` for a contravariant slot, ``d`` for a covariant one and ``n`` for one without a variance
+(e.g. ``s_vv_uu`` for the inverse of the overlap ``s_vv_dd``). Since the data of
 a leaf tensor depends on the variances of its slots (an overlap with two contravariant slots is the inverse of the overlap), evaluation
 asks a leaf evaluator for a tensor with variances only if the evaluator declares that it reads them, by being wrapped with
 :func:`sequant::variance_aware`; otherwise it throws. A tensor built
