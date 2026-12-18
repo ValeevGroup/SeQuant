@@ -63,6 +63,12 @@ class Generator {
   /// or more of the involved indices instead of all at once.
   virtual bool supports_index_batching() const = 0;
 
+  /// @returns The maximum number of terms of a sum that this generator can
+  /// represent inside of an operand of a contraction (e.g.
+  /// `R += A (2 B[abcd] - B[bacd])`) without an explicit intermediate for the
+  /// sum. 0 means that sums are not supported as operands.
+  virtual std::size_t max_inline_sum_terms(const Context &) const { return 0; }
+
   /// @returns The scope at which this generator would like declare indices
   virtual DeclarationScope index_declaration_scope() const = 0;
   /// @returns The scope at which this generator would like declare variables

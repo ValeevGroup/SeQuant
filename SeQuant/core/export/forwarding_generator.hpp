@@ -23,6 +23,7 @@ class ForwardingGenerator : public Generator<MainContext> {
   bool supports_named_sections() const override { return wrapped().supports_named_sections(); }
   bool requires_named_sections() const override { return wrapped().requires_named_sections(); }
   bool supports_index_batching() const override { return wrapped().supports_index_batching(); }
+  std::size_t max_inline_sum_terms(const MainContext &ctx) const override { return wrapped().max_inline_sum_terms(ctx); }
   DeclarationScope index_declaration_scope() const override { return wrapped().index_declaration_scope(); }
   DeclarationScope variable_declaration_scope() const override { return wrapped().variable_declaration_scope(); }
   DeclarationScope tensor_declaration_scope() const override { return wrapped().tensor_declaration_scope(); }
