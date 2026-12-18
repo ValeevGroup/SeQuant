@@ -514,6 +514,79 @@ OpMaker<S>::OpMaker(const std::wstring& label, ncre nc, nann na,
 }
 
 template <Statistics S>
+ExprPtr OpMaker<S>::make_nop(const ExprPtr& t, const IndexContainer& creidxs,
+                             const IndexContainer& annidxs) {
+  const auto vacuum = get_default_context().vacuum();
+  container::svector<IndexSlot> slots;
+  bool permutes_labels = false;
+  t->visit(
+      [&](const ExprPtr& e) {
+        if (!e->is<Tensor>()) return;
+        const auto& tensor = e->as<Tensor>();
+        if (tensor.label() == reserved::antisymm_label() ||
+            tensor.label() == reserved::symm_label())
+          permutes_labels = true;
+        if (tensor.slot_variances().specified())
+          for (const IndexSlot slot : tensor.slots()) slots.push_back(slot);
+      },
+      /* atoms_only = */ true);
+  if (slots.empty() && !permutes_labels)
+    return ex<NormalOperator<S>>(cre(creidxs), ann(annidxs), vacuum);
+
+  // t holds creidxs in its bra and annidxs in its ket
+  const SlotVariances summed_with =
+      variances_of_indices(slots, creidxs, annidxs, IndexContainer{});
+  auto make_ops = [permutes_labels](const IndexContainer& idxs, Action action,
+                                    const SlotVarianceList& variances) {
+    container::svector<Op<S>> ops;
+    std::size_t slot = 0;
+    for (const auto& idx : idxs) {
+      // the slots of an (anti)symmetrizer have no variances; its operators
+      // create and annihilate functions of the basis, as those of an
+      // amplitude operator do
+      const SlotVariance variance =
+          permutes_labels ? (idx.basis().metric() == IndexBasisMetric::General
+                                 ? SlotVariance::Covariant
+                                 : SlotVariance::Unspecified)
+                          : opposite(variances[slot]);
+      ops.emplace_back(idx, action, variance);
+      ++slot;
+    }
+    return ops;
+  };
+  return ex<NormalOperator<S>>(
+      cre(make_ops(creidxs, Action::Create, summed_with.bra)),
+      ann(make_ops(annidxs, Action::Annihilate, summed_with.ket)), vacuum);
+}
+
+namespace {
+
+/// @return the variances of the slots of the tensor of an operator of class
+/// @p opclass that hold @p idxs : a slot whose index is in a basis with a
+/// general metric is covariant if the tensor holds matrix elements of the
+/// operator (OpClass::Gen) and contravariant if it holds the amplitudes of an
+/// expansion (OpClass::Ex, OpClass::Deex); the slots of the (anti)symmetrizers
+/// and all other slots have no variance
+template <typename Indices>
+SlotVarianceList tensor_slot_variances(const std::wstring& label,
+                                       OpClass opclass, const Indices& idxs) {
+  SlotVarianceList variances;
+  if (label == reserved::antisymm_label() || label == reserved::symm_label())
+    return variances;
+  const auto variance = opclass == OpClass::Gen ? SlotVariance::Covariant
+                                                : SlotVariance::Contravariant;
+  std::size_t slot = 0;
+  for (const Index& idx : idxs) {
+    if (idx.basis().metric() == IndexBasisMetric::General)
+      variances.set(slot, variance);
+    ++slot;
+  }
+  return variances;
+}
+
+}  // namespace
+
+template <Statistics S>
 ExprPtr OpMaker<S>::operator()(std::optional<UseDepIdx> dep,
                                std::optional<Symmetry> opsymm_opt,
                                std::optional<std::wstring> grants_of) const {
@@ -571,27 +644,41 @@ ExprPtr OpMaker<S>::operator()(std::optional<UseDepIdx> dep,
   if (batch_indices_) {
     return make(
         cre_spaces_, ann_spaces_, batch_indices_.value(),
-        [opsymm_opt, full_label, op_herm](
+        [opsymm_opt, full_label, op_herm, opclass, this](
             const auto& creidxs, const auto& annidxs, const auto& batchidxs,
             Symmetry opsymm) {
           // mbpt operators act on indistinguishable particles, hence are
           // particle (column) symmetric
-          return ex<Tensor>(full_label, bra(creidxs), ket(annidxs),
-                            aux(batchidxs), opsymm_opt ? *opsymm_opt : opsymm,
-                            op_herm, ColumnSymmetry::Symm);
+          return ex<Tensor>(
+              full_label, bra(creidxs), ket(annidxs), aux(batchidxs),
+              TensorSymmetries{
+                  .perm = opsymm_opt ? *opsymm_opt : opsymm,
+                  .hermiticity = op_herm,
+                  .column = ColumnSymmetry::Symm,
+                  .variance = {
+                      .bra = tensor_slot_variances(label_, opclass, creidxs),
+                      .ket = tensor_slot_variances(label_, opclass, annidxs),
+                      .aux = {}}});
         },
         dep ? *dep : UseDepIdx::None, normalization, grant);
   }
   // else no batching
   return make(
       cre_spaces_, ann_spaces_,
-      [opsymm_opt, full_label, op_herm](const auto& creidxs,
-                                        const auto& annidxs, Symmetry opsymm) {
+      [opsymm_opt, full_label, op_herm, opclass, this](
+          const auto& creidxs, const auto& annidxs, Symmetry opsymm) {
         // mbpt operators act on indistinguishable particles, hence are
         // particle (column) symmetric
-        return ex<Tensor>(full_label, bra(creidxs), ket(annidxs),
-                          opsymm_opt ? *opsymm_opt : opsymm, op_herm,
-                          ColumnSymmetry::Symm);
+        return ex<Tensor>(
+            full_label, bra(creidxs), ket(annidxs),
+            TensorSymmetries{
+                .perm = opsymm_opt ? *opsymm_opt : opsymm,
+                .hermiticity = op_herm,
+                .column = ColumnSymmetry::Symm,
+                .variance = {
+                    .bra = tensor_slot_variances(label_, opclass, creidxs),
+                    .ket = tensor_slot_variances(label_, opclass, annidxs),
+                    .aux = {}}});
       },
       dep ? *dep : UseDepIdx::None, normalization, grant);
 }

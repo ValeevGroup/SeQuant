@@ -36,7 +36,17 @@ variance of a slot are different tensors in expressions and in evaluation; code 
 from the indices of others, such as an intermediate of evaluation, gives each index the variance of the slot it comes from. Variances are
 optional unless the context asks for them: with ``Context::set(AssertStrictSlotVariance::Yes)`` a tensor network rejects a slot without a
 variance that holds an index of a basis with a general metric, and a sum over such an index that does not pair a covariant slot with a
-contravariant one. In LaTeX the index of a contravariant slot is overlined and that of a covariant
+contravariant one.
+
+The creators and annihilators of a normal operator have variances too: covariant if they create or annihilate a function of the basis,
+contravariant if a function of its dual. A contraction of two of them is the metric tensor of the basis with their variances in its two
+slots, which is one tensor in three forms: the overlap ``s`` if both are covariant, the inverse of the overlap (``s`` with two
+contravariant slots) if both are contravariant, and the Kronecker delta ``δ`` if they differ; ``make_overlap()``, ``make_kronecker()`` and
+``make_identity()`` take the variances of the two slots accordingly. Over a basis with a general metric the operators of
+:doc:`the mbpt module <operator>` mark the slots of a tensor of matrix elements covariant and those of a tensor of amplitudes
+contravariant, and give each creator and annihilator the variance opposite to that of the tensor slot it is summed with. A contraction of
+the Hamiltonian with an amplitude operator is then a Kronecker delta, as in an orthonormal basis, and only contractions within one of the
+two kinds leave the metric or its inverse behind. In LaTeX the index of a contravariant slot is overlined and that of a covariant
 slot underlined; whether it is a superscript or a subscript depends only on the slot being a ket or a bra slot. :doc:`io` describes how
 variances are written in serialized expressions.
 
