@@ -13,6 +13,34 @@
 
 namespace sequant::mbpt {
 
+namespace {
+
+/// @return the normal operator that creates @p creators and annihilates
+/// @p annihilators , each of whose operators has the variance of the slot
+/// among @p slots that its index comes from
+ExprPtr make_nop(const container::svector<IndexSlot>& slots,
+                 const std::vector<Index>& creators,
+                 const std::vector<Index>& annihilators) {
+  if (slots.empty()) return ex<FNOperator>(cre(creators), ann(annihilators));
+  // a normal operator holds its annihilators in the bra and its creators in
+  // the ket
+  const SlotVariances variances =
+      variances_of_indices(slots, annihilators, creators, std::vector<Index>{});
+  auto make_ops = [](const std::vector<Index>& indices, Action action,
+                     const SlotVarianceList& variances) {
+    container::svector<FOp> ops;
+    std::size_t slot = 0;
+    for (const Index& index : indices)
+      ops.emplace_back(index, action, variances[slot++]);
+    return ops;
+  };
+  return ex<FNOperator>(
+      cre(make_ops(creators, Action::Create, variances.ket)),
+      ann(make_ops(annihilators, Action::Annihilate, variances.bra)));
+}
+
+}  // namespace
+
 antisymm_element::antisymm_element(ExprPtr ex_) {
   current_product = ex_;
   SEQUANT_ASSERT(ex_->is<Product>());
@@ -50,12 +78,13 @@ antisymm_element::antisymm_element(ExprPtr ex_) {
     }
   }
 
-  // the slots of the tensors of the product that have variances
+  // the slots of the tensors and normal operators of the product that have
+  // variances
   container::svector<IndexSlot> slots_with_variances;
   for (const ExprPtr& factor : *ex_)
-    if (factor->is<Tensor>() &&
-        factor->as<Tensor>().slot_variances().specified())
-      for (const IndexSlot slot : factor->as<Tensor>().slots())
+    if (factor->is<AbstractTensor>() &&
+        slot_variances(factor->as<AbstractTensor>()).specified())
+      for (const IndexSlot slot : slots(factor->as<AbstractTensor>()))
         slots_with_variances.push_back(slot);
 
   unique_bras_list = gen_antisymm_unique(sorted_bra_indices);
@@ -132,7 +161,7 @@ antisymm_element::antisymm_element(ExprPtr ex_) {
             new_crea.push_back(unique_kets_list[j].second[index_label_pos]);
             index_label_pos++;
           }
-          auto new_Nop = ex<FNOperator>(cre(new_crea), ann(new_anni));
+          auto new_Nop = make_nop(slots_with_variances, new_crea, new_anni);
           new_product = new_product * new_Nop;
           // std::wcout << "product:  " << to_latex(new_product) << std::endl;
           new_product->canonicalize(canon_opts);
@@ -382,9 +411,12 @@ ExprPtr max_similarity(const std::vector<Index>& original_upper,
           }
         }
         if (new_pairs > og_pairs) {
-          factor =
-              ex<Constant>(-1) * ex<FNOperator>(cre(std::move(current_upper)),
-                                                ann(std::move(current_lower)));
+          container::svector<IndexSlot> slots_with_variances;
+          if (slot_variances(factor->as<FNOperator>()).specified())
+            for (const IndexSlot slot : slots(factor->as<FNOperator>()))
+              slots_with_variances.push_back(slot);
+          factor = ex<Constant>(-1) *
+                   make_nop(slots_with_variances, current_upper, current_lower);
         }
       }
     }
@@ -422,7 +454,8 @@ ExprPtr spin_sum(std::vector<Index> original_upper,
           }
           factor = density::make_density(density::spinfree_rdm_label(),
                                          bra(factor->as<Tensor>().bra()),
-                                         ket(factor->as<Tensor>().ket()));
+                                         ket(factor->as<Tensor>().ket()),
+                                         factor->as<Tensor>().slot_variances());
         } else if (factor->is<FNOperator>()) {
           // prefactor = ex<Constant>(-0.5) *
           // ex<Constant>(factor->as<Tensor>().rank()) * prefactor;

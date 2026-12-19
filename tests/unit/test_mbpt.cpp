@@ -2613,6 +2613,104 @@ SECTION("rdm-decomposition symmetries") {
   }
 }
 
+SECTION("rdm-decomposition variances") {
+  using namespace sequant;
+
+  // the decompositions move the indices of an operator over densities and
+  // smaller operators; each index keeps the variance of the operator that
+  // held it
+  auto ctx_resetter = set_scoped_default_context(
+      Context({.index_basis_registry_shared_ptr = mbpt::make_sr_spaces(),
+               .vacuum = Vacuum::SingleProduct}));
+  const auto up = SlotVariance::Contravariant;
+  const auto down = SlotVariance::Covariant;
+  const container::map<Index, SlotVariance> variance_of{
+      {Index(L"i_1"), up},   {Index(L"i_2"), down}, {Index(L"i_3"), up},
+      {Index(L"i_4"), down}, {Index(L"i_5"), up},   {Index(L"i_6"), down}};
+  auto make_nop = [&](std::initializer_list<const wchar_t*> creators,
+                      std::initializer_list<const wchar_t*> annihilators) {
+    container::svector<FOp> cre_ops, ann_ops;
+    for (const auto* label : creators)
+      cre_ops.emplace_back(Index(label), Action::Create,
+                           variance_of.at(Index(label)));
+    for (const auto* label : annihilators)
+      ann_ops.emplace_back(Index(label), Action::Annihilate,
+                           variance_of.at(Index(label)));
+    return FNOperator(cre(cre_ops), ann(ann_ops));
+  };
+  // @return the number of slots of the tensors and operators of @p expr ,
+  // having checked the variance of each
+  auto check_variances = [&](const ExprPtr& expr) {
+    std::size_t nslots = 0;
+    expr->visit(
+        [&](const ExprPtr& e) {
+          if (!e->is<AbstractTensor>()) return;
+          for (const IndexSlot slot : slots(e->as<AbstractTensor>())) {
+            REQUIRE(slot.variance() == variance_of.at(slot.index()));
+            ++nslots;
+          }
+        },
+        /*atoms_only=*/true);
+    return nslots;
+  };
+
+  const auto nop3 =
+      make_nop({L"i_1", L"i_2", L"i_3"}, {L"i_4", L"i_5", L"i_6"});
+  const auto decomp = mbpt::decompositions::three_body_decomp(
+                          ex<FNOperator>(nop3), /*approx=*/false)
+                          .first;
+  REQUIRE(check_variances(decomp) > 6);
+
+  const auto kappa3 = density::make_cumulant(nop3);
+  REQUIRE(check_variances(kappa3) == 6);
+  const auto densities = mbpt::decompositions::cumulant_to_density(kappa3);
+  REQUIRE(check_variances(densities) > 6);
+
+  const auto placeholders = mbpt::decompositions::three_body_decomposition(
+                                ex<FNOperator>(nop3), 2, /*fast=*/true)
+                                .first;
+  REQUIRE(check_variances(placeholders) == 18);
+
+  // max_similarity() swaps the annihilators of an operator to pair them with
+  // its creators as they were paired originally
+  const auto nop2 = make_nop({L"i_1", L"i_2"}, {L"i_5", L"i_4"});
+  const auto swapped = mbpt::antisymm::max_similarity(
+      {Index(L"i_1"), Index(L"i_2")}, {Index(L"i_4"), Index(L"i_5")},
+      ex<Sum>(ExprPtrList{ex<Product>(1, ExprPtrList{ex<FNOperator>(nop2)})}));
+  std::size_t nswapped = 0;
+  swapped->visit(
+      [&nswapped](const ExprPtr& e) {
+        if (!e->is<FNOperator>()) return;
+        ++nswapped;
+        REQUIRE(e->as<FNOperator>().annihilators()[0].index() == Index(L"i_4"));
+        REQUIRE(e->as<FNOperator>().annihilators()[1].index() == Index(L"i_5"));
+      },
+      /*atoms_only=*/true);
+  REQUIRE(nswapped == 1);
+  REQUIRE(check_variances(swapped) == 4);
+
+  // spin_sum() replaces each γ by the spin-free Γ over the same slots
+  const auto gamma1 =
+      density::rdm_from_nop(make_nop({L"i_1"}, {L"i_4"}), density::rdm_label());
+  const auto rest =
+      ex<FNOperator>(make_nop({L"i_2", L"i_3"}, {L"i_5", L"i_6"}));
+  const auto spin_summed = mbpt::antisymm::spin_sum(
+      {Index(L"i_1"), Index(L"i_2"), Index(L"i_3")},
+      {Index(L"i_4"), Index(L"i_5"), Index(L"i_6")},
+      ex<Sum>(ExprPtrList{ex<Product>(1, ExprPtrList{gamma1, rest})}),
+      /*singlet_state=*/true);
+  std::size_t nspinfree = 0;
+  spin_summed->visit(
+      [&nspinfree](const ExprPtr& e) {
+        if (e->is<Tensor>() &&
+            e->as<Tensor>().label() == density::spinfree_rdm_label())
+          ++nspinfree;
+      },
+      /*atoms_only=*/true);
+  REQUIRE(nspinfree == 1);
+  REQUIRE(check_variances(spin_summed) == 6);
+}
+
 #ifndef SEQUANT_SKIP_LONG_TESTS
 SECTION("cumulant-to-density decompositions") {
   using namespace sequant;
