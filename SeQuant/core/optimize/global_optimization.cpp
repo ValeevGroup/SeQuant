@@ -299,6 +299,15 @@ GlobalOptimizationReport global_optimize(
   bool journaling = false;
   std::vector<Saved> journal;
   std::unordered_set<std::size_t> journaled;
+  // The state of the usage entries before the journaled change. Restoring
+  // them (instead of re-deriving them) makes undoing exact
+  std::unordered_map<Key, std::optional<Usage>> usage_journal;
+  const auto touch = [&](const Key& k) {
+    if (!journaling || usage_journal.contains(k)) return;
+    auto it = usage.find(k);
+    usage_journal.emplace(
+        k, it == usage.end() ? std::nullopt : std::optional<Usage>(it->second));
+  };
   const auto note = [&](const Term& t) {
     if (!journaling) return;
     const std::size_t ti = static_cast<std::size_t>(&t - s.terms.data());
@@ -315,6 +324,7 @@ GlobalOptimizationReport global_optimize(
       t.owned_cost.push_back(t.nodes[i].cost);
     }
     for (std::size_t k = 0; k < t.owned.size(); ++k) {
+      touch(t.owned[k]);
       Usage& u = usage[t.owned[k]];
       if (u.count++ == 0) {
         u.cost = t.owned_cost[k];
@@ -328,6 +338,7 @@ GlobalOptimizationReport global_optimize(
     note(t);
     std::vector<Key> dropped;
     for (const Key& k : t.owned) {
+      touch(k);
       auto it = usage.find(k);
       SEQUANT_ASSERT(it != usage.end() && it->second.count > 0);
       if (--it->second.count == 0) {
@@ -347,6 +358,7 @@ GlobalOptimizationReport global_optimize(
     t.owned = std::move(keys);
     t.owned_cost = std::move(costs);
     for (std::size_t k = 0; k < t.owned.size(); ++k) {
+      touch(t.owned[k]);
       Usage& u = usage[t.owned[k]];
       if (u.count++ == 0) {
         u.cost = t.owned_cost[k];
@@ -354,6 +366,25 @@ GlobalOptimizationReport global_optimize(
         pool.available.insert(t.owned[k]);
       }
     }
+  };
+  // Restores what the journaled changes of the usage and of the terms'
+  // ownership altered
+  const auto rollback = [&](cost_t old_total) {
+    for (auto& [k, state] : usage_journal) {
+      if (state) {
+        usage[k] = *state;
+        pool.available.insert(k);
+      } else {
+        usage.erase(k);
+        pool.available.erase(k);
+      }
+    }
+    for (Saved& saved : journal) {
+      Term& t = s.terms[saved.term];
+      t.owned = std::move(saved.owned);
+      t.owned_cost = std::move(saved.owned_cost);
+    }
+    total = old_total;
   };
   const auto index_term = [&](std::size_t ti) {
     for (const auto& n : s.terms[ti].nodes) {
@@ -473,6 +504,7 @@ GlobalOptimizationReport global_optimize(
     journaling = true;
     journal.clear();
     journaled.clear();
+    usage_journal.clear();
     std::vector<std::pair<std::size_t, Term>> old_terms;
     std::vector<Key> worklist;
     bool ok = true;
@@ -514,10 +546,7 @@ GlobalOptimizationReport global_optimize(
       t.result = std::move(old.result);
       index_term(ti);
     }
-    for (auto it = journal.rbegin(); it != journal.rend(); ++it)
-      set_owned(s.terms[it->term], std::move(it->owned),
-                std::move(it->owned_cost));
-    SEQUANT_ASSERT(total == old_total);
+    rollback(old_total);
     return false;
   };
 
@@ -705,6 +734,7 @@ GlobalOptimizationReport global_optimize(
       journaling = guarded;
       journal.clear();
       journaled.clear();
+      usage_journal.clear();
       release(t);
 
       const cost_t old_cost = marginal(t);
@@ -753,10 +783,7 @@ GlobalOptimizationReport global_optimize(
         t.nodes = std::move(old_term.nodes);
         t.result = std::move(old_term.result);
         index_term(ti);
-        for (auto jt = journal.rbegin(); jt != journal.rend(); ++jt)
-          set_owned(s.terms[jt->term], std::move(jt->owned),
-                    std::move(jt->owned_cost));
-        SEQUANT_ASSERT(total == total_before);
+        rollback(total_before);
         continue;
       }
       ++changed;
