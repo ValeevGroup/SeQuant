@@ -56,7 +56,8 @@ added to the term as a separate cost node keyed by the canonical form, so that e
 fused term can consist of only two tensors (one remaining tensor and the sum), products of two tensors are optimized (and recorded in the pool)
 when fusion is enabled.
 
-Annealing, ``ProgressiveFreeze`` and ``Genetic`` share the term structure, the usage table and the repair, but not the moves. ``Genetic`` runs a
+``ProgressiveFreeze`` fixes the active terms one after the other and then runs the fusion moves described above until none is accepted
+(the fused terms are inactive during the freezing, so they are never selected). Annealing, ``ProgressiveFreeze`` and ``Genetic`` share the term structure, the usage table and the repair, but not the moves. ``Genetic`` runs a
 default ``CoordinateDescent`` (with the fusion moves if fusion is enabled) first. Its candidates are computed per term, also for the terms of the
 side of a fusion group that is not active after the descent (from the saved factorization input; the nets of a fused term are only known after
 optimizing it, so they are computed there and kept local to the genetic algorithm, so that block moves of the descent never see inactive terms). A

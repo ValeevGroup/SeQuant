@@ -138,7 +138,9 @@ Fusion is enabled with ``GlobalOptimizationOptions::fuse_permuted_terms`` and de
 - ``Genetic`` starts from a ``CoordinateDescent`` result that includes the fusion moves and has one more gene for every group (fused or not).
   Mutation flips it and crossover inherits it like the choice of a factorization; the terms of the side that is not selected do not contribute to the
   cost of a state.
-- ``ProgressiveFreeze`` does not support fusion yet; ``global_optimize`` throws if it is requested.
+- ``ProgressiveFreeze`` freezes the factorizations of the terms first (the terms of the groups unfused), and then makes the fusion moves one
+  group at a time until none lowers the total cost any more. Fusion is therefore decided given the frozen factorizations of the other terms
+  (the terms a move touches are re-optimized), not as part of the freezing order.
 
 Forming the sum is not seen by the objective function (it is a memory-bound operation, not a contraction), so it is charged separately:
 

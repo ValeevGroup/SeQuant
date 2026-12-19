@@ -61,6 +61,10 @@ struct CoordinateDescent {
 /// unconstrained optimum, and for each subnetwork it shares with other
 /// summands the optimum that contracts it as a block, if this is not more
 /// expensive).
+///
+/// With GlobalOptimizationOptions::fuse_permuted_terms the fusion of the groups
+/// is decided after all summands are fixed, one group at a time, as long as
+/// that lowers the total cost.
 struct ProgressiveFreeze {
   SEQUANT_DESIGNATED_INIT_ONLY;
   /// Maximum number of shared subnetworks per round for which the
@@ -143,7 +147,7 @@ struct GlobalOptimizationOptions {
   /// products of the individual tensors that other terms compute, a group is
   /// fused only if this pays off. Products of two tensors are taken into
   /// account for the cost of the terms (otherwise they are left untouched like
-  /// single tensors). Not supported by ProgressiveFreeze.
+  /// single tensors).
   bool fuse_permuted_terms = false;
 };
 

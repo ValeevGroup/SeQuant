@@ -397,10 +397,6 @@ GlobalOptimizationReport global_optimize(
 
   GlobalOptimizationReport report;
   const bool fuse = options.fuse_permuted_terms;
-  if (fuse && freeze)
-    throw Exception(
-        "global_optimize: fuse_permuted_terms is not supported by progressive "
-        "freezing");
 
   Structure s;
   std::vector<std::size_t> root_nodes;
@@ -1002,6 +998,17 @@ GlobalOptimizationReport global_optimize(
         optimize_term(other);
         base[tj] = marginal(other);
       }
+    }
+    // The terms are fixed; now decide which groups are fused, one move at a
+    // time (what is fixed stays as it is, except for what a move re-optimizes)
+    for (bool changed = fuse; changed;) {
+      changed = false;
+      for (FusionGroup& group : s.groups)
+        if (fusion_move(group)) {
+          changed = true;
+          ++report.n_changed;
+          ++report.n_fusion_moves;
+        }
     }
     if (total < best_total) {
       best_total = total;

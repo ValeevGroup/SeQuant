@@ -150,7 +150,7 @@ const std::vector<sequant::opt::GlobalMethod>& fusion_methods() {
   using namespace sequant::opt;
   static const std::vector<GlobalMethod> methods{
       CoordinateDescent{}, CoordinateDescent{.temperature = 10.0, .seed = 1},
-      Genetic{.seed = 1}};
+      ProgressiveFreeze{}, Genetic{.seed = 1}};
   return methods;
 }
 }  // namespace
