@@ -73,11 +73,11 @@ struct Term {
   std::vector<std::size_t> nets;
 };
 
-/// Terms that can be fused into one (see CoordinateDescent)
+/// Terms that can be fused into one (see CoordinateDescent). The group is fused
+/// if the term \c fused is active (and the members are not).
 struct FusionGroup {
   std::vector<std::size_t> members;
   std::size_t fused = 0;
-  bool on = false;
 };
 
 struct Structure {
@@ -786,10 +786,12 @@ GlobalOptimizationReport global_optimize(
   // and keep that only if the total cost decreases. \returns whether the move
   // was kept.
   const auto fusion_move = [&](FusionGroup& group) {
+    // Whether the group is fused is whether its fused term is active
+    const bool fused = s.terms[group.fused].active;
     const std::vector<std::size_t> from =
-        group.on ? std::vector<std::size_t>{group.fused} : group.members;
+        fused ? std::vector<std::size_t>{group.fused} : group.members;
     const std::vector<std::size_t> to =
-        group.on ? group.members : std::vector<std::size_t>{group.fused};
+        fused ? group.members : std::vector<std::size_t>{group.fused};
 
     const cost_t old_total = total;
     journaling = true;
@@ -840,10 +842,7 @@ GlobalOptimizationReport global_optimize(
     }
     journaling = false;
 
-    if (ok && total < old_total) {
-      group.on = !group.on;
-      return true;
-    }
+    if (ok && total < old_total) return true;
 
     // Undo
     for (const Old& old : old_terms) {
