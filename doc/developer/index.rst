@@ -14,5 +14,6 @@ repeats, the :doc:`User Guide </user/guide/index>`, which covers the public API 
    wick
    tnc
    cost_model
+   global_optimization
    batched_evaluation
    export

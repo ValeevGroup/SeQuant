@@ -63,16 +63,98 @@ Optimizing the summands together
 
 Choosing the best contraction order for every product on its own can miss that a different (even slightly more expensive) order lets
 several products compute the same intermediate only once. :func:`sequant::opt::global_optimize` takes the summands of a set of expressions
-and chooses their factorizations together, with the cost being that of all *distinct* subexpressions (the cost that
-:ref:`common-subexpression elimination <external_interface_step_kinds>` can recover). The methods, selected by
-``GlobalOptimizationOptions::method``, are
+and chooses their factorizations together. Every root is replaced by its optimized version.
 
-- ``CoordinateDescent`` (default): repeatedly re-factorizes one summand given what all others compute, optionally with block moves, monotone
-  sweeps and simulated annealing,
-- ``ProgressiveFreeze``: fixes the summands one after the other, the most expensive first (A. Hartono et al., ICCS 2006,
-  `doi:10.1007/11758501_39 <https://doi.org/10.1007/11758501_39>`_), and
-- ``Genetic``: a genetic algorithm (A. Engels-Putzka and M. Hanrath, J. Chem. Phys. 134, 124106 (2011),
-  `doi:10.1063/1.3561739 <https://doi.org/10.1063/1.3561739>`_).
+**Objective.** The cost of a choice of factorizations is the cost of all *distinct* subexpressions: an intermediate that several summands compute
+is counted once. This is the cost that a subsequent common-subexpression elimination
+(:func:`sequant::opt::eliminate_common_subexpressions`) can recover, so the optimization is meant to be followed by it. The objective function in
+``GlobalOptimizationOptions::optimize`` must be additive (``ObjectiveProperties::additive``; e.g. ``DenseFLOPs`` and ``DenseTimeSpace``, but not
+``DenseSpaceTime``), otherwise :class:`sequant::Exception` is thrown. If the optimization is not followed by common-subexpression elimination,
+set ``GlobalOptimizationOptions::share_subexpressions`` to false: every summand then pays for everything it computes, whether or not another
+summand computes the same.
 
-Methods with a random component report the seed they used so that a run can be reproduced. A lower operation count does not necessarily mean a
-shorter runtime: how much a method gains depends on the expressions at hand.
+Sums nested in products stay sums; their summands take part as summands of their own. Summands of fewer than three tensors are left untouched
+(unless they are fused, see below).
+
+Modes
+~~~~~
+
+The mode is selected by ``GlobalOptimizationOptions::method``. None of them guarantees a global optimum; a lower operation count does not
+necessarily mean a shorter runtime, and how much a mode gains depends on the expressions at hand.
+
+``CoordinateDescent`` (default)
+  Every summand starts from its own optimum, given what the summands before it compute. Then the summands are re-optimized one after the other
+  against what *all* the others compute (which is free for them), until a sweep changes nothing or ``max_iterations`` sweeps were done. Options:
+
+  - ``block_moves`` (true): after each sweep, a subnetwork that several summands contain but do not all compute is made a block in all of them
+    at once, which is kept only if the total cost drops. This finds improvements that no summand finds on its own, because each prefers its own
+    contraction order.
+  - ``monotone`` (false): a new factorization of a summand is kept only if the *total* cost drops (by default it is kept if it is cheaper for the
+    summand given what the others compute, which can make other summands more expensive). Guarantees termination.
+  - ``temperature``, ``cooling``, ``seed``: simulated annealing (Metropolis acceptance, N. Metropolis et al., J. Chem. Phys. 21, 1087 (1953),
+    `doi:10.1063/1.1699114 <https://doi.org/10.1063/1.1699114>`_; geometric cooling, S. Kirkpatrick et al., Science 220, 671 (1983),
+    `doi:10.1126/science.220.4598.671 <https://doi.org/10.1126/science.220.4598.671>`_). With a ``temperature``, a change that raises the total
+    cost by p percent is still kept with probability exp(-p / temperature) (useful values: 1 to 100), the temperature of sweep k being
+    ``temperature * cooling^k``. The best state seen is returned. The seed of the random number generator is chosen at random if not given and
+    is reported (``GlobalOptimizationReport::seed``) so that a run can be reproduced.
+  - ``fuse_permuted_terms`` (false): see :ref:`optimize-global-fusion`.
+
+``ProgressiveFreeze``
+  Fixes the factorization of the summands one after the other, the most expensive first (A. Hartono et al., ICCS 2006,
+  `doi:10.1007/11758501_39 <https://doi.org/10.1007/11758501_39>`_). In every round the summand that is most expensive given what the fixed ones
+  compute is selected, and among its factorizations of that cost the one is fixed that lowers the cost of the remaining summands the most (the
+  unconstrained optimum, and for each subnetwork it shares with others the optimum that contracts it as a block). ``max_candidates`` limits the
+  number of shared subnetworks that are tried per round (0: all).
+
+``Genetic``
+  A genetic algorithm (A. Engels-Putzka and M. Hanrath, J. Chem. Phys. 134, 124106 (2011),
+  `doi:10.1063/1.3561739 <https://doi.org/10.1063/1.3561739>`_). A state selects one factorization out of a list of candidates for every
+  summand. It starts from the result of ``CoordinateDescent`` (with default options); every generation, ``reproduction`` new states per member of
+  the ``population`` are made by crossover and mutated (probability ``mutation`` percent, decreasing to zero), and the best states survive except
+  for a share of ``exchange`` percent drawn from the rest to keep the variability. ``generations`` is the number of generations; the seed works as
+  for annealing.
+
+``fuse_permuted_terms`` is only available for ``CoordinateDescent``. Fusion changes which terms exist, and only the coordinate descent has a
+move that can switch between the sets of terms (and undo it); the other two modes choose among factorizations of a fixed set of terms.
+This is a limitation of the implementation, not a principled one.
+
+.. _optimize-global-fusion:
+
+Fusing permuted terms
+~~~~~~~~~~~~~~~~~~~~~
+
+Summands that are the same product except that one tensor appears in different index orders can be written as one product with a sum as a factor,
+
+.. math::
+
+   R\,T[p_1] + R\,T[p_2] \;\to\; R\,\bigl(T[p_1] + T[p_2]\bigr),
+
+which replaces one contraction by a (much cheaper) addition. Whether this pays off depends on the rest of the expressions: the fused term cannot use
+a product of ``R`` with the individual ``T[p]`` that another summand computes, so fusing can make the total more expensive. With
+``CoordinateDescent::fuse_permuted_terms`` the optimizer therefore treats the fusion as an alternative of the summands it replaces: after each
+sweep, one group of summands at a time is fused (or split again) and the change is kept if the total cost drops. This is why fusion belongs into
+the global optimization rather than being done beforehand. The groups can be listed with :func:`sequant::find_permuted_term_groups`; the
+function :func:`sequant::factor_permuted_terms` fuses all of them unconditionally.
+
+Forming the sum is not seen by the objective function (it is a memory-bound operation, not a contraction), so it is charged separately:
+
+.. math::
+
+   \mathrm{size}(S)\cdot c_{\mathrm{sum}}\cdot\bigl(n_{\mathrm{summands}} + n_{\mathrm{distinct}}\bigr),
+
+with :math:`\mathrm{size}(S)` the number of elements of the sum, :math:`n_{\mathrm{distinct}}` the number of distinct tensors among the summands
+and :math:`c_{\mathrm{sum}}` = ``GlobalOptimizationOptions::sum_element_cost`` (default 16), the cost of touching one element relative to one
+operation of the objective. Index orders of one tensor count once, so symmetrizing one tensor is cheaper than adding different tensors. Equal
+sums are paid for once, whatever their indices are called. The default is an estimate from a single measurement (throughput of a matrix
+multiplication against that of a permuted accumulation) and depends on the hardware and the objective function; adjust it if the cost of
+additions is under- or overestimated. The charge only applies if fusion is enabled.
+
+Cost of the optimization
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+The result is a local optimum of the moves above and may depend on the seed. The time is dominated by the single-term optimizations, which are
+exponential in the number of tensors of one term (as for :func:`sequant::optimize`) and polynomial in the number of terms: at most
+``max_iterations`` sweeps, each re-optimizing every summand once plus the block and fusion moves, i.e. about
+:math:`O\bigl(\mathrm{iterations}\cdot(T + B\,T + G)\cdot 3^n\bigr)` for :math:`T` summands of at most :math:`n` tensors,
+:math:`B` shared subnetworks and :math:`G` fusion groups, as an upper bound (see :doc:`/developer/global_optimization` for the derivation; it is
+not a measurement). ``GlobalOptimizationReport`` lists what was done (sweeps, accepted changes, block and fusion moves, costs before and after).
