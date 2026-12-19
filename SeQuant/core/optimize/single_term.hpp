@@ -263,7 +263,9 @@ ExprPtr single_term_opt(
   using ranges::views::reverse;
 
   if (out_axes) out_axes->clear();
-  if (prod.factors().size() < 3) {
+  // The contraction of two tensors has no alternative, but the cross-term pool
+  // wants to know what it costs and which subnetwork it computes
+  if (prod.factors().size() < (pool ? 2 : 3)) {
     // No DP needed for < 3 factors, but out_axes must still carry one entry per
     // contraction node (= #tensor factors - 1), or the caller's concatenated
     // node_batch_axes ends up one short of what binarize emits (binarize folds
