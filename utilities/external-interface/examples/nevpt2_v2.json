@@ -30,6 +30,12 @@
 				},
 				"replay": {
 					"default": null
+				},
+				"global": {
+					"default": {
+						"method": "coordinate_descent",
+						"fuse_terms": true
+					}
 				}
 			},
 			"steps": [
@@ -39,6 +45,7 @@
 					"inputs": "${source}",
 					"options": {
 						"objective": "DenseFLOPs",
+						"global": "${global}",
 						"replay": "${replay}"
 					}
 				},
@@ -199,17 +206,13 @@
 		{
 			"id": "cse",
 			"kind": "cse",
-			"inputs": "with_deps",
-			"options": {
-				"nested": false
-			}
+			"inputs": "with_deps"
 		},
 		{
 			"id": "cse_ecc",
 			"kind": "cse",
 			"inputs": "with_deps.ecc",
 			"options": {
-				"nested": false,
 				"merge_inputs": true
 			},
 			"outputs": {
@@ -221,7 +224,6 @@
 			"kind": "cse",
 			"inputs": "with_deps.ecc0",
 			"options": {
-				"nested": false,
 				"merge_inputs": true
 			},
 			"outputs": {
@@ -244,7 +246,6 @@
 				"with_deps.res2_s2"
 			],
 			"options": {
-				"nested": false,
 				"merge_inputs": true
 			},
 			"outputs": {
@@ -273,9 +274,28 @@
 			}
 		},
 		{
+			"template": "optimized_tree",
+			"id": "plain",
+			"parameters": {
+				"source": [
+					"traced.en",
+					"biorth"
+				],
+				"global": null
+			}
+		},
+		{
+			"id": "plain_deps",
+			"kind": "dependencies",
+			"inputs": "plain_tree",
+			"options": {
+				"autodetect": true
+			}
+		},
+		{
 			"id": "batched",
 			"kind": "batch_indices",
-			"inputs": "with_deps",
+			"inputs": "plain_deps",
 			"options": {
 				"selection_strategy": "largest"
 			}
