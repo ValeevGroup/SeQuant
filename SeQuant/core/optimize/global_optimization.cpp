@@ -972,7 +972,7 @@ GlobalOptimizationReport global_optimize(
           const Term& c = candidates[ci];
           std::vector<Key> added;
           for (std::size_t i : charged(c))
-            if (pool.available.insert(c.nodes[i].sid).second)
+            if (share && pool.available.insert(c.nodes[i].sid).second)
               added.push_back(c.nodes[i].sid);
           cost_t profit = 0;
           for (std::size_t tj : affected(ti, nets_of(c))) {
@@ -1214,7 +1214,8 @@ GlobalOptimizationReport global_optimize(
       cost_t sum = 0;
       for (std::size_t k = 0; k < n; ++k)
         for (const auto& [sid, c] : cands[flat_terms[k]][g[k]].sig)
-          if (seen.insert(sid).second) sum += c;
+          if (seen.insert(own_key(s.terms[flat_terms[k]], sid)).second)
+            sum += c;
       return sum;
     };
     const auto pick = [&](std::size_t bound) {
@@ -1223,7 +1224,7 @@ GlobalOptimizationReport global_optimize(
     // The best factorization of term k given what the others of g compute
     const auto greedy = [&](Genome& g, std::size_t k) {
       pool.available.clear();
-      for (std::size_t j = 0; j < n; ++j)
+      for (std::size_t j = 0; j < n && share; ++j)
         if (j != k)
           for (const auto& e : cands[flat_terms[j]][g[j]].sig)
             pool.available.insert(e.first);

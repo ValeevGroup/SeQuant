@@ -102,14 +102,21 @@ TEST_CASE("global optimization", "[optimize][global]") {
       return std::vector<ExprPtr>{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
                                   deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};
     };
-    auto shared_roots = make();
-    const auto shared = opt::global_optimize(shared_roots);
+    const std::vector<opt::GlobalMethod> methods{opt::CoordinateDescent{},
+                                                 opt::ProgressiveFreeze{},
+                                                 opt::Genetic{.seed = 1}};
+    for (const opt::GlobalMethod& method : methods) {
+      CAPTURE(method.index());
+      opt::GlobalOptimizationOptions opts;
+      opts.method = method;
+      auto shared_roots = make();
+      const auto shared = opt::global_optimize(shared_roots, opts);
 
-    opt::GlobalOptimizationOptions opts;
-    opts.share_subexpressions = false;
-    auto independent_roots = make();
-    const auto independent = opt::global_optimize(independent_roots, opts);
-    REQUIRE(independent.cost_global > shared.cost_global);
+      opts.share_subexpressions = false;
+      auto independent_roots = make();
+      const auto independent = opt::global_optimize(independent_roots, opts);
+      REQUIRE(independent.cost_global > shared.cost_global);
+    }
   }
 }
 
