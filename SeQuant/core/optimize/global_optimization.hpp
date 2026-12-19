@@ -33,6 +33,19 @@ struct CoordinateDescent {
   /// cost decreases (rather than only the cost of this term given what the
   /// others compute). Guarantees termination.
   bool monotone = false;
+  /// Whether the summands of a sum that are the same product except that one
+  /// tensor appears in different index orders (see
+  /// find_permuted_term_groups) may be fused into one product with a sum of
+  /// these tensors as a factor, `R T[p1] + R T[p2] -> R (T[p1] + T[p2])`. Every
+  /// sweep over the summands is followed by a pass that fuses (or splits
+  /// again) one group of terms at a time and keeps this only if the total cost
+  /// decreases. Since the sum is paid for (see
+  /// GlobalOptimizationOptions::sum_element_cost) and a fused term cannot use
+  /// the products of the individual tensors that other terms compute, a group
+  /// is fused only if this pays off. Products of two tensors are taken into
+  /// account for the cost of the terms (otherwise they are left untouched like
+  /// single tensors).
+  bool fuse_permuted_terms = false;
   /// Simulated annealing (Metropolis acceptance, doi:10.1063/1.1699114;
   /// Kirkpatrick et al., doi:10.1126/science.220.4598.671): if set, a
   /// re-factorization that raises the total cost is still kept with probability
@@ -112,11 +125,23 @@ struct GlobalOptimizationOptions {
   OptimizeOptions optimize = {.objective_function =
                                   ObjectiveFunction::DenseTimeSpace};
   GlobalMethod method = CoordinateDescent{};
+  /// Cost of touching one element of a tensor in a memory-bound operation, in
+  /// units of the objective function (for FLOPs: an operation counts as one
+  /// FLOP, a dgemm of 20 GFlop/s versus about 10^9 elements per second for
+  /// permuted accumulation or loading is a factor of 20). Forming a sum of
+  /// tensors with the shape of the result touches every element of the result
+  /// once per summand (permuted accumulation) and once more for every
+  /// distinct tensor among the summands (loading it), so symmetrizing a
+  /// single tensor is cheaper than adding different ones. A sum that appears
+  /// in several terms is paid for once. Applies to the sum factors of products
+  /// that are optimized.
+  std::size_t sum_element_cost = 16;
   /// Whether a subexpression that several terms have in common is computed
   /// once, i.e. is free for all but the first term (what a subsequent common
   /// subexpression elimination achieves). If false, the terms are independent
   /// of each other: the objective is the sum of the costs of the terms. Useful
-  /// for code without common subexpression elimination.
+  /// for code without common subexpression elimination, e.g. to decide whether
+  /// terms are fused.
   bool share_subexpressions = true;
 };
 
@@ -133,6 +158,11 @@ struct GlobalOptimizationReport {
   std::size_t n_changed = 0;
   /// Number of accepted block moves (included in n_changed)
   std::size_t n_block_moves = 0;
+  /// Number of groups of terms that are fused in the result (see
+  /// CoordinateDescent::fuse_permuted_terms) and the number of fusions or
+  /// splits that were made (included in n_changed)
+  std::size_t n_fused_groups = 0;
+  std::size_t n_fusion_moves = 0;
   /// Cost of all distinct subexpressions after the first pass, in which the
   /// terms are optimized one after the other, each against the subexpressions
   /// the previous ones compute (what sequential optimization achieves)
@@ -153,7 +183,9 @@ struct GlobalOptimizationReport {
 /// after common subexpression elimination across all summands of all roots --
 /// is minimal. Sums nested in products stay sums (their summands take part as
 /// terms of their own), nested products are flattened. Terms with fewer than
-/// three factors are left untouched.
+/// three factors are left untouched, unless
+/// CoordinateDescent::fuse_permuted_terms is set: then products of two tensors
+/// are optimized as well, as they may be shared with fused terms.
 ///
 /// Each root is replaced by its optimized version.
 ///

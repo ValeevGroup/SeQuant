@@ -61,6 +61,8 @@ class OptimizationStep
     MergeInputs merge;
     bool report = false;
     bool share_subexpressions = true;
+    std::size_t sum_element_cost =
+        opt::GlobalOptimizationOptions{}.sum_element_cost;
   };
   std::optional<GlobalSettings> global_;
 
