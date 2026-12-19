@@ -9,6 +9,7 @@
 #include <SeQuant/core/optimize/single_term.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -110,6 +111,134 @@ TEST_CASE("global optimization", "[optimize][global]") {
     const auto independent = opt::global_optimize(independent_roots, opts);
     REQUIRE(independent.cost_global > shared.cost_global);
   }
+}
+
+namespace {
+/// Whether \p expr has a product with a sum of tensors of label \p label as a
+/// factor
+bool has_sum_of(const sequant::ExprPtr& expr, std::wstring_view label) {
+  using namespace sequant;
+  if (expr.is<Product>()) {
+    for (const auto& f : expr.as<Product>().factors())
+      if (f.is<Sum>() && f.as<Sum>().size() >= 2 &&
+          std::ranges::all_of(f.as<Sum>().summands(), [&](const ExprPtr& t) {
+            return (t.is<Product>() && t.as<Product>().factors().size() == 1 &&
+                    t.as<Product>().factors()[0].is<Tensor>() &&
+                    t.as<Product>().factors()[0].as<Tensor>().label() ==
+                        label) ||
+                   (t.is<Tensor>() && t.as<Tensor>().label() == label);
+          }))
+        return true;
+  }
+  if (expr.is<Product>() || expr.is<Sum>())
+    for (const auto& f : *expr)
+      if (has_sum_of(f, label)) return true;
+  return false;
+}
+}  // namespace
+
+TEST_CASE("fusion of permuted terms", "[optimize][global]") {
+  using namespace sequant;
+
+  const auto input = [](std::initializer_list<const wchar_t*> terms) {
+    std::wstring text;
+    for (const wchar_t* t : terms) text += t;
+    return std::vector<ExprPtr>{deserialize(text)};
+  };
+  const wchar_t* t1 =
+      L" + 4 A{a3;a2}:N-N-N T1{a2;i2}:N-N-N g{i2,i1;a3,a1}:N-S-S";
+  const wchar_t* t2 =
+      L" - 2 A{a3;a2}:N-N-N T1{a2;i2}:N-N-N g{i1,i2;a3,a1}:N-S-S";
+  opt::GlobalOptimizationOptions opts;
+  opt::CoordinateDescent descent;
+  descent.fuse_permuted_terms = true;
+  opts.method = descent;
+
+  SECTION("terms that share nothing are fused") {
+    auto roots = input({t1, t2});
+    opts.sum_element_cost = 0;
+    const auto report = opt::global_optimize(roots, opts);
+    REQUIRE(report.n_fused_groups == 1);
+    REQUIRE(report.n_fusion_moves >= 1);
+    REQUIRE(has_sum_of(roots.front(), L"g"));
+    REQUIRE(report.cost_global < report.cost_standalone);
+  }
+
+  SECTION("nothing is fused without the option") {
+    auto roots = input({t1, t2});
+    const auto report = opt::global_optimize(roots);
+    REQUIRE(report.n_fused_groups == 0);
+    REQUIRE_FALSE(has_sum_of(roots.front(), L"g"));
+  }
+
+  SECTION("an expensive sum prevents the fusion") {
+    auto roots = input({t1, t2});
+    opts.sum_element_cost = 1000000;
+    const auto report = opt::global_optimize(roots, opts);
+    REQUIRE(report.n_fused_groups == 0);
+    REQUIRE_FALSE(has_sum_of(roots.front(), L"g"));
+  }
+
+  SECTION("products that other expressions use as well are not given up") {
+    // T1 g in both orders is needed on its own as well
+    opts.sum_element_cost = 0;
+    std::vector<ExprPtr> roots{
+        deserialize(L" + 4 T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"
+                    L" - 2 T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S"),
+        deserialize(L"T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"),
+        deserialize(L"T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S")};
+    const auto report = opt::global_optimize(roots, opts);
+    REQUIRE(report.n_fused_groups == 0);
+    REQUIRE_FALSE(has_sum_of(roots.front(), L"g"));
+  }
+}
+
+TEST_CASE("sums of permuted tensors in one product", "[optimize][global]") {
+  using namespace sequant;
+  // Both sums have the same structure but different indices: they must not be
+  // mistaken for each other
+  const ExprPtr original = deserialize(
+      L"(g{i2,i1;a3,a1}:N-S-S - g{i1,i2;a3,a1}:N-S-S)"
+      L" (g{i4,i3;a4,a2}:N-S-S - g{i3,i4;a4,a2}:N-S-S)"
+      L" T1{a1;i3}:N-N-N T2{a2;i2}:N-N-N");
+  for (const bool fuse : {false, true}) {
+    CAPTURE(fuse);
+    std::vector<ExprPtr> roots{original->clone()};
+    opt::CoordinateDescent descent;
+    descent.fuse_permuted_terms = fuse;
+    opt::GlobalOptimizationOptions opts;
+    opts.method = descent;
+    opt::global_optimize(roots, opts);
+
+    ExprPtr diff = ex<Sum>(ExprPtrList{
+        roots.front()->clone(),
+        ex<Product>(Constant::scalar_type{-1}, ExprPtrList{original->clone()},
+                    Product::Flatten::No)});
+    expand(diff);
+    simplify(diff);
+    REQUIRE(((diff.is<Constant>() && diff.as<Constant>().value() == 0) ||
+             (diff.is<Sum>() && diff.as<Sum>().size() == 0)));
+  }
+}
+
+TEST_CASE("fusion without sharing", "[optimize][global]") {
+  using namespace sequant;
+  // The products T1 g are needed on their own as well, which is no reason to
+  // keep the terms apart if nothing is computed once for several terms
+  std::vector<ExprPtr> roots{
+      deserialize(L" + 4 T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"
+                  L" - 2 T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S"),
+      deserialize(L"T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"),
+      deserialize(L"T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S")};
+  opt::CoordinateDescent descent;
+  descent.fuse_permuted_terms = true;
+  opt::GlobalOptimizationOptions opts;
+  opts.method = descent;
+  opts.sum_element_cost = 0;
+  opts.share_subexpressions = false;
+  const auto report = opt::global_optimize(roots, opts);
+  REQUIRE(report.n_fused_groups == 1);
+  REQUIRE(has_sum_of(roots.front(), L"g"));
 }
 
 TEST_CASE("progressive freezing", "[optimize][global]") {
