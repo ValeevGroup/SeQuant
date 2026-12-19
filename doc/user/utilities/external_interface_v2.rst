@@ -946,7 +946,7 @@ labels given in :code:`index_spaces`:
      - No
    * - :code:`fuse_terms`
      - Whether to decide for groups of summands that only differ by an index permutation of one tensor whether to fuse them into one product with a
-       sum of the tensors (see below). Only supported by :code:`coordinate_descent`.
+       sum of the tensors (see below). Not supported by :code:`progressive_freeze`.
      - false
      - No
    * - :code:`share_subexpressions`

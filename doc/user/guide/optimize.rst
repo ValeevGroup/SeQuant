@@ -113,10 +113,6 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
   for a share of ``exchange`` percent drawn from the rest to keep the variability. ``generations`` is the number of generations; the seed works as
   for annealing.
 
-``GlobalOptimizationOptions::fuse_permuted_terms`` (see :ref:`optimize-global-fusion`) is currently only supported by ``CoordinateDescent``. Fusion changes which terms exist, and only the coordinate descent has a
-move that can switch between the sets of terms (and undo it); the other two modes choose among factorizations of a fixed set of terms.
-This is a limitation of the implementation, not a principled one.
-
 .. _optimize-global-fusion:
 
 Fusing permuted terms
@@ -134,6 +130,15 @@ a product of ``R`` with the individual ``T[p]`` that another summand computes, s
 sweep, one group of summands at a time is fused (or split again) and the change is kept if the total cost drops. This is why fusion belongs into
 the global optimization rather than being done beforehand. The groups can be listed with :func:`sequant::find_permuted_term_groups`; the
 function :func:`sequant::factor_permuted_terms` fuses all of them unconditionally.
+
+Fusion is enabled with ``GlobalOptimizationOptions::fuse_permuted_terms`` and decided by the mode that is used:
+
+- ``CoordinateDescent`` fuses or splits one group at a time after each sweep, as described above (with annealing as well; fusion moves are only
+  kept if the total cost drops).
+- ``Genetic`` starts from a ``CoordinateDescent`` result that includes the fusion moves and has one more gene for every group (fused or not).
+  Mutation flips it and crossover inherits it like the choice of a factorization; the terms of the side that is not selected do not contribute to the
+  cost of a state.
+- ``ProgressiveFreeze`` does not support fusion yet; ``global_optimize`` throws if it is requested.
 
 Forming the sum is not seen by the objective function (it is a memory-bound operation, not a contraction), so it is charged separately:
 

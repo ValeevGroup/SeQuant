@@ -57,8 +57,10 @@ fused term can consist of only two tensors (one remaining tensor and the sum), p
 when fusion is enabled.
 
 Annealing, ``ProgressiveFreeze`` and ``Genetic`` share the term structure, the usage table and the repair, but not the moves. ``Genetic`` runs a
-default ``CoordinateDescent`` first and works on a fixed set of terms, which is why fusion is not available there (nor for ``ProgressiveFreeze``,
-which fixes terms one after the other and cannot revisit the set of terms).
+default ``CoordinateDescent`` (with the fusion moves if fusion is enabled) first. Its candidates are computed per term, also for the terms of the
+side of a fusion group that is not active after the descent (from the saved factorization input; the nets of a fused term are only known after
+optimizing it, so they are computed there and kept local to the genetic algorithm, so that block moves of the descent never see inactive terms). A
+state has one gene per term (the candidate) and one per group (fused or not), and its cost is that of the distinct nodes of the active terms.
 
 Termination
 -----------

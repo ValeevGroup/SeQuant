@@ -1,4 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 
 #include "catch2_sequant.hpp"
 
@@ -142,10 +144,22 @@ bool has_sum_of(const sequant::ExprPtr& expr, std::wstring_view label) {
       if (has_sum_of(f, label)) return true;
   return false;
 }
+
+/// The methods that support fusion
+const std::vector<sequant::opt::GlobalMethod>& fusion_methods() {
+  using namespace sequant::opt;
+  static const std::vector<GlobalMethod> methods{
+      CoordinateDescent{}, CoordinateDescent{.temperature = 10.0, .seed = 1},
+      Genetic{.seed = 1}};
+  return methods;
+}
 }  // namespace
 
 TEST_CASE("fusion of permuted terms", "[optimize][global]") {
   using namespace sequant;
+  const std::size_t method_index =
+      GENERATE(range(std::size_t{0}, fusion_methods().size()));
+  CAPTURE(method_index);
 
   const auto input = [](std::initializer_list<const wchar_t*> terms) {
     std::wstring text;
@@ -157,6 +171,7 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
   const wchar_t* t2 =
       L" - 2 A{a3;a2}:N-N-N T1{a2;i2}:N-N-N g{i1,i2;a3,a1}:N-S-S";
   opt::GlobalOptimizationOptions opts;
+  opts.method = fusion_methods()[method_index];
   opts.fuse_permuted_terms = true;
 
   SECTION("terms that share nothing are fused") {
@@ -171,7 +186,8 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
 
   SECTION("nothing is fused without the option") {
     auto roots = input({t1, t2});
-    const auto report = opt::global_optimize(roots);
+    opts.fuse_permuted_terms = false;
+    const auto report = opt::global_optimize(roots, opts);
     REQUIRE(report.n_fused_groups == 0);
     REQUIRE_FALSE(has_sum_of(roots.front(), L"g"));
   }
@@ -182,6 +198,17 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
     const auto report = opt::global_optimize(roots, opts);
     REQUIRE(report.n_fused_groups == 0);
     REQUIRE_FALSE(has_sum_of(roots.front(), L"g"));
+  }
+
+  SECTION("the genetic algorithm is not worse than the descent") {
+    opts.sum_element_cost = 0;
+    auto descent_roots = input({t1, t2});
+    opts.method = opt::CoordinateDescent{};
+    const auto descent = opt::global_optimize(descent_roots, opts);
+    auto genetic_roots = input({t1, t2});
+    opts.method = opt::Genetic{.seed = 3};
+    const auto genetic = opt::global_optimize(genetic_roots, opts);
+    REQUIRE(genetic.cost_global <= descent.cost_global);
   }
 
   SECTION("products that other expressions use as well are not given up") {
@@ -200,6 +227,9 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
 
 TEST_CASE("sums of permuted tensors in one product", "[optimize][global]") {
   using namespace sequant;
+  const std::size_t method_index =
+      GENERATE(range(std::size_t{0}, fusion_methods().size()));
+  CAPTURE(method_index);
   // Both sums have the same structure but different indices: they must not be
   // mistaken for each other
   const ExprPtr original = deserialize(
@@ -210,6 +240,7 @@ TEST_CASE("sums of permuted tensors in one product", "[optimize][global]") {
     CAPTURE(fuse);
     std::vector<ExprPtr> roots{original->clone()};
     opt::GlobalOptimizationOptions opts;
+    opts.method = fusion_methods()[method_index];
     opts.fuse_permuted_terms = fuse;
     opt::global_optimize(roots, opts);
 
@@ -226,6 +257,9 @@ TEST_CASE("sums of permuted tensors in one product", "[optimize][global]") {
 
 TEST_CASE("fusion without sharing", "[optimize][global]") {
   using namespace sequant;
+  const std::size_t method_index =
+      GENERATE(range(std::size_t{0}, fusion_methods().size()));
+  CAPTURE(method_index);
   // The products T1 g are needed on their own as well, which is no reason to
   // keep the terms apart if nothing is computed once for several terms
   std::vector<ExprPtr> roots{
@@ -234,6 +268,7 @@ TEST_CASE("fusion without sharing", "[optimize][global]") {
       deserialize(L"T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"),
       deserialize(L"T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S")};
   opt::GlobalOptimizationOptions opts;
+  opts.method = fusion_methods()[method_index];
   opts.fuse_permuted_terms = true;
   opts.sum_element_cost = 0;
   opts.share_subexpressions = false;

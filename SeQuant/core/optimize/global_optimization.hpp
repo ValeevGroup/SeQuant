@@ -83,6 +83,10 @@ struct ProgressiveFreeze {
 /// consists of the best states except for a share of \c exchange percent, which
 /// is drawn from the remaining ones to keep the genetic variability. The best
 /// state is returned.
+///
+/// With GlobalOptimizationOptions::fuse_permuted_terms every group of terms
+/// that can be fused is one more gene of a state (fused or not); the terms of
+/// the side that is not selected do not contribute to its cost.
 struct Genetic {
   SEQUANT_DESIGNATED_INIT_ONLY;
   /// Number of states in the population
@@ -139,7 +143,7 @@ struct GlobalOptimizationOptions {
   /// products of the individual tensors that other terms compute, a group is
   /// fused only if this pays off. Products of two tensors are taken into
   /// account for the cost of the terms (otherwise they are left untouched like
-  /// single tensors). Only supported by CoordinateDescent.
+  /// single tensors). Not supported by ProgressiveFreeze.
   bool fuse_permuted_terms = false;
 };
 

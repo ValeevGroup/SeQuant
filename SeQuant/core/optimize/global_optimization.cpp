@@ -397,10 +397,10 @@ GlobalOptimizationReport global_optimize(
 
   GlobalOptimizationReport report;
   const bool fuse = options.fuse_permuted_terms;
-  if (fuse && (freeze || genetic))
+  if (fuse && freeze)
     throw Exception(
-        "global_optimize: fuse_permuted_terms requires the coordinate "
-        "descent method");
+        "global_optimize: fuse_permuted_terms is not supported by progressive "
+        "freezing");
 
   Structure s;
   std::vector<std::size_t> root_nodes;
@@ -1144,7 +1144,9 @@ GlobalOptimizationReport global_optimize(
     // Genetic algorithm after A. Engels-Putzka and M. Hanrath, J. Chem. Phys.
     // 134, 124106 (2011), doi:10.1063/1.3561739, Sec. III D. A state picks one
     // of the candidate factorizations of every term. The coordinate descent
-    // result is the starting point (and the first candidate of every term).
+    // result is the starting point (and the first candidate of every term). A
+    // fusion group is one more gene: whether it is fused. Terms of the side of
+    // a group that is not selected do not take part in the cost.
     pool.available.clear();
     struct Cand {
       ExprPtr result;
@@ -1152,9 +1154,29 @@ GlobalOptimizationReport global_optimize(
       /// distinct (id, cost) of the nodes, sorted by id
       std::vector<std::pair<Key, cost_t>> sig;
     };
+    // Terms that can take part: the active ones and those of the other side of
+    // a fusion group
     std::vector<std::size_t> flat_terms;
     for (std::size_t ti = 0; ti < s.terms.size(); ++ti)
-      if (s.terms[ti].flat) flat_terms.push_back(ti);
+      if (s.terms[ti].flat || s.terms[ti].flat_saved) flat_terms.push_back(ti);
+    const std::size_t n = flat_terms.size();
+    const std::size_t n_groups = s.groups.size();
+    // The group of a term (as an index into s.groups) and whether the term is
+    // the fused one
+    constexpr std::size_t no_group = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> group_of(n, no_group);
+    std::vector<bool> is_fused_side(n, false);
+    for (std::size_t k = 0; k < n; ++k)
+      for (std::size_t gi = 0; gi < n_groups; ++gi) {
+        const FusionGroup& group = s.groups[gi];
+        if (flat_terms[k] == group.fused) {
+          group_of[k] = gi;
+          is_fused_side[k] = true;
+        } else if (std::ranges::find(group.members, flat_terms[k]) !=
+                   group.members.end()) {
+          group_of[k] = gi;
+        }
+      }
     std::vector<std::vector<Cand>> cands(s.terms.size());
     const auto add_cand = [&](std::size_t ti, const Term& t) -> std::size_t {
       Cand c;
@@ -1180,16 +1202,30 @@ GlobalOptimizationReport global_optimize(
       return v.size() - 1;
     };
     // Candidates: the stage-1 factorization, the optimum of the term on its
-    // own and the optimum with each shared subnetwork as a block
+    // own and the optimum with each shared subnetwork as a block. A term that
+    // is not active has no factorization yet: its own optimum comes first.
     for (std::size_t ti : flat_terms) {
-      add_cand(ti, s.terms[ti]);
+      Term base = s.terms[ti];
+      std::vector<std::size_t> nets = base.nets;
+      if (base.flat) {
+        add_cand(ti, base);
+      } else {
+        base.flat = base.flat_saved;
+      }
       {
-        Term c = s.terms[ti];
+        Term c = base;
         optimize_term(c);
+        if (!s.terms[ti].flat) {
+          nets = pool.seen_nets;
+          std::sort(nets.begin(), nets.end());
+          nets.erase(std::unique(nets.begin(), nets.end()), nets.end());
+          std::erase_if(
+              nets, [&](std::size_t net) { return !net_terms.contains(net); });
+        }
         add_cand(ti, c);
       }
-      for (std::size_t net : s.terms[ti].nets) {
-        Term c = s.terms[ti];
+      for (std::size_t net : nets) {
+        Term c = base;
         pool.forced.clear();
         pool.forced.insert(net);
         bool ok = true;
@@ -1208,14 +1244,20 @@ GlobalOptimizationReport global_optimize(
       Genome genes;
       cost_t cost = 0;
     };
-    const std::size_t n = flat_terms.size();
+    // The genes are one candidate per term, followed by one flag per group
+    // (1: fused)
+    const auto in_state = [&](const Genome& g, std::size_t k) {
+      return group_of[k] == no_group ||
+             (g[n + group_of[k]] == 1) == is_fused_side[k];
+    };
     const auto cost_of = [&](const Genome& g) {
       std::unordered_set<Key> seen;
       cost_t sum = 0;
       for (std::size_t k = 0; k < n; ++k)
-        for (const auto& [sid, c] : cands[flat_terms[k]][g[k]].sig)
-          if (seen.insert(own_key(s.terms[flat_terms[k]], sid)).second)
-            sum += c;
+        if (in_state(g, k))
+          for (const auto& [sid, c] : cands[flat_terms[k]][g[k]].sig)
+            if (seen.insert(own_key(s.terms[flat_terms[k]], sid)).second)
+              sum += c;
       return sum;
     };
     const auto pick = [&](std::size_t bound) {
@@ -1225,10 +1267,11 @@ GlobalOptimizationReport global_optimize(
     const auto greedy = [&](Genome& g, std::size_t k) {
       pool.available.clear();
       for (std::size_t j = 0; j < n && share; ++j)
-        if (j != k)
+        if (j != k && in_state(g, j))
           for (const auto& e : cands[flat_terms[j]][g[j]].sig)
             pool.available.insert(e.first);
       Term c = s.terms[flat_terms[k]];
+      if (!c.flat) c.flat = c.flat_saved;
       optimize_term(c);
       pool.available.clear();
       g[k] = add_cand(flat_terms[k], c);
@@ -1240,16 +1283,21 @@ GlobalOptimizationReport global_optimize(
       return ind;
     };
     const auto random_genome = [&]() {
-      Genome g(n);
+      Genome g(n + n_groups);
       for (std::size_t k = 0; k < n; ++k)
         g[k] = pick(cands[flat_terms[k]].size());
+      for (std::size_t gi = 0; gi < n_groups; ++gi) g[n + gi] = pick(2);
       return g;
     };
+    // The groups as the descent left them
+    Genome descent_state(n + n_groups, 0);
+    for (std::size_t gi = 0; gi < n_groups; ++gi)
+      descent_state[n + gi] = s.terms[s.groups[gi].fused].active ? 1 : 0;
 
     std::vector<Individual> population;
-    population.push_back(make(Genome(n, 0)));  // the descent result
+    population.push_back(make(descent_state));  // the descent result
     if (genetic->population > 1) {
-      Genome g(n, 0);
+      Genome g = descent_state;
       for (std::size_t k = 0; k < n; ++k)
         g[k] = std::min<std::size_t>(1, cands[flat_terms[k]].size() - 1);
       population.push_back(make(std::move(g)));  // every term on its own
@@ -1274,12 +1322,14 @@ GlobalOptimizationReport global_optimize(
       for (std::size_t c = 0; c < n_children; ++c) {
         const Genome& a = population[pick(population.size())].genes;
         const Genome& b = population[pick(population.size())].genes;
-        Genome child(n);
-        for (std::size_t k = 0; k < n; ++k)
+        Genome child(n + n_groups);
+        for (std::size_t k = 0; k < n + n_groups; ++k)
           child[k] = uniform(rng) < 0.5 ? a[k] : b[k];
         if (uniform(rng) < rate) {
-          const std::size_t k = pick(n);
-          if (uniform(rng) < 0.5)
+          const std::size_t k = pick(n + n_groups);
+          if (k >= n)
+            child[k] = 1 - child[k];
+          else if (uniform(rng) < 0.5)
             child[k] = pick(cands[flat_terms[k]].size());
           else
             greedy(child, k);
@@ -1323,9 +1373,20 @@ GlobalOptimizationReport global_optimize(
     const Individual& winner = population.front();
     for (std::size_t k = 0; k < n; ++k) {
       Term& t = s.terms[flat_terms[k]];
-      const Cand& c = cands[flat_terms[k]][winner.genes[k]];
-      t.result = c.result;
-      t.nodes = c.nodes;
+      if (in_state(winner.genes, k)) {
+        if (!t.active) {
+          t.flat = t.flat_saved;
+          t.active = true;
+        }
+        const Cand& c = cands[flat_terms[k]][winner.genes[k]];
+        t.result = c.result;
+        t.nodes = c.nodes;
+      } else if (t.active) {
+        t.flat_saved = std::move(t.flat);
+        t.flat = nullptr;
+        t.active = false;
+        t.nodes.clear();
+      }
     }
     best_total = winner.cost;
   }
