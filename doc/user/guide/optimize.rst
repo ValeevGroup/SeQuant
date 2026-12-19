@@ -97,7 +97,6 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
     cost by p percent is still kept with probability exp(-p / temperature) (useful values: 1 to 100), the temperature of sweep k being
     ``temperature * cooling^k``. The best state seen is returned. The seed of the random number generator is chosen at random if not given and
     is reported (``GlobalOptimizationReport::seed``) so that a run can be reproduced.
-  - ``fuse_permuted_terms`` (false): see :ref:`optimize-global-fusion`.
 
 ``ProgressiveFreeze``
   Fixes the factorization of the summands one after the other, the most expensive first (A. Hartono et al., ICCS 2006,
@@ -114,7 +113,7 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
   for a share of ``exchange`` percent drawn from the rest to keep the variability. ``generations`` is the number of generations; the seed works as
   for annealing.
 
-``fuse_permuted_terms`` is only available for ``CoordinateDescent``. Fusion changes which terms exist, and only the coordinate descent has a
+``GlobalOptimizationOptions::fuse_permuted_terms`` (see :ref:`optimize-global-fusion`) is currently only supported by ``CoordinateDescent``. Fusion changes which terms exist, and only the coordinate descent has a
 move that can switch between the sets of terms (and undo it); the other two modes choose among factorizations of a fixed set of terms.
 This is a limitation of the implementation, not a principled one.
 
@@ -131,7 +130,7 @@ Summands that are the same product except that one tensor appears in different i
 
 which replaces one contraction by a (much cheaper) addition. Whether this pays off depends on the rest of the expressions: the fused term cannot use
 a product of ``R`` with the individual ``T[p]`` that another summand computes, so fusing can make the total more expensive. With
-``CoordinateDescent::fuse_permuted_terms`` the optimizer therefore treats the fusion as an alternative of the summands it replaces: after each
+``GlobalOptimizationOptions::fuse_permuted_terms`` the optimizer therefore treats the fusion as an alternative of the summands it replaces: after each
 sweep, one group of summands at a time is fused (or split again) and the change is kept if the total cost drops. This is why fusion belongs into
 the global optimization rather than being done beforehand. The groups can be listed with :func:`sequant::find_permuted_term_groups`; the
 function :func:`sequant::factor_permuted_terms` fuses all of them unconditionally.

@@ -182,6 +182,12 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a boolean");
       }
       settings.share_subexpressions = value.get<bool>();
+    } else if (key == "fuse_terms") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a boolean");
+      }
+      settings.fuse_permuted_terms = value.get<bool>();
     } else if (key == "sum_element_cost") {
       if (!value.is_number_unsigned()) {
         throw Exception("Value for option '" + key + "' for " + name +
@@ -212,15 +218,13 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
             throw Exception("Option 'max_iterations' of method '" +
                             method_name + "' for " + name +
                             " must be an unsigned integer");
-          } else if (k == "block_moves" || k == "monotone" ||
-                     k == "fuse_terms") {
+          } else if (k == "block_moves" || k == "monotone") {
             if (!v.is_boolean()) {
               throw Exception("Option '" + k + "' of method '" + method_name +
                               "' for " + name + " must be a boolean");
             }
-            (k == "block_moves" ? method.block_moves
-             : k == "monotone"  ? method.monotone
-                                : method.fuse_permuted_terms) = v.get<bool>();
+            (k == "block_moves" ? method.block_moves : method.monotone) =
+                v.get<bool>();
           } else if (k == "temperature" || k == "cooling") {
             if (!v.is_number() || !(v.get<double>() > 0)) {
               throw Exception("Option '" + k + "' of method '" + method_name +
@@ -761,6 +765,7 @@ void OptimizationStep::apply_global(
   global_options.method = settings.method;
   global_options.sum_element_cost = settings.sum_element_cost;
   global_options.share_subexpressions = settings.share_subexpressions;
+  global_options.fuse_permuted_terms = settings.fuse_permuted_terms;
 
   for (std::size_t pool = 0; pool < n_pools; ++pool) {
     std::vector<ExprPtr> roots;

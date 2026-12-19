@@ -396,7 +396,11 @@ GlobalOptimizationReport global_optimize(
   const CostParams cost = cost_params(opts);
 
   GlobalOptimizationReport report;
-  const bool fuse = method && method->fuse_permuted_terms;
+  const bool fuse = options.fuse_permuted_terms;
+  if (fuse && (freeze || genetic))
+    throw Exception(
+        "global_optimize: fuse_permuted_terms requires the coordinate "
+        "descent method");
 
   Structure s;
   std::vector<std::size_t> root_nodes;

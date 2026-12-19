@@ -922,9 +922,7 @@ labels given in :code:`index_spaces`:
    * - :code:`method`
      - Name of the method, or an object with the method's options and its name as :code:`name`. :code:`coordinate_descent`: repeatedly
        re-factorizes one summand given what all others compute (options: :code:`max_iterations` (10), :code:`block_moves` (true: also try to contract
-       a subnetwork shared by several summands as a block in all of them), :code:`fuse_terms` (false: also decide for groups of
-       summands that only differ by an index permutation of one tensor whether to fuse them into one product with a sum of the tensors, see below),
-       :code:`monotone` (false: only keep changes that lower the total cost),
+       a subnetwork shared by several summands as a block in all of them), :code:`monotone` (false: only keep changes that lower the total cost),
        :code:`temperature` (enables simulated annealing, in percent), :code:`cooling` (0.7, in (0, 1]) and :code:`seed`).
        :code:`progressive_freeze`: fixes the summands one after the other, most expensive first (Hartono et al., ICCS 2006,
        `doi:10.1007/11758501_39 <https://doi.org/10.1007/11758501_39>`_; option :code:`max_candidates`). :code:`genetic`: genetic algorithm
@@ -945,6 +943,11 @@ labels given in :code:`index_spaces`:
        factor of a product touches every element of the result once per summand and once more per distinct tensor in it, so a sum of
        permutations of one tensor is cheaper than a sum of different tensors. A sum that is used in several terms is paid for once.
      - 16
+     - No
+   * - :code:`fuse_terms`
+     - Whether to decide for groups of summands that only differ by an index permutation of one tensor whether to fuse them into one product with a
+       sum of the tensors (see below). Only supported by :code:`coordinate_descent`.
+     - false
      - No
    * - :code:`share_subexpressions`
      - Whether subexpressions that several terms have in common are computed once (what a following :code:`cse` step does). Without it the

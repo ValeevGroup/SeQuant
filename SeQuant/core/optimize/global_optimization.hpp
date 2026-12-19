@@ -33,19 +33,6 @@ struct CoordinateDescent {
   /// cost decreases (rather than only the cost of this term given what the
   /// others compute). Guarantees termination.
   bool monotone = false;
-  /// Whether the summands of a sum that are the same product except that one
-  /// tensor appears in different index orders (see
-  /// find_permuted_term_groups) may be fused into one product with a sum of
-  /// these tensors as a factor, `R T[p1] + R T[p2] -> R (T[p1] + T[p2])`. Every
-  /// sweep over the summands is followed by a pass that fuses (or splits
-  /// again) one group of terms at a time and keeps this only if the total cost
-  /// decreases. Since the sum is paid for (see
-  /// GlobalOptimizationOptions::sum_element_cost) and a fused term cannot use
-  /// the products of the individual tensors that other terms compute, a group
-  /// is fused only if this pays off. Products of two tensors are taken into
-  /// account for the cost of the terms (otherwise they are left untouched like
-  /// single tensors).
-  bool fuse_permuted_terms = false;
   /// Simulated annealing (Metropolis acceptance, doi:10.1063/1.1699114;
   /// Kirkpatrick et al., doi:10.1126/science.220.4598.671): if set, a
   /// re-factorization that raises the total cost is still kept with probability
@@ -143,6 +130,17 @@ struct GlobalOptimizationOptions {
   /// for code without common subexpression elimination, e.g. to decide whether
   /// terms are fused.
   bool share_subexpressions = true;
+  /// Whether the summands of a sum that are the same product except that one
+  /// tensor appears in different index orders (see
+  /// find_permuted_term_groups) may be fused into one product with a sum of
+  /// these tensors as a factor, `R T[p1] + R T[p2] -> R (T[p1] + T[p2])`. The
+  /// fusion of a group is kept only if the total cost decreases. Since the sum
+  /// is paid for (see sum_element_cost) and a fused term cannot use the
+  /// products of the individual tensors that other terms compute, a group is
+  /// fused only if this pays off. Products of two tensors are taken into
+  /// account for the cost of the terms (otherwise they are left untouched like
+  /// single tensors). Only supported by CoordinateDescent.
+  bool fuse_permuted_terms = false;
 };
 
 struct GlobalOptimizationReport {
@@ -159,8 +157,8 @@ struct GlobalOptimizationReport {
   /// Number of accepted block moves (included in n_changed)
   std::size_t n_block_moves = 0;
   /// Number of groups of terms that are fused in the result (see
-  /// CoordinateDescent::fuse_permuted_terms) and the number of fusions or
-  /// splits that were made (included in n_changed)
+  /// GlobalOptimizationOptions::fuse_permuted_terms) and the number of fusions
+  /// or splits that were made (included in n_changed)
   std::size_t n_fused_groups = 0;
   std::size_t n_fusion_moves = 0;
   /// Cost of all distinct subexpressions after the first pass, in which the
@@ -184,8 +182,8 @@ struct GlobalOptimizationReport {
 /// is minimal. Sums nested in products stay sums (their summands take part as
 /// terms of their own), nested products are flattened. Terms with fewer than
 /// three factors are left untouched, unless
-/// CoordinateDescent::fuse_permuted_terms is set: then products of two tensors
-/// are optimized as well, as they may be shared with fused terms.
+/// GlobalOptimizationOptions::fuse_permuted_terms is set: then products of two
+/// tensors are optimized as well, as they may be shared with fused terms.
 ///
 /// Each root is replaced by its optimized version.
 ///

@@ -150,9 +150,7 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
   const wchar_t* t2 =
       L" - 2 A{a3;a2}:N-N-N T1{a2;i2}:N-N-N g{i1,i2;a3,a1}:N-S-S";
   opt::GlobalOptimizationOptions opts;
-  opt::CoordinateDescent descent;
-  descent.fuse_permuted_terms = true;
-  opts.method = descent;
+  opts.fuse_permuted_terms = true;
 
   SECTION("terms that share nothing are fused") {
     auto roots = input({t1, t2});
@@ -204,10 +202,8 @@ TEST_CASE("sums of permuted tensors in one product", "[optimize][global]") {
   for (const bool fuse : {false, true}) {
     CAPTURE(fuse);
     std::vector<ExprPtr> roots{original->clone()};
-    opt::CoordinateDescent descent;
-    descent.fuse_permuted_terms = fuse;
     opt::GlobalOptimizationOptions opts;
-    opts.method = descent;
+    opts.fuse_permuted_terms = fuse;
     opt::global_optimize(roots, opts);
 
     ExprPtr diff = ex<Sum>(ExprPtrList{
@@ -230,10 +226,8 @@ TEST_CASE("fusion without sharing", "[optimize][global]") {
                   L" - 2 T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S"),
       deserialize(L"T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"),
       deserialize(L"T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S")};
-  opt::CoordinateDescent descent;
-  descent.fuse_permuted_terms = true;
   opt::GlobalOptimizationOptions opts;
-  opts.method = descent;
+  opts.fuse_permuted_terms = true;
   opts.sum_element_cost = 0;
   opts.share_subexpressions = false;
   const auto report = opt::global_optimize(roots, opts);
