@@ -494,6 +494,90 @@ TEST_CASE("csv-pno-projection-fixtures", "[mbpt][csv]") {
   }
 }
 
+TEST_CASE("csv-pno-projection-onto-a-general-metric-basis", "[mbpt][csv]") {
+  using namespace sequant;
+  using namespace sequant::tests::csv;
+  using namespace sequant::tests::csv_rules;
+
+  // an integral holds matrix elements: a leg that moves to a basis with a
+  // general metric is in a covariant slot, summed with a contravariant slot
+  // of the overlap that moves it
+  constexpr IndexBasis::instance_type general = 7;
+  auto ibr = csv_cc_registry();
+  ibr->add(L"ã", L"a", general, {.metric = IndexBasisMetric::General});
+  auto core = set_scoped_default_context(csv_cc_context(ibr));
+  auto mbpt_ctx = mbpt::set_scoped_default_mbpt_context(
+      mbpt::Context({.csv = mbpt::CSV::Yes,
+                     .op_registry_ptr = mbpt::make_minimal_registry()}));
+
+  const ProjectionOptions onto_general{
+      .terms = ProjectionTerms::All,
+      .cell_instance = [](ProjectionTerms) { return general; }};
+  const std::wstring S2 = L"Ŝ{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>} * ";
+
+  // @return the numbers of slots of the integrals and of the overlaps of
+  // @p out that hold an index of the basis with a general metric, having
+  // checked the variance of every slot; @p unmoved is the variance of the
+  // slots that hold the other indices
+  auto check = [](ExprPtr const& out, SlotVariance unmoved) {
+    // the type of the slot of an integral that holds a moved leg
+    container::map<Index, SlotType> integral_slot;
+    for (auto const* g : tensors_labelled(out, L"g"))
+      for (const IndexSlot slot : g->_slots())
+        if (slot.index().basis().metric() == IndexBasisMetric::General) {
+          CHECK(slot.variance() == SlotVariance::Covariant);
+          CHECK(integral_slot.emplace(slot.index(), slot.type()).second);
+        } else if (!mbpt::is_occupied(slot.index()))
+          CHECK(slot.variance() == unmoved);
+    std::size_t n_overlap = 0;
+    for (auto const* s : tensors_labelled(out, reserved::overlap_label())) {
+      bool moves_a_leg = false;
+      for (const IndexSlot slot : s->_slots())
+        moves_a_leg |= integral_slot.contains(slot.index());
+      if (!moves_a_leg) continue;
+      for (const IndexSlot slot : s->_slots())
+        if (integral_slot.contains(slot.index())) {
+          // summed with the slot of the integral: the other of bra and ket,
+          // and the other variance
+          CHECK(slot.type() != integral_slot.at(slot.index()));
+          CHECK(slot.variance() == SlotVariance::Contravariant);
+          ++n_overlap;
+        } else
+          CHECK(slot.variance() == unmoved);
+    }
+    return std::pair{integral_slot.size(), n_overlap};
+  };
+
+  // ket legs: (oo|vv) on the foreign pair {i_1,i_2}
+  const std::wstring tt_ss =
+      L" * t{a_3<i_1,i_2>,a_4<i_1,i_2>;i_1,i_2}"
+      L" * t{a_5<i_3,i_4>,a_6<i_3,i_4>;i_3,i_4}"
+      L" * s{a_1<i_1,i_2>;a_5<i_3,i_4>} * s{a_2<i_1,i_2>;a_6<i_3,i_4>}";
+  CHECK(check(project(deserialize(S2 + L"g{i_3,i_4;a_3<i_1,i_2>,a_4<i_1,i_2>}" +
+                                  tt_ss),
+                      onto_general),
+              SlotVariance::Unspecified) ==
+        std::pair<std::size_t, std::size_t>{2, 2});
+
+  // a slot that had a variance: the overlap takes it for the slot of x
+  CHECK(
+      check(project(deserialize(S2 + L"g{i_3,i_4;˄a_3<i_1,i_2>,˄a_4<i_1,i_2>}" +
+                                tt_ss),
+                    onto_general),
+            SlotVariance::Contravariant) ==
+      std::pair<std::size_t, std::size_t>{2, 2});
+
+  // a bra leg and a ket leg: (ov|ov)
+  CHECK(check(project(deserialize(L"-2 " + S2 +
+                                  L"g{i_3,a_5<i_1,i_3>;a_3<i_2,i_3>,i_1}"
+                                  L" * t{a_3<i_2,i_3>,a_4<i_2,i_3>;i_2,i_3}"
+                                  L" * t{a_5<i_1,i_3>,a_1<i_1,i_3>;i_1,i_3}"
+                                  L" * s{a_2<i_1,i_2>;a_4<i_2,i_3>}"),
+                      onto_general),
+              SlotVariance::Unspecified) ==
+        std::pair<std::size_t, std::size_t>{2, 2});
+}
+
 TEST_CASE("csv-pno-projection-ccsd", "[mbpt][csv][valgrind_skip]") {
   using namespace sequant;
   using namespace sequant::tests::csv;
