@@ -891,6 +891,64 @@ TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
       CHECK(idx.basis().extent() == 120);
       CHECK(idx.full_label().find(L'<') == std::wstring::npos);
     }
+    // the slots of f over the PAO basis are covariant unless told otherwise,
+    // and each is summed with a slot of a coefficient tensor of the opposite
+    // variance; the slots that hold the CSVs have none, as those of f had
+    auto check_variances = [](const ExprPtr& expr, SlotVariance of_basis) {
+      const auto& factors = expr->as<Product>().factors();
+      REQUIRE(factors.size() == 3);
+      for (const IndexSlot slot : factors[0]->as<Tensor>().slots())
+        CHECK(slot.variance() == of_basis);
+      for (std::size_t c = 1; c != 3; ++c)
+        for (const IndexSlot slot : factors[c]->as<Tensor>().slots())
+          CHECK(slot.variance() == (slot.index().has_proto_indices()
+                                        ? SlotVariance::Unspecified
+                                        : opposite(of_basis)));
+    };
+    check_variances(out, SlotVariance::Covariant);
+    check_variances(mbpt::csv_transform(f, registry.retrieve(L"μ̃"), L"C",
+                                        {L"f"}, SlotVariance::Contravariant),
+                    SlotVariance::Contravariant);
+    // an orthonormal target needs no variances
+    check_variances(mbpt::csv_transform(f, uocc), SlotVariance::Unspecified);
+    // a coefficient tensor holds the CSV where f held it, bra or ket, and
+    // the index it is summed with in the other slot
+    {
+      const auto& factors = out->as<Product>().factors();
+      const Tensor& f_out = factors[0]->as<Tensor>();
+      const Tensor& c_bra = factors[1]->as<Tensor>();
+      const Tensor& c_ket = factors[2]->as<Tensor>();
+      CHECK(c_bra.bra().at(0) == f.as<Tensor>().bra().at(0));
+      CHECK(c_bra.ket().at(0) == f_out.bra().at(0));
+      CHECK(c_ket.ket().at(0) == f.as<Tensor>().ket().at(0));
+      CHECK(c_ket.bra().at(0) == f_out.ket().at(0));
+    }
+    // a slot of f that had a variance: the coefficient tensor takes it for
+    // the slot that holds the CSV
+    {
+      auto f_marked = f->clone();
+      f_marked->as<Tensor>().set_slot_variance(SlotType::Bra, 0,
+                                               SlotVariance::Contravariant);
+      const ExprPtr marked =
+          mbpt::csv_transform(f_marked, registry.retrieve(L"μ̃"));
+      const auto& factors = marked->as<Product>().factors();
+      REQUIRE(factors.size() == 3);
+      for (const IndexSlot slot : factors[0]->as<Tensor>().slots())
+        CHECK(slot.variance() == SlotVariance::Covariant);
+      const Tensor& c_bra = factors[1]->as<Tensor>();
+      CHECK(c_bra.slot_variances().bra[0] == SlotVariance::Contravariant);
+      CHECK(c_bra.slot_variances().ket[0] == SlotVariance::Contravariant);
+    }
+    // a slot that holds an index of the PAO basis already is covariant too
+    {
+      const Index pao = Index::make_tmp_index(registry.retrieve(L"μ̃"));
+      const ExprPtr mixed = mbpt::csv_transform(
+          ex<Tensor>(L"f", bra{x}, ket{pao}), registry.retrieve(L"μ̃"));
+      const auto& factors = mixed->as<Product>().factors();
+      REQUIRE(factors.size() == 2);
+      for (const IndexSlot slot : factors[0]->as<Tensor>().slots())
+        CHECK(slot.variance() == SlotVariance::Covariant);
+    }
     // a hand-built basis equal to the entry is resolved to the entry too
     Index::reset_tmp_index();
     const ExprPtr out2 = mbpt::csv_transform(f, IndexBasis{uocc, P});
@@ -910,6 +968,11 @@ TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
           target);
       REQUIRE(s->is<Product>());
       CHECK(s->as<Product>().factors().size() == 3);
+      // it is the overlap of the elements of the basis
+      const Tensor& overlap = s->as<Product>().factor(0)->as<Tensor>();
+      CHECK(overlap.label() == reserved::overlap_label());
+      for (const IndexSlot slot : overlap.slots())
+        CHECK(slot.variance() == SlotVariance::Covariant);
     }
   }
   SECTION("PAO target: the overlap stays") {

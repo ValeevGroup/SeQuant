@@ -25,9 +25,12 @@ namespace sequant::mbpt {
 /// @param tnsr a Tensor object
 /// @param csv_basis the basis in terms of which the CSVs are expanded
 /// @param orthonormal whether @p csv_basis is orthonormal
+/// @param basis_variance the variance of the slots of the result that hold
+/// the indices of @p csv_basis , unless it is orthonormal
 ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
                            bool orthonormal,
-                           std::wstring_view coeff_tensor_label) {
+                           std::wstring_view coeff_tensor_label,
+                           SlotVariance basis_variance) {
   using ranges::views::transform;
   using sequant::reserved::overlap_label;
 
@@ -50,13 +53,19 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
   };
 
   // a CSV coefficient tensor: the bra-leg coefficients of an expansion are the
-  // adjoint of its ket-leg ones, so C is Hermitian (C{μ;a} = C{a;μ}^*); like
-  // the overlap (make_overlap) it is particle (column) symmetric
-  auto make_C = [&coeff_tensor_label](const Index& bra_idx,
-                                      const Index& ket_idx) {
-    return ex<Tensor>(coeff_tensor_label, bra({bra_idx}), ket({ket_idx}),
-                      aux({}), Symmetry::Nonsymm, Hermiticity::Hermitian,
-                      ColumnSymmetry::Symm);
+  // adjoint of its ket-leg ones, so C is Hermitian (C{μ;a} = C{a;μ}^*, each
+  // slot with its variance); like the overlap (make_overlap) it is particle
+  // (column) symmetric
+  auto make_C = [&coeff_tensor_label](
+                    const Index& bra_idx, const Index& ket_idx,
+                    SlotVariance bra_variance, SlotVariance ket_variance) {
+    return ex<Tensor>(
+        coeff_tensor_label, bra({bra_idx}), ket({ket_idx}), aux({}),
+        TensorSymmetries{.perm = Symmetry::Nonsymm,
+                         .hermiticity = Hermiticity::Hermitian,
+                         .column = ColumnSymmetry::Symm,
+                         .variance = sequant::detail::metric_variances(
+                             bra_variance, ket_variance)});
   };
 
   // shortcut for the CSV overlap if csv_basis is orthonormal
@@ -72,6 +81,10 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
     [[maybe_unused]] const auto ket_has_proto_indices =
         ket_idx.has_proto_indices();
     SEQUANT_ASSERT(bra_has_proto_indices || ket_has_proto_indices);
+    // the slots of the coefficient tensors that stand for those of the overlap
+    // have their variances
+    const SlotVariance bra_variance = tnsr.slot_variances().bra[0];
+    const SlotVariance ket_variance = tnsr.slot_variances().ket[0];
 
     if (bra_has_proto_indices && ket_has_proto_indices) {
       const Index& end = ordinal_compare(bra_idx, ket_idx) ? bra_idx : ket_idx;
@@ -80,27 +93,44 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
       const auto dummy_idx = Index::make_tmp_index(
           csv_basis.has_basis_instance() ? csv_basis : IndexBasis(end.space()));
 
-      return ex<Product>(1, ExprPtrList{make_C(bra_idx, dummy_idx),
-                                        make_C(dummy_idx, ket_idx)});
+      return ex<Product>(
+          1, ExprPtrList{make_C(bra_idx, dummy_idx, bra_variance,
+                                SlotVariance::Unspecified),
+                         make_C(dummy_idx, ket_idx, SlotVariance::Unspecified,
+                                ket_variance)});
     } else if ((bra_has_proto_indices ? ket_idx : bra_idx).basis() ==
                csv_basis) {
       // the other leg is in the target basis
-      return ex<Product>(1, ExprPtrList{make_C(bra_idx, ket_idx)});
+      return ex<Product>(
+          1, ExprPtrList{make_C(bra_idx, ket_idx, bra_variance, ket_variance)});
     }
   }
 
   Product result;
   container::svector<Index> rbra, rket;
+  // a slot of the tensor that holds an index of csv_basis has the variance
+  // xvariance, also one that held such an index already and had no variance;
+  // a new one is summed with a slot of C of the opposite variance, and the
+  // slot of C that holds the CSV stands for the slot the tensor had
+  const SlotVariance xvariance =
+      orthonormal ? SlotVariance::Unspecified : basis_variance;
+  SlotVariances variances = tnsr.slot_variances();
 
   rbra.reserve(tnsr.bra_rank());
   for (auto&& idx : tnsr.bra()) {
     if (idx.has_proto_indices()) {
       require_in_basis_space(idx);
       Index xidx = Index::make_tmp_index(csv_basis);
-      result.append(1, make_C(idx, xidx));
+      result.append(1, make_C(idx, xidx, variances.bra[rbra.size()],
+                              opposite(xvariance)));
+      variances.bra.set(rbra.size(), xvariance);
       rbra.emplace_back(std::move(xidx));
-    } else
+    } else {
+      if (idx.nonnull() && idx.basis() == csv_basis &&
+          variances.bra[rbra.size()] == SlotVariance::Unspecified)
+        variances.bra.set(rbra.size(), xvariance);
       rbra.emplace_back(idx);
+    }
   }
 
   rket.reserve(tnsr.ket_rank());
@@ -108,17 +138,23 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
     if (idx.has_proto_indices()) {
       require_in_basis_space(idx);
       Index xidx = Index::make_tmp_index(csv_basis);
-      result.append(1, make_C(xidx, idx));
+      result.append(1, make_C(xidx, idx, opposite(xvariance),
+                              variances.ket[rket.size()]));
+      variances.ket.set(rket.size(), xvariance);
       rket.emplace_back(std::move(xidx));
-    } else
+    } else {
+      if (idx.nonnull() && idx.basis() == csv_basis &&
+          variances.ket[rket.size()] == SlotVariance::Unspecified)
+        variances.ket.set(rket.size(), xvariance);
       rket.emplace_back(idx);
+    }
   }
 
   auto xtnsr = ex<Tensor>(tnsr.label(), bra(rbra), ket(rket), tnsr.aux(),
                           TensorSymmetries{.perm = tnsr.symmetry(),
                                            .braket = tnsr.braket_symmetry(),
                                            .column = tnsr.column_symmetry(),
-                                           .variance = tnsr.slot_variances()});
+                                           .variance = variances});
   result.prepend(1, std::move(xtnsr));
 
   return ex<Product>(std::move(result));
@@ -126,24 +162,27 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
 
 namespace {
 
-ExprPtr csv_transform_rec(
-    ExprPtr const& expr, const IndexBasis& csv_basis, bool orthonormal,
-    std::wstring const& coeff_tensor_label,
-    container::svector<std::wstring> const& tensor_labels) {
+ExprPtr csv_transform_rec(ExprPtr const& expr, const IndexBasis& csv_basis,
+                          bool orthonormal,
+                          std::wstring const& coeff_tensor_label,
+                          container::svector<std::wstring> const& tensor_labels,
+                          SlotVariance basis_variance) {
   using ranges::views::transform;
   if (expr->is<Sum>())
-    return ex<Sum>(
-        *expr                                                       //
-        | transform([&csv_basis, orthonormal, &coeff_tensor_label,  //
-                     &tensor_labels](auto&& x) {
-            return csv_transform_rec(x, csv_basis, orthonormal,
-                                     coeff_tensor_label, tensor_labels);
-          }));
+    return ex<Sum>(*expr  //
+                   |
+                   transform([&csv_basis, orthonormal, &coeff_tensor_label,  //
+                              &tensor_labels, basis_variance](auto&& x) {
+                     return csv_transform_rec(x, csv_basis, orthonormal,
+                                              coeff_tensor_label, tensor_labels,
+                                              basis_variance);
+                   }));
   else if (expr->is<Tensor>()) {
     auto const& tnsr = expr->as<Tensor>();
     if (!ranges::contains(tensor_labels, tnsr.label())) return expr;
     if (ranges::none_of(tnsr.indices(), &Index::has_proto_indices)) return expr;
-    return csv_transform_impl(tnsr, csv_basis, orthonormal, coeff_tensor_label);
+    return csv_transform_impl(tnsr, csv_basis, orthonormal, coeff_tensor_label,
+                              basis_variance);
   } else if (expr->is<Product>()) {
     auto const& prod = expr->as<Product>();
 
@@ -151,8 +190,9 @@ ExprPtr csv_transform_rec(
     result.scale(prod.scalar());
 
     for (auto&& f : prod.factors()) {
-      auto trans = csv_transform_rec(f, csv_basis, orthonormal,
-                                     coeff_tensor_label, tensor_labels);
+      auto trans =
+          csv_transform_rec(f, csv_basis, orthonormal, coeff_tensor_label,
+                            tensor_labels, basis_variance);
       // N.B. do not flatten the product to ensure that CSV transform of
       // each factor is performed before assembling the final product
       // this way for DF-factorized integrals each DF factor is transformed
@@ -170,10 +210,11 @@ ExprPtr csv_transform_rec(
 
 ExprPtr csv_transform(ExprPtr const& expr, const IndexBasis& csv_basis,
                       std::wstring const& coeff_tensor_label,
-                      container::svector<std::wstring> const& tensor_labels) {
+                      container::svector<std::wstring> const& tensor_labels,
+                      SlotVariance basis_variance) {
   if (!csv_basis.has_basis_instance())
     return csv_transform_rec(expr, csv_basis, /*orthonormal=*/true,
-                             coeff_tensor_label, tensor_labels);
+                             coeff_tensor_label, tensor_labels, basis_variance);
   const auto& registry = get_default_context().index_basis_registry();
   if (!registry || !registry->basis_label(csv_basis))
     throw Exception(
@@ -185,7 +226,7 @@ ExprPtr csv_transform(ExprPtr const& expr, const IndexBasis& csv_basis,
   const auto resolved = registry->resolve(csv_basis);
   return csv_transform_rec(expr, resolved,
                            resolved.metric() == IndexBasisMetric::Unit,
-                           coeff_tensor_label, tensor_labels);
+                           coeff_tensor_label, tensor_labels, basis_variance);
 }
 
 }  // namespace sequant::mbpt
