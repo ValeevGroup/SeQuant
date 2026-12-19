@@ -78,6 +78,23 @@ TEST_CASE("permuted_factoring", "[expressions][permuted_factoring]") {
             pair->as<Sum>().summand(0));
   }
 
+  SECTION("the groups are reported without changing the expression") {
+    ExprPtr expr = ex<Sum>(ExprPtrList{parse(L"f{a1;i1}:N-S-S"),
+                                       pair->as<Sum>().summand(0),
+                                       pair->as<Sum>().summand(1)});
+    const auto groups = find_permuted_term_groups(expr);
+    REQUIRE(groups.size() == 1);
+    // the positions of the two permuted terms in the sum
+    REQUIRE(groups.front().terms == std::vector<std::size_t>{1, 2});
+    REQUIRE(groups.front().fused->is<Product>());
+    REQUIRE(count_sum_factors(groups.front().fused->as<Product>()) == 1);
+    // fused is what the two terms add up to
+    REQUIRE(equal_after_expansion(pair, groups.front().fused));
+    REQUIRE(expr->as<Sum>().size() == 3);
+
+    REQUIRE(find_permuted_term_groups(parse(L"f{a1;i1}:N-S-S")).empty());
+  }
+
   SECTION("rejected groups are left untouched") {
     int asked = 0;
     ExprPtr result = factor_permuted_terms(pair, nullptr, [&](const ExprPtr &) {

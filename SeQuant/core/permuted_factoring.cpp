@@ -308,15 +308,11 @@ Combination combine(const Group &group,
 
 }  // namespace
 
-ExprPtr factor_permuted_terms(
-    const ExprPtr &expr, PermutedFactoringStats *stats,
-    const std::function<bool(const ExprPtr &)> &accept) {
-  PermutedFactoringStats local_stats;
-  PermutedFactoringStats &st = stats ? *stats : local_stats;
-  st = {};
-
+std::vector<PermutedTermGroup> find_permuted_term_groups(
+    const ExprPtr &expr, const std::function<bool(const ExprPtr &)> &accept) {
+  std::vector<PermutedTermGroup> result;
   if (!expr->is<Sum>()) {
-    return expr;
+    return result;
   }
 
   const Sum &sum = expr->as<Sum>();
@@ -329,7 +325,6 @@ ExprPtr factor_permuted_terms(
   }
 
   std::vector<bool> used(n_terms, false);
-  std::vector<ExprPtr> merged;
   for (const Group &group : group_candidates(candidates)) {
     if (std::ranges::any_of(
             group, [&](std::size_t id) { return used[candidates[id].term]; }))
@@ -358,20 +353,41 @@ ExprPtr factor_permuted_terms(
                                 Product::Flatten::No);
     if (accept && !accept(fused)) continue;
 
-    merged.push_back(std::move(fused));
-    for (std::size_t id : combo.members) used[candidates[id].term] = true;
-    ++st.groups;
-    st.terms_merged += combo.members.size();
-    st.max_group_size = std::max(st.max_group_size, combo.members.size());
+    PermutedTermGroup found{.terms = {}, .fused = std::move(fused)};
+    for (std::size_t id : combo.members) {
+      used[candidates[id].term] = true;
+      found.terms.push_back(candidates[id].term);
+    }
+    result.push_back(std::move(found));
   }
+  return result;
+}
 
-  if (st.groups == 0) return expr;
+ExprPtr factor_permuted_terms(
+    const ExprPtr &expr, PermutedFactoringStats *stats,
+    const std::function<bool(const ExprPtr &)> &accept) {
+  PermutedFactoringStats local_stats;
+  PermutedFactoringStats &st = stats ? *stats : local_stats;
+  st = {};
+
+  std::vector<PermutedTermGroup> groups =
+      find_permuted_term_groups(expr, accept);
+  if (groups.empty()) return expr;
+
+  const Sum &sum = expr->as<Sum>();
+  std::vector<bool> used(sum.size(), false);
+  for (const PermutedTermGroup &g : groups) {
+    for (std::size_t t : g.terms) used[t] = true;
+    ++st.groups;
+    st.terms_merged += g.terms.size();
+    st.max_group_size = std::max(st.max_group_size, g.terms.size());
+  }
 
   std::vector<ExprPtr> result;
-  for (std::size_t t = 0; t < n_terms; ++t) {
+  for (std::size_t t = 0; t < sum.size(); ++t) {
     if (!used[t]) result.push_back(sum.summand(t));
   }
-  for (ExprPtr &m : merged) result.push_back(std::move(m));
+  for (PermutedTermGroup &g : groups) result.push_back(std::move(g.fused));
   return ex<Sum>(std::move(result));
 }
 
