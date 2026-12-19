@@ -94,6 +94,22 @@ TEST_CASE("global optimization", "[optimize][global]") {
     for (std::size_t i = 0; i < roots.size(); ++i)
       REQUIRE(count_tensors(roots[i]) == leaves[i]);
   }
+
+  SECTION("terms are independent of each other without sharing") {
+    const auto make = [] {
+      // The second term computes exactly what the first one does
+      return std::vector<ExprPtr>{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                                  deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};
+    };
+    auto shared_roots = make();
+    const auto shared = opt::global_optimize(shared_roots);
+
+    opt::GlobalOptimizationOptions opts;
+    opts.share_subexpressions = false;
+    auto independent_roots = make();
+    const auto independent = opt::global_optimize(independent_roots, opts);
+    REQUIRE(independent.cost_global > shared.cost_global);
+  }
 }
 
 TEST_CASE("progressive freezing", "[optimize][global]") {

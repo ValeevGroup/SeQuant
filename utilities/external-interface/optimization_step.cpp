@@ -176,6 +176,12 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a boolean");
       }
       settings.report = value.get<bool>();
+    } else if (key == "share_subexpressions") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a boolean");
+      }
+      settings.share_subexpressions = value.get<bool>();
     } else if (key == "method") {
       std::string method_name;
       nlohmann::json method_options = nlohmann::json::object();
@@ -745,6 +751,7 @@ void OptimizationStep::apply_global(
   opt::GlobalOptimizationOptions global_options;
   global_options.optimize = options_;
   global_options.method = settings.method;
+  global_options.share_subexpressions = settings.share_subexpressions;
 
   for (std::size_t pool = 0; pool < n_pools; ++pool) {
     std::vector<ExprPtr> roots;

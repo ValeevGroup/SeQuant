@@ -112,6 +112,12 @@ struct GlobalOptimizationOptions {
   OptimizeOptions optimize = {.objective_function =
                                   ObjectiveFunction::DenseTimeSpace};
   GlobalMethod method = CoordinateDescent{};
+  /// Whether a subexpression that several terms have in common is computed
+  /// once, i.e. is free for all but the first term (what a subsequent common
+  /// subexpression elimination achieves). If false, the terms are independent
+  /// of each other: the objective is the sum of the costs of the terms. Useful
+  /// for code without common subexpression elimination.
+  bool share_subexpressions = true;
 };
 
 struct GlobalOptimizationReport {
