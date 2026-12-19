@@ -209,9 +209,12 @@ TEST_CASE("tensor_network_shared", "[elements]") {
 
         if (eq == Eq) {
           REQUIRE(cbp1.graph->cmp(*cbp2.graph) == 0);
+          REQUIRE(cbp1.equivalent(cbp2));
           REQUIRE(cbp1.phase * cbp2.phase == (phase == Minus ? -1 : 1));
-        } else
+        } else {
           REQUIRE(cbp1.graph->cmp(*cbp2.graph) != 0);
+          REQUIRE(!cbp1.equivalent(cbp2));
+        }
       }
     }
 

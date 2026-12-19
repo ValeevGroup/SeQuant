@@ -66,7 +66,8 @@ template <ObjectiveFunction Metric, has_index_extent IdxToSz>
 EvalSequence single_term_opt(
     TensorNetwork const& network, IdxToSz&& idxsz, bool subnet_cse,
     CostParams const& cost = {},
-    container::vector<NodeBatchAnnotation>* out_axes = nullptr) {
+    container::vector<NodeBatchAnnotation>* out_axes = nullptr,
+    SubnetPool* pool = nullptr) {
   if (out_axes) out_axes->clear();
   // the slot counts recover an external slot index on their own, but not an
   // index carried only as a protoindex of the externals, so declare them all
@@ -113,22 +114,31 @@ EvalSequence single_term_opt(
     (void)footprint_weight;  // peak objectives use the roofline tie-break
     // is_volatile_leaf / volatile_weight / roofline feed only the secondary
     // tie-break among equal-peak schedules (peak itself ignores them).
-    PeakModel model{idxsz,
-                    inner_pow,
-                    is_volatile_leaf,
-                    volatile_weight,
-                    roofline.machine_balance,
-                    roofline.fast_mem_elems,
-                    roofline.block_tiles,
-                    roofline.block_prefactor,
-                    peak_flops_tolerance};
-    model.perf_first = (Metric == ObjectiveFunction::DenseTimeSpace);
-    model.prune_outer_products = prune_outer_products;
-    return run_single_term_opt(model, network, tidxs);
+    // With a cross-term pool, candidate costs must compare exactly: use exact
+    // integer costs there, plain doubles otherwise.
+    auto const run = [&]<typename Cost>() {
+      PeakModel<std::remove_cvref_t<IdxToSz>, Cost> model{
+          idxsz,
+          inner_pow,
+          is_volatile_leaf,
+          volatile_weight,
+          roofline.machine_balance,
+          roofline.fast_mem_elems,
+          roofline.block_tiles,
+          roofline.block_prefactor,
+          peak_flops_tolerance};
+      model.perf_first = (Metric == ObjectiveFunction::DenseTimeSpace);
+      model.prune_outer_products = prune_outer_products;
+      model.pool = pool;
+      return run_single_term_opt(model, network, tidxs);
+    };
+    return pool ? run.template operator()<cost_t>()
+                : run.template operator()<double>();
   } else if constexpr (Metric == ObjectiveFunction::DenseSpaceTimeBatched ||
                        Metric == ObjectiveFunction::DenseTimeSpaceBatched) {
     SEQUANT_ASSERT(!subnet_cse &&
                    "subnet_cse not supported with the batched objectives");
+    SEQUANT_ASSERT(!pool && "pool only supported with DenseTimeSpace");
     (void)footprint_weight;  // peak objectives use the roofline tie-break
     // is_volatile_leaf gates batching; volatile_weight / roofline feed the
     // secondary tie-break among equal-peak schedules.
@@ -176,14 +186,19 @@ EvalSequence single_term_opt(
     (void)batch_target_size;
     (void)batch_persistent_only;
     (void)peak_flops_tolerance;
-    AdditiveModel model{flops_counter(idxsz, inner_pow),
-                        footprint_counter(idxsz, inner_pow),
-                        volatile_mask,
-                        nr,
-                        footprint_weight,
-                        subnet_cse};
-    model.prune_outer_products = prune_outer_products;
-    return run_single_term_opt(model, network, tidxs);
+    auto const run = [&]<typename Cost>() {
+      AdditiveModel model{flops_counter_as<Cost>(idxsz, inner_pow),
+                          footprint_counter_as<Cost>(idxsz, inner_pow),
+                          volatile_mask,
+                          nr,
+                          footprint_weight,
+                          subnet_cse};
+      model.prune_outer_products = prune_outer_products;
+      model.pool = pool;
+      return run_single_term_opt(model, network, tidxs);
+    };
+    return pool ? run.template operator()<cost_t>()
+                : run.template operator()<double>();
   } else {
     static_assert(Metric == ObjectiveFunction::DenseSize,
                   "Only DenseFLOPs, DenseSize, DenseSpaceTime, "
@@ -195,14 +210,19 @@ EvalSequence single_term_opt(
     (void)batch_target_size;
     (void)batch_persistent_only;
     (void)peak_flops_tolerance;
-    AdditiveModel model{memsize_counter(idxsz, inner_pow),
-                        footprint_counter(idxsz, inner_pow),
-                        volatile_mask,
-                        nr,
-                        footprint_weight,
-                        subnet_cse};
-    model.prune_outer_products = prune_outer_products;
-    return run_single_term_opt(model, network, tidxs);
+    auto const run = [&]<typename Cost>() {
+      AdditiveModel model{memsize_counter_as<Cost>(idxsz, inner_pow),
+                          footprint_counter_as<Cost>(idxsz, inner_pow),
+                          volatile_mask,
+                          nr,
+                          footprint_weight,
+                          subnet_cse};
+      model.prune_outer_products = prune_outer_products;
+      model.pool = pool;
+      return run_single_term_opt(model, network, tidxs);
+    };
+    return pool ? run.template operator()<cost_t>()
+                : run.template operator()<double>();
   }
 }
 
@@ -237,12 +257,15 @@ template <ObjectiveFunction Metric = ObjectiveFunction::DenseFLOPs,
 ExprPtr single_term_opt(
     Product const& prod, IdxToSz&& idxsz, bool subnet_cse = false,
     CostParams const& cost = {},
-    container::vector<NodeBatchAnnotation>* out_axes = nullptr) {
+    container::vector<NodeBatchAnnotation>* out_axes = nullptr,
+    detail::SubnetPool* pool = nullptr) {
   using ranges::views::filter;
   using ranges::views::reverse;
 
   if (out_axes) out_axes->clear();
-  if (prod.factors().size() < 3) {
+  // The contraction of two tensors has no alternative, but the cross-term pool
+  // wants to know what it costs and which subnetwork it computes
+  if (prod.factors().size() < (pool ? 2 : 3)) {
     // No DP needed for < 3 factors, but out_axes must still carry one entry per
     // contraction node (= #tensor factors - 1), or the caller's concatenated
     // node_batch_axes ends up one short of what binarize emits (binarize folds
@@ -264,7 +287,7 @@ ExprPtr single_term_opt(
       ranges::to_vector;
   auto seq = detail::single_term_opt<Metric>(TensorNetwork{tensors},
                                              std::forward<IdxToSz>(idxsz),
-                                             subnet_cse, cost, out_axes);
+                                             subnet_cse, cost, out_axes, pool);
   auto result = container::svector<ExprPtr>{};
   for (auto i : seq)
     if (i == -1) {

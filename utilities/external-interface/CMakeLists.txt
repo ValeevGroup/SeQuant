@@ -11,10 +11,12 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 # (SEQUANT_EXTINT_REGISTER_STEP_TYPE) are not dropped as unreferenced.
 add_library(external_interface-obj OBJECT
     json_include.cpp
+    merge_inputs.cpp
     processing.cpp
     utils.cpp
 
     canonicalize_step.cpp
+    contracted_batching_step.cpp
     cse_step.cpp
     density_fitting_step.cpp
     dependency_step.cpp
@@ -24,6 +26,7 @@ add_library(external_interface-obj OBJECT
     filter_step.cpp
     index_batching_step.cpp
     optimization_step.cpp
+    permuted_factoring_step.cpp
     output_step.cpp
     processing_data.cpp
     processing_step.cpp

@@ -301,9 +301,7 @@ TEST_CASE("canonicalization", "[algorithms]") {
       auto mdB = tnB.canonicalize_slots({}, &named);
       REQUIRE(mdA.graph);
       REQUIRE(mdB.graph);
-      const int cmpAB = mdA.graph->cmp(*mdB.graph);
-      INFO("canonical bliss graph cmp(A, B) = " << cmpAB << " (0 = equal)");
-      REQUIRE(cmpAB == 0);
+      REQUIRE(mdA.equivalent(mdB));
     }
     // PNO-CCSD duplicate-intermediate regression (real PAO/PNO/Κ spaces).
     // A real DF factor g(μ̃,μ̃,Κ) transformed PAO->PNO on its bra vs its ket leg
@@ -325,7 +323,7 @@ TEST_CASE("canonicalization", "[algorithms]") {
       ctx.set(AssertStrictBraKetSymmetry::No);
       auto resetter = set_scoped_default_context(ctx);
 
-      auto graph_cmp = [](std::wstring a, std::wstring b) {
+      auto graphs_equal = [](std::wstring a, std::wstring b) {
         auto exA = deserialize(a), exB = deserialize(b);
         REQUIRE(exA);
         REQUIRE(exB);
@@ -334,7 +332,7 @@ TEST_CASE("canonicalization", "[algorithms]") {
         auto mdB = tnB.canonicalize_slots();
         REQUIRE(mdA.graph);
         REQUIRE(mdB.graph);
-        return mdA.graph->cmp(*mdB.graph);
+        return mdA.equivalent(mdB);
       };
       auto nodes_equal = [](std::wstring a, std::wstring b) {
         auto exA = deserialize(a), exB = deserialize(b);
@@ -354,12 +352,11 @@ TEST_CASE("canonicalization", "[algorithms]") {
       };
 
       // the proto-indexed leaf coefficient folds under bra<->ket swap ...
-      CHECK(graph_cmp(L"C{a_1<i_1,i_2>;μ̃_1}:N-S-S",
-                      L"C{μ̃_1;a_1<i_1,i_2>}:N-S-S") == 0);
+      CHECK(graphs_equal(L"C{a_1<i_1,i_2>;μ̃_1}:N-S-S",
+                         L"C{μ̃_1;a_1<i_1,i_2>}:N-S-S"));
       // ... and so does the g·C product network ...
-      CHECK(graph_cmp(L"g{μ̃_1;μ̃_2;Κ_1}:N-S-S * C{a_1<i_1,i_2>;μ̃_1}:N-S-S",
-                      L"g{μ̃_1;μ̃_2;Κ_1}:N-S-S * C{μ̃_2;a_1<i_1,i_2>}:N-S-S") ==
-            0);
+      CHECK(graphs_equal(L"g{μ̃_1;μ̃_2;Κ_1}:N-S-S * C{a_1<i_1,i_2>;μ̃_1}:N-S-S",
+                         L"g{μ̃_1;μ̃_2;Κ_1}:N-S-S * C{μ̃_2;a_1<i_1,i_2>}:N-S-S"));
 
       // ... and, crucially, the bra- vs ket-transform g·C eval nodes compare
       // EQUAL (so the cache deduplicates them): both when the surviving PNO

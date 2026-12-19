@@ -1871,6 +1871,11 @@ size_t TensorNetworkV3::SlotCanonicalizationMetadata::hash_value() const {
   return graph->get_hash64();
 }
 
+bool TensorNetworkV3::SlotCanonicalizationMetadata::equivalent(
+    const SlotCanonicalizationMetadata &other) const {
+  return graph->cmp(*other.graph) == 0;
+}
+
 ExprPtr TensorNetworkV3::canonicalize_individual_tensor_blocks(
     const NamedIndexSet &named_indices) {
   return do_individual_canonicalization(

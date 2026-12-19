@@ -199,13 +199,17 @@
 		{
 			"id": "cse",
 			"kind": "cse",
-			"inputs": "with_deps"
+			"inputs": "with_deps",
+			"options": {
+				"nested": false
+			}
 		},
 		{
 			"id": "cse_ecc",
 			"kind": "cse",
 			"inputs": "with_deps.ecc",
 			"options": {
+				"nested": false,
 				"merge_inputs": true
 			},
 			"outputs": {
@@ -217,6 +221,7 @@
 			"kind": "cse",
 			"inputs": "with_deps.ecc0",
 			"options": {
+				"nested": false,
 				"merge_inputs": true
 			},
 			"outputs": {
@@ -239,6 +244,7 @@
 				"with_deps.res2_s2"
 			],
 			"options": {
+				"nested": false,
 				"merge_inputs": true
 			},
 			"outputs": {
@@ -277,7 +283,10 @@
 		{
 			"id": "batched_cse",
 			"kind": "cse",
-			"inputs": "batched"
+			"inputs": "batched",
+			"options": {
+				"nested": false
+			}
 		},
 		{
 			"kind": "export",

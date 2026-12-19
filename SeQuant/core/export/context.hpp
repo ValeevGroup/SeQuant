@@ -272,6 +272,19 @@ class ExportContext {
   virtual bool is_index_batched(const Index &idx,
                                 std::optional<std::size_t> id = {}) const;
 
+  /// @param id The ID of the relevant expression
+  /// @returns The set of (contracted) indices that the computation of the given
+  /// expression should be looped over. In contrast to batch_indices(), the
+  /// result is allocated once outside of the loop and accumulated into by every
+  /// iteration.
+  virtual std::span<const Index> contracted_batch_indices(
+      std::optional<std::size_t> id = {}) const;
+  /// Sets the contracted batch indices for the given expression
+  /// @param indices The contracted batch indices
+  /// @param id ID of the target expression
+  virtual void set_contracted_batch_indices(std::span<const Index> indices,
+                                            std::optional<std::size_t> id = {});
+
   /// Sets the context used to determine the IRREPs of all tensors occurring
   /// during export. Without such a context, no IRREP information is
   /// determined.

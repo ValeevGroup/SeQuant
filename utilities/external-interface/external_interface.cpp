@@ -478,6 +478,8 @@ void generateITF(const json &blocks, std::string_view out_file,
 
       opt::CSEOptions<ExportNode<>> opts;
       opts.filter_predicate = opt::min_usage_filter<ExportNode<>>(min_usage);
+      // the legacy driver format keeps the single-level elimination
+      opts.nested = false;
 
       // Temporary buffer to facilitate batch-wise processing of CSEs
       // We reverse the order to allow reversed order processing below

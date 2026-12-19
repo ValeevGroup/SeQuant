@@ -100,7 +100,22 @@ class ItfContext : public ReorderingContext {
   std::span<const Index> batch_indices(
       std::optional<std::size_t> id = {}) const override;
 
+  void set_contracted_batch_indices(
+      std::span<const Index> indices,
+      std::optional<std::size_t> id = {}) override;
+  std::span<const Index> contracted_batch_indices(
+      std::optional<std::size_t> id = {}) const override;
+
+  /// Sets the maximum number of terms of a sum that are written as an operand
+  /// of a contraction rather than being stored in an intermediate first (0:
+  /// never). Only effective in combination with a GenerationOptimizer.
+  void set_inline_sum_terms(std::size_t max_terms) {
+    m_inline_sum_terms = max_terms;
+  }
+  std::size_t inline_sum_terms() const { return m_inline_sum_terms; }
+
  private:
+  std::size_t m_inline_sum_terms = 0;
   NameMap m_space_names;
   TagMap m_tags;
   TensorImportMap m_tensor_imports;
@@ -109,6 +124,7 @@ class ItfContext : public ReorderingContext {
   std::wstring m_integral_label = L"g";
   std::size_t m_idx_offset = 0;
   std::map<std::size_t, std::vector<Index>> m_batch_indices;
+  std::map<std::size_t, std::vector<Index>> m_contracted_batch_indices;
 
  protected:
   bool is_exceptional_J(std::span<Index> bra, std::span<Index> ket) const;
@@ -131,6 +147,10 @@ class ItfGenerator : public Generator<Context> {
   bool requires_named_sections() const override { return true; }
 
   bool supports_index_batching() const override { return true; }
+
+  std::size_t max_inline_sum_terms(const Context &ctx) const override {
+    return ctx.inline_sum_terms();
+  }
 
   DeclarationScope index_declaration_scope() const override {
     return DeclarationScope::Global;
@@ -251,6 +271,7 @@ class ItfGenerator : public Generator<Context> {
     }
 
     append_line("alloc " + represent(tensor, ctx));
+    begin_contracted_batching(tensor, ctx);
   }
 
   void load(const Tensor &tensor, bool set_to_zero,
@@ -261,6 +282,7 @@ class ItfGenerator : public Generator<Context> {
     }
 
     append_line("load " + represent(tensor, ctx));
+    begin_contracted_batching(tensor, ctx);
   }
 
   void set_to_zero(const Tensor &tensor, const Context &ctx) override {
@@ -278,6 +300,7 @@ class ItfGenerator : public Generator<Context> {
   }
 
   void persist(const Tensor &tensor, const Context &ctx) override {
+    end_contracted_batching(tensor);
     append_line("store " + represent(tensor, ctx));
   }
 
@@ -465,6 +488,8 @@ class ItfGenerator : public Generator<Context> {
   }
 
   void begin_expression(const Context &ctx) override {
+    m_contractedBatchPending =
+        !ctx.contracted_batch_indices(ctx.current_expression_id()).empty();
     if (!m_generated.empty() && !m_generated.ends_with("\n\n") &&
         !m_generated.ends_with(")\n")) {
       append_line();
@@ -523,7 +548,10 @@ class ItfGenerator : public Generator<Context> {
     }
   }
 
-  void end_expression(const Context &) override {}
+  void end_expression(const Context &) override {
+    SEQUANT_ASSERT(!m_contractedBatchOpen);
+    m_contractedBatchPending = false;
+  }
 
   void begin_export(const Context &) override { m_generated.clear(); }
 
@@ -538,6 +566,11 @@ class ItfGenerator : public Generator<Context> {
  private:
   std::string m_generated;
   std::size_t m_indent_level = 0;
+  // Batching over contracted indices: the first tensor touched by an expression
+  // is its result. It is allocated/loaded before and stored after the loop.
+  bool m_contractedBatchPending = false;
+  bool m_contractedBatchOpen = false;
+  std::optional<Tensor> m_contractedBatchResult;
   std::vector<Index> m_currentBatchIndices;
 
   std::string stringify(const Expr &expr, const Context &ctx) const {
@@ -574,8 +607,45 @@ class ItfGenerator : public Generator<Context> {
 
       return repr;
     } else if (expr.is<Sum>()) {
-      // TODO: Handle on-the-fly antisymmetrization (K[abij] - K[baij])
-      throw Exception("ITF doesn't support explicit summation");
+      // Sums of (scaled) tensors can be written as an operand of a
+      // contraction: (2*K[abij] - K[baij])
+      std::string repr = "(";
+      bool first = true;
+      for (const ExprPtr &summand : expr.as<Sum>().summands()) {
+        const Tensor *tensor = nullptr;
+        std::string coefficient;
+        bool negative = false;
+        if (summand->is<Tensor>()) {
+          tensor = &summand->as<Tensor>();
+        } else if (summand->is<Product>() &&
+                   summand->as<Product>().size() == 1 &&
+                   summand->as<Product>().factor(0)->is<Tensor>()) {
+          const Product &product = summand->as<Product>();
+          tensor = &product.factor(0)->as<Tensor>();
+          if (!product.scalar().is_identity()) {
+            coefficient = represent(Constant(product.scalar()), ctx);
+            if (coefficient.starts_with('-')) {
+              negative = true;
+              coefficient.erase(0, 1);
+            }
+          }
+        }
+        if (!tensor) {
+          throw Exception(
+              "ITF can only sum up (scaled) tensors within a contraction");
+        }
+        if (first) {
+          repr += negative ? "-" : "";
+        } else {
+          repr += negative ? " - " : " + ";
+        }
+        if (!coefficient.empty()) {
+          repr += coefficient + "*";
+        }
+        repr += represent(*tensor, ctx);
+        first = false;
+      }
+      return repr + ")";
     }
 
     throw Exception("Unsupported expression type in ItfGenerator::compute");
@@ -610,6 +680,39 @@ class ItfGenerator : public Generator<Context> {
   void append_line(const std::string &snippet = {}) {
     append(snippet);
     m_generated += "\n";
+  }
+
+  void begin_contracted_batching(const Tensor &result, const Context &ctx) {
+    if (!m_contractedBatchPending) {
+      return;
+    }
+
+    m_contractedBatchPending = false;
+    m_contractedBatchOpen = true;
+    m_contractedBatchResult = result;
+
+    std::span<const Index> indices =
+        ctx.contracted_batch_indices(ctx.current_expression_id());
+    append("for [");
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+      append(represent(indices[i], ctx));
+      if (i + 1 < indices.size()) {
+        append(", ");
+      }
+    }
+    append_line("]:");
+    m_indent_level += 1;
+  }
+
+  void end_contracted_batching(const Tensor &result) {
+    if (!m_contractedBatchOpen || result != *m_contractedBatchResult) {
+      return;
+    }
+
+    SEQUANT_ASSERT(m_indent_level > 0);
+    m_indent_level -= 1;
+    m_contractedBatchOpen = false;
+    m_contractedBatchResult.reset();
   }
 
   void end_batching() {

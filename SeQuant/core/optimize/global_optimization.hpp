@@ -1,0 +1,199 @@
+#ifndef SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIMIZATION_HPP
+#define SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIMIZATION_HPP
+
+#include <SeQuant/core/expr_fwd.hpp>
+#include <SeQuant/core/optimize/options.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <variant>
+#include <vector>
+
+namespace sequant::opt {
+
+/// \brief Global optimization method: coordinate descent over the summands.
+///
+/// Every summand starts from its own optimum. Then the summands are
+/// re-optimized one after the other with everything that all other summands
+/// compute counted as free (an already computed subexpression costs no
+/// operations and just occupies its result's memory). A new factorization of a
+/// summand is accepted only if it is strictly cheaper than the current one.
+/// Sweeps over all summands are repeated until one changes nothing or the
+/// limit is reached.
+struct CoordinateDescent {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Maximum number of sweeps over all summands
+  std::size_t max_iterations = 10;
+  /// Whether every sweep over the summands is followed by a pass of moves that
+  /// make a subnetwork shared by several summands a block in all of them at
+  /// once (accepted only if the total cost decreases)
+  bool block_moves = true;
+  /// Whether a re-factorization of a single term is only kept if the total
+  /// cost decreases (rather than only the cost of this term given what the
+  /// others compute). Guarantees termination.
+  bool monotone = false;
+  /// Whether the summands of a sum that are the same product except that one
+  /// tensor appears in different index orders (see
+  /// find_permuted_term_groups) may be fused into one product with a sum of
+  /// these tensors as a factor, `R T[p1] + R T[p2] -> R (T[p1] + T[p2])`. Every
+  /// sweep over the summands is followed by a pass that fuses (or splits
+  /// again) one group of terms at a time and keeps this only if the total cost
+  /// decreases. Since the sum is paid for (see
+  /// GlobalOptimizationOptions::sum_element_cost) and a fused term cannot use
+  /// the products of the individual tensors that other terms compute, a group
+  /// is fused only if this pays off. Products of two tensors are taken into
+  /// account for the cost of the terms (otherwise they are left untouched like
+  /// single tensors).
+  bool fuse_permuted_terms = false;
+  /// Simulated annealing (Metropolis acceptance, doi:10.1063/1.1699114;
+  /// Kirkpatrick et al., doi:10.1126/science.220.4598.671): if set, a
+  /// re-factorization that raises the total cost is still kept with probability
+  /// exp(-p / temperature), where p is the increase of the total cost in
+  /// percent (a temperature of 10 keeps a 10% increase with probability 1/e).
+  /// Useful values are 1 to 100; it must be positive. The temperature of sweep
+  /// k is temperature * cooling^k. After max_iterations sweeps, further sweeps
+  /// without uphill moves (monotone ones) follow until nothing changes. The
+  /// best state seen is returned.
+  std::optional<double> temperature;
+  /// Factor by which the temperature decreases with every sweep
+  double cooling = 0.7;
+  /// Seed of the random number generator. Random if not set; the seed that was
+  /// used is part of the report, so that a run can be reproduced.
+  std::optional<std::uint64_t> seed;
+};
+
+/// \brief Global optimization method: progressive freezing of the summands
+/// (Hartono et al., ICCS 2006, doi:10.1007/11758501_39).
+///
+/// The factorization of the summands is fixed one after the other, the most
+/// expensive one first. In every round the summand that is the most expensive
+/// given what the already fixed summands compute is selected; among its
+/// factorizations of that minimal cost the one is fixed that lowers the cost of
+/// the remaining summands the most (all of these factorizations are tried: the
+/// unconstrained optimum, and for each subnetwork it shares with other
+/// summands the optimum that contracts it as a block, if this is not more
+/// expensive).
+struct ProgressiveFreeze {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Maximum number of shared subnetworks per round for which the
+  /// factorization containing it is tried (0: all)
+  std::size_t max_candidates = 0;
+};
+
+/// \brief Global optimization method: genetic algorithm (after A. Engels-Putzka
+/// and M. Hanrath, J. Chem. Phys. 134, 124106 (2011), doi:10.1063/1.3561739).
+///
+/// The result of the default coordinate descent is the starting point (and the
+/// first candidate of every summand). A state selects one factorization out of
+/// a list of candidates for every summand; its cost is the cost of all distinct
+/// subexpressions. Every generation, \c reproduction new states per state of
+/// the population are made by crossover of two random members and mutated with
+/// a probability that decreases linearly from \c mutation to zero over the
+/// generations (a mutation replaces the factorization of one summand by another
+/// candidate or by the best one given what the other summands compute, which is
+/// a new candidate). The population is then sorted by cost; the next generation
+/// consists of the best states except for a share of \c exchange percent, which
+/// is drawn from the remaining ones to keep the genetic variability. The best
+/// state is returned.
+struct Genetic {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Number of states in the population
+  std::size_t population = 20;
+  /// Number of generations
+  std::size_t generations = 50;
+  /// New states per state of the population in every generation
+  std::size_t reproduction = 2;
+  /// Initial mutation probability in percent
+  double mutation = 50;
+  /// Share of the next population in percent that is not taken from the best
+  double exchange = 20;
+  /// Seed of the random number generator. Random if not set; the seed that was
+  /// used is part of the report, so that a run can be reproduced.
+  std::optional<std::uint64_t> seed;
+};
+
+/// The available global optimization methods
+using GlobalMethod =
+    std::variant<CoordinateDescent, ProgressiveFreeze, Genetic>;
+
+struct GlobalOptimizationOptions {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Options of the underlying single-term optimization. The objective function
+  /// must be additive (see ObjectiveProperties); idx_to_extent defaults to
+  /// IndexBasis::extent().
+  OptimizeOptions optimize = {.objective_function =
+                                  ObjectiveFunction::DenseTimeSpace};
+  GlobalMethod method = CoordinateDescent{};
+  /// Cost of touching one element of a tensor in a memory-bound operation, in
+  /// units of the objective function (for FLOPs: an operation counts as one
+  /// FLOP, a dgemm of 20 GFlop/s versus about 10^9 elements per second for
+  /// permuted accumulation or loading is a factor of 20). Forming a sum of
+  /// tensors with the shape of the result touches every element of the result
+  /// once per summand (permuted accumulation) and once more for every
+  /// distinct tensor among the summands (loading it), so symmetrizing a
+  /// single tensor is cheaper than adding different ones. A sum that appears
+  /// in several terms is paid for once. Applies to the sum factors of products
+  /// that are optimized.
+  std::size_t sum_element_cost = 16;
+  /// Whether a subexpression that several terms have in common is computed
+  /// once, i.e. is free for all but the first term (what a subsequent common
+  /// subexpression elimination achieves). If false, the terms are independent
+  /// of each other: the objective is the sum of the costs of the terms. Useful
+  /// for code without common subexpression elimination, e.g. to decide whether
+  /// terms are fused.
+  bool share_subexpressions = true;
+};
+
+struct GlobalOptimizationReport {
+  /// Seed of the random number generator (0 if none was used)
+  std::uint64_t seed = 0;
+  /// Total number of summands considered
+  std::size_t n_terms = 0;
+  /// Summands that were (re-)factorized (products of >= 3 factors)
+  std::size_t n_refactored = 0;
+  /// Number of sweeps performed (including the final one without changes)
+  std::size_t iterations = 0;
+  /// Number of term re-factorizations that changed the chosen tree
+  std::size_t n_changed = 0;
+  /// Number of accepted block moves (included in n_changed)
+  std::size_t n_block_moves = 0;
+  /// Number of groups of terms that are fused in the result (see
+  /// CoordinateDescent::fuse_permuted_terms) and the number of fusions or
+  /// splits that were made (included in n_changed)
+  std::size_t n_fused_groups = 0;
+  std::size_t n_fusion_moves = 0;
+  /// Cost of all distinct subexpressions after the first pass, in which the
+  /// terms are optimized one after the other, each against the subexpressions
+  /// the previous ones compute (what sequential optimization achieves)
+  double cost_standalone = 0;
+  /// The same after the global optimization
+  double cost_global = 0;
+  /// Stage-1 diagnostics: subnetworks that occur in >= 2 terms, how many of
+  /// them were factorized in more than one way, and the cost of the distinct
+  /// factorizations vs. one (the cheapest) factorization per subnetwork
+  std::size_t n_shared_nets = 0;
+  std::size_t n_shared_nets_split = 0;
+  double cost_split_distinct = 0;
+  double cost_split_best = 0;
+};
+
+/// Jointly optimizes the factorization of the summands of all \p roots such
+/// that the total cost of the distinct subexpressions -- i.e. what remains
+/// after common subexpression elimination across all summands of all roots --
+/// is minimal. Sums nested in products stay sums (their summands take part as
+/// terms of their own), nested products are flattened. Terms with fewer than
+/// three factors are left untouched, unless
+/// CoordinateDescent::fuse_permuted_terms is set: then products of two tensors
+/// are optimized as well, as they may be shared with fused terms.
+///
+/// Each root is replaced by its optimized version.
+///
+/// \throws sequant::Exception if the objective function of the options is not
+///         additive
+GlobalOptimizationReport global_optimize(
+    std::vector<ExprPtr>& roots, const GlobalOptimizationOptions& options = {});
+
+}  // namespace sequant::opt
+
+#endif  // SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIMIZATION_HPP

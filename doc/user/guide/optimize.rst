@@ -9,8 +9,9 @@ intermediates) by orders of magnitude for the large tensor contractions typical 
 or translate into code (see :doc:`export`).
 
 Each :class:`sequant::Product` is optimized on its own. The search does not consider the peak memory of evaluating
-several expressions together (e.g. all residual equations of a coupled-cluster method), nor the savings from an
-intermediate that several of them could share.
+several expressions together (e.g. all residual equations of a coupled-cluster method). The savings from an
+intermediate that several products could share are only taken into account by :func:`sequant::opt::global_optimize`
+(see :ref:`optimize-global`).
 
 What it does
 --------------
@@ -53,3 +54,27 @@ list is API-reference material (see :class:`sequant::OptimizeOptions`), but a fe
   ``DenseFLOPs``; leave it disabled for ``DenseTimeSpace`` and ``DenseTimeSpaceBatched``. Enabling it with either
   trips an assertion, and where assertions are compiled out (``SEQUANT_ASSERT_BEHAVIOR=IGNORE``) CSE is silently
   skipped.
+
+
+.. _optimize-global:
+
+Optimizing the summands together
+----------------------------------
+
+Choosing the best contraction order for every product on its own can miss that a different (even slightly more expensive) order lets
+several products compute the same intermediate only once. :func:`sequant::opt::global_optimize` takes the summands of a set of expressions
+and chooses their factorizations together, with the cost being that of all *distinct* subexpressions (the cost that
+:ref:`common-subexpression elimination <external_interface_step_kinds>` can recover). The methods, selected by
+``GlobalOptimizationOptions::method``, are
+
+- ``CoordinateDescent`` (default): repeatedly re-factorizes one summand given what all others compute, optionally with block moves, monotone
+  sweeps and simulated annealing,
+- ``ProgressiveFreeze``: fixes the summands one after the other, the most expensive first (A. Hartono et al., ICCS 2006,
+  `doi:10.1007/11758501_39 <https://doi.org/10.1007/11758501_39>`_), and
+- ``Genetic``: a genetic algorithm (A. Engels-Putzka and M. Hanrath, J. Chem. Phys. 134, 124106 (2011),
+  `doi:10.1063/1.3561739 <https://doi.org/10.1063/1.3561739>`_).
+
+How the moves work, what they cost and what is guaranteed is described in :doc:`/developer/global_optimization`.
+
+Methods with a random component report the seed they used so that a run can be reproduced. A lower operation count does not necessarily mean a
+shorter runtime: how much a method gains depends on the expressions at hand.

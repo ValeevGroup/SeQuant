@@ -1214,6 +1214,68 @@ TEST_CASE("optimize", "[optimize]") {
       }
     }
 
+    SECTION("nested") {
+      // (A B) is shared between the definitions of two CSEs
+      const std::vector<std::wstring> inputs = {
+          L"R1 = ((A B) C) E", L"R2 = ((A B) C) F", L"R3 = ((A B) D) G",
+          L"R4 = ((A B) D) H"};
+
+      SECTION("by default") {
+        std::vector<EvalNode<EvalExpr>> expressions = parse_inputs(inputs);
+        opt::eliminate_common_subexpressions(expressions, binarizer);
+        REQUIRE(
+            collect_as_expr(expressions) ==
+            parse_expected(std::vector<std::wstring>{
+                L"CSE3 = A B", L"CSE1 = CSE3 C", L"R1 = CSE1 E", L"R2 = CSE1 F",
+                L"CSE2 = CSE3 D", L"R3 = CSE2 G", L"R4 = CSE2 H"}));
+      }
+
+      SECTION("disabled") {
+        std::vector<EvalNode<EvalExpr>> expressions = parse_inputs(inputs);
+        opt::eliminate_common_subexpressions(expressions, binarizer,
+                                             {.nested = false});
+        REQUIRE(collect_as_expr(expressions) ==
+                parse_expected(std::vector<std::wstring>{
+                    L"CSE1 = (A B) C", L"R1 = CSE1 E", L"R2 = CSE1 F",
+                    L"CSE2 = (A B) D", L"R3 = CSE2 G", L"R4 = CSE2 H"}));
+      }
+    }
+
+    SECTION("nested, with a phase") {
+      // the shared (t W) is the negative of its canonical form in the first
+      // two expressions and contains the shared subexpression (t W) Y
+      std::vector<EvalNode<EvalExpr>> expressions =
+          parse_inputs(std::vector<std::wstring>{
+              L"R1 = ((t{a1,i3;i1,i2}:A-N-S W{i2,i1;i3,a2}) Y{a2;a3}) "
+              L"V{a3;a1}",
+              L"R2 = ((t{a1,i3;i1,i2}:A-N-S W{i2,i1;i3,a2}) Y{a2;a3}) "
+              L"U{a3;a1}",
+              L"R3 = (t{a1,i3;i1,i2}:A-N-S W{i1,i2;i3,a2}) Z{a2;a1}"});
+      opt::eliminate_common_subexpressions(expressions, binarizer);
+      std::size_t n_t = 0;
+      for (const auto& result : collect_as_expr(expressions)) {
+        const std::wstring text = io::serialization::to_string(result);
+        for (std::size_t pos = text.find(L"t{"); pos != std::wstring::npos;
+             pos = text.find(L"t{", pos + 1))
+          ++n_t;
+      }
+      // t is only used by the definition of the common subexpression
+      REQUIRE(n_t == 1);
+    }
+
+    SECTION("nested, reusing an intermediate") {
+      // (A B) is used by an expression and inside the definition of a CSE:
+      // the definition of the former has to be moved in front of the latter
+      std::vector<EvalNode<EvalExpr>> expressions =
+          parse_inputs(std::vector<std::wstring>{
+              L"R1 = ((A B) C) E", L"R2 = ((A B) C) F", L"R3 = (A B) D"});
+      opt::eliminate_common_subexpressions(expressions, binarizer);
+      REQUIRE(collect_as_expr(expressions) ==
+              parse_expected(std::vector<std::wstring>{
+                  L"CSE2 = A B", L"CSE1 = CSE2 C", L"R1 = CSE1 E",
+                  L"R2 = CSE1 F", L"R3 = CSE2 D"}));
+    }
+
     SECTION("TensorPower") {
       // M ⊙ pow(D,-1) shares i_1 between two bra slots
       auto knob_ctx = get_default_context();

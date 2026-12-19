@@ -106,6 +106,15 @@ class GenerationVisitor {
     }
   }
 
+  /// Makes tensor uses distinguishable by all of the given indices. Used when
+  /// looping over contracted indices, where tensors that only differ in their
+  /// indices refer to different slices and have to be loaded individually.
+  void distinguish_tensor_uses_by(std::vector<Index> indices) {
+    IndexSpecificTensorBlockLessThanComparator cmp = m_tensorUses.key_comp();
+    cmp.set_indices(std::move(indices));
+    m_tensorUses = decltype(m_tensorUses)(std::move(cmp));
+  }
+
   void operator()(const ExportNode<NodeData> &node, TreeTraversal context) {
     // Note the context for leaf nodes is always TreeTraversal::Any
     switch (context) {
@@ -198,6 +207,9 @@ class GenerationVisitor {
   }
 
   void load_or_create(const ExportNode<NodeData> &node) {
+    if (adopts_parent_result(node)) {
+      return;
+    }
     if (node->is_constant()) {
       // Constants don't need to be loaded/created
       return;
@@ -388,8 +400,23 @@ class GenerationVisitor {
     }
 
     // Drop used leaf elements
-    drop(*node.right()->expr());
-    drop(*node.left()->expr());
+    if (!adopts_parent_result(node.right())) {
+      drop(*node.right()->expr());
+    }
+    if (!adopts_parent_result(node.left())) {
+      drop(*node.left()->expr());
+    }
+  }
+
+  /// A non-leaf child of a sum that does not get its own result adopted the
+  /// result tensor of the sum (see PreprocessVisitor::
+  /// prune_redundant_intermediate) and merely accumulates into it. The sum
+  /// creates (and, if it is itself an operand, later drops) that tensor, so
+  /// such a child neither counts as a use of it nor drops it.
+  static bool adopts_parent_result(const ExportNode<NodeData> &node) {
+    return !node.leaf() && !node.root() &&
+           node.parent()->op_type() == EvalOp::Sum &&
+           *node->expr() == *node.parent()->expr();
   }
 
  private:
@@ -994,6 +1021,22 @@ void export_expression(ExportNode<T> &expression, Generator<Context> &generator,
 
   detail::GenerationVisitor<T, Context> visitor(generator, ctx,
                                                 pp_result.scalarFactors);
+
+  if (!ctx.contracted_batch_indices(ctx.current_expression_id()).empty()) {
+    std::vector<Index> all_indices;
+    expression.visit(
+        [&](const FullBinaryNode<T> &node, TreeTraversal) {
+          if (node->is_tensor()) {
+            for (const Index &idx : node->as_tensor().const_indices()) {
+              if (std::ranges::find(all_indices, idx) == all_indices.end()) {
+                all_indices.push_back(idx);
+              }
+            }
+          }
+        },
+        TreeTraversal::PreOrder);
+    visitor.distinguish_tensor_uses_by(std::move(all_indices));
+  }
 
   expression.visit(
       [&visitor](const FullBinaryNode<T> &node, TreeTraversal context) {

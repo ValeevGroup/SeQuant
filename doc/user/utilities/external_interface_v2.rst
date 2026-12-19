@@ -240,6 +240,65 @@ Available Processing Step Kinds
 -------------------------------
 
 
+batch_contracted_indices
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Selects, for expressions whose largest intermediate is too big, a *contracted* index to loop over: the result is accumulated over the iterations of
+that loop, which shrinks the intermediates that contain the index by the number of batches without changing the FLOP count. In contrast to
+:code:`batch_indices`, which slices the result indices, this works for results that are too small to be sliced. Expressions that are sums (their
+summands are accumulated into the result) and results that are not tensors are not batched. Which of the criteria below selects the expressions is
+chosen by giving one of :code:`min_intermediate_size`, :code:`relative_threshold` and :code:`gap_factor`; they exclude each other. This step only
+annotates the indices; the :code:`export` step realizes the loops (currently supported by the ITF backend). Run it *after* the :code:`cse` step: the
+latter rejects expressions that carry such an annotation already.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Input
+     - Output
+   * - ExportTree
+     - ExportTree
+
+
+.. list-table:: Options
+   :header-rows: 1
+
+   * - Option
+     - Description
+     - Default
+     - Required
+   * - :code:`min_intermediate_size`
+     - Expressions with an intermediate of at least this many elements are batched.
+     - 1e9
+     - No
+   * - :code:`relative_threshold`
+     - Replaces the absolute threshold: expressions with an intermediate larger than this factor times the median (or mean) size of all tensors in the
+       processed expressions are batched.
+     - -
+     - No
+   * - :code:`relative_baseline`
+     - :code:`median` or :code:`mean`, the statistic that :code:`relative_threshold` refers to. Requires :code:`relative_threshold`.
+     - :code:`median`
+     - No
+   * - :code:`gap_factor`
+     - Replaces the other criteria: the expressions with the largest estimated peak memory are batched, up to the first point where the peak of the next
+       expression is smaller by at least this factor (larger than 1).
+     - -
+     - No
+   * - :code:`first_gap`
+     - Use the first gap in the sorted peaks rather than the global floor. Requires :code:`gap_factor`.
+     - false
+     - No
+   * - :code:`report_peaks`
+     - Print the estimated peaks to stderr. Requires :code:`gap_factor`.
+     - false
+     - No
+   * - :code:`max_batched`
+     - Maximum number of contracted indices to batch over per expression.
+     - 1
+     - No
+
+
 batch_indices
 ^^^^^^^^^^^^^
 
@@ -325,6 +384,12 @@ step rather than after it (see the note under :code:`dependencies`).
    * - :code:`min_usage`
      - Minimum number of times a given subexpression has to be used in order to be eligible for subexpression elimination.
      - 2
+     - No
+   * - :code:`nested`
+     - Whether to look for common subexpressions also inside the definitions of the intermediates found so far (repeating the search until none is
+       left). Without it, only maximal common subtrees are extracted, and a subexpression that is shared but sits inside the definition of another
+       intermediate is computed once per such definition.
+     - true
      - No
    * - :code:`merge_inputs`
      - Whether multiple inputs shall be merged together in order to undergo combined rather than individual CSE.
@@ -460,6 +525,11 @@ given, they are merged and jointly ordered before being exported together.
      - Whether to run a further optimization pass (eliminating redundant operations) over the intermediate representation before generating code.
      - true
      - No
+   * - :code:`inline_sums`
+     - ITF only. Maximum number of terms of a sum of (scaled, possibly permuted) tensors that is written as an operand of a contraction, e.g.
+       :code:`R += A (2*B[abcd] - B[bacd])`, instead of accumulating it into an intermediate first. 0 disables this. Requires :code:`optimize`.
+     - 0
+     - No
    * - :code:`check_stack_order`
      - Whether to verify that the generated memory operations (create, load, unload, destroy, persist) obey a stack-like order, as required by the
        target language (and throw an error if they do not). The check is applied to the final operations, after :code:`optimize`.
@@ -584,6 +654,50 @@ For :code:`language: itf`, :code:`meta` accepts the following properties:
      - Object mapping IRREP names (as used in the :code:`irreps` option, e.g. :code:`Ag` or :code:`B1u*Gp`) to the names used in the generated ITF
        code. The key :code:`"*"` refers to tensors spanning any IRREP. IRREPs not listed here keep their name.
      - :code:`{}`
+     - No
+
+
+.. _external_interface_factor_permuted_terms:
+
+factor_permuted_terms
+^^^^^^^^^^^^^^^^^^^^^
+
+Looks for terms that are identical except that one tensor appears with a permuted index order and combines them into one product with a sum of the
+permuted tensors: :math:`c_1 R T_{p_1} + c_2 R T_{p_2} \to R (c_1 T_{p_1} + c_2 T_{p_2})`. The remainder :math:`R` then only has to be contracted
+once. Only groups are combined whose factored form the :code:`optimize` step is able to process (see :code:`check_optimizable`). Run it before the
+:code:`optimize` step.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Input
+     - Output
+   * - Expression
+     - Expression
+
+
+.. list-table:: Options
+   :header-rows: 1
+
+   * - Option
+     - Description
+     - Default
+     - Required
+   * - :code:`verify`
+     - Check that the transformed expression equals the original one (expensive).
+     - false
+     - No
+   * - :code:`report`
+     - Print the number of factored groups and merged terms to stderr.
+     - false
+     - No
+   * - :code:`check_optimizable`
+     - Leave groups untouched if the optimizer can't process their factored form.
+     - true
+     - No
+   * - :code:`dump`
+     - Path of a file to which the factored expressions are appended.
+     - -
      - No
 
 
@@ -738,6 +852,12 @@ tensor contractions, chosen so as to minimize the configured :code:`objective`.
      - Batching policy for the :code:`DenseTimeSpaceBatched` objective (and only valid together with it). See below.
      - -
      - Only for :code:`DenseTimeSpaceBatched`
+   * - :code:`global`
+     - Optimizes the factorizations of all summands of an expression together, so that subexpressions are shared between summands: a summand may be
+       factorized suboptimally on its own if what it computes is needed by others anyway. :code:`true` selects the defaults, otherwise an object with
+       the properties below. See :ref:`below <external_interface_global_optimization>`.
+     - false
+     - No
    * - :code:`replay`
      - Configures the treatment of expressions that are evaluated repeatedly (e.g. once per iteration of an iterative solver), in which only some
        tensors (the *volatile* ones, e.g. amplitudes) change between evaluations. See below.
@@ -787,6 +907,58 @@ labels given in :code:`index_spaces`:
 .. note::
    The batching only influences the choice of the evaluation order. The exported code is not sliced accordingly; use the :code:`batch_indices` step
    for batching the results of the generated code.
+
+.. _external_interface_global_optimization:
+
+:code:`global` is :code:`true` or an object with the following properties:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Option
+     - Description
+     - Default
+     - Required
+   * - :code:`method`
+     - Name of the method, or an object with the method's options and its name as :code:`name`. :code:`coordinate_descent`: repeatedly
+       re-factorizes one summand given what all others compute (options: :code:`max_iterations` (10), :code:`block_moves` (true: also try to contract
+       a subnetwork shared by several summands as a block in all of them), :code:`fuse_terms` (false: also decide for groups of
+       summands that only differ by an index permutation of one tensor whether to fuse them into one product with a sum of the tensors, see below),
+       :code:`monotone` (false: only keep changes that lower the total cost),
+       :code:`temperature` (enables simulated annealing, in percent), :code:`cooling` (0.7, in (0, 1]) and :code:`seed`).
+       :code:`progressive_freeze`: fixes the summands one after the other, most expensive first (Hartono et al., ICCS 2006,
+       `doi:10.1007/11758501_39 <https://doi.org/10.1007/11758501_39>`_; option :code:`max_candidates`). :code:`genetic`: genetic algorithm
+       (Engels-Putzka and Hanrath, J. Chem. Phys. 134, 124106 (2011), `doi:10.1063/1.3561739 <https://doi.org/10.1063/1.3561739>`_; options
+       :code:`population`, :code:`generations`, :code:`reproduction`, :code:`mutation` and :code:`exchange` (percent) and :code:`seed`).
+     - :code:`coordinate_descent`
+     - No
+   * - :code:`report`
+     - Print a summary of the optimization to stderr.
+     - false
+     - No
+   * - :code:`merge_inputs`
+     - Optimize several inputs together (as for the :code:`cse` step).
+     - false
+     - No
+   * - :code:`sum_element_cost`
+     - Cost of touching one element of a tensor in a memory-bound operation, relative to one operation of the objective function. Forming a sum
+       factor of a product touches every element of the result once per summand and once more per distinct tensor in it, so a sum of
+       permutations of one tensor is cheaper than a sum of different tensors. A sum that is used in several terms is paid for once.
+     - 16
+     - No
+   * - :code:`share_subexpressions`
+     - Whether subexpressions that several terms have in common are computed once (what a following :code:`cse` step does). Without it the
+       terms are independent of each other, which is the right model for code without common subexpression elimination.
+     - true
+     - No
+
+With :code:`fuse_terms` the optimizer treats the fusion that :ref:`factor_permuted_terms <external_interface_factor_permuted_terms>`
+performs as an alternative of the terms it replaces: after each sweep it fuses or splits one group at a time and keeps the change only if the total cost
+decreases. Unlike running that step beforehand, this keeps terms apart whose products with the individual tensors are needed elsewhere.
+
+Methods with a random component draw a seed if none is given and report it (with :code:`report`); fix the :code:`seed` for reproducible results.
+The optimized cost is the cost of all distinct subexpressions, which is what a following :code:`cse` step can exploit. Whether a lower operation count
+means a shorter runtime has to be checked for the case at hand.
 
 :code:`replay` is an object with the following properties:
 

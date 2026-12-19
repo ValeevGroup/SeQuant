@@ -5,8 +5,10 @@
 #include <SeQuant/core/export/export.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/optimize/common_subexpression_elimination.hpp>
+#include <SeQuant/core/optimize/global_optimization.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 
+#include <algorithm>
 #include <vector>
 
 using namespace sequant;
@@ -60,3 +62,39 @@ static void cse_cc_residuals(benchmark::State &state) {
 }
 
 BENCHMARK(cse_cc_residuals)->DenseRange(2, bench::max_cc_rank);
+
+// Optimizing the summands of all residuals of a CC model together
+static void global_optimize_cc_residuals(benchmark::State &state,
+                                         opt::GlobalMethod method) {
+  const std::size_t cc_rank = state.range(0);
+
+  std::vector<ExprPtr> residuals;
+  for (std::size_t p = 1; p <= cc_rank; ++p) {
+    residuals.push_back(bench::biorthogonal_cc_result(cc_rank, p).expression());
+  }
+
+  opt::GlobalOptimizationOptions options;
+  options.method = method;
+
+  opt::GlobalOptimizationReport report;
+  for (auto _ : state) {
+    std::vector<ExprPtr> roots;
+    for (const ExprPtr &residual : residuals)
+      roots.push_back(residual->clone());
+    report = opt::global_optimize(roots, options);
+
+    benchmark::DoNotOptimize(roots);
+  }
+  state.counters["cost_standalone"] = report.cost_standalone;
+  state.counters["cost_global"] = report.cost_global;
+}
+
+BENCHMARK_CAPTURE(global_optimize_cc_residuals, coordinate_descent,
+                  opt::GlobalMethod{opt::CoordinateDescent{}})
+    ->DenseRange(2, std::min<int>(3, bench::max_cc_rank));
+BENCHMARK_CAPTURE(global_optimize_cc_residuals, progressive_freeze,
+                  opt::GlobalMethod{opt::ProgressiveFreeze{}})
+    ->DenseRange(2, std::min<int>(3, bench::max_cc_rank));
+BENCHMARK_CAPTURE(global_optimize_cc_residuals, genetic,
+                  opt::GlobalMethod{opt::Genetic{.seed = 1}})
+    ->DenseRange(2, std::min<int>(3, bench::max_cc_rank));
