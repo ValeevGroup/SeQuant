@@ -1,10 +1,11 @@
 #ifndef SEQUANT_CORE_PERMUTED_FACTORING_HPP
 #define SEQUANT_CORE_PERMUTED_FACTORING_HPP
 
-#include <SeQuant/core/expr_fwd.hpp>
+#include <SeQuant/core/expr.hpp>
 
 #include <cstddef>
 #include <functional>
+#include <vector>
 
 namespace sequant {
 
@@ -17,6 +18,23 @@ struct PermutedFactoringStats {
   /// Largest number of permuted terms in one group
   std::size_t max_group_size = 0;
 };
+
+/// A set of product terms of a sum that can be fused into one product
+struct PermutedTermGroup {
+  /// Positions of the terms (summands) that are fused
+  std::vector<std::size_t> terms;
+  /// The product that replaces them (see factor_permuted_terms)
+  ExprPtr fused;
+};
+
+/// Finds the sets of terms that factor_permuted_terms would fuse, without
+/// changing anything. The groups are disjoint.
+///
+/// @param expr a sum of products of tensors (anything else has no groups)
+/// @param accept see factor_permuted_terms
+std::vector<PermutedTermGroup> find_permuted_term_groups(
+    const ExprPtr &expr,
+    const std::function<bool(const ExprPtr &)> &accept = {});
 
 /// Looks for sets of product terms in @p expr that are identical except that
 /// exactly one tensor factor appears with a permuted index order (the other
