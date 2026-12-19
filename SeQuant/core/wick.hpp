@@ -501,9 +501,14 @@ class WickTheorem {
   /// with @p partner : its own, unless it has none and its index has no basis
   /// yet (no basis instance). Such an operator gets its basis from @p partner
   /// and with it the opposite variance, so that the contraction is the
-  /// identity.
-  SlotVariance deduced_variance(const Op<S> &op, const Op<S> &partner) const {
-    if (op.variance() != SlotVariance::Unspecified ||
+  /// identity. Under a MultiProduct vacuum the contraction is a density,
+  /// which is an identity outside the active space only, so the operator
+  /// keeps its own variance here and the extended theorem applies this rule
+  /// to the part that is an identity (see detail::extended_wick()).
+  SlotVariance deduced_variance(const Op<S> &op, const Op<S> &partner,
+                                Vacuum vacuum) const {
+    if (vacuum == Vacuum::MultiProduct ||
+        op.variance() != SlotVariance::Unspecified ||
         partner.variance() == SlotVariance::Unspecified ||
         op.index().basis().has_basis_instance() ||
         pseudotensor_indices_.contains(op.index()))
@@ -1615,8 +1620,10 @@ class WickTheorem {
                 state.sp.append(
                     static_cast<int64_t>(nop_top_degen) * phase,
                     contract(*op_left_iter, *op_right_iter,
-                             deduced_variance(*op_left_iter, *op_right_iter),
-                             deduced_variance(*op_right_iter, *op_left_iter),
+                             deduced_variance(*op_left_iter, *op_right_iter,
+                                              ctx.vacuum()),
+                             deduced_variance(*op_right_iter, *op_left_iter,
+                                              ctx.vacuum()),
                              ctx.vacuum(), ctx.index_basis_registry()));
 
                 // update the stats

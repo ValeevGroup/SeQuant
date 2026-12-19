@@ -255,9 +255,13 @@ contravariant if in an element of its dual. Symmetry operations move an operator
    :end-before: end-snippet-5
    :dedent: 2
 
-A contraction of an annihilator with a creator is the metric tensor (see `The metric tensor`_) with the index and the variance of
-the annihilator in its bra slot and those of the creator in its ket slot, i.e. the overlap of the two basis elements that the
-operators refer to. This holds whether the two indices are in one basis or in two; the table there gives its value in each case.
+A contraction of an annihilator with a creator is the expectation value of their product in the vacuum state. It is a tensor with
+the index and the variance of the annihilator in its bra slot and those of the creator in its ket slot, whether the two indices are
+in one basis or in two. With a single-determinant vacuum it is the metric tensor (see `The metric tensor`_), i.e. the overlap of the
+two basis elements that the operators refer to; the table there gives its value in each case. With a multi-reference vacuum it is a
+one-body density of the vacuum state: ``γ`` if the creator is on the left, the hole density ``η`` if the annihilator is, where ``η``
+is the metric tensor minus ``γ`` and all three have the same variances. Outside the active space a density is the metric tensor or
+zero.
 
 Over a basis with a general metric the operators of :doc:`the mbpt module <operator>` mark the slots of a tensor of matrix elements
 covariant and those of a tensor of amplitudes contravariant, and give each creator and annihilator the variance opposite to that of
@@ -266,8 +270,14 @@ Hamiltonian with an amplitude operator is then a metric tensor with one slot of 
 indices are in one basis, as in an orthonormal basis; contractions within one of the two kinds leave the metric tensor with both
 slots covariant or both contravariant behind.
 
-An operator that is written over a whole space, like the Hamiltonian, has no basis and hence no variances until a contraction ties
-one of its indices to a basis. The operator then takes the variance opposite to that of the operator it is contracted with, which
-makes the contraction an identity, and the slot of its tensor that is summed with it takes the variance of that operator; these are
-the variances of matrix elements when the other operator is that of an amplitude. The operators that hold the indices of ``Â`` or
-``Ŝ`` are left out, since the slots of those cannot record a variance.
+An operator that is written over a whole space, like the Hamiltonian, is the same in every basis that its summed indices could run
+over, so it has no basis and no variances until a contraction ties one of its indices to a basis. Where the contraction is the
+metric tensor, the operator takes the variance opposite to that of the operator it is contracted with, which makes the contraction
+an identity, and the slot of its tensor that is summed with it takes the variance of that operator; these are the variances of
+matrix elements when the other operator is that of an amplitude. The operators that hold the indices of ``Â`` or ``Ŝ`` are left out,
+since the slots of those cannot record a variance. With a multi-reference vacuum this applies to the part of a contraction outside
+the active space, where the density is the metric tensor. Within the active space no choice of a basis turns the density into an
+identity, so the index of such an operator stays in the orthonormal basis of the active space: the slot of the density that holds it
+and the slot of the tensor get no variance, as with an operator that ends up in a cumulant (``κ``). A sum over an index without a
+variance that remains in a result is therefore a sum over an orthonormal basis, and the tensors supplied to evaluate the result must
+be given in such a basis; SeQuant has no means to check that they are.

@@ -289,32 +289,73 @@ using Alternatives = container::svector<container::svector<ExprPtr>>;
 /// a δ over its core (γ) or virtual (η) part, in the basis of @p bra and so an
 /// overlap if @p ket is in another (e.g. a cluster-specific virtual of another
 /// pair, or another basis instance), and a γ/η over its active part, or
-/// nullopt if both indices are already active; the virtual part of a γ and the
+/// nullopt if both indices are already active and it has no
+/// @p binding_deltas ; the virtual part of a γ and the
 /// core part of an η vanish, so the indices may range over any space (e.g. an
 /// input γ over the complete space)
 /// @pre if @p bra or @p ket carries protoindices, their common space does not
 ///      reach the active space (see assert_protoindexed_not_active())
 /// @param bra_variance,ket_variance the variances of the slots of the γ or η
-std::optional<Alternatives> split_density(const IndexBasisRegistry &ibr,
-                                          IndexFactory &idxfac,
-                                          const Index &bra, const Index &ket,
-                                          SlotVariance bra_variance,
-                                          SlotVariance ket_variance,
-                                          bool is_gamma) {
+/// @param bra_identity_variance,ket_identity_variance the variances that the
+/// two operators are taken to have where their contraction is an identity,
+/// i.e. in the δ over the core or virtual part: an operator without a
+/// variance and without a basis takes the one opposite to that of the other
+/// there, because the identity ties its index to the basis of the other (see
+/// WickTheorem::deduced_variance()). In the γ/η over the active part its
+/// index stays in the orthonormal basis of the active space, and its slot has
+/// no variance, as it has none in a cumulant.
+/// @param binding_deltas the Kronecker deltas of the term that bind @p bra
+/// or @p ket to the index of its operator; they become part of every
+/// alternative, with the variances of the identity in those of the δ
+std::optional<Alternatives> split_density(
+    const IndexBasisRegistry &ibr, IndexFactory &idxfac, const Index &bra,
+    const Index &ket, SlotVariance bra_variance, SlotVariance ket_variance,
+    SlotVariance bra_identity_variance, SlotVariance ket_identity_variance,
+    bool is_gamma, const container::svector<ExprPtr> &binding_deltas) {
   const auto &common = ibr.intersection(bra.space(), ket.space());
   assert_protoindexed_not_active(ibr, common, bra, ket);
   const auto parts = space_parts(ibr, bra.space().qns());
+  auto make_density = [&](const Index &b, const Index &k) {
+    return is_gamma ? density::make_rdm(b, k, bra_variance, ket_variance)
+                    : density::make_hole_rdm(b, k, bra_variance, ket_variance);
+  };
+  auto append_binding_deltas = [&](container::svector<ExprPtr> &alternative,
+                                   bool of_identity) {
+    for (const auto &delta : binding_deltas) {
+      const auto &t = delta->as<Tensor>();
+      const bool binds_bra = t.bra()[0] == bra || t.ket()[0] == bra;
+      const SlotVariance variance =
+          binds_bra ? bra_identity_variance : ket_identity_variance;
+      if (!of_identity ||
+          variance == (binds_bra ? bra_variance : ket_variance)) {
+        alternative.push_back(delta);
+        continue;
+      }
+      // the slot that holds the index of the γ/η is summed with it, the
+      // other stands for the operator
+      const bool in_bra = t.bra()[0] == (binds_bra ? bra : ket);
+      alternative.push_back(make_kronecker(
+          t.bra()[0], t.ket()[0], in_bra ? opposite(variance) : variance,
+          in_bra ? variance : opposite(variance)));
+    }
+  };
   if (parts.active.includes(bra.space().type()) &&
-      parts.active.includes(ket.space().type()))
-    return std::nullopt;
+      parts.active.includes(ket.space().type())) {
+    if (binding_deltas.empty()) return std::nullopt;
+    Alternatives result{{make_density(bra, ket)}};
+    append_binding_deltas(result.back(), /*of_identity=*/false);
+    return result;
+  }
   const auto inactive = is_gamma ? parts.core : parts.virt;
   Alternatives result;
   for (const auto &sp : registered_pieces(
            ibr, common.type().intersection(inactive), common.qns())) {
     const auto d = make_in_basis_of(idxfac, sp, bra);
     result.push_back(
-        {make_kronecker(bra, d, bra_variance, opposite(bra_variance)),
-         make_identity(d, ket, bra_variance, ket_variance)});
+        {make_kronecker(bra, d, bra_identity_variance,
+                        opposite(bra_identity_variance)),
+         make_identity(d, ket, bra_identity_variance, ket_identity_variance)});
+    append_binding_deltas(result.back(), /*of_identity=*/true);
   }
   if (const auto active = common.type().intersection(parts.active)) {
     const auto &sp = ibr.retrieve_space(active, common.qns());
@@ -322,9 +363,9 @@ std::optional<Alternatives> split_density(const IndexBasisRegistry &ibr,
     const auto k = idxfac.make(sp);
     result.push_back(
         {make_kronecker(bra, b, bra_variance, opposite(bra_variance)),
-         is_gamma ? density::make_rdm(b, k, bra_variance, ket_variance)
-                  : density::make_hole_rdm(b, k, bra_variance, ket_variance),
+         make_density(b, k),
          make_kronecker(k, ket, opposite(ket_variance), ket_variance)});
+    append_binding_deltas(result.back(), /*of_identity=*/false);
   }
   return result;
 }
@@ -377,30 +418,104 @@ Alternatives split_survivors(const IndexBasisRegistry &ibr,
   return result;
 }
 
-/// rewrites @p term so that every γ and η index is active and every
-/// surviving op index is active or, unless @p full, pure core or pure
-/// virtual
+/// rewrites the product of @p prefactor and @p contractions so that every γ
+/// and η index is active and every surviving op index is active or, unless
+/// @p full, pure core or pure virtual
+/// @param prefactor the factors of the input other than its operators
+/// @param contractions a term of the standard theorem's result for those
+/// operators
 /// @return the rewritten term as a list of Products
 template <Statistics S>
 container::svector<std::shared_ptr<Product>> split_mixed_spaces(
-    const ExprPtr &term, const IndexBasisRegistry &ibr, bool full) {
-  const auto product =
-      term->is<Product>()
-          ? std::static_pointer_cast<Product>(term->clone().as_shared_ptr())
-          : std::make_shared<Product>(ExprPtrList{term->clone()});
+    const ExprPtr &prefactor, const ExprPtr &contractions,
+    const IndexBasisRegistry &ibr, bool full) {
+  const auto product = std::static_pointer_cast<Product>(
+      ex<Product>(ExprPtrList{prefactor, contractions})
+          ->clone()
+          .as_shared_ptr());
+  // the factors of the prefactor come first
+  const std::size_t num_input_factors =
+      ex<Product>(ExprPtrList{prefactor})->as<Product>().factors().size();
   auto idxfac = fresh_index_factory(*product);
+  auto is_density = [](const ExprPtr &f) {
+    if (!f->is<Tensor>()) return false;
+    const auto &t = f->as<Tensor>();
+    return (t.label() == density::rdm_label() ||
+            t.label() == density::hole_rdm_label()) &&
+           t.bra_rank() == 1 && t.ket_rank() == 1;
+  };
+  // the variances that the operators of each γ/η of the contractions are
+  // taken to have where their contraction is an identity (see
+  // WickTheorem::deduced_variance()), and the δs of the contractions that
+  // bind the index of such an operator to its projection, which are split
+  // with the γ/η (see split_density()); a γ, η or δ of the input is not the
+  // value of a contraction
+  const auto &factors = product->factors();
+  auto is_kronecker_with = [&factors](std::size_t j, const Index &idx) {
+    if (!factors[j]->is<Tensor>()) return false;
+    const auto &t = factors[j]->as<Tensor>();
+    return t.label() == reserved::kronecker_label() &&
+           (t.bra()[0] == idx || t.ket()[0] == idx);
+  };
+  // the indices in the slots of the (anti)symmetrizers, whose operators are
+  // not given a variance
+  container::set<Index> pseudotensor_indices;
+  for (const auto &f : factors)
+    if (f->is<Tensor>() &&
+        (f->as<Tensor>().label() == reserved::antisymm_label() ||
+         f->as<Tensor>().label() == reserved::symm_label()))
+      for (const Index &idx : f->as<Tensor>().const_braketaux())
+        if (idx.nonnull()) pseudotensor_indices.insert(idx);
+  struct IdentityVariances {
+    SlotVariance bra, ket;
+    container::svector<ExprPtr> binding_deltas;
+  };
+  container::map<std::size_t, IdentityVariances> identity_variances;
+  container::set<std::size_t> bound;
+  for (std::size_t i = 0; i != factors.size(); ++i) {
+    if (!is_density(factors[i])) continue;
+    const auto &t = factors[i]->as<Tensor>();
+    const SlotVariances variances = t.slot_variances();
+    IdentityVariances identity{variances.bra[0], variances.ket[0], {}};
+    auto deduce = [&](const Index &idx, SlotVariance &variance,
+                      SlotVariance partner) {
+      if (i < num_input_factors || variance != SlotVariance::Unspecified ||
+          partner == SlotVariance::Unspecified ||
+          idx.basis().has_basis_instance() ||
+          pseudotensor_indices.contains(idx))
+        return;
+      container::svector<std::size_t> deltas;
+      for (std::size_t j = num_input_factors; j != factors.size(); ++j) {
+        if (bound.contains(j) || !is_kronecker_with(j, idx)) continue;
+        const auto &delta = factors[j]->as<Tensor>();
+        if (pseudotensor_indices.contains(
+                delta.bra()[0] == idx ? delta.ket()[0] : delta.bra()[0]))
+          return;
+        deltas.push_back(j);
+      }
+      variance = opposite(partner);
+      for (const auto j : deltas) {
+        bound.insert(j);
+        identity.binding_deltas.push_back(factors[j]);
+      }
+    };
+    deduce(t.bra()[0], identity.bra, variances.ket[0]);
+    deduce(t.ket()[0], identity.ket, variances.bra[0]);
+    identity_variances.emplace(i, std::move(identity));
+  }
   container::svector<std::shared_ptr<Product>> partials{
       std::make_shared<Product>(product->scalar(), ExprPtrList{})};
-  for (const auto &f : product->factors()) {
+  for (std::size_t i = 0; i != factors.size(); ++i) {
+    if (bound.contains(i)) continue;
+    const auto &f = factors[i];
     std::optional<Alternatives> alternatives;
-    if (f->is<Tensor>()) {
+    if (is_density(f)) {
       const auto &t = f->as<Tensor>();
-      const bool is_gamma = t.label() == density::rdm_label();
-      if ((is_gamma || t.label() == density::hole_rdm_label()) &&
-          t.bra_rank() == 1 && t.ket_rank() == 1)
-        alternatives = split_density(ibr, idxfac, t.bra()[0], t.ket()[0],
-                                     t.slot_variances().bra[0],
-                                     t.slot_variances().ket[0], is_gamma);
+      const auto &identity = identity_variances.at(i);
+      alternatives = split_density(
+          ibr, idxfac, t.bra()[0], t.ket()[0], t.slot_variances().bra[0],
+          t.slot_variances().ket[0], identity.bra, identity.ket,
+          t.label() == density::rdm_label(), identity.binding_deltas);
     } else if (f->is<NormalOperator<S>>()) {
       alternatives =
           split_survivors<S>(ibr, idxfac, f->as<NormalOperator<S>>(), full);
@@ -698,8 +813,7 @@ ExprPtr extended_wick(ExprPtr input, const ExtendedWickOptions &opts,
                         .copy_and_set(fixed_indices));
           });
       for (const auto &p :
-           split_mixed_spaces<S>(ex<Product>(ExprPtrList{prefactor, t}), ibr,
-                                 opts.full_contractions)) {
+           split_mixed_spaces<S>(prefactor, t, ibr, opts.full_contractions)) {
         ExprPtr reduced = p;
         WickTheorem<S> reducer{reduced};
         reducer.reduce(reduced);

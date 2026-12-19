@@ -547,6 +547,186 @@ TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
     CHECK(tensors_labelled(r, reserved::overlap_label()).size() == 1);
     CHECK(tensors_labelled(r, reserved::rdm_label()).size() == 1);
   }
+  SECTION("an operator without a basis gets no variance from a density") {
+    // an operator without a basis takes the variance that its contraction
+    // requires where the contraction is an identity, i.e. outside the active
+    // space; a γ, η or κ leaves its index in the orthonormal basis of the
+    // active space, where its slots and that of its tensor have no variance
+    auto ibr = mbpt::make_mr_spaces();
+    ibr->add(L"ũ", L"u", 1, {.metric = IndexBasisMetric::General});
+    ibr->add(L"ã", L"a", 1, {.metric = IndexBasisMetric::General});
+    ibr->add(L"ĩ", L"i", 1, {.metric = IndexBasisMetric::General});
+    auto metric_ctx = get_default_context();
+    metric_ctx.set(std::move(ibr));
+    auto metric_resetter = set_scoped_default_context(metric_ctx);
+    constexpr auto U = SlotVariance::Unspecified;
+    constexpr auto C = SlotVariance::Covariant;
+    constexpr auto X = SlotVariance::Contravariant;
+    const Index p1(L"p_1"), p2(L"p_2"), p3(L"p_3"), p4(L"p_4");
+    const Index u1(L"ũ_1"), u2(L"ũ_2"), u3(L"ũ_3"), u4(L"ũ_4"), a1(L"ã_1");
+    const TensorSymmetries amplitudes{.variance = {.bra = X, .ket = X}};
+    auto op = [](const Index& idx, Action action) {
+      return FOp(idx, action, C);
+    };
+    const auto h =
+        ex<Tensor>(L"h", bra{p1}, ket{p2}) * ex<FNOperator>(cre{p1}, ann{p2});
+    const auto g =
+        ex<Tensor>(L"g", bra{p1, p2}, ket{p3, p4}, Symmetry::Antisymm) *
+        ex<FNOperator>(cre{p1, p2}, ann{p3, p4});
+    const auto t_active = ex<Tensor>(L"t", bra{u1}, ket{u2}, amplitudes) *
+                          ex<FNOperator>(cre{op(u1, Action::Create)},
+                                         ann{op(u2, Action::Annihilate)});
+    auto t2_symmetries = amplitudes;
+    t2_symmetries.perm = Symmetry::Antisymm;
+    const auto t2_active =
+        ex<Tensor>(L"t", bra{u1, u2}, ket{u3, u4}, t2_symmetries) *
+        ex<FNOperator>(
+            cre{op(u1, Action::Create), op(u2, Action::Create)},
+            ann{op(u3, Action::Annihilate), op(u4, Action::Annihilate)});
+    const auto t_virtual = ex<Tensor>(L"t", bra{a1}, ket{u2}, amplitudes) *
+                           ex<FNOperator>(cre{op(a1, Action::Create)},
+                                          ann{op(u2, Action::Annihilate)});
+
+    // @return the number of slots of the integrals of the full contractions
+    // of @p expr that hold an index of a basis with a general metric
+    auto check = [&](const ExprPtr& expr) {
+      const ExprPtr r = FWickTheorem{expr}.full_contractions(true).compute();
+      INFO(toUtf8(serialize(r)));
+      std::size_t n_integral = 0, n_density = 0, n_cumulant = 0;
+      r->visit(
+          [&](const ExprPtr& e) {
+            if (!e->is<Tensor>()) return;
+            const auto& tensor = e->as<Tensor>();
+            const bool integral =
+                tensor.label() == L"h" || tensor.label() == L"g";
+            const bool density = tensor.label() == reserved::rdm_label() ||
+                                 tensor.label() == reserved::hole_rdm_label() ||
+                                 tensor.label() == reserved::cumulant_label();
+            n_cumulant += tensor.label() == reserved::cumulant_label();
+            if (!integral && !density) return;
+            for (const IndexSlot slot : tensor.slots()) {
+              // the indices of the amplitudes are in bases with a general
+              // metric; those of the integrals had no basis
+              const bool general =
+                  slot.index().basis().metric() == IndexBasisMetric::General;
+              CHECK(slot.variance() == (general ? C : U));
+              if (general) ++(integral ? n_integral : n_density);
+            }
+          },
+          /* atoms_only = */ true);
+      CHECK(n_cumulant > 0);
+      CHECK(n_density > 0);
+      return n_integral;
+    };
+    // within the active space the integrals are not marked
+    CHECK(check(h * t_active) == 0);
+    CHECK(check(h * t2_active) == 0);
+    CHECK(check(g * t_active) == 0);
+    // also in the overlap that η = δ - γ leaves between the two bases
+    {
+      const ExprPtr r = FWickTheorem{h * t_active}
+                            .full_contractions(true)
+                            .eta_as_delta_minus_gamma(true)
+                            .compute();
+      INFO(toUtf8(serialize(r)));
+      for (auto const* integral : tensors_labelled(r, L"h"))
+        for (const IndexSlot slot : integral->_slots()) {
+          CHECK(!slot.index().basis().has_basis_instance());
+          CHECK(slot.variance() == U);
+        }
+      const auto overlaps = tensors_labelled(r, reserved::overlap_label());
+      REQUIRE(overlaps.size() == 1);
+      for (const IndexSlot slot : overlaps[0]->_slots())
+        CHECK(slot.variance() ==
+              (slot.index().basis().has_basis_instance() ? C : U));
+    }
+    // likewise with the leg of the integral in the ket of the identity
+    {
+      const Index u5(L"ũ_5"), a2(L"ã_2");
+      const auto l_virtual = ex<Tensor>(L"l", bra{u5}, ket{a2}, amplitudes) *
+                             ex<FNOperator>(cre{op(u5, Action::Create)},
+                                            ann{op(a2, Action::Annihilate)});
+      const ExprPtr r =
+          FWickTheorem{l_virtual * h}.full_contractions(true).compute();
+      INFO(toUtf8(serialize(r)));
+      const auto integrals = tensors_labelled(r, L"h");
+      REQUIRE(integrals.size() == 1);
+      std::size_t n_general = 0;
+      for (const IndexSlot slot : integrals[0]->_slots()) {
+        const bool general =
+            slot.index().basis().metric() == IndexBasisMetric::General;
+        CHECK(slot.variance() == (general ? C : U));
+        if (general) {
+          CHECK(slot.type() == SlotType::Bra);
+          ++n_general;
+        }
+      }
+      CHECK(n_general == 1);
+    }
+    // a density of the input is not the value of a contraction: the slot of
+    // an index without a basis gets no variance from the other
+    {
+      const Index i5(L"ĩ_5"), q1(L"p_5"), q2(L"p_6");
+      const ExprPtr r =
+          FWickTheorem{density::make_rdm(i5, q1, C, U) *
+                       ex<Tensor>(L"h", bra{q1}, ket{q2}) *
+                       ex<FNOperator>(cre{op(u1, Action::Create)},
+                                      ann{op(u2, Action::Annihilate)})}
+              .full_contractions(false)
+              .compute();
+      INFO(toUtf8(serialize(r)));
+      const auto integrals = tensors_labelled(r, L"h");
+      REQUIRE(!integrals.empty());
+      for (auto const* integral : integrals)
+        for (const IndexSlot slot : integral->_slots())
+          CHECK(slot.variance() == U);
+    }
+    // an operator keeps a variance that it was given, with or without a
+    // basis, in a density as in a cumulant
+    {
+      const Index v1(L"u_1"), v2(L"u_2"), v3(L"u_3"), v4(L"u_4");
+      const ExprPtr r =
+          FWickTheorem{ex<FNOperator>(cre{op(v1, Action::Create)},
+                                      ann{op(v2, Action::Annihilate)}) *
+                       ex<FNOperator>(cre{op(v3, Action::Create)},
+                                      ann{op(v4, Action::Annihilate)})}
+              .full_contractions(true)
+              .compute();
+      INFO(toUtf8(serialize(r)));
+      std::size_t nslots = 0;
+      r->visit(
+          [&](const ExprPtr& e) {
+            if (!e->is<Tensor>()) return;
+            for (const IndexSlot slot : e->as<Tensor>().slots()) {
+              CHECK(slot.variance() == C);
+              ++nslots;
+            }
+          },
+          /* atoms_only = */ true);
+      CHECK(nslots == 8);
+    }
+    // the virtual leg of the amplitude is contracted to an identity, which
+    // ties the leg of the integral to its basis
+    {
+      const ExprPtr r =
+          FWickTheorem{h * t_virtual}.full_contractions(true).compute();
+      INFO(toUtf8(serialize(r)));
+      const auto integrals = tensors_labelled(r, L"h");
+      REQUIRE(integrals.size() == 1);
+      std::size_t n_general = 0;
+      for (const IndexSlot slot : integrals[0]->_slots()) {
+        const bool general =
+            slot.index().basis().metric() == IndexBasisMetric::General;
+        CHECK(slot.variance() == (general ? C : U));
+        n_general += general;
+      }
+      CHECK(n_general == 1);
+      for (auto const* gamma : tensors_labelled(r, reserved::rdm_label()))
+        for (const IndexSlot slot : gamma->_slots())
+          CHECK(slot.variance() ==
+                (slot.index().basis().has_basis_instance() ? C : U));
+    }
+  }
 }
 
 TEST_CASE("strict slot variance", "[tensor_network][basis]") {
