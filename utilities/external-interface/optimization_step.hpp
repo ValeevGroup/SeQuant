@@ -60,6 +60,7 @@ class OptimizationStep
     opt::GlobalMethod method = opt::CoordinateDescent{};
     MergeInputs merge;
     bool report = false;
+    bool share_subexpressions = true;
   };
   std::optional<GlobalSettings> global_;
 

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
@@ -238,6 +239,16 @@ GlobalOptimizationReport global_optimize(
   };
   std::unordered_map<Key, Usage> usage;
   cost_t total = 0;
+  // Without sharing every term pays for all its nodes (a node of another term
+  // is no help), so the keys under which a term owns nodes are its own
+  const bool share = options.share_subexpressions;
+  std::map<std::pair<Key, std::size_t>, Key> own_keys;
+  const auto own_key = [&](const Term& t, Key sid) -> Key {
+    if (share) return sid;
+    const std::size_t ti = static_cast<std::size_t>(&t - s.terms.data());
+    // Keys of the nodes of different terms must not collide
+    return own_keys.try_emplace({sid, ti}, own_keys.size() + 1).first->second;
+  };
   // key -> terms that have a node with this key
   std::unordered_map<Key, std::vector<std::size_t>> users;
 
@@ -320,7 +331,7 @@ GlobalOptimizationReport global_optimize(
     t.owned.clear();
     t.owned_cost.clear();
     for (std::size_t i : charged(t)) {
-      t.owned.push_back(t.nodes[i].sid);
+      t.owned.push_back(own_key(t, t.nodes[i].sid));
       t.owned_cost.push_back(t.nodes[i].cost);
     }
     for (std::size_t k = 0; k < t.owned.size(); ++k) {
@@ -329,7 +340,7 @@ GlobalOptimizationReport global_optimize(
       if (u.count++ == 0) {
         u.cost = t.owned_cost[k];
         total += u.cost;
-        pool.available.insert(t.owned[k]);
+        if (share) pool.available.insert(t.owned[k]);
       }
     }
   };
@@ -363,7 +374,7 @@ GlobalOptimizationReport global_optimize(
       if (u.count++ == 0) {
         u.cost = t.owned_cost[k];
         total += u.cost;
-        pool.available.insert(t.owned[k]);
+        if (share) pool.available.insert(t.owned[k]);
       }
     }
   };
@@ -373,7 +384,7 @@ GlobalOptimizationReport global_optimize(
     for (auto& [k, state] : usage_journal) {
       if (state) {
         usage[k] = *state;
-        pool.available.insert(k);
+        if (share) pool.available.insert(k);
       } else {
         usage.erase(k);
         pool.available.erase(k);

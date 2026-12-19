@@ -936,6 +936,11 @@ labels given in :code:`index_spaces`:
      - Optimize several inputs together (as for the :code:`cse` step).
      - false
      - No
+   * - :code:`share_subexpressions`
+     - Whether subexpressions that several terms have in common are computed once (what a following :code:`cse` step does). Without it the
+       terms are independent of each other, which is the right model for code without common subexpression elimination.
+     - true
+     - No
 
 Methods with a random component draw a seed if none is given and report it (with :code:`report`); fix the :code:`seed` for reproducible results.
 The optimized cost is the cost of all distinct subexpressions, which is what a following :code:`cse` step can exploit. Whether a lower operation count
