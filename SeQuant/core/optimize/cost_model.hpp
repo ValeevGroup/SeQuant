@@ -62,7 +62,11 @@ EvalSequence run_single_term_opt(Model const& m, TensorNetwork const& network,
                                  TIdxs const& tidxs) {
   auto const nt = network.tensors().size();
   if (nt == 1) return EvalSequence{0};
-  if (nt == 2) return EvalSequence{0, 1, -1};
+  // The only contraction of two tensors has no alternative, but a cross-term
+  // pool needs to learn what it costs
+  bool pooled = false;
+  if constexpr (requires { m.pool; }) pooled = m.pool != nullptr;
+  if (nt == 2 && !pooled) return EvalSequence{0, 1, -1};
   typename Model::Context ctx = m.build_context(network, tidxs);
   auto st = solve_single_term(m, network, tidxs, ctx);
   return m.reconstruct(ctx, st);
