@@ -74,5 +74,7 @@ and chooses their factorizations together, with the cost being that of all *dist
 - ``Genetic``: a genetic algorithm (A. Engels-Putzka and M. Hanrath, J. Chem. Phys. 134, 124106 (2011),
   `doi:10.1063/1.3561739 <https://doi.org/10.1063/1.3561739>`_).
 
+How the moves work, what they cost and what is guaranteed is described in :doc:`/developer/global_optimization`.
+
 Methods with a random component report the seed they used so that a run can be reproduced. A lower operation count does not necessarily mean a
 shorter runtime: how much a method gains depends on the expressions at hand.
