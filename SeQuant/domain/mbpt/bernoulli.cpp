@@ -279,7 +279,8 @@ ExprPtr expand_to_blocks_reduced(const ExprPtr& expr) {
       for (std::size_t k = 0; k < gens.size(); ++k)
         // fresh ordinal: reusing gens[k]'s would collide with a definite index
         // of the same base space already in the term, e.g. from an amplitude
-        repl.emplace(gens[k], Index::make_tmp_index(choices[k][idx[k]]));
+        repl.emplace(gens[k], Index::make_tmp_index_in_basis_of(
+                                  gens[k], choices[k][idx[k]]));
       sum->append(transform_expr(term, repl));
       // increment mixed-radix counter over the assignments
       std::size_t k = 0;

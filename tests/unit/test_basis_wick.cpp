@@ -468,6 +468,17 @@ TEST_CASE("basis-wick-bernoulli-commutator", "[algorithms][wick][basis]") {
                                                              {3, 32}});
   REQUIRE(ab->is<Sum>());
   CHECK(ab->size() == 8);
+
+  // the block of a general index is its part in the block's space, in the
+  // same basis instance
+  const IndexBasis general{ibr->retrieve_space(L"p"), 3};
+  const Index p1(general, 1), p2(general, 2);
+  const auto blocks = bernoulli::detail::expand_to_blocks(
+      ex<Tensor>(L"f", bra{p1}, ket{p2}) * ex<FNOperator>(cre{p1}, ann{p2}));
+  REQUIRE(blocks->is<Sum>());
+  CHECK(blocks->size() == 4);
+  CHECK(instance_histogram(blocks) ==
+        std::map<IndexBasis::optional_instance, std::size_t>{{3, 16}});
 }
 
 TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
