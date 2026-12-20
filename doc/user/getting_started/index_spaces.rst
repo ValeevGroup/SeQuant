@@ -49,7 +49,7 @@ the label of a named basis as that of its space; the setters that designate a sp
 :func:`sequant::IndexBasisRegistry::retrieve_space` does. Indices in a named basis are printed, serialized and deserialized
 by that label, and constructed from it. The name is not part of the basis's identity, which is its space and instance: an
 index given the instance by number holds the registered basis, name and metadata included. Code that keys an axis by
-label tells a named basis apart from the space's own basis by :func:`sequant::IndexBasis::base_key`. An unnamed basis instance has no entry and no metadata of its own: it
+label tells a named basis apart from the space's own basis by :func:`sequant::IndexBasis::base_key`. A basis instance that no entry describes has no metadata of its own: it
 is the space's own basis up to an orthonormal rotation, so its extent is the dimension of the space, its metric is
 unit and its field is the space's, and its basis key is its space's, so evaluation sizes, tiles and slices it as the
 space. That is right for a rotation of the space, such as a localized basis; a basis of a different extent, such as a

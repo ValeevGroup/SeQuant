@@ -165,6 +165,7 @@ TEST_CASE("index_space", "[elements]") {
         ibr->retrieve(L"μ̃_3");  // an Index label reduces to its base key
     // the name is not part of the identity
     CHECK(got == IndexBasis(a, 2147483647));
+    CHECK(got.name() == L"μ̃");
     CHECK(got == pao);
     CHECK(same_instance(got, pao));
     CHECK(got.extent() == 120);  // the entry carries the metadata
@@ -664,6 +665,7 @@ TEST_CASE("index_space", "[elements]") {
     const IndexBasis ao = ibr->retrieve(L"μ");
     const auto p = ibr->retrieve_space(L"p");
     CHECK(ao == IndexBasis(p, mbpt::default_ao_basis_instance));
+    CHECK(ao.name() == L"μ");
     CHECK(ao.space() == p);
     CHECK(ao.metric() == IndexBasisMetric::General);
     CHECK(ao.extent() == p.dimension());
@@ -744,6 +746,7 @@ TEST_CASE("index_space", "[elements]") {
     CHECK(std::as_const(*ibr).retrieve_space_ptr(L"μ̃") == nullptr);
     const IndexBasis pao = ibr->retrieve(L"μ̃");
     CHECK(pao == IndexBasis(uocc, mbpt::default_pao_basis_instance));
+    CHECK(pao.name() == L"μ̃");
     CHECK(
         same_instance(pao, IndexBasis{uocc, mbpt::default_pao_basis_instance}));
     CHECK(mbpt::default_pao_basis_instance ==
@@ -1016,16 +1019,19 @@ TEST_CASE("index_space", "[elements]") {
     ibr.add(L"μ̃", L"a", 1, {.metric = IndexBasisMetric::General});
     const IndexBasis pao = ibr.retrieve(L"μ̃");
     CHECK(pao == IndexBasis(a, 1));
+    CHECK(pao.name() == L"μ̃");
     CHECK(pao.metric() == IndexBasisMetric::General);
     CHECK_FALSE(pao.own_extent());  // follows the space
     CHECK_FALSE(pao.own_field());
     ibr.add("ν̃", a, 2, {.extent = 120, .field = Field::Real});
     CHECK(ibr.retrieve(L"ν̃") == IndexBasis(a, 2));
+    CHECK(ibr.retrieve(L"ν̃").name() == L"ν̃");
     CHECK(ibr.retrieve(L"ν̃").own_extent() == 120);
     CHECK(ibr.retrieve(L"ν̃").metric() == IndexBasisMetric::Unit);
     CHECK(ibr.retrieve(L"ν̃").own_field() == Field::Real);
     ibr.add("ã", "a", 3);  // no spec: the space's own basis up to a rotation
     CHECK(ibr.retrieve(L"ã") == IndexBasis(a, 3));
+    CHECK(ibr.retrieve(L"ã").name() == L"ã");
     CHECK(ibr.retrieve(L"ã").extent() == a.dimension());
     CHECK(ibr.retrieve(L"ã").metric() == IndexBasisMetric::Unit);
     CHECK(ibr.retrieve(L"ã").field() == a.field());

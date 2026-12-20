@@ -39,16 +39,16 @@ namespace sequant {
 /// A basis has an extent (the number of functions in it), a metric (whether it
 /// is orthonormal) and a scalar field. Like the name, these describe the
 /// basis but are not part of its identity, so equality, ordering and hashing
-/// ignore them. An unnamed basis, whether the space's own basis or an unnamed
-/// instance, is the space's own basis up to an orthonormal rotation (e.g. a
-/// localized basis): its extent is the dimension of the space, its metric is
-/// unit and its field is that of the space's own basis (IndexSpace::field()),
-/// and evaluation keys its axes by base_key(), which is the space's key for
-/// such an instance, and so sizes, tiles and slices it as the space. A basis
-/// that differs in any of these (a truncated or an overcomplete set, a
-/// non-orthonormal basis) must be registered under a name, which gives it a
-/// key and metadata of its own (see IndexBasisRegistry::add(label, space,
-/// instance, spec)).
+/// ignore them. An unnamed basis, whether the space's own basis or an
+/// instance that no registry entry describes, is the space's own basis up to
+/// an orthonormal rotation (e.g. a localized basis): its extent is the
+/// dimension of the space, its metric is unit and its field is that of the
+/// space's own basis (IndexSpace::field()), and evaluation keys its axes by
+/// base_key(), which is the space's key for an unnamed basis, and so sizes,
+/// tiles and slices it as the space. A basis that differs in any of these (a
+/// truncated or an overcomplete set, a non-orthonormal basis) must be
+/// registered under a name, which gives it a key and metadata of its own (see
+/// IndexBasisRegistry::add(label, space, instance, spec)).
 /// An instance is taken to decompose into the subspaces of its space: its
 /// part in a subspace is the same instance of the subspace, which, unless
 /// registered itself, has the metric and the field of the named instance and
@@ -109,7 +109,8 @@ class IndexBasis {
   }
 
   /// @return whether the basis is orthonormal (IndexBasisMetric::Unit) or not;
-  /// unit unless registered otherwise
+  /// unit unless it, or the named instance it is a part of, is registered
+  /// otherwise
   IndexBasisMetric metric() const noexcept { return metric_; }
 
   /// @return the scalar field of the basis: that of its space's own basis
@@ -207,8 +208,9 @@ class IndexBasis {
   /// @param field the scalar field of the basis; null for that of the own
   ///        basis of @p space
   /// @pre @p name is empty or @p basis_instance is non-null; @p name is
-  ///      non-empty or every other argument is at its default (an unnamed
-  ///      basis is the space's own basis up to an orthonormal rotation)
+  ///      non-empty or @p extent is null; @p basis_instance is non-null or
+  ///      @p metric and @p field are at their defaults (an unnamed basis with
+  ///      metadata is the part of a named instance in a subspace)
   IndexBasis(IndexSpace space, optional_instance basis_instance,
              std::wstring name, std::optional<std::size_t> extent,
              IndexBasisMetric metric, std::optional<Field> field);
