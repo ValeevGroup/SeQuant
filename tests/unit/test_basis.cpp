@@ -648,6 +648,44 @@ TEST_CASE("index-basis-part-in-subspace", "[elements][index][basis]") {
   CHECK_THROWS_AS(registry.resolve(IndexBasis{u, 2}), Exception);
 }
 
+TEST_CASE("index-basis-resolve-follows-registry", "[elements][index][basis]") {
+  // resolve() sees every change of the registry made between its calls
+  auto ibr = mbpt::make_mr_spaces();
+  const IndexSpace A = ibr->retrieve_space(L"A"), u = ibr->retrieve_space(L"u"),
+                   a = ibr->retrieve_space(L"a");
+  CHECK_FALSE(ibr->resolve(IndexBasis{a, 1}).has_name());
+  ibr->add(L"Ã", A, 1, {.metric = IndexBasisMetric::General});
+  CHECK(ibr->resolve(IndexBasis{A, 1}).name() == L"Ã");
+  CHECK(ibr->resolve(IndexBasis{a, 1}).metric() == IndexBasisMetric::General);
+  ibr->add(L"ã", a, 1);
+  ibr->add(L"ũ", u, 2);
+  CHECK(ibr->resolve(IndexBasis{a, 1}).name() == L"ã");
+  CHECK(ibr->resolve(IndexBasis{u, 2}).name() == L"ũ");
+  CHECK_FALSE(ibr->resolve(IndexBasis{u, 1}).has_name());
+  CHECK(ibr->resolve(IndexBasis{u, 1}).metric() == IndexBasisMetric::General);
+  const IndexBasisRegistry copy = *ibr;
+  ibr->remove(L"ã");
+  CHECK_FALSE(ibr->resolve(IndexBasis{a, 1}).has_name());
+  CHECK(ibr->resolve(IndexBasis{a, 1}).metric() == IndexBasisMetric::General);
+  ibr->remove(L"Ã");
+  CHECK(ibr->resolve(IndexBasis{a, 1}).metric() == IndexBasisMetric::Unit);
+  CHECK(ibr->resolve(IndexBasis{u, 2}).name() == L"ũ");
+  // a copy has the entries it was made with
+  CHECK(copy.resolve(IndexBasis{a, 1}).name() == L"ã");
+  CHECK(copy.resolve(IndexBasis{A, 1}).name() == L"Ã");
+  // as has a registry that the entries were assigned or moved to
+  IndexBasisRegistry assigned = *ibr;
+  CHECK_FALSE(assigned.resolve(IndexBasis{a, 1}).has_name());
+  assigned = copy;
+  CHECK(assigned.resolve(IndexBasis{a, 1}).name() == L"ã");
+  IndexBasisRegistry moved = std::move(assigned);
+  CHECK(moved.resolve(IndexBasis{a, 1}).name() == L"ã");
+  assigned = std::move(moved);
+  CHECK(assigned.resolve(IndexBasis{A, 1}).name() == L"Ã");
+  assigned.clear();
+  CHECK_FALSE(assigned.resolve(IndexBasis{A, 1}).has_name());
+}
+
 TEST_CASE("index-basis-named", "[elements][index][basis]") {
   auto ctx = scoped_pao_context();
   const auto& ibr = get_default_context().index_basis_registry();

@@ -444,11 +444,15 @@ class IndexBasisRegistry {
   /// which does not tell the extent of its part
   IndexBasis resolve(const IndexBasis& b) const {
     if (!b.has_basis_instance() || named_count_ == 0) return b;
+    const auto& named = named_bases();
     const IndexBasis* whole = nullptr;
-    for (auto const& [label, basis] : bases_) {
-      if (same_instance(basis, b)) return basis;
-      if (basis.has_name() && basis.basis_instance() == b.basis_instance() &&
-          includes(basis.space(), b.space()) &&
+    for (auto it = std::ranges::lower_bound(named, b.basis_instance(), {},
+                                            &IndexBasis::basis_instance);
+         it != named.end() && (*it)->basis_instance() == b.basis_instance();
+         ++it) {
+      const IndexBasis& basis = **it;
+      if (basis.space() == b.space()) return basis;
+      if (includes(basis.space(), b.space()) &&
           (!whole || includes(whole->space(), basis.space())))
         whole = &basis;
     }
@@ -2005,6 +2009,33 @@ class IndexBasisRegistry {
     return !e.second.has_basis_instance();
   }
 
+  /// @return (memoized) the named basis instances, sorted by instance, then
+  /// by space, so that those of one instance are found without a pass over
+  /// every entry
+  /// @note read without locking, under the conditions of base_spaces()
+  const std::vector<const IndexBasis*>& named_bases() const {
+    if (const auto* cached =
+            named_bases_published_.load(std::memory_order_acquire))
+      return *cached;
+    std::scoped_lock guard{mtx_memoized_};
+    if (!named_bases_) {
+      std::vector<const IndexBasis*> named;
+      named.reserve(named_count_);
+      for (const auto& e : bases_)
+        if (!is_space(e)) named.push_back(&e.second);
+      ranges::sort(named, [](const IndexBasis* b1, const IndexBasis* b2) {
+        return b1->basis_instance() != b2->basis_instance()
+                   ? b1->basis_instance() < b2->basis_instance()
+                   : b1->space() < b2->space();
+      });
+      named_bases_ =
+          std::make_shared<std::vector<const IndexBasis*>>(std::move(named));
+      named_bases_published_.store(named_bases_.get(),
+                                   std::memory_order_release);
+    }
+    return *named_bases_;
+  }
+
   /// the IndexSpace of a non-const table element, for metadata writes (the
   /// element is not const, so the cast is well-defined; metadata is excluded
   /// from IndexBasis equality and from the table key)
@@ -2082,10 +2113,16 @@ class IndexBasisRegistry {
   // like destruction, requires callers to exclude concurrent readers.
   mutable std::atomic<const std::vector<IndexSpace>*> base_spaces_published_{
       nullptr};
+  // the named basis instances in bases_, see named_bases()
+  mutable std::shared_ptr<std::vector<const IndexBasis*>> named_bases_;
+  mutable std::atomic<const std::vector<const IndexBasis*>*>
+      named_bases_published_{nullptr};
   mutable std::recursive_mutex
       mtx_memoized_;  // guards cache initialization and invalidation
   IndexBasisRegistry& clear_memoized_data_and_return_this() {
     std::scoped_lock guard{mtx_memoized_};
+    named_bases_published_.store(nullptr, std::memory_order_release);
+    named_bases_.reset();
     base_space_types_.reset();
     base_spaces_published_.store(nullptr, std::memory_order_release);
     base_spaces_.reset();
