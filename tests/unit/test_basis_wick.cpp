@@ -15,6 +15,7 @@
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/wick.hpp>
 #include <SeQuant/domain/mbpt/bernoulli.hpp>
 #include <SeQuant/domain/mbpt/context.hpp>
@@ -616,6 +617,12 @@ TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
           /* atoms_only = */ true);
       CHECK(n_cumulant > 0);
       CHECK(n_density > 0);
+      // the sums that need an orthonormal basis are those over the indices
+      // that the integrals left without a basis
+      const auto orthonormal = extract_bases_orthonormal_for_covariance(r);
+      CHECK(!orthonormal.empty());
+      for (const IndexBasis& basis : orthonormal)
+        CHECK(!basis.has_basis_instance());
       return n_integral;
     };
     // within the active space the integrals are not marked

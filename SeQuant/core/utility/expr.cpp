@@ -1,6 +1,8 @@
 #include <SeQuant/core/attr.hpp>
+#include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/expressions/abstract_tensor.hpp>
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/utility/expr.hpp>
@@ -11,6 +13,7 @@
 
 #include <range/v3/algorithm/all_of.hpp>
 #include <range/v3/algorithm/contains.hpp>
+#include <range/v3/range/conversion.hpp>
 #include <range/v3/view/concat.hpp>
 #include <range/v3/view/zip.hpp>
 
@@ -21,6 +24,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace sequant {
 
@@ -1002,6 +1006,93 @@ ResultExpr &replace(ResultExpr &expr, const ExprMatcher &target,
   }
 
   return expr;
+}
+
+namespace {
+
+/// the variances of the slots that hold each index that is not summed over
+using OpenSlots = container::map<Index, container::svector<SlotVariance, 2>>;
+
+/// @return the slots of the indices that @p expr does not sum over; the bases
+/// of the indices that it does sum over anything but a covariant and a
+/// contravariant slot are added to @p bases
+OpenSlots collect_bases_orthonormal_for_covariance(
+    const ExprPtr &expr, const container::set<Index> &external_indices,
+    container::set<IndexBasis> &bases) {
+  OpenSlots open;
+  if (!expr) return open;
+  if (expr->is<Sum>()) {
+    // the summands have the same open indices; a slot whose variance differs
+    // between them counts as one without a variance
+    bool first = true;
+    for (const ExprPtr &summand : expr->as<Sum>()) {
+      auto summand_open = collect_bases_orthonormal_for_covariance(
+          summand, external_indices, bases);
+      if (std::exchange(first, false)) {
+        open = std::move(summand_open);
+        continue;
+      }
+      for (auto &[idx, variances] : summand_open) {
+        auto [it, inserted] = open.try_emplace(idx, variances);
+        if (!inserted && it->second != variances)
+          it->second.assign(std::max(it->second.size(), variances.size()),
+                            SlotVariance::Unspecified);
+      }
+    }
+  } else if (expr->is<Product>()) {
+    for (const ExprPtr &factor : expr->as<Product>())
+      for (auto &[idx, variances] : collect_bases_orthonormal_for_covariance(
+               factor, external_indices, bases)) {
+        auto &all = open[idx];
+        all.insert(all.end(), variances.begin(), variances.end());
+      }
+  } else if (const auto *tensor =
+                 dynamic_cast<const AbstractTensor *>(expr.get())) {
+    const auto label = tensor->_label();
+    if (label == reserved::antisymm_label() || label == reserved::symm_label())
+      return open;
+    const SlotVariances variances = tensor->_slot_variances();
+    auto add = [&](auto &&indices, SlotVarianceList list) {
+      std::size_t slot = 0;
+      for (const Index &idx : indices) {
+        if (idx.nonnull()) open[idx].push_back(list[slot]);
+        ++slot;
+      }
+    };
+    add(tensor->_bra(), variances.bra);
+    add(tensor->_ket(), variances.ket);
+    add(tensor->_aux(), variances.aux);
+  }
+  // an index in more than one slot is summed over, unless it is external
+  for (auto it = open.begin(); it != open.end();) {
+    const auto &variances = it->second;
+    if (variances.size() < 2 || external_indices.contains(it->first)) {
+      ++it;
+      continue;
+    }
+    const bool invariant = variances.size() == 2 &&
+                           variances[0] != SlotVariance::Unspecified &&
+                           variances[1] == opposite(variances[0]);
+    if (!invariant) bases.insert(it->first.basis());
+    it = open.erase(it);
+  }
+  return open;
+}
+
+}  // namespace
+
+container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
+    const ExprPtr &expr, const container::set<Index> &external_indices) {
+  container::set<IndexBasis> bases;
+  collect_bases_orthonormal_for_covariance(expr, external_indices, bases);
+  return bases;
+}
+
+container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
+    const ResultExpr &result) {
+  return extract_bases_orthonormal_for_covariance(
+      result.expression(),
+      result.indices() | ranges::to<container::set<Index>>());
 }
 
 }  // namespace sequant

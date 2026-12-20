@@ -11,6 +11,7 @@
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/options.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
@@ -1024,6 +1025,64 @@ TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
   SECTION("an unnamed instance basis as target throws") {
     CHECK_THROWS_AS(mbpt::csv_transform(f, IndexBasis{uocc, 5}), Exception);
   }
+}
+
+TEST_CASE("bases-orthonormal-for-covariance", "[basis][utilities]") {
+  auto ibr = mbpt::make_min_sr_spaces();
+  ibr->add(L"ã", L"a", 1, {.metric = IndexBasisMetric::General});
+  auto ctx = set_scoped_default_context(
+      Context({.index_basis_registry_shared_ptr = std::move(ibr),
+               .vacuum = Vacuum::SingleProduct}));
+  const IndexBasis generic_a = Index(L"a_1").basis(),
+                   generic_i = Index(L"i_1").basis(),
+                   general_a = Index(L"ã_1").basis();
+  REQUIRE(general_a.metric() == IndexBasisMetric::General);
+  using Bases = container::set<IndexBasis>;
+  auto bases = [](std::wstring_view expr) {
+    return extract_bases_orthonormal_for_covariance(deserialize<ExprPtr>(expr));
+  };
+
+  // nothing is summed over
+  CHECK(bases(L"t{a_1;i_1}").empty());
+  CHECK(bases(L"f{a_1;a_2} + g{a_1;a_2}").empty());
+  // a sum over a covariant and a contravariant slot does not depend on the
+  // basis
+  CHECK(bases(L"f{i_1;˅ã_1} t{˄ã_1;i_2}").empty());
+  // a sum over slots without variances does
+  CHECK(bases(L"f{i_1;a_1} t{a_1;i_2}") == Bases{generic_a});
+  // ... also where the registry says that the basis is not orthonormal, i.e.
+  // where the sum is wrong as written
+  CHECK(bases(L"f{i_1;ã_1} t{ã_1;i_2}") == Bases{general_a});
+  // ... and so does one over two slots of one variance
+  CHECK(bases(L"f{i_1;˅ã_1} t{˅ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"f{i_1;˅ã_1} t{˄ã_1;˄ã_1}") == Bases{general_a});
+  // ... and so does one over a slot with a variance and a slot without
+  CHECK(bases(L"f{i_1;a_1} t{˄a_1;i_2}") == Bases{generic_a});
+  // a trace of one tensor
+  CHECK(bases(L"f{i_1;i_1}") == Bases{generic_i});
+  CHECK(bases(L"2 f{i_1;i_2} γ{i_2;i_1}") == Bases{generic_i});
+  // every term is searched, and so are the summands of a factor
+  CHECK(bases(L"f{i_1;˅ã_1} t{˄ã_1;i_2} + f{i_1;a_1} t{a_1;i_2}") ==
+        Bases{generic_a});
+  CHECK(bases(L"f{i_1;a_1} (t{a_1;i_2} + g{i_3;i_2} t{a_1;i_3})") ==
+        Bases{generic_a, generic_i});
+  // an index in a slot of an (anti)symmetrizer is not summed over with it
+  CHECK(bases(L"Â{i_1;a_1} f{a_1;˅ã_1} t{˄ã_1;i_1}").empty());
+  // the summands of a factor may differ in the variance of an open slot
+  CHECK(bases(L"(g{i_1;˅ã_1} + f{i_1;ã_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"(f{i_1;ã_1} + g{i_1;˅ã_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  // an external index in more than one slot is not summed over
+  CHECK(extract_bases_orthonormal_for_covariance(
+            deserialize<ExprPtr>(L"f{i_1;a_1} t{a_1;i_1}"), {Index(L"i_1")}) ==
+        Bases{generic_a});
+  CHECK(extract_bases_orthonormal_for_covariance(deserialize<ResultExpr>(
+            L"R{i_1} = f{i_1;a_1} t{a_1;i_1}")) == Bases{generic_a});
+  CHECK(extract_bases_orthonormal_for_covariance(ExprPtr{}).empty());
+  // a product within a product
+  CHECK(bases(L"f{i_1;a_1} (t{a_1;i_2} (g{i_2;i_3} t{˄ã_1;˅ã_1}))") ==
+        Bases{generic_a, generic_i});
+  // an auxiliary slot counts
+  CHECK(bases(L"B{i_1;a_1;i_3} B{a_2;i_2;i_3}") == Bases{generic_i});
 }
 
 TEST_CASE("index-basis-intern", "[elements][basis]") {

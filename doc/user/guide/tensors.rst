@@ -280,4 +280,5 @@ the active space, where the density is the metric tensor. Within the active spac
 identity, so the index of such an operator stays in the orthonormal basis of the active space: the slot of the density that holds it
 and the slot of the tensor get no variance, as with an operator that ends up in a cumulant (``κ``). A sum over an index without a
 variance that remains in a result is therefore a sum over an orthonormal basis, and the tensors supplied to evaluate the result must
-be given in such a basis; SeQuant has no means to check that they are.
+be given in such a basis. SeQuant cannot check that they are, but :func:`sequant::extract_bases_orthonormal_for_covariance` lists
+the bases that an expression sums over in this way, for the code that supplies the tensors to check.
