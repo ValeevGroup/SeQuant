@@ -73,17 +73,6 @@ class IndexBasis {
                       optional_instance basis_instance) noexcept
       : space_(std::move(space)), basis_instance_(basis_instance) {}
 
-  /// the basis instance @p basis_instance of @p space under the name
-  /// @p name, with the metadata of the space's own basis; the entry an
-  /// IndexBasisRegistry keeps under that name carries the metadata the
-  /// basis was registered with, so compare with it, do not stand in for it
-  /// @param name the label @p basis_instance is registered under
-  /// @pre @p name is empty or @p basis_instance is non-null
-  IndexBasis(IndexSpace space, optional_instance basis_instance,
-             std::wstring name)
-      : IndexBasis(std::move(space), basis_instance, std::move(name), {},
-                   IndexBasisMetric::Unit, {}) {}
-
   const IndexSpace& space() const noexcept { return space_; }
 
   const optional_instance& basis_instance() const noexcept {

@@ -141,10 +141,7 @@ TEST_CASE("index-basis", "[elements][index][basis]") {
                    .field = Field::Real});
   const IndexBasis custom = custom_ibr->retrieve(L"ã");
   const std::vector<std::pair<IndexBasis, bool>> bases = {
-      {IndexBasis{uocc}, false},
-      {IndexBasis{uocc, 1}, false},
-      {IndexBasis{uocc, 1, L"ã"}, false},
-      {custom, true}};
+      {IndexBasis{uocc}, false}, {IndexBasis{uocc, 1}, false}, {custom, true}};
   for (const auto& [b, is_custom] : bases) {
     CHECK(b.extent() == (is_custom ? 77 : uocc.dimension()));
     CHECK(b.metric() ==
@@ -153,10 +150,6 @@ TEST_CASE("index-basis", "[elements][index][basis]") {
     CHECK(b.space().dimension() == uocc.dimension());
     CHECK(b.space().field() == uocc.field());
     if (b.has_basis_instance()) {
-      const IndexBasis same_identity{uocc, 1, b.name()};
-      CHECK(b == same_identity);
-      CHECK(hash_value(b) == hash_value(same_identity));
-      CHECK(std::is_eq(b <=> same_identity));
       CHECK(same_instance(b, IndexBasis{uocc, 1}));
       CHECK(b == IndexBasis{uocc, 1});
       CHECK(hash_value(b) == hash_value(IndexBasis{uocc, 1}));
@@ -164,18 +157,16 @@ TEST_CASE("index-basis", "[elements][index][basis]") {
     }
   }
   // the name does not tell two bases apart
-  CHECK_FALSE(
-      different_instances(IndexBasis{uocc, 1}, IndexBasis{uocc, 1, L"ã"}));
-  CHECK(different_instances(IndexBasis{uocc, 2}, IndexBasis{uocc, 1, L"ã"}));
+  CHECK_FALSE(different_instances(IndexBasis{uocc, 1}, custom));
+  CHECK(different_instances(IndexBasis{uocc, 2}, custom));
   CHECK_FALSE(different_instances(IndexBasis{uocc, 1}, IndexBasis{uocc, 1}));
-  CHECK_FALSE(different_instances(IndexBasis{uocc, 1, L"ã"},
-                                  IndexBasis{uocc, 1, L"ã"}));
-  CHECK_FALSE(different_instances(IndexBasis{uocc}, IndexBasis{uocc, 1, L"ã"}));
-  CHECK(includes(IndexBasis{uocc}, IndexBasis{uocc, 1, L"ã"}));
-  CHECK(includes(IndexBasis{uocc, 1, L"ã"}, IndexBasis{uocc, 1, L"ã"}));
-  CHECK(includes(IndexBasis{uocc, 1, L"ã"}, IndexBasis{uocc, 1}));
-  CHECK(includes(IndexBasis{uocc, 1}, IndexBasis{uocc, 1, L"ã"}));
-  CHECK_FALSE(includes(IndexBasis{uocc, 2}, IndexBasis{uocc, 1, L"ã"}));
+  CHECK_FALSE(different_instances(custom, custom));
+  CHECK_FALSE(different_instances(IndexBasis{uocc}, custom));
+  CHECK(includes(IndexBasis{uocc}, custom));
+  CHECK(includes(custom, custom));
+  CHECK(includes(custom, IndexBasis{uocc, 1}));
+  CHECK(includes(IndexBasis{uocc, 1}, custom));
+  CHECK_FALSE(includes(IndexBasis{uocc, 2}, custom));
 
   // colour: sees the instance, of the index and of its proto indices, but not
   // which occupieds the proto indices are

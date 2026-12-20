@@ -321,7 +321,5 @@ TEST_CASE("asy_cost", "[AsyCost]") {
     // neither the name nor the extent is part of the symbol's identity
     REQUIRE(AsyCost{AsyCost::ExponentMap{{IndexBasis{V, 2}, 3}}} ==
             AsyCost{AsyCost::ExponentMap{{named, 3}}});
-    REQUIRE(AsyCost{AsyCost::ExponentMap{{IndexBasis{V, 2, L"P"}, 3}}} ==
-            AsyCost{AsyCost::ExponentMap{{named, 3}}});
   }
 }
