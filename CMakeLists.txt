@@ -587,6 +587,8 @@ set(SeQuant_optimize_src
 
 # Export sources (depends on eval)
 set(SeQuant_export_src
+        SeQuant/core/export/batch_checker.cpp
+        SeQuant/core/export/batch_checker.hpp
         SeQuant/core/export/compute_selection.cpp
         SeQuant/core/export/compute_selection.hpp
         SeQuant/core/export/context.cpp

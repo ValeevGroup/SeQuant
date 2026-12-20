@@ -3,6 +3,7 @@
 
 #include "test_export.hpp"
 
+#include <SeQuant/core/export/batch_checker.hpp>
 #include <SeQuant/core/export/export.hpp>
 #include <SeQuant/core/export/export_expr.hpp>
 #include <SeQuant/core/export/export_node.hpp>
@@ -1135,6 +1136,62 @@ TEST_CASE("StackCheckingGenerator", "[export]") {
     generator.load(a, false, ctx);
     generator.load(b, false, ctx);
     REQUIRE_THROWS_AS(generator.unload(a, ctx), Exception);
+  }
+}
+
+TEST_CASE("BatchSliceChecker", "[export]") {
+  const Index a1{L"a_1"};
+  const Index a2{L"a_2"};
+  const Tensor r{L"R", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"}};
+  const Tensor r_swapped{L"R", bra{L"a_2", L"a_1"}, ket{L"i_2", L"i_1"}};
+  const std::vector<Index> loop{a1, a2};
+
+  SECTION("same slots") {
+    BatchSliceChecker checker;
+    checker.begin_expression(loop);
+    checker.persist(r);
+    REQUIRE_NOTHROW(checker.load(r));
+  }
+
+  SECTION("swapped batched slots") {
+    BatchSliceChecker checker;
+    checker.begin_expression(loop);
+    checker.persist(r);
+    REQUIRE_THROWS_AS(checker.load(r_swapped), Exception);
+  }
+
+  SECTION("swapping only unbatched slots is fine") {
+    const Tensor r_other{L"R", bra{L"a_1", L"a_2"}, ket{L"i_2", L"i_1"}};
+    BatchSliceChecker checker;
+    checker.begin_expression(loop);
+    checker.persist(r);
+    REQUIRE_NOTHROW(checker.load(r_other));
+  }
+
+  SECTION("the loop nest is shared by consecutive expressions") {
+    BatchSliceChecker checker;
+    checker.begin_expression(loop);
+    checker.persist(r);
+    checker.begin_expression(loop);
+    REQUIRE_THROWS_AS(checker.load(r_swapped), Exception);
+  }
+
+  SECTION("outside of a loop everything is allowed") {
+    BatchSliceChecker checker;
+    checker.begin_expression(loop);
+    checker.persist(r);
+    checker.begin_expression({});
+    REQUIRE_NOTHROW(checker.load(r_swapped));
+
+    checker.persist(r);
+    checker.begin_expression(loop);
+    REQUIRE_NOTHROW(checker.load(r_swapped));
+  }
+
+  SECTION("tensors that were not persisted in the loop") {
+    BatchSliceChecker checker;
+    checker.begin_expression(loop);
+    REQUIRE_NOTHROW(checker.load(r_swapped));
   }
 }
 

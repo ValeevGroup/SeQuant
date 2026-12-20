@@ -5,6 +5,7 @@
 #include "utils.hpp"
 
 #include <SeQuant/core/container.hpp>
+#include <SeQuant/core/export/batch_checker.hpp>
 #include <SeQuant/core/export/context.hpp>
 #include <SeQuant/core/export/export.hpp>
 #include <SeQuant/core/export/expression_group.hpp>
@@ -553,11 +554,13 @@ std::size_t ExportStep::run(std::string_view, ExecutionContext &exctx,
       return perform_export(gen, genctx);
     };
 
+    // Silently wrong batching is never wanted, so this check is always on
+    using BatchChecked = BatchCheckingGenerator<decltype(generator)>;
     if (check_stack_order_) {
-      generated = export_with(
-          StackCheckingGenerator<decltype(generator)>(std::move(generator)));
+      generated = export_with(StackCheckingGenerator<BatchChecked>(
+          BatchChecked(std::move(generator))));
     } else {
-      generated = export_with(std::move(generator));
+      generated = export_with(BatchChecked(std::move(generator)));
     }
   } else {
     throw Exception("Unsupported export language '" + language_ + "'");
