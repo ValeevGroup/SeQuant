@@ -929,17 +929,45 @@ std::vector<ExpressionGroup<>> ExportStep::prepare_expressions(
 
       SEQUANT_ASSERT(it != group.rend());
 
-      ResultExpr symmetrization(
-          symm_res, result_symmetrization(symm_res, unsymm_res.label()));
+      ExprPtr symm_expr = result_symmetrization(symm_res, unsymm_res.label());
 
-      const auto batch_indices = genctx.batch_indices((*it)->id());
+      auto batch_indices = genctx.batch_indices((*it)->id());
 
-      ExportNode<> symm_tree = to_export_tree(std::move(symmetrization));
+      // A loop slice of the precursor covers only the current batch of its
+      // modes. A permutation that moves a batched index to another slot reads
+      // the slice of a different iteration, so such a symmetrization has to
+      // run on the assembled precursor, outside of any batching loop.
+      bool permutes_batched = false;
+      symm_expr->visit(
+          [&](const ExprPtr &expr) {
+            if (!expr.is<Tensor>()) {
+              return;
+            }
+            auto view = expr.as<Tensor>().const_indices();
+            const std::vector<Index> indices(view.begin(), view.end());
+            auto ref_view = unsymm_res.const_indices();
+            const std::vector<Index> refs(ref_view.begin(), ref_view.end());
+            SEQUANT_ASSERT(indices.size() == refs.size());
+            for (std::size_t k = 0; k < indices.size(); ++k) {
+              const auto batched = [&](const Index &idx) {
+                return std::ranges::find(batch_indices, idx) !=
+                       batch_indices.end();
+              };
+              if (indices[k] != refs[k] &&
+                  (batched(refs[k]) || batched(indices[k]))) {
+                permutes_batched = true;
+              }
+            }
+          },
+          /* atoms_only = */ true);
+
+      ExportNode<> symm_tree =
+          to_export_tree(ResultExpr(symm_res, std::move(symm_expr)));
       std::size_t symm_id = symm_tree->id();
 
       group.insert(it.base(), std::move(symm_tree));
 
-      if (!batch_indices.empty()) {
+      if (!batch_indices.empty() && !permutes_batched) {
         genctx.set_batch_indices(batch_indices, symm_id);
       }
     }
