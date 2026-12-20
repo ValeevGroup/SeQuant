@@ -308,12 +308,14 @@ class IndexBasisRegistry {
   /// bases() of another registry), spaces and named basis instances alike
   /// @note the table is taken as given, it is not validated against the
   /// invariants that add() enforces, except that each label is a valid base
-  /// key (the null space's empty key aside) and each named basis instance
-  /// carries the label it is registered under. The table does not record
+  /// key (the null space's empty key aside), each named basis instance
+  /// carries the label it is registered under, and no two of them name one
+  /// instance of one space. The table does not record
   /// which entries follow which (see follow()), so none does here: a former
   /// follower keeps the values it mirrored as its own
   /// @throw Exception if a label is not a valid base key (see
-  /// io::serialization::v1::is_base_key())
+  /// io::serialization::v1::is_base_key()), or if two labels name the same
+  /// basis instance of the same space
   explicit IndexBasisRegistry(table_type bases)
       : bases_(std::move(bases)),
         named_count_(ranges::count_if(
@@ -324,6 +326,17 @@ class IndexBasisRegistry {
         basis = IndexBasis(basis.space(), basis.basis_instance(), label,
                            basis.extent_, basis.metric_, basis.field_);
     }
+    const auto& named = named_bases();
+    const auto twice = std::ranges::adjacent_find(
+        named, [](const IndexBasis* b1, const IndexBasis* b2) {
+          return same_instance(*b1, *b2);
+        });
+    if (twice != named.end())
+      throw Exception("IndexBasisRegistry(table): '" +
+                      toUtf8((*twice)->name()) + "' and '" +
+                      toUtf8((*std::next(twice))->name()) +
+                      "' name the same basis instance of the space '" +
+                      toUtf8((*twice)->space().base_key()) + "'");
   }
 
   /// copy constructor

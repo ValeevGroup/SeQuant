@@ -664,6 +664,13 @@ TEST_CASE("index-basis-resolve-follows-registry", "[elements][index][basis]") {
   // a copy has the entries it was made with
   CHECK(copy.resolve(IndexBasis{a, 1}).name() == L"ã");
   CHECK(copy.resolve(IndexBasis{A, 1}).name() == L"Ã");
+  // a table that names one instance of a space twice is not a registry
+  auto table = copy.bases();
+  table.emplace(L"ǎ", IndexBasis{a, 1});
+  CHECK_THROWS_AS(IndexBasisRegistry(table), Exception);
+  table.erase(L"ǎ");
+  table.emplace(L"ǎ", IndexBasis{a, 3});
+  CHECK(IndexBasisRegistry(table).resolve(IndexBasis{a, 3}).name() == L"ǎ");
   // as has a registry that the entries were assigned or moved to
   IndexBasisRegistry assigned = *ibr;
   CHECK_FALSE(assigned.resolve(IndexBasis{a, 1}).has_name());
