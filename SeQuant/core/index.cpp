@@ -76,8 +76,10 @@ Index::obtain_default_index_registry() {
 }
 
 const IndexBasis &Index::normalized(const IndexBasis &basis) {
-  // a named basis is an entry of a registry already
-  return intern(basis.has_name() ? basis : default_registry_resolved(basis));
+  // a named basis is an entry of a registry already, and a basis without an
+  // instance is that of its space
+  if (basis.has_name() || !basis.has_basis_instance()) return intern(basis);
+  return intern(default_registry_resolved(basis));
 }
 
 Index Index::replace_basis_instance(

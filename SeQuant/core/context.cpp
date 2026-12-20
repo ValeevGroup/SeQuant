@@ -298,7 +298,10 @@ std::size_t get_default_first_dummy_index_ordinal(Statistics s) {
 
 IndexBasis default_registry_resolved(const IndexBasis& basis) {
   if (!basis.has_basis_instance()) return basis;
-  if (auto registry = get_default_index_basis_registry())
+  // read through the Context: a copy of its shared_ptr would have every
+  // thread write the one reference count
+  if (const auto& registry =
+          default_context_for_read(Statistics::Arbitrary).idx_basis_reg_)
     return registry->resolve(basis);
   return basis;
 }

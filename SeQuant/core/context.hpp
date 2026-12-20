@@ -395,6 +395,7 @@ class Context {
   };
 
   friend bool operator==(const Context& ctx1, const Context& ctx2);
+  friend IndexBasis default_registry_resolved(const IndexBasis& basis);
 
   /// replaces the canonicalization configuration by a copy owned by this
   /// @return the copy, for the caller to modify
