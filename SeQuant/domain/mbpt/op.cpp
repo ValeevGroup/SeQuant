@@ -1467,7 +1467,7 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
           if (!target_type) continue;
           const bool external = is_external(idx);
           if (external && target_type == idx.space()) continue;
-          Index target = Index::make_tmp_index(target_type);
+          Index target = Index::make_tmp_index_in_basis_of(idx, target_type);
           (external ? rdm_replacement_rules : replacement_rules)
               .emplace(idx, target);
           if (external)
