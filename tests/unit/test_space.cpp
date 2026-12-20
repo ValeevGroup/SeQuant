@@ -163,8 +163,9 @@ TEST_CASE("index_space", "[elements]") {
     CHECK(ibr->retrieve_ptr(L"ζ") == nullptr);
     const IndexBasis got =
         ibr->retrieve(L"μ̃_3");  // an Index label reduces to its base key
-    CHECK(got == IndexBasis(a, 2147483647, L"μ̃"));  // the name is identity,
-    CHECK(got != pao);                              // the unnamed pair is not
+    // the name is not part of the identity
+    CHECK(got == IndexBasis(a, 2147483647, L"μ̃"));
+    CHECK(got == pao);
     CHECK(same_instance(got, pao));
     CHECK(got.extent() == 120);  // the entry carries the metadata
     CHECK(got.space().dimension() == a.dimension());

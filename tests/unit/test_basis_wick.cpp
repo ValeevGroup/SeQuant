@@ -542,4 +542,23 @@ TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
     CHECK(tensors_labelled(r, reserved::overlap_label()).size() == 1);
     CHECK(tensors_labelled(r, reserved::rdm_label()).size() == 1);
   }
+
+  SECTION("a named basis of a space that straddles the active space") {
+    // Ã: a named basis of A = u + a; a contraction of its operators is split
+    // into the parts over u and over a
+    auto ibr = mbpt::make_mr_spaces();
+    ibr->add(L"Ã", L"A", 1);
+    auto named_ctx = get_default_context();
+    named_ctx.set(std::move(ibr));
+    auto named_resetter = set_scoped_default_context(named_ctx);
+    const Index p1(L"p_1"), p2(L"p_2"), A1(L"Ã_1"), A2(L"Ã_2");
+    const auto expr =
+        ex<Tensor>(L"h", bra{p1}, ket{p2}) * ex<FNOperator>(cre{p1}, ann{p2}) *
+        ex<Tensor>(L"t", bra{A1}, ket{A2}) * ex<FNOperator>(cre{A1}, ann{A2});
+    ExprPtr r;
+    REQUIRE_NOTHROW(r = FWickTheorem{expr}.full_contractions(true).compute());
+    INFO(toUtf8(serialize(r)));
+    CHECK(tensors_labelled(r, reserved::kronecker_label()).empty());
+    CHECK(tensors_labelled(r, reserved::overlap_label()).empty());
+  }
 }

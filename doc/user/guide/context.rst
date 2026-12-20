@@ -142,11 +142,9 @@ the cluster-specific virtuals of the ground-state and of the perturbed amplitude
 can therefore carry an optional *basis instance*, an opaque integer written after its proto indices, ``a_1<i_1,i_2;1>``
 (``a_1<;1>`` without proto indices), unless the instance is registered under a name, which is then printed in place of
 the space's label (:doc:`../getting_started/index_spaces`); an index without one is in its space's own basis, as before.
-The name is part of the basis (:func:`sequant::IndexBasis::name`), as a space's label is of the space: an index parsed
-from it or minted by SeQuant carries it, and so does one given the instance by number, which is resolved through the
-registry. An index built from an :class:`sequant::IndexBasis` with a bare instance number is in an unnamed basis of its
-own, which is not the named one (the two indices are different), unless that basis is first looked up with
-:func:`sequant::default_registry_resolved`.
+A basis is its space and its instance; the name (:func:`sequant::IndexBasis::name`) is how the registry writes it and
+is not part of its identity. An index holds its basis as the registry knows it, with the name and the metadata, whether
+it was parsed from the name, minted by SeQuant, or given the instance by number or as a bare :class:`sequant::IndexBasis`.
 :func:`sequant::mbpt::add_ao_basis` registers the OBS AOs this way, as the named instance ``μ`` of the space they
 span with a general metric (the other AO bases of a computation, a VBS, an ABS and their unions, are the layout of the
 program's basis registry, which registers them itself); :func:`sequant::mbpt::add_pao_basis` registers the PAOs as the named instance ``μ̃`` of the

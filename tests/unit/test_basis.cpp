@@ -132,8 +132,8 @@ TEST_CASE("index-basis", "[elements][index][basis]") {
   // metadata: an unnamed basis is the space's own basis up to an orthonormal
   // rotation, so its extent, metric and field are the space's; a named one
   // carries its own unless registered without, which identity ignores. The
-  // name is part of the identity, so a named basis is not the unnamed basis
-  // of its space and instance (same_instance() relates the two)
+  // name is not part of the identity either: a basis is its space and
+  // instance, whatever it is called
   auto custom_ibr = mbpt::make_min_sr_spaces();
   custom_ibr->add(L"ã", uocc, 1,
                   {.extent = 77,
@@ -158,24 +158,24 @@ TEST_CASE("index-basis", "[elements][index][basis]") {
       CHECK(hash_value(b) == hash_value(same_identity));
       CHECK(std::is_eq(b <=> same_identity));
       CHECK(same_instance(b, IndexBasis{uocc, 1}));
-      CHECK((b == IndexBasis{uocc, 1}) == !b.has_name());
-      CHECK((hash_value(b) == hash_value(IndexBasis{uocc, 1})) ==
-            !b.has_name());
-      CHECK(std::is_eq(b <=> IndexBasis{uocc, 1}) == !b.has_name());
-      CHECK(IndexBasis{uocc, 1} <= b);  // unnamed first
+      CHECK(b == IndexBasis{uocc, 1});
+      CHECK(hash_value(b) == hash_value(IndexBasis{uocc, 1}));
+      CHECK(std::is_eq(b <=> IndexBasis{uocc, 1}));
     }
   }
-  // the name tells two bases apart: an identity between their functions is
-  // an overlap, and neither includes the other
-  CHECK(different_instances(IndexBasis{uocc, 1}, IndexBasis{uocc, 1, L"ã"}));
+  // the name does not tell two bases apart
+  CHECK_FALSE(
+      different_instances(IndexBasis{uocc, 1}, IndexBasis{uocc, 1, L"ã"}));
+  CHECK(different_instances(IndexBasis{uocc, 2}, IndexBasis{uocc, 1, L"ã"}));
   CHECK_FALSE(different_instances(IndexBasis{uocc, 1}, IndexBasis{uocc, 1}));
   CHECK_FALSE(different_instances(IndexBasis{uocc, 1, L"ã"},
                                   IndexBasis{uocc, 1, L"ã"}));
   CHECK_FALSE(different_instances(IndexBasis{uocc}, IndexBasis{uocc, 1, L"ã"}));
   CHECK(includes(IndexBasis{uocc}, IndexBasis{uocc, 1, L"ã"}));
   CHECK(includes(IndexBasis{uocc, 1, L"ã"}, IndexBasis{uocc, 1, L"ã"}));
-  CHECK_FALSE(includes(IndexBasis{uocc, 1, L"ã"}, IndexBasis{uocc, 1}));
-  CHECK_FALSE(includes(IndexBasis{uocc, 1}, IndexBasis{uocc, 1, L"ã"}));
+  CHECK(includes(IndexBasis{uocc, 1, L"ã"}, IndexBasis{uocc, 1}));
+  CHECK(includes(IndexBasis{uocc, 1}, IndexBasis{uocc, 1, L"ã"}));
+  CHECK_FALSE(includes(IndexBasis{uocc, 2}, IndexBasis{uocc, 1, L"ã"}));
 
   // colour: sees the instance, of the index and of its proto indices, but not
   // which occupieds the proto indices are
@@ -422,21 +422,20 @@ TEST_CASE("index-basis-annotation-and-hash", "[EvalExpr][basis]") {
   REQUIRE_NOTHROW(binarize(bare1));
   CHECK(binarize(bare0)->hash_value() != binarize(bare1)->hash_value());
 
-  // a named basis and the bare-number spelling of its instance are two
-  // indices (the name is part of the identity), annotated and sized by
-  // different keys; a product may mix them, as an outer product
+  // a named basis and the bare-number spelling of its instance are one
+  // basis, and an index holds it as the registry knows it: both spellings
+  // give one index, annotated and sized by one key
   {
     auto pao_ctx = scoped_pao_context();
     const IndexBasis pao =
         get_default_context().index_basis_registry()->retrieve(L"μ̃");
     const Index named(pao, 1), bare(IndexBasis{uocc, *pao.basis_instance()}, 1);
-    REQUIRE(named != bare);
-    REQUIRE(named.basis().base_key() != bare.basis().base_key());
+    REQUIRE(named == bare);
+    REQUIRE(named.basis().base_key() == bare.basis().base_key());
+    REQUIRE(bare.basis().extent() == pao.extent());
     const auto t = ex<Tensor>(L"t", bra{named}, ket{i1});
-    REQUIRE_NOTHROW(binarize(t * ex<Tensor>(L"s", bra{i2}, ket{bare})));
     const auto mixed = binarize(t * ex<Tensor>(L"s", bra{i2}, ket{bare}));
-    CHECK(mixed->indices_annot().find("μ̃") != std::string::npos);
-    CHECK(mixed->indices_annot().find("a_1#") != std::string::npos);
+    CHECK(mixed->indices_annot().find("a_1#") == std::string::npos);
     CHECK_NOTHROW(binarize(t * ex<Tensor>(L"s", bra{i2}, ket{named})));
     CHECK_NOTHROW(binarize(t * ex<Tensor>(L"s", bra{i2}, ket{Index(uocc, 1)})));
   }
@@ -611,6 +610,44 @@ TEST_CASE("index-move-into-space-resets-label", "[elements][index]") {
   CHECK(moved_pno.full_label() == L"a↑_4<i_1>");
 }
 
+TEST_CASE("index-basis-part-in-subspace", "[elements][index][basis]") {
+  // an instance decomposes into the subspaces of its space: its part in a
+  // subspace is the same instance there, with the metric of the named one
+  // unless the part is registered itself
+  auto ibr = mbpt::make_mr_spaces();
+  const IndexSpace A = ibr->retrieve_space(L"A"), u = ibr->retrieve_space(L"u"),
+                   a = ibr->retrieve_space(L"a"), i = ibr->retrieve_space(L"i");
+  ibr->add(L"Ã", A, 1, {.metric = IndexBasisMetric::General});
+  ibr->add(L"ã", a, 1);
+  ibr->add(L"X", A, 2, {.extent = 500});
+  auto ctx = set_scoped_default_context(
+      Context({.index_basis_registry_shared_ptr = std::move(ibr),
+               .vacuum = Vacuum::MultiProduct}));
+  const auto& registry = *get_default_context().index_basis_registry();
+
+  const IndexBasis part = registry.resolve(IndexBasis{u, 1});
+  CHECK(part == IndexBasis{u, 1});
+  CHECK_FALSE(part.has_name());
+  CHECK(part.metric() == IndexBasisMetric::General);
+  CHECK(part.extent() == u.dimension());
+  CHECK_FALSE(different_instances(part, registry.retrieve(L"Ã")));
+  CHECK(includes(registry.retrieve(L"Ã"), part));
+  // an index holds the part with its metric, however it is made
+  CHECK(Index(IndexBasis{u, 1}, 1).basis().metric() ==
+        IndexBasisMetric::General);
+  CHECK(Index(L"u_1").replace_basis_instance(1).basis().metric() ==
+        IndexBasisMetric::General);
+  CHECK(Index(L"Ã_1").replace_space(u).basis().metric() ==
+        IndexBasisMetric::General);
+  // a registered part is the entry
+  CHECK(registry.resolve(IndexBasis{a, 1}).name() == L"ã");
+  CHECK(registry.resolve(IndexBasis{a, 1}).metric() == IndexBasisMetric::Unit);
+  // a space that the named one does not include has no part of it
+  CHECK(registry.resolve(IndexBasis{i, 1}).metric() == IndexBasisMetric::Unit);
+  // an instance with an extent of its own does not tell that of its parts
+  CHECK_THROWS_AS(registry.resolve(IndexBasis{u, 2}), Exception);
+}
+
 TEST_CASE("index-basis-named", "[elements][index][basis]") {
   auto ctx = scoped_pao_context();
   const auto& ibr = get_default_context().index_basis_registry();
@@ -618,13 +655,13 @@ TEST_CASE("index-basis-named", "[elements][index][basis]") {
   const IndexBasis pao = ibr->retrieve(L"μ̃");
   const IndexBasis::instance_type P = *pao.basis_instance();
 
-  // the registry's entry carries its name, which is part of the identity:
-  // the bare {space, instance} pair is an unnamed basis of its own, which
-  // the registry resolves to the entry
+  // the registry's entry carries its name, which is not part of the
+  // identity: the bare {space, instance} pair is the same basis, which the
+  // registry resolves to the entry
   CHECK(pao.name() == L"μ̃");
   CHECK_FALSE(IndexBasis(uocc, P).has_name());
-  CHECK(IndexBasis(uocc, P) != pao);
-  CHECK(hash_value(IndexBasis(uocc, P)) != hash_value(pao));
+  CHECK(IndexBasis(uocc, P) == pao);
+  CHECK(hash_value(IndexBasis(uocc, P)) == hash_value(pao));
   CHECK(same_instance(IndexBasis(uocc, P), pao));
   CHECK(ibr->resolve(IndexBasis(uocc, P)) == pao);
   CHECK(ibr->resolve(IndexBasis(uocc, P)).name() == L"μ̃");
@@ -651,22 +688,20 @@ TEST_CASE("index-basis-named", "[elements][index][basis]") {
   CHECK(Index(L"a_2").basis().base_key() == L"a");
   CHECK_FALSE(Index(uocc, 2).basis().unnamed_instance());
 
-  // the name is part of the identity. A bare instance number given to an
-  // index is resolved through the default registry, so the copy carries the
-  // name; a basis built from the number is taken as given
+  // an index holds its basis as the default registry knows it, so it
+  // carries the name and the metadata whether it was given the instance
+  // number or a basis built from it
   CHECK(m3 == Index(uocc, 3).replace_basis_instance(P));
   CHECK(Index(uocc, 3).replace_basis_instance(P).full_label() == L"μ̃_3");
   CHECK(Index(uocc, 3).replace_basis_instance(P).basis().extent() == 120);
-  CHECK(Index(IndexBasis{uocc, P}, 3).full_label() ==
-        L"a_3<;" + std::to_wstring(P) + L">");
-  // ... and has no spelling of its own: its text deserializes to the named
-  // index
+  CHECK(Index(IndexBasis{uocc, P}, 3).full_label() == L"μ̃_3");
+  CHECK(Index(IndexBasis{uocc, P}, 3).basis().extent() == 120);
   {
     const Index i1(L"i_1");
     const ExprPtr bare =
         ex<Tensor>(L"t", bra{Index(IndexBasis{uocc, P}, 3)}, ket{i1});
     const ExprPtr named = ex<Tensor>(L"t", bra{m3}, ket{i1});
-    CHECK_FALSE(bare == named);
+    CHECK(bare == named);
     CHECK(deserialize<ExprPtr>(serialize(bare)) == named);
   }
   // moved into another space the instance stays and is resolved there: P

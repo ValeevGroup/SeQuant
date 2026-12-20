@@ -436,12 +436,31 @@ class IndexBasisRegistry {
 
   /// @return the named entry of the space and instance of @p b (see
   /// same_instance()), which carries the entry's name, extent, metric and
-  /// field, if they are registered under a name; otherwise @p b unchanged
+  /// field, if they are registered under a name. Otherwise, if the instance
+  /// is named over a space that includes that of @p b, its part in the space
+  /// of @p b : unnamed, with the metric and the field of the smallest such
+  /// entry. Otherwise @p b unchanged
+  /// @throw Exception if that entry was registered with an extent of its own,
+  /// which does not tell the extent of its part
   IndexBasis resolve(const IndexBasis& b) const {
     if (!b.has_basis_instance() || named_count_ == 0) return b;
-    for (auto const& [label, basis] : bases_)
+    const IndexBasis* whole = nullptr;
+    for (auto const& [label, basis] : bases_) {
       if (same_instance(basis, b)) return basis;
-    return b;
+      if (basis.has_name() && basis.basis_instance() == b.basis_instance() &&
+          includes(basis.space(), b.space()) &&
+          (!whole || includes(whole->space(), basis.space())))
+        whole = &basis;
+    }
+    if (!whole) return b;
+    if (whole->own_extent())
+      throw Exception(
+          "IndexBasisRegistry::resolve: '" + toUtf8(whole->name()) +
+          "' is registered with an extent of its own, so its part in the "
+          "space '" +
+          toUtf8(b.space().base_key()) + "' must be registered");
+    return IndexBasis{b.space(),    b.basis_instance(), {},
+                      std::nullopt, whole->metric(),    whole->own_field()};
   }
 
   /// @brief sets the extent of the entry registered under a label: the

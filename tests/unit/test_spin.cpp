@@ -2121,7 +2121,7 @@ TEST_CASE("spintrace-named-basis", "[spin][basis]") {
         get_default_context().index_basis_registry()->retrieve(L"μ̃"), 1);
     CHECK_NOTHROW(make_spinalpha(m1_half));
     CHECK_THROWS_WITH(make_spinbeta(m1_half),
-                      Catch::Matchers::ContainsSubstring("μ̃↓"));
+                      Catch::Matchers::ContainsSubstring("a↓"));
     CHECK_THROWS_AS(spintrace(term(m1_half)), Exception);
   }
 }

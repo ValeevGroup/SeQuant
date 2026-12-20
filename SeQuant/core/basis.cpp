@@ -21,8 +21,11 @@ IndexBasis::IndexBasis(IndexSpace space, optional_instance basis_instance,
       metric_(metric),
       field_(field) {
   SEQUANT_ASSERT(name_.empty() || basis_instance_);
-  SEQUANT_ASSERT(!name_.empty() ||
-                 (!extent_ && metric_ == IndexBasisMetric::Unit && !field_));
+  // an unnamed instance can be the part of a named one in a subspace, whose
+  // metric and field it has
+  SEQUANT_ASSERT(!name_.empty() || !extent_);
+  SEQUANT_ASSERT(basis_instance_ ||
+                 (metric_ == IndexBasisMetric::Unit && !field_));
 }
 
 std::wstring IndexBasis::instance_suffix() const {
@@ -37,13 +40,12 @@ bool same_instance(const IndexBasis& b1, const IndexBasis& b2) noexcept {
 bool includes(const IndexBasis& basis, const IndexBasis& subbasis) {
   return includes(basis.space(), subbasis.space()) &&
          (!basis.has_basis_instance() ||
-          (basis.basis_instance() == subbasis.basis_instance() &&
-           basis.name() == subbasis.name()));
+          basis.basis_instance() == subbasis.basis_instance());
 }
 
 bool different_instances(const IndexBasis& b1, const IndexBasis& b2) {
   return b1.has_basis_instance() && b2.has_basis_instance() &&
-         (b1.basis_instance() != b2.basis_instance() || b1.name() != b2.name());
+         b1.basis_instance() != b2.basis_instance();
 }
 
 namespace {
@@ -54,7 +56,7 @@ struct FullEqual {
     const auto& s1 = b1.space();
     const auto& s2 = b2.space();
     return s1 == s2 && s1.dimension() == s2.dimension() &&
-           s1.field() == s2.field() && b1 == b2 &&
+           s1.field() == s2.field() && b1 == b2 && b1.name() == b2.name() &&
            b1.own_extent() == b2.own_extent() && b1.metric() == b2.metric() &&
            b1.own_field() == b2.own_field();
   }
@@ -63,6 +65,7 @@ struct FullEqual {
 struct FullHash {
   std::size_t operator()(const IndexBasis& b) const {
     std::size_t result = hash_value(b);
+    hash::combine(result, b.name());
     hash::combine(result, b.space().dimension());
     hash::combine(result, static_cast<int>(b.space().field()));
     hash::combine(result, b.own_extent().value_or(0));
