@@ -10,6 +10,7 @@ add_executable(sequant_benchmarks
         "intern.cpp"
         "inputs.cpp"
         "main.cpp"
+        "named_basis.cpp"
         "nevpt2.cpp"
         "optimize.cpp"
         "rdm.cpp"
