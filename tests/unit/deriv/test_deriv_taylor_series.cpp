@@ -41,7 +41,7 @@ container::svector<ExprPtr> leaves_of(const ExprPtr& e,
 TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
   using Catch::Matchers::StartsWith;
   using deriv::at_zero;
-  using deriv::diff;
+  using deriv::differentiate;
   const auto T = [](std::wstring_view s) { return deserialize(s); };
   const auto eps = ex<Variable>(L"ε");
 
@@ -69,10 +69,10 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
         T(L"1/2 g{i_1,i_2;a_1,a_2}:A-C-S t{a_1;i_1}:N-N-N t{a_2;i_2}:N-N-N");
     const auto S = mbpt::taylor_series(E, L"t", eps, 2);
     require_same(at_zero(S, {eps}), E);
-    require_same(at_zero(diff(S, {eps}), {eps}),
+    require_same(at_zero(differentiate(S, {eps}), {eps}),
                  T(L"g{i_1,i_2;a_1,a_2}:A-C-S t¹{a_1;i_1}:N-N-N "
                    L"t{a_2;i_2}:N-N-N"));
-    require_same(at_zero(diff(S, {eps, eps}), {eps}),
+    require_same(at_zero(differentiate(S, {eps, eps}), {eps}),
                  T(L"g{i_1,i_2;a_1,a_2}:A-C-S t¹{a_1;i_1}:N-N-N "
                    L"t¹{a_2;i_2}:N-N-N + g{i_1,i_2;a_1,a_2}:A-C-S "
                    L"t²{a_1;i_1}:N-N-N t{a_2;i_2}:N-N-N"));
@@ -80,10 +80,10 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
 
   SECTION("third order") {
     const auto E = T(L"f{i_1;a_1}:N-C-S κ̂{a_1;i_1}:N-N-N");
-    require_same(
-        at_zero(diff(mbpt::taylor_series(E, L"f", eps, 3), {eps, eps, eps}),
-                {eps}),
-        T(L"f³{i_1;a_1}:N-C-S κ̂{a_1;i_1}:N-N-N"));
+    require_same(at_zero(differentiate(mbpt::taylor_series(E, L"f", eps, 3),
+                                       {eps, eps, eps}),
+                         {eps}),
+                 T(L"f³{i_1;a_1}:N-C-S κ̂{a_1;i_1}:N-N-N"));
     const auto scope = with_batching_spaces();
     const auto strength = T(L"ε{;;z_1}:N-N-N");
     const Index z3(L"z_3"), z4(L"z_4"), z5(L"z_5");
@@ -95,10 +95,11 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
       expected += (expected.empty() ? L"" : L" + ") +
                   std::wstring(L"1/6 h³{p_1;p_2;") + z +
                   L"}:N-C-S D{p_2;p_1}:N-N-N";
-    require_same(at_zero(diff(S, {T(L"ε{;;z_3}:N-N-N"), T(L"ε{;;z_4}:N-N-N"),
+    require_same(
+        at_zero(differentiate(S, {T(L"ε{;;z_3}:N-N-N"), T(L"ε{;;z_4}:N-N-N"),
                                   T(L"ε{;;z_5}:N-N-N")}),
-                         {strength}),
-                 T(expected), {z3, z4, z5});
+                {strength}),
+        T(expected), {z3, z4, z5});
   }
 
   SECTION("label match") {
@@ -111,7 +112,7 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
     REQUIRE(leaves_of(S, L"t²¹").empty());
     REQUIRE(leaves_of(S, L"f¹").empty());
     require_same(at_zero(S, {eps}), E);
-    require_same(at_zero(diff(S, {eps}), {eps}),
+    require_same(at_zero(differentiate(S, {eps}), {eps}),
                  T(L"t¹{a_1;i_1}:N-N-N f{i_1;a_1}:N-C-S + "
                    L"1/4 t¹{a_1,a_2;i_1,i_2}:A-N-S g{i_1,i_2;a_1,a_2}:A-C-S"));
   }
@@ -121,7 +122,8 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
         T(L"f{i_1;i_1}:N-C-S + f{i_1;a_1}:N-C-S κ̂{a_1;i_1}:N-N-N + "
           L"f{a_1;a_2}:N-C-S X{a_2;a_1}:N-N-N");
     require_same(
-        at_zero(diff(mbpt::taylor_series(E, L"f", eps, 1), {eps}), {eps}),
+        at_zero(differentiate(mbpt::taylor_series(E, L"f", eps, 1), {eps}),
+                {eps}),
         T(L"f¹{i_1;i_1}:N-C-S + f¹{i_1;a_1}:N-C-S κ̂{a_1;i_1}:N-N-N "
           L"+ f¹{a_1;a_2}:N-C-S X{a_2;a_1}:N-N-N"));
   }
@@ -137,7 +139,7 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
     const auto leaves = leaves_of(S, coefficient->as<Tensor>().label());  // κ̂¹⁺
     REQUIRE(leaves.size() == 1);
     REQUIRE(*leaves.front() == *coefficient);
-    require_same(at_zero(diff(S, {eps}), {eps}),
+    require_same(at_zero(differentiate(S, {eps}), {eps}),
                  coefficient * T(L"f{a_1;i_1}:N-C-S"));
   }
 
@@ -148,9 +150,9 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
     const Index z3(L"z_3"), z4(L"z_4");
     const auto S = mbpt::taylor_series(T(L"h{p_1;p_2}:N-C-S D{p_2;p_1}:N-N-N"),
                                        L"h", strength, 2);
-    require_same(at_zero(diff(S, {e3}), {strength}),
+    require_same(at_zero(differentiate(S, {e3}), {strength}),
                  T(L"h¹{p_1;p_2;z_3}:N-C-S D{p_2;p_1}:N-N-N"), {z3});
-    require_same(at_zero(diff(S, {e3, e4}), {strength}),
+    require_same(at_zero(differentiate(S, {e3, e4}), {strength}),
                  T(L"1/2 h²{p_1;p_2;z_3,z_4}:N-C-S D{p_2;p_1}:N-N-N + "
                    L"1/2 h²{p_1;p_2;z_4,z_3}:N-C-S D{p_2;p_1}:N-N-N"),
                  {z3, z4});
@@ -163,7 +165,7 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
     const Index z3(L"z_3"), z4(L"z_4");
     const auto S = mbpt::taylor_series(T(L"h{p_1;p_2}:N-C-S h{p_2;p_1}:N-C-S"),
                                        L"h", strength, 1);
-    require_same(at_zero(diff(S, {e3, e4}), {strength}),
+    require_same(at_zero(differentiate(S, {e3, e4}), {strength}),
                  T(L"h¹{p_1;p_2;z_3}:N-C-S h¹{p_2;p_1;z_4}:N-C-S + "
                    L"h¹{p_1;p_2;z_4}:N-C-S h¹{p_2;p_1;z_3}:N-C-S"),
                  {z3, z4});
@@ -178,7 +180,7 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
     const auto S = mbpt::taylor_series(h12, L"h", strength, 1) *
                    mbpt::taylor_series(h21, L"h", strength, 1);
     require_same(S, mbpt::taylor_series(h12 * h21, L"h", strength, 1));
-    require_same(at_zero(diff(S, {e3, e4}), {strength}),
+    require_same(at_zero(differentiate(S, {e3, e4}), {strength}),
                  T(L"h¹{p_1;p_2;z_3}:N-C-S h¹{p_2;p_1;z_4}:N-C-S + "
                    L"h¹{p_1;p_2;z_4}:N-C-S h¹{p_2;p_1;z_3}:N-C-S"),
                  {z3, z4});
@@ -193,7 +195,7 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
         T(L"h{p_1;p_2}:N-C-S h{p_3;p_3}:N-C-S B{p_2;p_1;z_1}:N-N-N "
           L"C{;;z_1}:N-N-N"),
         L"h", strength, 1);
-    require_same(at_zero(diff(S, {strength}), {strength}),
+    require_same(at_zero(differentiate(S, {strength}), {strength}),
                  T(L"h¹{p_1;p_2;z_1}:N-C-S h{p_3;p_3}:N-C-S "
                    L"B{p_2;p_1;z_2}:N-N-N C{;;z_2}:N-N-N + "
                    L"h{p_1;p_2}:N-C-S h¹{p_3;p_3;z_1}:N-C-S "
@@ -215,7 +217,7 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
                               BraKetSymmetry::Nonsymm, ColumnSymmetry::Symm);
     const auto S =
         mbpt::taylor_series(T(L"h{p_1;p_2}:N-C-S") * B, L"h", strength, 1);
-    require_same(at_zero(diff(S, {e3}), {strength}),
+    require_same(at_zero(differentiate(S, {e3}), {strength}),
                  T(L"h¹{p_1;p_2;z_3}:N-C-S") * B, {z3, z_tmp});
   }
 
@@ -232,7 +234,7 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
     REQUIRE(aux.size() == 2);
     REQUIRE(aux[0] == z9);
     REQUIRE(aux[1].space() == z9.space());
-    require_same(at_zero(diff(S, {e3}), {strength}),
+    require_same(at_zero(differentiate(S, {e3}), {strength}),
                  T(L"B¹{p_1;p_2;z_9,z_3}:N-N-N D{p_2;p_1}:N-N-N"), {z3, z9});
   }
 

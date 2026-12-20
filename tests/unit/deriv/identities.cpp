@@ -251,14 +251,14 @@ bool is_amplitude(const ExprPtr& x) {
 }
 
 CheckedDiffVars checked_diff_vars(const VariantEquations& variant_equations) {
-  static const std::string rejection = "deriv::diff: ";
+  static const std::string rejection = "deriv::differentiate: ";
   CheckedDiffVars result;
   Expressions others;
   for (const auto& x : variant_equations.diff_vars) {
     std::string rejected;
     for (const auto& [name, e] : variant_equations.equations) {
       try {
-        (void)diff(e, {x});
+        (void)differentiate(e, {x});
       } catch (const Exception& error) {
         const std::string what = error.what();
         if (!what.starts_with(rejection)) throw;
@@ -358,7 +358,7 @@ Comparison taylor(const ExprPtr& f, const ExprPtr& x, std::uint64_t seed,
         hs.push_back(relabeled(v, L"ζ"));
         indices.merge(indices_of_leaf(v));
       }
-      const auto dn = diff(f, xs);
+      const auto dn = differentiate(f, xs);
       if (dn->is_zero()) continue;
       // h has the symmetry of x: a projector over x's indices leaves it as it
       // is
@@ -385,9 +385,10 @@ Comparison schwarz(const ExprPtr& f, const ExprPtr& x, const ExprPtr& y,
       .count = samples_per_pair,
       .seed = seed,
       .groups = {externals_of(f), indices_of_leaf(x), indices_of_leaf(z)}};
-  return compare_arrays(diff(diff(f, {x}), {z}),
-                        ex<Constant>(scale) * diff(diff(f, {z}), {x}), free,
-                        {.projectors = true}, sampling);
+  return compare_arrays(
+      differentiate(differentiate(f, {x}), {z}),
+      ex<Constant>(scale) * differentiate(differentiate(f, {z}), {x}), free,
+      {.projectors = true}, sampling);
 }
 
 const ExprPtr& schwarz_partner(const ExprPtr& r, const ExprPtr& x,
@@ -400,7 +401,7 @@ const ExprPtr& schwarz_partner(const ExprPtr& r, const ExprPtr& x,
   REQUIRE(k != n);
   for (std::size_t o = 1; o < n; ++o) {
     const auto& y = amplitudes[(k + o) % n];
-    if (!diff(r, {schwarz_form(y)})->is_zero()) return y;
+    if (!differentiate(r, {schwarz_form(y)})->is_zero()) return y;
   }
   return amplitudes[(k + 1) % n];
 }
@@ -432,7 +433,7 @@ container::svector<ReferenceEquation> reference_equations(
     const auto* leaf = leaf_over(L, label, b);
     REQUIRE(leaf);
     const auto x = mbpt::detail::tensor_like(*leaf, label, b, k, {});
-    const auto r = diff(L, {x});
+    const auto r = differentiate(L, {x});
     ReferenceEquation entry{.name = name, .generated = e, .expected = r};
     if (variant.open_shell) {
       // the generated same-spin residuals carry no Â
@@ -464,7 +465,7 @@ container::svector<ReferenceEquation> reference_equations(
         L"t", eps, 1);
     if (λ_eq) shifted = mbpt::taylor_series(shifted, L"λ", eps, 1);
     auto generated = without_terms_of(e, {L"h¹", L"ω"});
-    auto expected = at_zero(diff(shifted, {eps}), {eps});
+    auto expected = at_zero(differentiate(shifted, {eps}), {eps});
     if (variant.open_shell && !projector_of(e)) {
       // the same-spin residuals carry no Â
       const auto [occupied, virtuals] = free_indices(e);

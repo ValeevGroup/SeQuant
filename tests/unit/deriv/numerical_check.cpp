@@ -114,7 +114,7 @@ std::string validity(const ExprPtr& f, const ExprPtr& x, const ExprPtr& r) {
 void check_rule(const ExprPtr& f, const ExprPtr& x, const ExprPtr& expected,
                 const Data& data) {
   INFO(text_of(f) << " by " << text_of(x));
-  const auto r = sequant::deriv::diff(f, {x});
+  const auto r = sequant::deriv::differentiate(f, {x});
   INFO("= " << text_of(r));
   if (expected) REQUIRE_THAT(r, EquivalentTo(expected));
   const auto c = compare_tangents(f, r, x, data, {.count = 256, .seed = 1});

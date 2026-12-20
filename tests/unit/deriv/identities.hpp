@@ -92,18 +92,20 @@ std::uint64_t stable_hash(std::string_view text);
 /// whether @p x is an amplitude: t or λ, perturbed or conjugated
 bool is_amplitude(const ExprPtr& x);
 
-/// the differentiation variables the identities run by, and those diff rejects
+/// the differentiation variables the identities run by, and those differentiate
+/// rejects
 struct CheckedDiffVars {
   /// every amplitude, and the sampled_diff_vars others (integrals, overlaps)
   /// of least stable_hash()
   Expressions diff_vars;
-  /// those diff rejects with some equation of the CC variant, by the text
-  /// of the first rejection
+  /// those differentiate rejects with some equation of the CC variant, by the
+  /// text of the first rejection
   container::map<std::string, Expressions> rejected;
 };
 
-/// the differentiation variables of @p variant_equations diff accepts with
-/// every equation, and those it rejects; anything else diff throws propagates
+/// the differentiation variables of @p variant_equations differentiate accepts
+/// with every equation, and those it rejects; anything else differentiate
+/// throws propagates
 CheckedDiffVars checked_diff_vars(const VariantEquations& variant_equations);
 
 /// @p x with the label @p label , its symmetries and indices kept; written as
@@ -119,7 +121,7 @@ ExprPtr without_projectors_over(const ExprPtr& e,
 
 // the identities
 
-/// I1, definition: compare_tangents() of @p r = diff(f, x), at
+/// I1, definition: compare_tangents() of @p r = differentiate(f, x), at
 /// samples_per_pair nonzero elements drawn with @p seed ; where r is not 0
 /// and no draw finds a nonzero element, in retry_draws draws over three
 /// occupied values, then at every element
@@ -127,23 +129,23 @@ Comparison definition(const ExprPtr& f, const ExprPtr& x, const ExprPtr& r,
                       std::uint64_t seed);
 
 /// I3, Taylor about x = 0: f with every leaf of the block of x replaced by h
-/// (x⁺ by h⁺) equals Σ (1/(n! m! |B|^(n+m))) ⟨diff(f, x…x x⁺…x⁺) at x = 0,
-/// h…h h⁺…h⁺⟩ over n derivatives by x and m by x⁺ up to f's degree in each,
-/// exactly; h is x relabelled ζ, |B| is @p order , 0: block_order(x). Where
-/// x⁺ holds the elements of x, m is 0. The arrays are compared at
+/// (x⁺ by h⁺) equals Σ (1/(n! m! |B|^(n+m))) ⟨differentiate(f, x…x x⁺…x⁺) at x
+/// = 0, h…h h⁺…h⁺⟩ over n derivatives by x and m by x⁺ up to f's degree in
+/// each, exactly; h is x relabelled ζ, |B| is @p order , 0: block_order(x).
+/// Where x⁺ holds the elements of x, m is 0. The arrays are compared at
 /// samples_per_pair elements drawn with @p seed
 Comparison taylor(const ExprPtr& f, const ExprPtr& x, std::uint64_t seed,
                   std::size_t order = 0);
 
-/// I4, mixed partials: diff(diff(f, {x}), {z}) and
-/// @p scale diff(diff(f, {z}), {x}) are the same array, z being @p y renamed
-/// apart from x; @p scale other than 1 is a wrong result
+/// I4, mixed partials: differentiate(differentiate(f, {x}), {z}) and
+/// @p scale differentiate(differentiate(f, {z}), {x}) are the same array, z
+/// being @p y renamed apart from x; @p scale other than 1 is a wrong result
 Comparison schwarz(const ExprPtr& f, const ExprPtr& x, const ExprPtr& y,
                    std::uint64_t seed, Constant::scalar_type scale = 1);
 
 /// the first amplitude after @p x in @p amplitudes , cyclically, by which
-/// @p r = diff(f, {x}) has a derivative not identically zero, written as
-/// schwarz() writes it; the one right after x if there is none
+/// @p r = differentiate(f, {x}) has a derivative not identically zero, written
+/// as schwarz() writes it; the one right after x if there is none
 const ExprPtr& schwarz_partner(const ExprPtr& r, const ExprPtr& x,
                                const Expressions& amplitudes);
 
@@ -159,9 +161,10 @@ struct ReferenceEquation {
 };
 
 /// I2, SeQuant's reference equations of @p variant_equations : t()[k] against
-/// diff(ℒ, λ_k), λ()[k] against diff(ℒ, t_k) (closed-shell: after SeQuant's
-/// biorthogonal transform), and tʼ[k], λʼ[k] without their h¹ and ω terms
-/// against the ε-derivative of t[k], λ[k] at t + ε t¹ (λ + ε λ¹), at ε = 0
+/// differentiate(ℒ, λ_k), λ()[k] against differentiate(ℒ, t_k) (closed-shell:
+/// after SeQuant's biorthogonal transform), and tʼ[k], λʼ[k] without their h¹
+/// and ω terms against the ε-derivative of t[k], λ[k] at t + ε t¹ (λ + ε λ¹),
+/// at ε = 0
 container::svector<ReferenceEquation> reference_equations(
     const VariantEquations& variant_equations);
 

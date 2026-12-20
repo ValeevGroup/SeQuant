@@ -24,67 +24,70 @@ using namespace sequant;
 using sequant::deriv::test::real_spaces;
 
 TEST_CASE("deriv/rules/scalars", "[deriv][rules]") {
-  const auto diff = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::diff(E, {x});
+  const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
+    return sequant::deriv::differentiate(E, {x});
   };
   auto T = [](std::wstring_view s) { return deserialize(s); };
   const auto x = ex<Variable>(L"x");
   const auto x_star = adjoint(x);
 
-  REQUIRE(diff(ex<Constant>(3), x)->is_zero());
-  REQUIRE(diff(T(L"y z"), x)->is_zero());
-  REQUIRE_THAT(diff(x, x), EquivalentTo(L"1"));
-  REQUIRE_THAT(diff(T(L"3 x^(2) y + x"), x), EquivalentTo(L"6 x y + 1"));
-  REQUIRE_THAT(diff(T(L"x y x"), x), EquivalentTo(L"2 x y"));
-  REQUIRE_THAT(diff(T(L"x^(1/2)"), x), EquivalentTo(L"1/2 x^(-1/2)"));
-  REQUIRE_THAT(diff(T(L"x^(-1)"), x), EquivalentTo(L"-1 x^(-2)"));
+  REQUIRE(differentiate(ex<Constant>(3), x)->is_zero());
+  REQUIRE(differentiate(T(L"y z"), x)->is_zero());
+  REQUIRE_THAT(differentiate(x, x), EquivalentTo(L"1"));
+  REQUIRE_THAT(differentiate(T(L"3 x^(2) y + x"), x),
+               EquivalentTo(L"6 x y + 1"));
+  REQUIRE_THAT(differentiate(T(L"x y x"), x), EquivalentTo(L"2 x y"));
+  REQUIRE_THAT(differentiate(T(L"x^(1/2)"), x), EquivalentTo(L"1/2 x^(-1/2)"));
+  REQUIRE_THAT(differentiate(T(L"x^(-1)"), x), EquivalentTo(L"-1 x^(-2)"));
   // x and x^* are independent
-  REQUIRE_THAT(diff(x * x_star, x), EquivalentTo(x_star));
-  REQUIRE_THAT(diff(x * x_star, x_star), EquivalentTo(x));
+  REQUIRE_THAT(differentiate(x * x_star, x), EquivalentTo(x_star));
+  REQUIRE_THAT(differentiate(x * x_star, x_star), EquivalentTo(x));
   // a conjugated power is a power of x^*
   auto p = ex<Power>(x, rational(3));
   p->adjoint();
   auto q = ex<Power>(x, rational(2));
   q->adjoint();
-  REQUIRE(diff(p, x)->is_zero());
-  REQUIRE_THAT(diff(p, x_star), EquivalentTo(ex<Constant>(3) * q));
-  REQUIRE_THAT(diff(q, x_star), EquivalentTo(ex<Constant>(2) * x_star));
+  REQUIRE(differentiate(p, x)->is_zero());
+  REQUIRE_THAT(differentiate(p, x_star), EquivalentTo(ex<Constant>(3) * q));
+  REQUIRE_THAT(differentiate(q, x_star),
+               EquivalentTo(ex<Constant>(2) * x_star));
   // a power of x^* is one too
   const auto r = ex<Power>(x_star, rational(3));
-  REQUIRE(diff(r, x)->is_zero());
-  REQUIRE_THAT(diff(r, x_star),
+  REQUIRE(differentiate(r, x)->is_zero());
+  REQUIRE_THAT(differentiate(r, x_star),
                EquivalentTo(ex<Constant>(3) * ex<Power>(x_star, rational(2))));
   // a nested product with its own scalar
   REQUIRE_THAT(
-      diff(ex<Product>(2,
-                       ExprPtrList{x, ex<Product>(3, ExprPtrList{x, T(L"y")})}),
-           x),
+      differentiate(
+          ex<Product>(2,
+                      ExprPtrList{x, ex<Product>(3, ExprPtrList{x, T(L"y")})}),
+          x),
       EquivalentTo(L"12 x y"));
   // a deeper nested sum
-  REQUIRE_THAT(diff(x * (T(L"y") + x * (x + T(L"z"))), x),
+  REQUIRE_THAT(differentiate(x * (T(L"y") + x * (x + T(L"z"))), x),
                EquivalentTo(L"y + 3 x^(2) + 2 x z"));
   // tensors are constants
-  REQUIRE_THAT(diff(T(L"x^(3) f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N"), x),
+  REQUIRE_THAT(differentiate(T(L"x^(3) f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N"), x),
                EquivalentTo(L"3 x^(2) f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N"));
   // an input that is not expanded
-  REQUIRE_THAT(diff((x + T(L"y")) * (x + T(L"z")), x),
+  REQUIRE_THAT(differentiate((x + T(L"y")) * (x + T(L"z")), x),
                EquivalentTo(L"2 x + y + z"));
   // any order, left to right; with no differentiation variable, the function
   // itself
   const auto y = ex<Variable>(L"y");
-  REQUIRE_THAT(sequant::deriv::diff(T(L"x^(3) y^(2)"), {x, x, y}),
+  REQUIRE_THAT(sequant::deriv::differentiate(T(L"x^(3) y^(2)"), {x, x, y}),
                EquivalentTo(L"12 x y"));
-  REQUIRE_THAT(sequant::deriv::diff(T(L"x^(3) y^(2)"), {}),
+  REQUIRE_THAT(sequant::deriv::differentiate(T(L"x^(3) y^(2)"), {}),
                EquivalentTo(L"x^(3) y^(2)"));
   // summands that are equal as written are one, under the sum of their
   // scalars
-  REQUIRE(diff(T(L"x x^(2)"), x) == T(L"3 x^(2)"));
+  REQUIRE(differentiate(T(L"x x^(2)"), x) == T(L"3 x^(2)"));
 }
 
 TEST_CASE("deriv/rules/tensors", "[deriv][rules]") {
   using sequant::deriv::test::check_rule;
-  const auto diff = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::diff(E, {x});
+  const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
+    return sequant::deriv::differentiate(E, {x});
   };
   auto T = [](std::wstring_view s) { return deserialize(s); };
   const auto R = [](std::wstring_view f, std::wstring_view x,
@@ -110,7 +113,7 @@ TEST_CASE("deriv/rules/tensors", "[deriv][rules]") {
                    L"B{p_2;p_1}:N-N-N A{p_1;p_2}:N-N-N",
                    L"A{p_3;p_4}:N-N-N", L"0"}}) {
     R(f, x, expected);
-    REQUIRE(diff(T(f), T(x)) == T(expected));
+    REQUIRE(differentiate(T(f), T(x)) == T(expected));
   }
   // index names: x written with names E sums over
   R(L"g{i_1,i_2;a_1,a_2}:N-N-N t{a_1;i_1}:N-N-N t{a_2;i_2}:N-N-N",
@@ -140,7 +143,8 @@ TEST_CASE("deriv/rules/tensors", "[deriv][rules]") {
     L"1/4 g{i_1,i_2;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S",
     L"t{a_3;i_3}:N-N-N", L"f{i_3;a_3}:N-N-N");
   // E does not hold x
-  REQUIRE(diff(T(L"f{i_1;a_1}:N-N-N u{a_1;i_1}:N-N-N"), T(L"t{a_2;i_2}:N-N-N"))
+  REQUIRE(differentiate(T(L"f{i_1;a_1}:N-N-N u{a_1;i_1}:N-N-N"),
+                        T(L"t{a_2;i_2}:N-N-N"))
               ->is_zero());
   // E with its own Â: its external indices are not renamed
   R(L"Â{i_1;a_1}:A-N-S v{a_1,i_2;i_1,a_2}:N-N-N t{a_2;i_2}:N-N-N",
@@ -215,7 +219,7 @@ TEST_CASE("deriv/rules/tensors", "[deriv][rules]") {
     L"W{i_2;a_1<i_2>}:N-N-N δ{a_1<i_2>;e_2<i_2>}:N-S-S");
   const auto R_nonzero = [&](std::wstring_view f, std::wstring_view x) {
     check_rule(f, x, L"");
-    REQUIRE_FALSE(diff(T(f), T(x))->is_zero());
+    REQUIRE_FALSE(differentiate(T(f), T(x))->is_zero());
   };
   R_nonzero(
       L"u{;i_1}:N-N-N W{;a_1<i_1>}:N-N-N k{a_1<i_1>;}:N-N-N "
@@ -240,8 +244,8 @@ TEST_CASE("deriv/rules/tensors", "[deriv][rules]") {
 
 TEST_CASE("deriv/rules/symmetry", "[deriv][rules]") {
   using sequant::deriv::test::check_rule;
-  const auto diff = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::diff(E, {x});
+  const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
+    return sequant::deriv::differentiate(E, {x});
   };
   auto T = [](std::wstring_view s) { return deserialize(s); };
   const auto R = [](std::wstring_view f, std::wstring_view x,
@@ -309,15 +313,15 @@ TEST_CASE("deriv/rules/symmetry", "[deriv][rules]") {
        L"U{a_5<i_5>,a_6<i_5>;a_7<i_6>,a_8<i_6>}:A-S-S"}};
   for (const auto& [f, x] : pair_labels) {
     check_rule(f, x, L"");
-    REQUIRE_FALSE(diff(T(f), T(x))->is_zero());
+    REQUIRE_FALSE(differentiate(T(f), T(x))->is_zero());
   }
   // ... differentiated again by a leaf that holds the pair labels
   for (const auto& [k, x2] : {std::pair{0, L"u{;i_9,i_10}:N-N-N"},
                               std::pair{3, L"v{i_9,i_10;}:N-N-N"}}) {
     const auto& [f, x] = pair_labels[k];
-    const auto first = diff(T(f), T(x));
+    const auto first = differentiate(T(f), T(x));
     check_rule(first, T(x2), nullptr);
-    REQUIRE_FALSE(diff(first, T(x2))->is_zero());
+    REQUIRE_FALSE(differentiate(first, T(x2))->is_zero());
   }
   // a group that is part of a side: the two occupied bra slots and the two
   // unoccupied ket slots of a rank-3 tensor (the numerical check alone decides,
@@ -325,9 +329,9 @@ TEST_CASE("deriv/rules/symmetry", "[deriv][rules]") {
   check_rule(
       T(L"W{a_2,a_3,i_3;i_1,i_2,a_1}:N-N-N w{i_1,i_2,a_1;a_2,a_3,i_3}:A-N-S"),
       T(L"w{i_4,i_5,a_4;a_5,a_6,i_6}:A-N-S"), nullptr);
-  REQUIRE_FALSE(diff(T(L"W{a_2,a_3,i_3;i_1,i_2,a_1}:N-N-N "
-                       L"w{i_1,i_2,a_1;a_2,a_3,i_3}:A-N-S"),
-                     T(L"w{i_4,i_5,a_4;a_5,a_6,i_6}:A-N-S"))
+  REQUIRE_FALSE(differentiate(T(L"W{a_2,a_3,i_3;i_1,i_2,a_1}:N-N-N "
+                                L"w{i_1,i_2,a_1;a_2,a_3,i_3}:A-N-S"),
+                              T(L"w{i_4,i_5,a_4;a_5,a_6,i_6}:A-N-S"))
                     ->is_zero());
   // a leaf over the union space by an x whose related slots are
   // interchangeable: the operations that keep the block are all its
@@ -348,10 +352,11 @@ TEST_CASE("deriv/rules/symmetry", "[deriv][rules]") {
           L"t{a_3;i_3}:N-N-N");
     const auto x2 = T(L"t{a_51,a_52;i_51,i_52}:A-N-S"),
                x1 = T(L"t{a_71;i_71}:N-N-N");
-    REQUIRE_THAT(diff(diff(E, x2), x1), EquivalentTo(diff(diff(E, x1), x2)));
-    REQUIRE_THAT(sequant::deriv::diff(E, {x2, x1}),
-                 EquivalentTo(diff(diff(E, x2), x1)));
-    REQUIRE_THAT(diff(diff(E, x2), x1),
+    REQUIRE_THAT(differentiate(differentiate(E, x2), x1),
+                 EquivalentTo(differentiate(differentiate(E, x1), x2)));
+    REQUIRE_THAT(sequant::deriv::differentiate(E, {x2, x1}),
+                 EquivalentTo(differentiate(differentiate(E, x2), x1)));
+    REQUIRE_THAT(differentiate(differentiate(E, x2), x1),
                  EquivalentTo(L"2 Â{a_51,a_52;i_51,i_52}:A-N-S "
                               L"w{i_51,i_52,i_71;a_51,a_52,a_71}:N-N-N"));
   }
@@ -486,13 +491,13 @@ TEST_CASE("deriv/rules/real", "[deriv][rules]") {
         L"t⁺{i_1;a_1}:N-N-N g{a_1,i_2;i_1,a_2}:N-N-N t{a_2;i_2}:N-N-N");
     const auto x1 = deserialize(L"t{a_3;i_3}:N-N-N"),
                x2 = deserialize(L"t{a_5;i_5}:N-N-N");
-    const auto first = sequant::deriv::diff(E, {x1});
+    const auto first = sequant::deriv::differentiate(E, {x1});
     t::check_rule(first, x2,
                   deserialize(L"g{a_3,i_5;i_3,a_5}:N-N-N + "
                               L"g{a_5,i_3;i_5,a_3}:N-N-N"),
                   real);
-    REQUIRE_THAT(sequant::deriv::diff(E, {x1, x2}),
-                 EquivalentTo(sequant::deriv::diff(first, {x2})));
+    REQUIRE_THAT(sequant::deriv::differentiate(E, {x1, x2}),
+                 EquivalentTo(sequant::deriv::differentiate(first, {x2})));
   }
   // a scalar in the term is left as it is
   R(L"ε w{a_1;i_1}:N-N-N t⁺{i_1;a_1}:N-N-N + ε^(2) f{i_1;a_1}:N-N-N "
@@ -518,14 +523,15 @@ TEST_CASE("deriv/rules/real", "[deriv][rules]") {
             L"w{i_3,a_3<i_3>;i_4,a_4}:N-N-N"}}) {
     R(f, x, L"", real);
     REQUIRE_FALSE(
-        sequant::deriv::diff(deserialize(f), {deserialize(x)})->is_zero());
+        sequant::deriv::differentiate(deserialize(f), {deserialize(x)})
+            ->is_zero());
   }
 }
 
 TEST_CASE("deriv/rules/equivalent-forms", "[deriv][rules]") {
   namespace t = sequant::deriv::test;
-  const auto diff = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::diff(E, {x});
+  const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
+    return sequant::deriv::differentiate(E, {x});
   };
   auto T = [](std::wstring_view s) { return deserialize(s); };
   const auto R = [](std::wstring_view f, std::wstring_view x,
@@ -536,7 +542,7 @@ TEST_CASE("deriv/rules/equivalent-forms", "[deriv][rules]") {
   const auto R_terms = [&](std::wstring_view f, std::wstring_view x,
                            std::size_t n, const t::Data& data = {}) {
     t::check_rule(f, x, L"", data);
-    const auto r = diff(T(f), T(x));
+    const auto r = differentiate(T(f), T(x));
     REQUIRE(r->is<Sum>());
     REQUIRE(r->as<Sum>().size() == n);
   };
@@ -598,9 +604,9 @@ TEST_CASE("deriv/rules/equivalent-forms", "[deriv][rules]") {
     const auto E = T(L"1/2 h{p_1;p_2}:N-S-N h{p_2;p_1}:N-S-N");
     const auto x1 = T(L"h{p_3;i_3}:N-S-N"), x2 = T(L"h{p_5;i_5}:N-S-N");
     t::check_rule(E, x1, T(L"h{i_3;p_3}:N-S-N + h{p_3;i_3}:N-S-N"), h_data);
-    const auto first = diff(E, x1);
+    const auto first = differentiate(E, x1);
     t::check_rule(first, x2, nullptr, h_data);
-    REQUIRE_FALSE(sequant::deriv::diff(E, {x1, x2})->is_zero());
+    REQUIRE_FALSE(sequant::deriv::differentiate(E, {x1, x2})->is_zero());
   }
 }
 
@@ -622,19 +628,19 @@ TEST_CASE("deriv/rules/mixed-field", "[deriv][rules]") {
 
 TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
   using sequant::deriv::test::check_rule;
-  const auto diff = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::diff(E, {x});
+  const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
+    return sequant::deriv::differentiate(E, {x});
   };
   auto T = [](std::wstring_view s) { return deserialize(s); };
   const auto X = [&](const ExprPtr& E, const ExprPtr& x, std::string text) {
-    REQUIRE_THROWS_WITH(diff(E, x),
+    REQUIRE_THROWS_WITH(differentiate(E, x),
                         Catch::Matchers::ContainsSubstring(std::move(text)));
   };
 
   const auto E = T(L"f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N");
   X(E, T(L"x + y"),
-    "deriv::diff: the differentiation variable is not a Variable or a tensor "
-    "leaf");
+    "deriv::differentiate: the differentiation variable is not a Variable or a "
+    "tensor leaf");
   X(E, T(L"Â{i_1;a_1}:A-N-S"),
     "the differentiation variable is not a Variable or a tensor leaf");
   X(E, make_kronecker(Index(L"a_2"), Index(L"a_3")),
@@ -654,12 +660,13 @@ TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
   X(mbpt::op::H(1), T(L"t{a_2;i_2}:N-N-N"), "the function holds operators");
   // a hyperindex, by the scalar rule (by a tensor: deriv/rules/hadamard)
   REQUIRE_THAT(
-      diff(T(L"x^(2) B{a_1;i_1;i_3}:N-N-N C{i_1;a_1;i_3}:N-N-N D{;;i_3}:N-N-N"),
-           ex<Variable>(L"x")),
+      differentiate(
+          T(L"x^(2) B{a_1;i_1;i_3}:N-N-N C{i_1;a_1;i_3}:N-N-N D{;;i_3}:N-N-N"),
+          ex<Variable>(L"x")),
       EquivalentTo(
           L"2 x B{a_1;i_1;i_3}:N-N-N C{i_1;a_1;i_3}:N-N-N D{;;i_3}:N-N-N"));
-  X(nullptr, ex<Variable>(L"x"), "deriv::diff: null argument");
-  X(E, nullptr, "deriv::diff: null argument");
+  X(nullptr, ex<Variable>(L"x"), "deriv::differentiate: null argument");
+  X(E, nullptr, "deriv::differentiate: null argument");
   REQUIRE_THROWS_WITH(
       sequant::deriv::at_zero(nullptr, {ex<Variable>(L"x")}),
       Catch::Matchers::ContainsSubstring("deriv::at_zero: null argument"));
@@ -706,7 +713,8 @@ TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
   // x written the same way twice: the first result has x's indices as
   // external
   const auto x = T(L"t{a_2;i_2}:N-N-N");
-  X(diff(T(L"g{i_1,i_2;a_1,a_2}:N-N-N t{a_1;i_1}:N-N-N t{a_2;i_2}:N-N-N"), x),
+  X(differentiate(
+        T(L"g{i_1,i_2;a_1,a_2}:N-N-N t{a_1;i_1}:N-N-N t{a_2;i_2}:N-N-N"), x),
     x, "the differentiation variable names an external index of the function");
   // a free index that appears only as a protoindex is external, too
   X(T(L"w{;a_5<i_2>}:N-N-N v{a_5<i_2>;}:N-N-N f{i_1;a_1}:N-N-N "
@@ -742,8 +750,8 @@ TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
     "a column-symmetric differentiation variable with unequal ranks is not "
     "supported");
   // with at most one slot per side there is nothing to permute
-  REQUIRE_THAT(sequant::deriv::diff(T(L"e{;a_1}:N-N-S + e{i_1;}:N-N-S"),
-                                    {T(L"e{;a_2}:N-N-S")}),
+  REQUIRE_THAT(sequant::deriv::differentiate(
+                   T(L"e{;a_1}:N-N-S + e{i_1;}:N-N-S"), {T(L"e{;a_2}:N-N-S")}),
                EquivalentTo(L"δ{a_2;a_1}"));
   // the layout is checked against every equivalent form of x the leaf
   // matches: here the one with the bra slots exchanged
@@ -761,9 +769,10 @@ TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
   // columns related only where both their bra and their ket spaces overlap
   check_rule(T(L"W{a_1,i_2;p_1,i_1}:N-N-N w{p_1,i_1;a_1,i_2}:N-N-S"),
              T(L"w{p_2,i_3;a_2,i_4}:N-N-S"), nullptr);
-  REQUIRE_FALSE(diff(T(L"W{a_1,i_2;p_1,i_1}:N-N-N w{p_1,i_1;a_1,i_2}:N-N-S"),
-                     T(L"w{p_2,i_3;a_2,i_4}:N-N-S"))
-                    ->is_zero());
+  REQUIRE_FALSE(
+      differentiate(T(L"W{a_1,i_2;p_1,i_1}:N-N-N w{p_1,i_1;a_1,i_2}:N-N-S"),
+                    T(L"w{p_2,i_3;a_2,i_4}:N-N-S"))
+          ->is_zero());
   // the slots of x carry different pair labels, the leaf's one
   check_rule(T(L"W{;i_1}:N-N-N h{a_1<i_1>;a_1<i_1>}:N-N-N V{i_1;}:N-N-N"),
              T(L"h{e_2<i_2>;a_3<i_4>}:N-N-N"), nullptr);
@@ -772,7 +781,7 @@ TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
   const auto R_nonzero = [&](const ExprPtr& f, const ExprPtr& x,
                              const ExprPtr& expected) {
     check_rule(f, x, expected);
-    REQUIRE_FALSE(diff(f, x)->is_zero());
+    REQUIRE_FALSE(differentiate(f, x)->is_zero());
   };
   R_nonzero(T(L"W{;i_1}:N-N-N h{a_1<i_1>;a_1<i_1>}:N-N-N V{i_1;}:N-N-N"),
             T(L"h{e_2<i_2>;a_3<m_4>}:N-N-N"), nullptr);
@@ -788,12 +797,12 @@ TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
         T(L"λ{i_1;a_5<i_1>}:N-N-N s{a_5<i_1>;a_6<i_1,i_2>}:N-N-N "
           L"t{a_6<i_1,i_2>;i_1,i_2}:N-N-N u{i_2;}:N-N-N");
     const auto x1 = T(L"s{a_51<i_51>;a_52<i_52,i_53>}:N-N-N");
-    const auto first = diff(F, x1);
+    const auto first = differentiate(F, x1);
     for (const auto& x2 :
          {T(L"u{i_71;}:N-N-N"), T(L"λ{i_71;a_71<i_71>}:N-N-N")}) {
       R_nonzero(first, x2, nullptr);
-      REQUIRE_THAT(sequant::deriv::diff(F, {x1, x2}),
-                   EquivalentTo(diff(first, x2)));
+      REQUIRE_THAT(sequant::deriv::differentiate(F, {x1, x2}),
+                   EquivalentTo(differentiate(first, x2)));
     }
   }
   // bra and ket with different pair labels, bra-ket symmetric: the exchanged
@@ -802,14 +811,15 @@ TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
                L"h{a_4<i_4>;a_3<i_3>}:N-S-N Z{i_3,i_4;}:N-N-N"),
              T(L"h{a_5<i_5>;a_6<i_6>}:N-S-N"), nullptr,
              sequant::deriv::test::Data{.real = {L"h"}});
-  REQUIRE_FALSE(diff(T(L"Y{;i_3,i_4}:N-N-N W{a_3<i_3>;a_4<i_4>}:N-N-N "
-                       L"h{a_4<i_4>;a_3<i_3>}:N-S-N Z{i_3,i_4;}:N-N-N"),
-                     T(L"h{a_5<i_5>;a_6<i_6>}:N-S-N"))
-                    ->is_zero());
+  REQUIRE_FALSE(
+      differentiate(T(L"Y{;i_3,i_4}:N-N-N W{a_3<i_3>;a_4<i_4>}:N-N-N "
+                      L"h{a_4<i_4>;a_3<i_3>}:N-S-N Z{i_3,i_4;}:N-N-N"),
+                    T(L"h{a_5<i_5>;a_6<i_6>}:N-S-N"))
+          ->is_zero());
 }
 
 TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
-  using sequant::deriv::diff;
+  using sequant::deriv::differentiate;
   using sequant::deriv::test::compare_tangents;
   using sequant::deriv::test::require_same;
   auto T = [](std::wstring_view s) { return deserialize(s); };
@@ -835,7 +845,7 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
     // a Hadamard product
     const auto R = [](const ExprPtr& f, const ExprPtr& x,
                       const ExprPtr& expected) {
-      const auto r = diff(f, {x});
+      const auto r = differentiate(f, {x});
       if (expected) REQUIRE_THAT(r, EquivalentTo(expected));
       const auto c = compare_tangents(f, r, x, {}, {.count = 256, .seed = 1});
       INFO(c.difference);
@@ -857,35 +867,38 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
     // a leaf defined alone: as the expression substituted for it
     const auto x = T(L"X{a_1;i_1}:N-N-N");
     require_same(
-        diff(x * T(L"d{i_1;a_1}:N-N-N"), {T(L"e{;a_2}:N-N-S")}, defs),
-        diff(x * T(L"e{;a_1}:N-N-S - e{i_1;}:N-N-S"), {T(L"e{;a_2}:N-N-S")}),
+        differentiate(x * T(L"d{i_1;a_1}:N-N-N"), {T(L"e{;a_2}:N-N-S")}, defs),
+        differentiate(x * T(L"e{;a_1}:N-N-S - e{i_1;}:N-N-S"),
+                      {T(L"e{;a_2}:N-N-S")}),
         {Index(L"a_2")}, {});
     // under a TensorPower: e d^(e-1) times the derivative of the definition
+    REQUIRE_THAT(differentiate(x * P(L"d{i_1;a_1}:N-N-N", -1),
+                               {T(L"e{;a_2}:N-N-S")}, defs),
+                 EquivalentTo(ex<Constant>(-1) * T(L"X{a_2;i_1}:N-N-N") *
+                              P(L"d{i_1;a_2}:N-N-N", -2)));
     REQUIRE_THAT(
-        diff(x * P(L"d{i_1;a_1}:N-N-N", -1), {T(L"e{;a_2}:N-N-S")}, defs),
-        EquivalentTo(ex<Constant>(-1) * T(L"X{a_2;i_1}:N-N-N") *
-                     P(L"d{i_1;a_2}:N-N-N", -2)));
-    REQUIRE_THAT(
-        diff(x * P(L"d{i_1;a_1}:N-N-N", -1), {T(L"e{i_2;}:N-N-S")}, defs),
+        differentiate(x * P(L"d{i_1;a_1}:N-N-N", -1), {T(L"e{i_2;}:N-N-S")},
+                      defs),
         EquivalentTo(T(L"X{a_1;i_2}:N-N-N") * P(L"d{i_2;a_1}:N-N-N", -2)));
     // the leaf's own tensor is not reached through the definition
-    REQUIRE_THAT(
-        diff(x * P(L"d{i_1;a_1}:N-N-N", -1), {T(L"X{a_2;i_2}:N-N-N")}, defs),
-        EquivalentTo(P(L"d{i_2;a_2}:N-N-N", -1)));
+    REQUIRE_THAT(differentiate(x * P(L"d{i_1;a_1}:N-N-N", -1),
+                               {T(L"X{a_2;i_2}:N-N-N")}, defs),
+                 EquivalentTo(P(L"d{i_2;a_2}:N-N-N", -1)));
     // without the definition, d is a constant
-    REQUIRE(
-        diff(x * P(L"d{i_1;a_1}:N-N-N", -1), {T(L"e{;a_2}:N-N-S")})->is_zero());
+    REQUIRE(differentiate(x * P(L"d{i_1;a_1}:N-N-N", -1), {T(L"e{;a_2}:N-N-S")})
+                ->is_zero());
     // definitions nest: c{i;a} = s d{i;a}, by the Variable s through both
     const container::svector<ResultExpr> nested{
         defs.front(),
         ResultExpr(Tensor(L"c", bra{L"i_8"}, ket{L"a_8"}, Symmetry::Nonsymm),
                    ex<Variable>(L"s") * T(L"d{i_8;a_8}:N-N-N"))};
+    REQUIRE_THAT(differentiate(x * P(L"c{i_1;a_1}:N-N-N", 2),
+                               {T(L"e{;a_2}:N-N-S")}, nested),
+                 EquivalentTo(ex<Constant>(2) * T(L"X{a_2;i_1}:N-N-N") *
+                              T(L"c{i_1;a_2}:N-N-N") * ex<Variable>(L"s")));
     REQUIRE_THAT(
-        diff(x * P(L"c{i_1;a_1}:N-N-N", 2), {T(L"e{;a_2}:N-N-S")}, nested),
-        EquivalentTo(ex<Constant>(2) * T(L"X{a_2;i_1}:N-N-N") *
-                     T(L"c{i_1;a_2}:N-N-N") * ex<Variable>(L"s")));
-    REQUIRE_THAT(diff(x * T(L"c{i_1;a_1}:N-N-N"), {ex<Variable>(L"s")}, nested),
-                 EquivalentTo(x * T(L"d{i_1;a_1}:N-N-N")));
+        differentiate(x * T(L"c{i_1;a_1}:N-N-N"), {ex<Variable>(L"s")}, nested),
+        EquivalentTo(x * T(L"d{i_1;a_1}:N-N-N")));
   }
 
   SECTION("definitions written like the function") {
@@ -893,37 +906,40 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
     const auto expected =
         ex<Constant>(-1) * T(L"X{a_2;i_1}:N-N-N") * P(L"d{i_1;a_2}:N-N-N", -2);
     // the head named like the differentiation variable: its names are dummies
-    REQUIRE_THAT(diff(E, {T(L"e{;a_2}:N-N-S")},
+    REQUIRE_THAT(
+        differentiate(E, {T(L"e{;a_2}:N-N-S")},
                       {ResultExpr(d(L"i_2", L"a_2"),
                                   T(L"e{;a_2}:N-N-S - e{i_2;}:N-N-S"))}),
-                 EquivalentTo(expected));
+        EquivalentTo(expected));
     // an expression that is not expanded
     auto twice = ex<Product>(ExprPtrList{});
     twice->as<Product>().append(2, T(L"e{;a_9}:N-N-S - e{i_9;}:N-N-S"),
                                 Product::Flatten::No);
-    REQUIRE_THAT(
-        diff(E, {T(L"e{;a_2}:N-N-S")}, {ResultExpr(d(L"i_9", L"a_9"), twice)}),
-        EquivalentTo(ex<Constant>(2) * expected));
+    REQUIRE_THAT(differentiate(E, {T(L"e{;a_2}:N-N-S")},
+                               {ResultExpr(d(L"i_9", L"a_9"), twice)}),
+                 EquivalentTo(ex<Constant>(2) * expected));
     // a summed index of the expression whose protoindex is a slot of the head
     REQUIRE_THAT(
-        diff(T(L"X{a_1;i_1}:N-N-N d{i_1;a_1}:N-N-N"), {ex<Variable>(L"s")},
-             {ResultExpr(d(L"i_9", L"a_9"),
-                         T(L"s h{i_9;a_8<i_9>}:N-N-N k{a_8<i_9>;a_9}:N-N-N"))}),
+        differentiate(
+            T(L"X{a_1;i_1}:N-N-N d{i_1;a_1}:N-N-N"), {ex<Variable>(L"s")},
+            {ResultExpr(d(L"i_9", L"a_9"),
+                        T(L"s h{i_9;a_8<i_9>}:N-N-N k{a_8<i_9>;a_9}:N-N-N"))}),
         EquivalentTo(T(L"X{a_1;i_1}:N-N-N h{i_1;a_8<i_1>}:N-N-N "
                        L"k{a_8<i_1>;a_1}:N-N-N")));
   }
 
   SECTION("rejected definitions") {
     REQUIRE_THROWS_WITH(
-        diff(T(L"X{a_1<i_1>;i_1}:N-N-N Z{i_1;}:N-N-N") *
-                 P(L"d{i_1;a_1<i_1>}:N-N-N", -1),
-             {T(L"e{;a_2<i_2>}:N-N-S")}, defs),
-        "deriv::diff: a leaf with a definition has protoindices");
+        differentiate(T(L"X{a_1<i_1>;i_1}:N-N-N Z{i_1;}:N-N-N") *
+                          P(L"d{i_1;a_1<i_1>}:N-N-N", -1),
+                      {T(L"e{;a_2<i_2>}:N-N-S")}, defs),
+        "deriv::differentiate: a leaf with a definition has protoindices");
     const auto E = T(L"X{a_1;i_1}:N-N-N") * P(L"d{i_1;a_1}:N-N-N", -1);
     const auto e = T(L"e{;a_2}:N-N-S");
     const auto rejects = [&](const container::svector<ResultExpr>& defs,
                              std::string text) {
-      REQUIRE_THROWS_WITH(diff(E, {e}, defs), "deriv::diff: " + text);
+      REQUIRE_THROWS_WITH(differentiate(E, {e}, defs),
+                          "deriv::differentiate: " + text);
     };
     rejects({ResultExpr(d(L"i_9", L"a_9"), T(L"e{;a_9}:N-N-S")),
              ResultExpr(d(L"i_8", L"a_8"), T(L"e{i_8;}:N-N-S"))},
@@ -949,7 +965,7 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
 }
 
 TEST_CASE("deriv/rules/hadamard", "[deriv][rules]") {
-  using sequant::deriv::diff;
+  using sequant::deriv::differentiate;
   using sequant::deriv::test::group_order;
   using sequant::deriv::test::require_same;
   auto T = [](std::wstring_view s) { return deserialize(s); };
@@ -957,13 +973,13 @@ TEST_CASE("deriv/rules/hadamard", "[deriv][rules]") {
   ctx.set(AssertStrictBraKetSymmetry::No);
   const auto scope = set_scoped_default_context(ctx);
   // f homogeneous of @p degree in x, every index summed:
-  // Euler's identity, r = diff(f, x) contracted with x is degree times f
-  // times the number of operations of x; the evaluator reads an index in
+  // Euler's identity, r = differentiate(f, x) contracted with x is degree times
+  // f times the number of operations of x; the evaluator reads an index in
   // three slots as free, so the arrays are compared with their free labels
   // given (none)
   const auto R = [&](const ExprPtr& f, const ExprPtr& x,
                      const ExprPtr& expected, int degree = 1) {
-    const auto r = diff(f, {x});
+    const auto r = differentiate(f, {x});
     if (expected) REQUIRE_THAT(r, EquivalentTo(expected));
     require_same(r * x,
                  ex<Constant>(degree * static_cast<int>(group_order(x))) * f,
@@ -986,54 +1002,60 @@ TEST_CASE("deriv/rules/hadamard", "[deriv][rules]") {
         pow(T(L"D{i_3,i_4;a_3,a_4}:N-N-N"), -3),
     -2);
   // antisymmetric: the equivalent forms of x are summed by Â
-  REQUIRE_THAT(diff(T(L"L{i_1,i_2;a_1,a_2}:A-S-S R{a_1,a_2;i_1,i_2}:A-S-S") *
+  REQUIRE_THAT(
+      differentiate(T(L"L{i_1,i_2;a_1,a_2}:A-S-S R{a_1,a_2;i_1,i_2}:A-S-S") *
                         pow(T(L"D{i_1,i_2;a_1,a_2}:N-N-N"), -2),
                     {T(L"R{a_3,a_4;i_3,i_4}:A-S-S")}),
-               EquivalentTo(ex<Constant>(4) * T(L"Â{a_3,a_4;i_3,i_4}:A-N-S") *
-                            T(L"L{i_3,i_4;a_3,a_4}:A-S-S") *
-                            pow(T(L"D{i_3,i_4;a_3,a_4}:N-N-N"), -2)));
+      EquivalentTo(ex<Constant>(4) * T(L"Â{a_3,a_4;i_3,i_4}:A-N-S") *
+                   T(L"L{i_3,i_4;a_3,a_4}:A-S-S") *
+                   pow(T(L"D{i_3,i_4;a_3,a_4}:N-N-N"), -2)));
   // a residual under Â whose indices stand in two other slots each: they are
   // its external indices, kept with Kronecker deltas
-  REQUIRE_THAT(diff(T(L"Â{i_1,i_2;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-S-S") *
+  REQUIRE_THAT(
+      differentiate(T(L"Â{i_1,i_2;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-S-S") *
                         pow(T(L"D{i_1,i_2;a_1,a_2}:N-N-N"), -1),
                     {T(L"t{a_3,a_4;i_3,i_4}:A-S-S")}),
-               EquivalentTo(ex<Constant>(4) * T(L"Â{a_3,a_4;i_3,i_4}:A-N-S") *
-                            T(L"Â{i_1,i_2;a_1,a_2}:A-N-S") *
-                            pow(T(L"D{i_1,i_2;a_1,a_2}:N-N-N"), -1) *
-                            T(L"δ{i_1;i_3}:N-S-S δ{i_2;i_4}:N-S-S "
-                              L"δ{a_3;a_1}:N-S-S δ{a_4;a_2}:N-S-S")));
+      EquivalentTo(ex<Constant>(4) * T(L"Â{a_3,a_4;i_3,i_4}:A-N-S") *
+                   T(L"Â{i_1,i_2;a_1,a_2}:A-N-S") *
+                   pow(T(L"D{i_1,i_2;a_1,a_2}:N-N-N"), -1) *
+                   T(L"δ{i_1;i_3}:N-S-S δ{i_2;i_4}:N-S-S "
+                     L"δ{a_3;a_1}:N-S-S δ{a_4;a_2}:N-S-S")));
   // the indices of the differentiation variable stay free in a second
   // derivative, though the
   // first holds them in two slots
   const auto f = pow(T(L"X{i_1;a_1}:N-N-N"), -1) * T(L"r{a_1;i_1}:N-N-N");
-  REQUIRE_THAT(diff(f, {T(L"X{i_2;a_2}:N-N-N"), T(L"X{i_3;a_3}:N-N-N")}),
-               EquivalentTo(ex<Constant>(2) * pow(T(L"X{i_2;a_2}:N-N-N"), -3) *
-                            T(L"r{a_2;i_2}:N-N-N") * T(L"δ{i_2;i_3}:N-S-S") *
-                            T(L"δ{a_3;a_2}:N-S-S")));
-  REQUIRE_THAT(diff(f, {T(L"r{a_2;i_2}:N-N-N"), T(L"X{i_3;a_3}:N-N-N")}),
-               EquivalentTo(ex<Constant>(-1) * pow(T(L"X{i_2;a_2}:N-N-N"), -2) *
-                            T(L"δ{i_2;i_3}:N-S-S") * T(L"δ{a_3;a_2}:N-S-S")));
+  REQUIRE_THAT(
+      differentiate(f, {T(L"X{i_2;a_2}:N-N-N"), T(L"X{i_3;a_3}:N-N-N")}),
+      EquivalentTo(ex<Constant>(2) * pow(T(L"X{i_2;a_2}:N-N-N"), -3) *
+                   T(L"r{a_2;i_2}:N-N-N") * T(L"δ{i_2;i_3}:N-S-S") *
+                   T(L"δ{a_3;a_2}:N-S-S")));
+  REQUIRE_THAT(
+      differentiate(f, {T(L"r{a_2;i_2}:N-N-N"), T(L"X{i_3;a_3}:N-N-N")}),
+      EquivalentTo(ex<Constant>(-1) * pow(T(L"X{i_2;a_2}:N-N-N"), -2) *
+                   T(L"δ{i_2;i_3}:N-S-S") * T(L"δ{a_3;a_2}:N-S-S")));
   // a separate call is not the same: the first derivative holds the indices
   // of R{a_2;i_2} in two slots, which the second call reads as summed
   const auto g = T(L"L{i_1;a_1}:N-N-N R{a_1;i_1}:N-N-N D{i_1;a_1}:N-N-N");
   const auto r = T(L"R{a_2;i_2}:N-N-N"), l = T(L"L{i_3;a_3}:N-N-N");
-  const auto one_call = diff(g, {r, l});
+  const auto one_call = differentiate(g, {r, l});
   REQUIRE_THAT(one_call, EquivalentTo(L"D{i_2;a_2}:N-N-N δ{i_2;i_3}:N-S-S "
                                       L"δ{a_3;a_2}:N-S-S"));
-  REQUIRE_THAT(diff(diff(g, {r}), {l}), EquivalentTo(L"D{i_3;a_3}:N-N-N"));
+  REQUIRE_THAT(differentiate(differentiate(g, {r}), {l}),
+               EquivalentTo(L"D{i_3;a_3}:N-N-N"));
   // the numerical check takes one differentiation variable, so the one call is
   // checked against the other order of its mixed partials, and the separate
   // call by the numerical check
-  require_same(one_call, diff(g, {l, r}),
+  require_same(one_call, differentiate(g, {l, r}),
                {Index(L"i_2"), Index(L"a_2"), Index(L"i_3"), Index(L"a_3")},
                {});
-  sequant::deriv::test::check_rule(diff(g, {r}), l, T(L"D{i_3;a_3}:N-N-N"));
+  sequant::deriv::test::check_rule(differentiate(g, {r}), l,
+                                   T(L"D{i_3;a_3}:N-N-N"));
 }
 
 TEST_CASE("deriv/rules/open-shell", "[deriv][rules]") {
   using sequant::deriv::test::check_rule;
-  const auto diff = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::diff(E, {x});
+  const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
+    return sequant::deriv::differentiate(E, {x});
   };
   auto T = [](std::wstring_view s) { return deserialize(s); };
   // spin blocks of one label declare different symmetries; a block whose
@@ -1043,7 +1065,7 @@ TEST_CASE("deriv/rules/open-shell", "[deriv][rules]") {
              opposite = T(L"t{a↑3,a↓4;i↑3,i↓4}:N-N-S");
   const auto R_nonzero = [&](const ExprPtr& f, const ExprPtr& x) {
     check_rule(f, x, nullptr);
-    REQUIRE_FALSE(diff(f, x)->is_zero());
+    REQUIRE_FALSE(differentiate(f, x)->is_zero());
   };
   for (const auto& x : {same, opposite})
     R_nonzero(T(L"1/4 g{i↑1,i↑2;a↑1,a↑2}:A-N-S t{a↑1,a↑2;i↑1,i↑2}:A-N-S + "
@@ -1063,8 +1085,8 @@ TEST_CASE("deriv/rules/open-shell", "[deriv][rules]") {
 
 TEST_CASE("deriv/rules/at-zero", "[deriv][rules]") {
   using sequant::deriv::at_zero;
-  const auto diff = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::diff(E, {x});
+  const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
+    return sequant::deriv::differentiate(E, {x});
   };
   auto T = [](std::wstring_view s) { return deserialize(s); };
   const auto x = ex<Variable>(L"x"), eps = ex<Variable>(L"ε");
@@ -1148,23 +1170,24 @@ TEST_CASE("deriv/rules/at-zero", "[deriv][rules]") {
         Catch::Matchers::ContainsSubstring(
             "deriv::at_zero: a leaf holds elements of a zeroed tensor and lies "
             "inside none of the zeroed tensors"));
-  // a leaf whose protoindices do not follow its slots as x's do, as in diff:
-  // only its elements with i_2 = i_3 are those of x
+  // a leaf whose protoindices do not follow its slots as x's do, as in
+  // differentiate: only its elements with i_2 = i_3 are those of x
   {
     const auto E =
         T(L"W{i_3;a_2<i_2>}:N-N-N V{i_2;}:N-N-N t{a_2<i_2>;i_3}:N-N-N");
     const auto x = T(L"t{a_1<i_1>;i_1}:N-N-N");
     const std::string text =
         "a leaf's protoindices do not follow its slots as the ";
-    REQUIRE_THROWS_WITH(diff(E, x), Catch::Matchers::ContainsSubstring(
-                                        "deriv::diff: " + text +
-                                        "differentiation variable's do"));
+    REQUIRE_THROWS_WITH(
+        differentiate(E, x),
+        Catch::Matchers::ContainsSubstring("deriv::differentiate: " + text +
+                                           "differentiation variable's do"));
     REQUIRE_THROWS_WITH(at_zero(E, {x}),
                         Catch::Matchers::ContainsSubstring(
                             "deriv::at_zero: " + text + "zeroed tensor's do"));
   }
   // a leaf of the zeroed tensor's block that declares other symmetries, as in
-  // diff
+  // differentiate
   REQUIRE_THROWS_WITH(
       at_zero(T(L"W{i_1,i_2;a_1,a_2}:N-N-N t{a_1,a_2;i_1,i_2}:N-N-S"),
               {T(L"t{a_3,a_4;i_3,i_4}:A-N-S")}),
@@ -1172,9 +1195,9 @@ TEST_CASE("deriv/rules/at-zero", "[deriv][rules]") {
           "deriv::at_zero: a leaf declares other symmetries than the zeroed "
           "tensor"));
   // the response pattern: differentiate in the strength, then set it to zero
-  REQUIRE_THAT(at_zero(diff(T(L"ε^(2) y + 3 ε z + w"), eps), {eps}),
+  REQUIRE_THAT(at_zero(differentiate(T(L"ε^(2) y + 3 ε z + w"), eps), {eps}),
                EquivalentTo(L"3 z"));
-  // the checks on each zeroed tensor alone, as in diff
+  // the checks on each zeroed tensor alone, as in differentiate
   for (const auto& [v, text] :
        {std::pair{
             T(L"Â{i_1;a_1}:A-N-S"),

@@ -1,9 +1,9 @@
 Symbolic Differentiation
 ==========================
 
-:doc:`The user guide page </user/guide/differentiation>` covers what :func:`sequant::deriv::diff` and
+:doc:`The user guide page </user/guide/differentiation>` covers what :func:`sequant::deriv::differentiate` and
 :func:`sequant::deriv::at_zero` compute, the convention of the result for a symmetric differentiation variable, and the
-scope rules; this page assumes them. It describes how ``diff`` arrives at that result
+scope rules; this page assumes them. It describes how ``differentiate`` arrives at that result
 (``SeQuant/core/deriv/deriv.cpp``), and how the tests under ``tests/unit/deriv`` decide that the result is right.
 
 The engine is built from core calls only: it expands with :func:`sequant::expand`, writes the differentiation variable
@@ -17,7 +17,7 @@ equivalent forms and interchangeable slots.
 The pipeline
 --------------
 
-``diff`` takes the differentiation variables one at a time. For each, :math:`x`, it runs three stages:
+``differentiate`` takes the differentiation variables one at a time. For each, :math:`x`, it runs three stages:
 
 1. **Check and set up.** No calculus happens here. Products are distributed over sums (symmetrizers stay factors), every
    check runs and throws before the derivative by :math:`x` is taken, and in each term the summed indices that share a
@@ -28,7 +28,7 @@ The pipeline
 
    .. math::
 
-      \mathrm{diff}(E, x) = \sum_y s_y\, P_y\bigl[D_y(E)\bigr]
+      \mathrm{differentiate}(E, x) = \sum_y s_y\, P_y\bigl[D_y(E)\bigr]
 
    where :math:`y` runs over the equivalent forms of :math:`x` (next section) and :math:`s_y` is the sign of the
    operation that makes :math:`y` times the phase of core's canonical form of :math:`x`, the sign that
@@ -54,9 +54,9 @@ The convention of the user page sums the derivative by each position over every 
 permutation of its slots that its declared symmetry allows, with its sign, alone and, where that is an operation,
 followed by the exchange of bra and ket. The engine splits the operations in two. Those that permute interchangeable
 slots (defined below) are summed by one symmetrizer factor. Every other operation makes another equivalent form of
-:math:`x`. Equivalent forms that differ only by a permutation of interchangeable slots form a class, and ``diff`` sums
-the rule over one equivalent form of each class, with the sign of an operation that makes it. Below, an equivalent form
-of :math:`x` means such a representative.
+:math:`x`. Equivalent forms that differ only by a permutation of interchangeable slots form a class, and
+``differentiate`` sums the rule over one equivalent form of each class, with the sign of an operation that makes it.
+Below, an equivalent form of :math:`x` means such a representative.
 
 The exchange of bra and ket is an operation where :math:`x` has bra-ket symmetry, its adjoint ``x⁺`` holds its
 elements (``BraKetSymmetry::Symm``, or real index spaces) and its bra and ket have one nonzero rank. Otherwise, where
@@ -93,12 +93,12 @@ than ``Â`` and ``Ŝ``, an index is summed if it stands in two slots or more (br
 two for a contraction, more for a Hadamard product, as in a perturbative correction :math:`\sum L \odot D^{-1} \cdot R`
 or a hyperindex of a factorized integral. An index in fewer slots is external: one in a single slot, and one that stands
 in no slot and appears only as a protoindex, such as the pair label of a trace over that pair's virtual space. A
-protoindex of an external index is external too, in however many slots it stands. ``diff`` also passes the indices of
-each differentiation variable to the derivatives by the later ones as known external indices: a derivative of a Hadamard
-product holds them in two slots (``-D{i_2;a_2}^(-2) r{a_2;i_2}``), where the count alone would read them as summed. An
-index of ``Â`` or ``Ŝ`` is external, in however many other slots it stands. An auxiliary index counts like any other.
-The symmetrizers are left out because their indices are the external indices of a residual: counted, they would make
-each external index of ``Â{i_1;a_1} v{a_1,i_2;i_1,a_2}`` look summed.
+protoindex of an external index is external too, in however many slots it stands. ``differentiate`` also passes the
+indices of each differentiation variable to the derivatives by the later ones as known external indices: a derivative of
+a Hadamard product holds them in two slots (``-D{i_2;a_2}^(-2) r{a_2;i_2}``), where the count alone would read them as
+summed. An index of ``Â`` or ``Ŝ`` is external, in however many other slots it stands. An auxiliary index counts like
+any other. The symmetrizers are left out because their indices are the external indices of a residual: counted, they
+would make each external index of ``Â{i_1;a_1} v{a_1,i_2;i_1,a_2}`` look summed.
 
 The elementary derivative
 ---------------------------
@@ -129,14 +129,14 @@ Powers and definitions
 ------------------------
 
 A leaf of :math:`y`'s block under a ``TensorPower`` of exponent :math:`e` is paired by ``elementary`` as a bare leaf
-would be, and the term gains :math:`e` times the base raised to :math:`e - 1`, under the same renames: the leaf's
-summed labels become :math:`y`'s, so the result is a Hadamard product whose free indices stand in two slots. A leaf
-that has a definition (a ``ResultExpr`` passed to ``diff``) is replaced, for the derivative of its own factor only, by
-the definition's expression with the head's slots renamed to the leaf's and its summed indices to temporaries; that
+would be, and the term gains :math:`e` times the base raised to :math:`e - 1`, under the same renames: the leaf's summed
+labels become :math:`y`'s, so the result is a Hadamard product whose free indices stand in two slots. A leaf that has a
+definition (a ``ResultExpr`` passed to ``differentiate``) is replaced, for the derivative of its own factor only, by the
+definition's expression with the head's slots renamed to the leaf's and its summed indices to temporaries; that
 expression is differentiated recursively, the leaf's slots counted as its external indices, and a Kronecker delta it
-leaves between a slot that is summed in the outer term and an index of :math:`y` is summed away there, as
-``elementary`` would. Under a ``TensorPower`` the power rule's factor multiplies the result. The definitions are checked
-once per differentiation variable, for a cycle among them and for the leaves the checks below apply to.
+leaves between a slot that is summed in the outer term and an index of :math:`y` is summed away there, as ``elementary``
+would. Under a ``TensorPower`` the power rule's factor multiplies the result. The definitions are checked once per
+differentiation variable, for a cycle among them and for the leaves the checks below apply to.
 
 A derivative is not a contraction
 -----------------------------------
@@ -198,8 +198,8 @@ the arrangements of :math:`x`:
 
 .. math::
 
-   \mathrm{diff}(E, x)(J) \cdot |\mathrm{orbit}(J)| = |G| \cdot \mathrm{tangent}(J), \qquad
-   \mathrm{diff}(E, x)(gJ) = \mathrm{sign}(g) \cdot \mathrm{diff}(E, x)(J)
+   \mathrm{differentiate}(E, x)(J) \cdot |\mathrm{orbit}(J)| = |G| \cdot \mathrm{tangent}(J), \qquad
+   \mathrm{differentiate}(E, x)(gJ) = \mathrm{sign}(g) \cdot \mathrm{differentiate}(E, x)(J)
 
 The tests come in two layers. The rules layer holds hand-written one-line inputs for each rule and each rejection. A
 rule test has the numerical check's verdict and, where the result is short enough to write, its exact result as well;
@@ -207,14 +207,14 @@ the others, such as a three-slot cycle, are decided by the numerical check alone
 The identities layer takes no hand-written input: SeQuant generates coupled-cluster singles and doubles equations (with
 canonical and with cluster-specific virtual orbitals; spin-orbital, closed-shell, and open-shell for canonical
 orbitals), and the expected value is an identity: the numerical check's identity for every equation by every amplitude
-and multiplier and by a sample of the other tensors that ``diff`` accepts, each CC variant's reference equations as
-derivatives of its Lagrangian, a Taylor expansion about zero that checks ``diff`` and ``at_zero`` together, mixed
-partial derivatives that commute, and the validity of each result's free indices. Each identity is shown to fail on one
-deliberately wrong result. With ``SEQUANT_SKIP_LONG_TESTS`` (the CMake option, and every Debug configuration) the
-identities still run over every CC variant, but only the two spin-orbital variants run every check; the others check
-their reference equations in full and the remaining identities on one amplitude for each of a fixed subset of their
-equations. The finite differences of the Hartree-Fock energy in a strength tensor then check its derivatives at one
-value of the perturbation index and one pair of different values only.
+and multiplier and by a sample of the other tensors that ``differentiate`` accepts, each CC variant's reference
+equations as derivatives of its Lagrangian, a Taylor expansion about zero that checks ``differentiate`` and ``at_zero``
+together, mixed partial derivatives that commute, and the validity of each result's free indices. Each identity is shown
+to fail on one deliberately wrong result. With ``SEQUANT_SKIP_LONG_TESTS`` (the CMake option, and every Debug
+configuration) the identities still run over every CC variant, but only the two spin-orbital variants run every check;
+the others check their reference equations in full and the remaining identities on one amplitude for each of a fixed
+subset of their equations. The finite differences of the Hartree-Fock energy in a strength tensor then check its
+derivatives at one value of the perturbation index and one pair of different values only.
 
 Generators of functions
 -------------------------

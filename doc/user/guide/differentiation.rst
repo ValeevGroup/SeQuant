@@ -1,12 +1,12 @@
 Symbolic Differentiation
 ==========================
 
-:func:`sequant::deriv::diff` differentiates an expression built by SeQuant with respect to a scalar or a tensor, the
-*differentiation variable*, and :func:`sequant::deriv::at_zero` sets scalars and tensors to zero. Together they turn a
-Lagrangian into its stationarity equations and a function of a perturbation strength into its response terms, without
-leaving SeQuant's symbolic form. Both are declared in ``SeQuant/core/deriv/deriv.hpp`` and built as a CMake target of
-their own, ``SeQuant::deriv``. ``SeQuant::SeQuant`` links it; ``SeQuant::core`` does not, so a program that links only
-``SeQuant::core`` must link ``SeQuant::deriv`` as well.
+:func:`sequant::deriv::differentiate` differentiates an expression built by SeQuant with respect to a scalar or a
+tensor, the *differentiation variable*, and :func:`sequant::deriv::at_zero` sets scalars and tensors to zero. Together
+they turn a Lagrangian into its stationarity equations and a function of a perturbation strength into its response
+terms, without leaving SeQuant's symbolic form. Both are declared in ``SeQuant/core/deriv/deriv.hpp`` and built as a
+CMake target of their own, ``SeQuant::deriv``. ``SeQuant::SeQuant`` links it; ``SeQuant::core`` does not, so a program
+that links only ``SeQuant::core`` must link ``SeQuant::deriv`` as well.
 
 The examples below assume this setup. Each ends with ``require_equivalent``, which throws unless the result and the
 expected expression have the same canonical form:
@@ -20,20 +20,20 @@ expected expression have the same canonical form:
 The two functions
 -------------------
 
-``diff(E, {x_1, ..., x_n})`` returns :math:`\partial^n E / \partial x_1 \cdots \partial x_n`. The differentiation
-variables are taken from left to right, and a list built at run time gives a derivative of any order. The indices of an
-earlier one stay free in the derivatives by the later ones, wherever they stand. A separate call reads them from its
-function like any other index (see `Differentiation by a tensor`_), so ``diff(diff(E, {x}), {y})`` is
-``diff(E, {x, y})`` only where it reads each index of ``x`` as free. Where a term of ``diff(E, {x})`` holds an index of
-``x`` in two or more slots and nothing else makes it free, as the derivative of a Hadamard product does (see
-`Powers and definitions`_), the separate call reads it as summed and gives another result. A differentiation variable is
-a scalar :class:`sequant::Variable` or a single :class:`sequant::Tensor`, but neither a symmetrizer (``Â``, ``Ŝ``) nor a
-Kronecker delta; a product or a sum is not one. The tensors of ``E``, each a factor of a term or the base of a
-:class:`sequant::TensorPower` there, are its *leaves*: the factors that ``diff`` compares with a differentiation
-variable that is a tensor.
+``differentiate(E, {x_1, ..., x_n})`` returns :math:`\partial^n E / \partial x_1 \cdots \partial x_n`. The
+differentiation variables are taken from left to right, and a list built at run time gives a derivative of any order.
+The indices of an earlier one stay free in the derivatives by the later ones, wherever they stand. A separate call reads
+them from its function like any other index (see `Differentiation by a tensor`_), so
+``differentiate(differentiate(E, {x}), {y})`` is ``differentiate(E, {x, y})`` only where it reads each index of ``x`` as
+free. Where a term of ``differentiate(E, {x})`` holds an index of ``x`` in two or more slots and nothing else makes it
+free, as the derivative of a Hadamard product does (see `Powers and definitions`_), the separate call reads it as summed
+and gives another result. A differentiation variable is a scalar :class:`sequant::Variable` or a single
+:class:`sequant::Tensor`, but neither a symmetrizer (``Â``, ``Ŝ``) nor a Kronecker delta; a product or a sum is not one.
+The tensors of ``E``, each a factor of a term or the base of a :class:`sequant::TensorPower` there, are its *leaves*:
+the factors that ``differentiate`` compares with a differentiation variable that is a tensor.
 
 ``at_zero(E, {x_1, ..., x_n})`` returns ``E`` with every listed scalar or tensor set to zero, usually the
-differentiation variables of an earlier ``diff``; see `Setting scalars and tensors to zero`_.
+differentiation variables of an earlier ``differentiate``; see `Setting scalars and tensors to zero`_.
 
 A scalar differentiation variable is complex: ``x`` and its adjoint ``x^*`` (:func:`sequant::adjoint`) are independent,
 so the derivative by ``x`` holds ``x^*`` fixed. A function of both, such as ``x x^*``, is not holomorphic, and its
@@ -58,14 +58,15 @@ A tensor and its adjoint are treated the same way where the adjoint holds other 
 Differentiation by a tensor
 -----------------------------
 
-``diff`` is given no list of the free indices of ``E``: it reads from each term (a product of factors) which of its
-indices are summed. An index of the term is *external* if, not counting the symmetrizers ``Â`` and ``Ŝ``, it stands in a
-single slot of the term's factors or appears only as a protoindex. However many slots hold it, so is an index of ``Â``
-or ``Ŝ``, in ``diff(E, {x_1, ..., x_n})`` an index of an earlier differentiation variable (see `The two functions`_),
-and a protoindex of an external index. Every other index stands in two or more slots and is *summed*: in two as in a
-contraction, in three or more as in a Hadamard product under a contraction. A *protoindex* is an index that another
-index carries, written ``a_1<i_1,i_2>``: it says which basis ``a_1`` runs over, such as the virtual basis specific to
-the occupied pair ``(i_1, i_2)``. For differentiation it is one more label of a tensor element, like the slot indices.
+``differentiate`` is given no list of the free indices of ``E``: it reads from each term (a product of factors) which of
+its indices are summed. An index of the term is *external* if, not counting the symmetrizers ``Â`` and ``Ŝ``, it stands
+in a single slot of the term's factors or appears only as a protoindex. However many slots hold it, so is an index of
+``Â`` or ``Ŝ``, in ``differentiate(E, {x_1, ..., x_n})`` an index of an earlier differentiation variable (see
+`The two functions`_), and a protoindex of an external index. Every other index stands in two or more slots and is
+*summed*: in two as in a contraction, in three or more as in a Hadamard product under a contraction. A *protoindex* is
+an index that another index carries, written ``a_1<i_1,i_2>``: it says which basis ``a_1`` runs over, such as the
+virtual basis specific to the occupied pair ``(i_1, i_2)``. For differentiation it is one more label of a tensor
+element, like the slot indices.
 
 The derivative of one tensor element by another is 1 if all their labels agree, the index in every slot and the
 protoindices each index carries, and 0 otherwise: a product of Kronecker deltas, one per label. Where the label of the
@@ -93,10 +94,10 @@ numbers, with ``BraKetSymmetry::Symm`` or over real index spaces. With ``BraKetS
 spaces the exchanged tensor holds the complex conjugates: it is an equivalent form of the adjoint, which is independent
 of the tensor (see `Complex and real tensors`_), not one of the tensor.
 
-``diff`` compares each leaf of ``E``, as it is written, slot by slot with each equivalent form of ``x``. The leaf
-*matches* that equivalent form, and is an *occurrence* of ``x`` in it, if it has the label of ``x`` and its numbers of
-bra, ket and auxiliary slots, and in each slot an index whose index space overlaps that of the equivalent form's index
-in that slot and that carries as many protoindices. ``g{a_1,i_1;i_2,a_2}``, for example, is an occurrence of
+``differentiate`` compares each leaf of ``E``, as it is written, slot by slot with each equivalent form of ``x``. The
+leaf *matches* that equivalent form, and is an *occurrence* of ``x`` in it, if it has the label of ``x`` and its numbers
+of bra, ket and auxiliary slots, and in each slot an index whose index space overlaps that of the equivalent form's
+index in that slot and that carries as many protoindices. ``g{a_1,i_1;i_2,a_2}``, for example, is an occurrence of
 ``g{i_3,a_3;i_4,a_4}`` in the equivalent form ``-g{a_3,i_3;i_4,a_4}``, so its terms take the factor -1. A leaf with the
 same label that is an occurrence in no equivalent form is another tensor; it is unaffected by the differentiation.
 
@@ -110,14 +111,14 @@ the reverse, and which of the two runs over more decides, as above, whether a de
 The symmetry of the differentiation variable
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-A tensor with a declared symmetry has fewer independent elements than positions. ``diff`` returns the derivative with
-respect to the *independent* elements: the derivative by each position, summed over the symmetry operations of ``x``,
-each with its sign. At an element that no operation but the identity maps to itself, this is the plain
-derivative by that element; in general it is the derivative along the element and its symmetry partners, times the
+A tensor with a declared symmetry has fewer independent elements than positions. ``differentiate`` returns the
+derivative with respect to the *independent* elements: the derivative by each position, summed over the symmetry
+operations of ``x``, each with its sign. At an element that no operation but the identity maps to itself, this is the
+plain derivative by that element; in general it is the derivative along the element and its symmetry partners, times the
 number of operations that leave the element unchanged. A protoindex list is unordered, so the reorderings of each
-protoindex list of ``x`` whose labels are not its slots, such as the pair ``(i, j)`` of a per-pair rotation,
-count among the operations: where the two labels of such a pair coincide, the two orders give the same element, and
-the derivative there is twice that by the element.
+protoindex list of ``x`` whose labels are not its slots, such as the pair ``(i, j)`` of a per-pair rotation, count among
+the operations: where the two labels of such a pair coincide, the two orders give the same element, and the derivative
+there is twice that by the element.
 
 Bra-ket symmetric differentiation variables are handled too. Where the exchange of bra and ket gives an equivalent form
 of ``x`` (see above) and bra and ket have one nonzero rank, the exchange is one of the operations: the derivative by the
@@ -175,7 +176,7 @@ what the derivative includes:
 - ``x⁺`` holds other numbers when ``x`` has no bra-ket symmetry, or ``BraKetSymmetry::Conjugate``, over complex index
   spaces (SeQuant's default). ``x`` and ``x⁺`` are then independent, and the derivative is a Wirtinger derivative, as
   for a scalar: leaves written as ``x⁺`` are unaffected by the differentiation, and the derivative by ``x⁺`` is a
-  separate call, ``diff(E, {adjoint(x)})``.
+  separate call, ``differentiate(E, {adjoint(x)})``.
 - ``x⁺`` holds the same elements as ``x`` when ``x`` is ``BraKetSymmetry::Symm`` (in any field), or when the index
   spaces of ``x`` are real. The result then includes the derivative by the leaves written as ``x⁺``: a real ``t``
   collects the terms of ``t⁺`` as well, and the derivative of :math:`G_{p_2 p_1} h_{p_1 p_2}` by a bra-ket symmetric
@@ -197,7 +198,7 @@ Setting scalars and tensors to zero
 -------------------------------------
 
 ``at_zero(E, {x_1, ..., x_n})`` expands ``E`` and drops each term that has a factor that is one of ``x_1, ..., x_n`` or
-its adjoint, or a positive power of either; it finishes with the same light clean-up as ``diff`` (see
+its adjoint, or a positive power of either; it finishes with the same light clean-up as ``differentiate`` (see
 `The form of the result`_). ``(x + y) (2 z)`` at ``x = 0``, for example, comes back as ``2 y z``.
 
 For a tensor the factor need not be written as the tensor is. Take ``k{p_2;i_2}``, which holds the elements of ``k``
@@ -218,8 +219,8 @@ although together they hold all of its elements.
 Responses
 -----------
 
-``diff`` takes the dependence on a differentiation variable from ``E`` as written. To differentiate with respect to the
-strength :math:`\varepsilon` of a perturbation, write every quantity that depends on it as its series in
+``differentiate`` takes the dependence on a differentiation variable from ``E`` as written. To differentiate with
+respect to the strength :math:`\varepsilon` of a perturbation, write every quantity that depends on it as its series in
 :math:`\varepsilon`, differentiate, and set :math:`\varepsilon = 0` with ``at_zero``. The :math:`n`-th derivative at
 zero is :math:`n!` times the coefficient of :math:`\varepsilon^n`. The example writes the series by hand;
 ``mbpt::taylor_series`` writes it for every tensor of a label (see `Taylor series substitution`_):
@@ -233,14 +234,14 @@ zero is :math:`n!` times the coefficient of :math:`\varepsilon^n`. The example w
 Scope
 -------
 
-Three rules keep every input within what ``diff`` defines:
+Three rules keep every input within what ``differentiate`` defines:
 
-1. **Explicit dependence only.** A leaf with another label is unaffected, unless ``diff`` is given its definition (see
-   `Powers and definitions`_). If a quantity depends on the differentiation variable through a series, substitute it
-   before calling ``diff``, as in the response example above.
-2. **Elementwise powers only.** A :class:`sequant::TensorPower` is an element-by-element power, and ``diff`` takes its
-   derivative element by element. Where a differentiation variable enters through a matrix inverse or an eigenvalue
-   condition, keep the condition as a residual with a multiplier.
+1. **Explicit dependence only.** A leaf with another label is unaffected, unless ``differentiate`` is given its
+   definition (see `Powers and definitions`_). If a quantity depends on the differentiation variable through a series,
+   substitute it before calling ``differentiate``, as in the response example above.
+2. **Elementwise powers only.** A :class:`sequant::TensorPower` is an element-by-element power, and ``differentiate``
+   takes its derivative element by element. Where a differentiation variable enters through a matrix inverse or an
+   eigenvalue condition, keep the condition as a residual with a multiplier.
 3. **A protoindex is a label of the element.** A pair-specific tensor, such as an amplitude, a per-pair rotation or a
    multiplier, of pair ``(i, j)`` and the same tensor of pair ``(k, l)`` are different differentiation variables. A
    tensor that is one object expanded in pair-specific bases (an integral, the Fock matrix, the overlap) is not;
@@ -248,8 +249,8 @@ Three rules keep every input within what ``diff`` defines:
 
 ``E`` must also be a c-number expression: one without operators, such as the vacuum average of an operator product.
 
-Rejected input throws :class:`sequant::Exception` before the derivative by the offending differentiation variable
-``x`` is taken. The message starts with ``deriv::diff:`` (or ``deriv::at_zero:``) and names the exact condition. The
+Rejected input throws :class:`sequant::Exception` before the derivative by the offending differentiation variable ``x``
+is taken. The message starts with ``deriv::differentiate:`` (or ``deriv::at_zero:``) and names the exact condition. The
 conditions are of these kinds:
 
 - **What a differentiation variable is.** ``x`` is a ``Variable`` or a single tensor leaf, not a symmetrizer or a
@@ -279,8 +280,8 @@ conditions are of these kinds:
   ``E``, as happens when a result is differentiated again by the same tensor under the same index names; write the
   second differentiation variable with other index names.
 
-``at_zero`` checks each listed scalar or tensor as ``diff`` checks a differentiation variable on its own (what a
-differentiation variable is, ``Symmetry::Symm``, protoindices that mix its slots with other labels), runs the check on
+``at_zero`` checks each listed scalar or tensor as ``differentiate`` checks a differentiation variable on its own (what
+a differentiation variable is, ``Symmetry::Symm``, protoindices that mix its slots with other labels), runs the check on
 the symmetries a leaf declares and the one on how an occurrence lays out its protoindices, and adds two checks of its
 own: a listed scalar or tensor under a zero or negative power, where setting it to zero is undefined, and a leaf that
 holds elements of a listed tensor and lies inside none of them.
@@ -299,8 +300,8 @@ element by element, :math:`\partial (x^e)/\partial x = e\, x^{e-1}`. The derivat
 is itself an elementwise (Hadamard) product: its free indices stand in two slots, as in ``-D{i_2;a_2}^(-2) r{a_2;i_2}``,
 and core's canonicalizer accepts that only with ``AssertStrictBraKetSymmetry::No``.
 
-Since ``diff`` reads the external indices of a term from the term (see `Differentiation by a tensor`_), an index in
-three or more slots is summed, as in a Hadamard product under a contraction such as
+Since ``differentiate`` reads the external indices of a term from the term (see `Differentiation by a tensor`_), an
+index in three or more slots is summed, as in a Hadamard product under a contraction such as
 :math:`\sum L_{ijab} R_{abij} D_{ijab}^{-1}`, and so is a hyperindex that stands in three or more slots of a factorized
 integral, such as that of a tensor hypercontraction; such a term can be differentiated by any of its factors. The
 indices of a differentiation variable stay external in the derivatives by the later ones of the same call (see
@@ -309,14 +310,15 @@ of ``E`` itself must be external by the rule of `Differentiation by a tensor`_, 
 those are the external indices of a residual, however many other slots hold them. A free index in two slots or more,
 such as an open hyperindex, is otherwise read as summed.
 
-A leaf may also depend on the differentiation variable through a definition: ``diff(E, {x_1, ..., x_n}, definitions)``
-takes a list of :class:`sequant::ResultExpr`, each a head tensor and its expression. A leaf with the label and ranks of
-a head, alone or under a ``TensorPower``, stands for the expression with the head's slots renamed to the leaf's, and
-``diff`` applies the chain rule through it. The definition holds for every element of its head, so it may be a broadcast
-sum such as the denominator :math:`D_{ia} = \varepsilon_a - \varepsilon_i` of perturbation theory, and a function of
-:math:`D^{-1}` can be differentiated by the orbital energies without ``D`` being a differentiation variable. Definitions
-may use one another, but not themselves. A Kronecker delta between a summed index of the term and an index of the
-differentiation variable is summed away, as for a leaf of the differentiation variable itself.
+A leaf may also depend on the differentiation variable through a definition:
+``differentiate(E, {x_1, ..., x_n}, definitions)`` takes a list of :class:`sequant::ResultExpr`, each a head tensor and
+its expression. A leaf with the label and ranks of a head, alone or under a ``TensorPower``, stands for the expression
+with the head's slots renamed to the leaf's, and ``differentiate`` applies the chain rule through it. The definition
+holds for every element of its head, so it may be a broadcast sum such as the denominator
+:math:`D_{ia} = \varepsilon_a - \varepsilon_i` of perturbation theory, and a function of :math:`D^{-1}` can be
+differentiated by the orbital energies without ``D`` being a differentiation variable. Definitions may use one another,
+but not themselves. A Kronecker delta between a summed index of the term and an index of the differentiation variable is
+summed away, as for a leaf of the differentiation variable itself.
 
 .. literalinclude:: /examples/user/differentiation.cpp
    :language: cpp
@@ -332,8 +334,8 @@ same product as written, up to their scalar, are merged into one; other like ter
 are those of ``E`` and of the differentiation variable, under the names they are written with. A summed index of ``E``
 that shares a name with an index of the differentiation variable is first renamed to one of SeQuant's temporary indices,
 so a result may carry temporary index names as summed indices; a caller who resets the temporary-index counter
-(``Index::reset_tmp_index()``) between two ``diff`` calls on a kept result can then get a name clash. The result is not
-canonicalized; call :func:`sequant::simplify` on the final result for SeQuant's canonical form.
+(``Index::reset_tmp_index()``) between two ``differentiate`` calls on a kept result can then get a name clash. The
+result is not canonicalized; call :func:`sequant::simplify` on the final result for SeQuant's canonical form.
 
 .. note::
 
@@ -342,7 +344,7 @@ canonicalized; call :func:`sequant::simplify` on the final result for SeQuant's 
    ``Â{a_1,a_2;i_1,i_2} g{i_1,i_2;a_1,a_2}``. After ``simplify`` the result no longer carries the index names of the
    differentiation variable.
 
-How ``diff`` computes the result is described in :doc:`the developer guide </developer/differentiation>`.
+How ``differentiate`` computes the result is described in :doc:`the developer guide </developer/differentiation>`.
 
 .. _differentiation-taylor-series:
 
@@ -372,9 +374,9 @@ its label as SeQuant's perturbation operators write it (``t¹``, ``t²``), and w
 
 The label must agree exactly: ``t`` selects ``t`` of every rank and every block, but not ``t¹``. A leaf with the adjoint
 label, ``t⁺``, is taken too. The strength is real, so the series of ``t⁺`` is the adjoint of the series of ``t``, with
-the coefficients ``t¹⁺``, ``t²⁺``, ... that :func:`sequant::adjoint` gives. Nothing is expanded or truncated: ``diff``
-expands, and ``at_zero`` removes what is left of higher order. A series through order :math:`n` holds no coefficient
-above :math:`n`, so a derivative of order above :math:`n` lacks the terms of the higher coefficients.
+the coefficients ``t¹⁺``, ``t²⁺``, ... that :func:`sequant::adjoint` gives. Nothing is expanded or truncated:
+``differentiate`` expands, and ``at_zero`` removes what is left of higher order. A series through order :math:`n` holds
+no coefficient above :math:`n`, so a derivative of order above :math:`n` lacks the terms of the higher coefficients.
 
 The strength is a scalar :class:`sequant::Variable` or a *strength tensor*: a tensor with one auxiliary index and no
 other slot, such as ``ε{;;z_1}``, which holds several perturbations of one kind, such as the :math:`3N` coordinates of
@@ -401,9 +403,9 @@ Hartree-Fock orbital and nuclear derivatives
 ----------------------------------------------
 
 The generators in ``sequant::mbpt::hf`` (``SeQuant/domain/mbpt/models/hf.hpp``) return the Hartree-Fock energy as a
-function of an orbital rotation and of a perturbation strength; its derivatives are then a few calls of ``diff``,
-``at_zero`` and ``taylor_series``. The generators belong to ``SeQuant::mbpt``, which does not link ``SeQuant::deriv``;
-code that differentiates links both, as ``SeQuant::SeQuant`` does.
+function of an orbital rotation and of a perturbation strength; its derivatives are then a few calls of
+``differentiate``, ``at_zero`` and ``taylor_series``. The generators belong to ``SeQuant::mbpt``, which does not link
+``SeQuant::deriv``; code that differentiates links both, as ``SeQuant::SeQuant`` does.
 
 No equation is solved, and nothing is assumed about the orbitals. A term is removed only by the mathematics of the
 differentiation (a derivative that is zero) or by ``at_zero``, never because of a physical condition: the Brillouin
@@ -427,10 +429,11 @@ generated with SeQuant's commutator expansion and Wick's theorem. :math:`\hat H`
 reference energy is not part of the result. :math:`\hat K` takes every orbital of the reference-occupied space into
 every orbital of its complement, frozen and inactive orbitals included. The tensor of its amplitudes :math:`\kappa_{ai}`
 carries the label ``κ̂``; the hat only keeps it apart from ``κ``, core's label of the cumulant. With two elements ``x``
-and ``y`` of the rotation, the orbital gradient is ``at_zero(diff(E, {x}), {x})`` (``at_zero`` by ``κ̂`` sets ``κ̂⁺`` to
-zero too), and the blocks of the orbital Hessian are :math:`A = \partial^2 E / \partial\kappa\, \partial\kappa^*`,
-``diff(E, {x, adjoint(y)})``, and :math:`B = \partial^2 E / \partial\kappa\, \partial\kappa`, ``diff(E, {x, y})``. The
-energy through second order needs no ``at_zero`` for these:
+and ``y`` of the rotation, the orbital gradient is ``at_zero(differentiate(E, {x}), {x})`` (``at_zero`` by ``κ̂`` sets
+``κ̂⁺`` to zero too), and the blocks of the orbital Hessian are
+:math:`A = \partial^2 E / \partial\kappa\, \partial\kappa^*`, ``differentiate(E, {x, adjoint(y)})``, and
+:math:`B = \partial^2 E / \partial\kappa\, \partial\kappa`, ``differentiate(E, {x, y})``. The energy through second
+order needs no ``at_zero`` for these:
 
 .. literalinclude:: /examples/user/differentiation.cpp
    :language: cpp
@@ -489,16 +492,16 @@ the total derivative of :math:`\partial E / \partial \kappa^*` at zero:
 The nuclear gradient is the derivative of the integrals with the density, minus the derivative of the overlap with the
 Fock matrix, which on the Hartree-Fock solution is :math:`-\sum_{ij} s^{(1)}_{ij} F_{ji}`, the overlap derivative
 contracted with the energy-weighted density (the occupied block of :math:`F`), plus
-:math:`\sum_{ai} (F_{ia} \kappa^{(1)}_{ai} + \kappa^{(1)*}_{ai} F_{ai})`. That last term, the orbital gradient times
-the first-order rotation, is zero on the solution, where :math:`F_{ia} = 0`, and is kept. The response equation is
+:math:`\sum_{ai} (F_{ia} \kappa^{(1)}_{ai} + \kappa^{(1)*}_{ai} F_{ai})`. That last term, the orbital gradient times the
+first-order rotation, is zero on the solution, where :math:`F_{ia} = 0`, and is kept. The response equation is
 :math:`\sum_{bj} (A_{ai,bj} \kappa^{(1)}_{bj} + B_{ai,bj} \kappa^{(1)*}_{bj}) + b_{ai} = 0` with the textbook
 :math:`A_{ai,bj} = F_{ab} \delta_{ij} - F_{ji} \delta_{ab} + \langle aj \| ib \rangle` and
 :math:`B_{ai,bj} = \langle ab \| ij \rangle`, the transpose of the ``A`` above and the conjugate of its ``B``, since
 this derivative is by :math:`\kappa^*`; :math:`b` holds the derivatives of the integrals and of the overlap. The second
-derivative, ``at_zero(diff(Et, {ε, ε}), {ε})``, likewise holds every term: the second derivative at fixed orbitals,
-the mixed terms in :math:`\kappa^{(1)}`, the orbital Hessian between two :math:`\kappa^{(1)}`, and the orbital gradient
-times :math:`\kappa^{(2)}`, which again vanishes on the solution. With a strength tensor in place of ``ε`` the same
-calls give the gradient and the Hessian over all coordinates at once:
+derivative, ``at_zero(differentiate(Et, {ε, ε}), {ε})``, likewise holds every term: the second derivative at fixed
+orbitals, the mixed terms in :math:`\kappa^{(1)}`, the orbital Hessian between two :math:`\kappa^{(1)}`, and the orbital
+gradient times :math:`\kappa^{(2)}`, which again vanishes on the solution. With a strength tensor in place of ``ε`` the
+same calls give the gradient and the Hessian over all coordinates at once:
 
 .. literalinclude:: /examples/user/differentiation.cpp
    :language: cpp
@@ -508,10 +511,10 @@ calls give the gradient and the Hessian over all coordinates at once:
 
 The generators expect what follows:
 
-- **A differentiation variable is written as the leaves are.** ``diff`` requires the leaves of its label to declare its
-  symmetries (see `Scope`_), so a differentiation variable carries the symmetry flags the generators give:
-  ``κ̂{a_1;i_1}:A-N-S``, ``h{p_1;p_2}:A-C-S``, ``g{p_1,p_2;p_3,p_4}:A-C-S``, ``s¹{p_1;p_2}:N-C-S``. It is also
-  written over the index spaces of the context the function was generated in: the examples use the minimal spaces of
+- **A differentiation variable is written as the leaves are.** ``differentiate`` requires the leaves of its label to
+  declare its symmetries (see `Scope`_), so a differentiation variable carries the symmetry flags the generators give:
+  ``κ̂{a_1;i_1}:A-N-S``, ``h{p_1;p_2}:A-C-S``, ``g{p_1,p_2;p_3,p_4}:A-C-S``, ``s¹{p_1;p_2}:N-C-S``. It is also written
+  over the index spaces of the context the function was generated in: the examples use the minimal spaces of
   :func:`sequant::mbpt::make_min_sr_spaces`, occupied ``i`` and unoccupied ``a``; with the frozen-core spaces of
   :func:`sequant::mbpt::make_sr_spaces` the rotation runs from ``m`` to ``e``.
 - **The operator registry need not hold** ``κ̂``. ``rotated_energy`` and ``energy`` register it as an excitation

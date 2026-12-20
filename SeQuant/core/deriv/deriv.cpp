@@ -145,8 +145,8 @@ EquivalentForm canonical_form(const ExprPtr& x) {
           phase ? phase->as<Constant>().value() : Constant::scalar_type{1}};
 }
 
-/// the external indices of a term of the function of diff(): those in one
-/// slot of the factors other than Â and Ŝ, those of @p known that the term
+/// the external indices of a term of the function of differentiate(): those in
+/// one slot of the factors other than Â and Ŝ, those of @p known that the term
 /// holds, and the protoindices of those. An index in more slots that is not
 /// known is summed: in two, a contraction; in more, a Hadamard product
 container::set<Index> externals_of(const container::svector<ExprPtr>& factors,
@@ -353,7 +353,7 @@ container::svector<Elementary> elementary(
   return result;
 }
 
-/// the definitions of tensor leaves that diff() differentiates through
+/// the definitions of tensor leaves that differentiate() differentiates through
 using Definitions = container::svector<ResultExpr>;
 
 /// @return the definition in @p defs of a leaf @p t : the one whose head has
@@ -456,7 +456,7 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
       if (!def) continue;
       if (std::ranges::any_of(leaf.slots(), &Index::has_proto_indices))
         throw Exception(
-            "deriv::diff: a leaf with a definition has protoindices");
+            "deriv::differentiate: a leaf with a definition has protoindices");
       container::set<Index> leaf_slots;
       for (const auto& i : leaf.slots()) leaf_slots.insert(i);
       const auto inner_terms =
@@ -850,7 +850,8 @@ void check(const container::svector<Term>& terms, const ExprPtr& x,
 }
 
 /// throws, with the message starting with @p where , for definitions @p defs
-/// that diff() cannot differentiate through by the differentiation variable
+/// that differentiate() cannot differentiate through by the differentiation
+/// variable
 /// @p x : a head that is not a labeled tensor, has protoindices, has the label
 /// of @p x or of another head with its ranks; an expression that holds
 /// operators; or a definition that depends on itself, directly or through
@@ -916,7 +917,7 @@ void check_definitions(const Definitions& defs, const ExprPtr& x,
 /// they stand
 ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
                const container::set<Index>& known) {
-  const std::string where = "deriv::diff: ";
+  const std::string where = "deriv::differentiate: ";
   auto e = E->clone();
   expand(e);
   check_diff_var(x, where);
@@ -965,14 +966,16 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
 
 }  // namespace
 
-ExprPtr diff(const ExprPtr& E, const container::svector<ExprPtr>& diff_vars) {
-  return diff(E, diff_vars, Definitions{});
+ExprPtr differentiate(const ExprPtr& E,
+                      const container::svector<ExprPtr>& diff_vars) {
+  return differentiate(E, diff_vars, Definitions{});
 }
 
-ExprPtr diff(const ExprPtr& E, const container::svector<ExprPtr>& diff_vars,
-             const container::svector<ResultExpr>& definitions) {
+ExprPtr differentiate(const ExprPtr& E,
+                      const container::svector<ExprPtr>& diff_vars,
+                      const container::svector<ResultExpr>& definitions) {
   if (!E || std::ranges::any_of(diff_vars, [](const auto& x) { return !x; }))
-    throw Exception("deriv::diff: null argument");
+    throw Exception("deriv::differentiate: null argument");
   if (diff_vars.empty()) return E->clone();
   // by_one() works on a clone of its input; the indices of each
   // differentiation variable are free in the derivatives by it, even where

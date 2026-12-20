@@ -44,7 +44,7 @@ using deriv::test::require_same;
 /// labelled @p o to that labelled @p v
 void check_complex(std::wstring_view o, std::wstring_view v) {
   using deriv::at_zero;
-  using deriv::diff;
+  using deriv::differentiate;
   const auto T = [&](std::wstring_view s) {
     return with_labels(std::wstring(s), o, v);
   };
@@ -60,20 +60,21 @@ void check_complex(std::wstring_view o, std::wstring_view v) {
       mbpt::hf::rotated_energy(1),
       T(L"f{O_1;V_1}:A-C-S") * x + adjoint(x) * T(L"f{V_1;O_1}:A-C-S"));
   const auto E = mbpt::hf::rotated_energy(2);
-  require_same(at_zero(diff(E, {x}), {x}), T(L"f{O_1;V_1}:A-C-S"), {o1, v1});
-  require_same(diff(E, {x, adjoint(y)}),
+  require_same(at_zero(differentiate(E, {x}), {x}), T(L"f{O_1;V_1}:A-C-S"),
+               {o1, v1});
+  require_same(differentiate(E, {x, adjoint(y)}),
                T(L"f{V_2;V_1}:A-C-S δ{O_1;O_2}:N-S-S - "
                  L"f{O_1;O_2}:A-C-S δ{V_2;V_1}:N-S-S + "
                  L"g{O_1,V_2;V_1,O_2}:A-C-S"),
                {o1, v1, o2, v2});
-  require_same(diff(E, {x, y}), T(L"g{O_1,O_2;V_1,V_2}:A-C-S"),
+  require_same(differentiate(E, {x, y}), T(L"g{O_1,O_2;V_1,V_2}:A-C-S"),
                {o1, v1, o2, v2});
-  require_same(diff(E, {adjoint(x), adjoint(y)}),
+  require_same(differentiate(E, {adjoint(x), adjoint(y)}),
                T(L"g{V_1,V_2;O_1,O_2}:A-C-S"), {o1, v1, o2, v2});
 
   const auto closed_shell = mbpt::closed_shell_spintrace(E, {});
   const auto x_cs = T(L"κ̂{V_1;O_1}:N-N-S");
-  require_same(at_zero(diff(closed_shell, {x_cs}), {x_cs}),
+  require_same(at_zero(differentiate(closed_shell, {x_cs}), {x_cs}),
                T(L"2 f{O_1;V_1}:N-C-S"), {o1, v1});
 }
 
@@ -82,7 +83,7 @@ void check_complex(std::wstring_view o, std::wstring_view v) {
 TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf]") {
   using Catch::Matchers::StartsWith;
   using deriv::at_zero;
-  using deriv::diff;
+  using deriv::differentiate;
   const auto T = [](std::wstring_view s) { return deserialize(s); };
   const Index m1(L"m_1"), m2(L"m_2"), e1(L"e_1"), e2(L"e_2");
 
@@ -157,14 +158,15 @@ TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf]") {
     const deriv::test::Data real{.real = {L"f", L"g", L"κ̂"}};
     const auto x = T(L"κ̂{e_1;m_1}:A-N-S"), y = T(L"κ̂{e_2;m_2}:A-N-S");
     const auto E = mbpt::hf::rotated_energy(2);
-    require_same(at_zero(diff(E, {x}), {x}), T(L"2 f{e_1;m_1}:A-S-S"), {m1, e1},
-                 real);
+    require_same(at_zero(differentiate(E, {x}), {x}), T(L"2 f{e_1;m_1}:A-S-S"),
+                 {m1, e1}, real);
     const auto hessian =
         T(L"2 δ{m_1;m_2}:N-S-S f{e_1;e_2}:A-S-S - "
           L"2 δ{e_1;e_2}:N-S-S f{m_1;m_2}:A-S-S + "
           L"2 g{m_1,m_2;e_1,e_2}:A-S-S + 2 g{e_1,m_2;m_1,e_2}:A-S-S");
-    require_same(diff(E, {x, y}), hessian, {m1, e1, m2, e2}, real);
-    require_same(diff(E, {x, adjoint(y)}), hessian, {m1, e1, m2, e2}, real);
+    require_same(differentiate(E, {x, y}), hessian, {m1, e1, m2, e2}, real);
+    require_same(differentiate(E, {x, adjoint(y)}), hessian, {m1, e1, m2, e2},
+                 real);
   }
 
   SECTION("closed shell") {
@@ -174,9 +176,9 @@ TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf]") {
     const deriv::test::Data real{.real = {L"f", L"g", L"κ̂"}};
     const auto E =
         mbpt::closed_shell_spintrace(mbpt::hf::rotated_energy(2), {});
-    require_same(at_zero(diff(E, {x}), {x}), T(L"4 f{e_1;m_1}:N-S-S"), {m1, e1},
-                 real);
-    require_same(diff(E, {x, y}),
+    require_same(at_zero(differentiate(E, {x}), {x}), T(L"4 f{e_1;m_1}:N-S-S"),
+                 {m1, e1}, real);
+    require_same(differentiate(E, {x, y}),
                  T(L"8 g{m_1,m_2;e_1,e_2}:N-S-S - 4 g{m_2,m_1;e_1,e_2}:N-S-S "
                    L"- 4 g{m_2,e_1;m_1,e_2}:N-S-S + 8 g{e_1,m_2;m_1,e_2}:N-S-S "
                    L"+ 4 δ{m_1;m_2}:N-S-S f{e_1;e_2}:N-S-S - "
@@ -270,7 +272,7 @@ ExprPtr nuclear_gradient(std::wstring_view z) {
 TEST_CASE("deriv/hf/nuclear", "[deriv][hf]") {
   using Catch::Matchers::StartsWith;
   using deriv::at_zero;
-  using deriv::diff;
+  using deriv::differentiate;
   const auto T = [](std::wstring_view s) { return deserialize(s); };
   const auto eps = ex<Variable>(L"ε");
   const auto kappa = T(L"κ̂{e_9;m_9}:A-N-S");
@@ -280,19 +282,20 @@ TEST_CASE("deriv/hf/nuclear", "[deriv][hf]") {
     require_same(mbpt::hf::energy(0),
                  T(L"h{m_1;m_1}:A-C-S + 1/2 g{m_1,m_2;m_1,m_2}:A-C-S"));
     require_same(
-        at_zero(diff(mbpt::hf::energy(1), {T(L"κ̂{e_1;m_1}:A-N-S")}), {kappa}),
+        at_zero(differentiate(mbpt::hf::energy(1), {T(L"κ̂{e_1;m_1}:A-N-S")}),
+                {kappa}),
         T(L"h{m_1;e_1}:A-C-S + g{m_1,m_2;e_1,m_2}:A-C-S"), {m1, e1});
     // every h and every g is one differentiation variable
     const auto E = mbpt::hf::energy(2);
-    REQUIRE_NOTHROW(diff(E, {T(L"h{p_1;p_2}:A-C-S")}));
-    REQUIRE_NOTHROW(diff(E, {T(L"g{p_1,p_2;p_3,p_4}:A-C-S")}));
+    REQUIRE_NOTHROW(differentiate(E, {T(L"h{p_1;p_2}:A-C-S")}));
+    REQUIRE_NOTHROW(differentiate(E, {T(L"g{p_1,p_2;p_3,p_4}:A-C-S")}));
   }
 
   SECTION("one-electron") {
     const auto h = mbpt::hf::orthonormalized(T(L"h{m_1;m_1}:A-C-S"), eps, 1);
-    REQUIRE_NOTHROW(diff(h, {T(L"s¹{p_1;p_2}:N-C-S")}));
+    REQUIRE_NOTHROW(differentiate(h, {T(L"s¹{p_1;p_2}:N-C-S")}));
     require_same(
-        at_zero(diff(h, {eps}), {eps}),
+        at_zero(differentiate(h, {eps}), {eps}),
         T(L"h¹{m_1;m_1}:A-C-S - 1/2 s¹{m_1;p_1}:N-C-S h{p_1;m_1}:A-C-S - "
           L"1/2 h{m_1;p_1}:A-C-S s¹{p_1;m_1}:N-C-S"));
     // a Variable labelled like the overlap, or an overlap under a power, is
@@ -309,18 +312,20 @@ TEST_CASE("deriv/hf/nuclear", "[deriv][hf]") {
       context.set(Vacuum::Physical);
       const auto scope = set_scoped_default_context(context);
       require_same(
-          at_zero(diff(mbpt::hf::orthonormalized(
-                           T(L"h{p_1;p_2}:A-C-S D{p_2;p_1}:N-N-N"), eps, 1),
-                       {eps}),
+          at_zero(differentiate(
+                      mbpt::hf::orthonormalized(
+                          T(L"h{p_1;p_2}:A-C-S D{p_2;p_1}:N-N-N"), eps, 1),
+                      {eps}),
                   {eps}),
           T(L"(h¹{p_1;p_2}:A-C-S - 1/2 s¹{p_1;p_3}:N-C-S h{p_3;p_2}:A-C-S - "
             L"1/2 h{p_1;p_3}:A-C-S s¹{p_3;p_2}:N-C-S) D{p_2;p_1}:N-N-N"));
     }
     require_same(
-        at_zero(diff(mbpt::hf::orthonormalized(
-                         T(L"h{p_1;p_2}:A-C-S D{p_2;p_1}:N-N-N"), eps, 2),
-                     {eps, eps}),
-                {eps}),
+        at_zero(
+            differentiate(mbpt::hf::orthonormalized(
+                              T(L"h{p_1;p_2}:A-C-S D{p_2;p_1}:N-N-N"), eps, 2),
+                          {eps, eps}),
+            {eps}),
         T(L"(h²{p_1;p_2}:A-C-S - s¹{p_1;p_3}:N-C-S h¹{p_3;p_2}:A-C-S - "
           L"h¹{p_1;p_3}:A-C-S s¹{p_3;p_2}:N-C-S - "
           L"1/2 s²{p_1;p_3}:N-C-S h{p_3;p_2}:A-C-S - "
@@ -351,25 +356,28 @@ TEST_CASE("deriv/hf/nuclear", "[deriv][hf]") {
     };
     const auto D = tensor(L"D", t[2], t[3], BraKetSymmetry::Nonsymm);
     const auto half = ex<Constant>(rational{1, 2});
-    require_same(at_zero(diff(mbpt::hf::orthonormalized(
+    require_same(
+        at_zero(differentiate(mbpt::hf::orthonormalized(
                                   tensor(L"h", t[0], t[1]) * D, eps, 1),
                               {eps}),
-                         {eps}),
-                 (tensor(L"h¹", t[0], t[1]) -
-                  half * s1(t[0], p8) * tensor(L"h", p8, t[1]) -
-                  half * tensor(L"h", t[0], p8) * s1(p8, t[1])) *
-                     D,
-                 {t.begin(), t.end()});
+                {eps}),
+        (tensor(L"h¹", t[0], t[1]) -
+         half * s1(t[0], p8) * tensor(L"h", p8, t[1]) -
+         half * tensor(L"h", t[0], p8) * s1(p8, t[1])) *
+            D,
+        {t.begin(), t.end()});
   }
 
   SECTION("gradient and response") {
     const auto E = mbpt::hf::orthonormalized(mbpt::hf::energy(2), eps, 2);
     const auto Et = at_zero(mbpt::taylor_series(E, L"κ̂", eps, 2), {kappa});
-    require_same(at_zero(diff(Et, {eps}), {eps}), nuclear_gradient(L""));
+    require_same(at_zero(differentiate(Et, {eps}), {eps}),
+                 nuclear_gradient(L""));
 
-    const auto G = diff(E, {adjoint(T(L"κ̂{e_1;m_1}:A-N-S"))});
+    const auto G = differentiate(E, {adjoint(T(L"κ̂{e_1;m_1}:A-N-S"))});
     const auto R1 = at_zero(
-        diff(at_zero(mbpt::taylor_series(G, L"κ̂", eps, 1), {kappa}), {eps}),
+        differentiate(at_zero(mbpt::taylor_series(G, L"κ̂", eps, 1), {kappa}),
+                      {eps}),
         {eps});
     const auto b =
         T(L"h¹{e_1;m_1}:A-C-S + g¹{e_1,m_2;m_1,m_2}:A-C-S - "
@@ -393,7 +401,7 @@ TEST_CASE("deriv/hf/nuclear", "[deriv][hf]") {
     const Index z3(L"z_3");
     const auto E = mbpt::hf::orthonormalized(mbpt::hf::energy(2), strength, 2);
     const auto Et = at_zero(mbpt::taylor_series(E, L"κ̂", strength, 2), {kappa});
-    require_same(at_zero(diff(Et, {T(L"ε{;;z_3}:N-N-N")}), {strength}),
+    require_same(at_zero(differentiate(Et, {T(L"ε{;;z_3}:N-N-N")}), {strength}),
                  nuclear_gradient(L";z_3"), {z3});
   }
 

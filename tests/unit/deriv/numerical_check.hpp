@@ -25,7 +25,7 @@ std::size_t block_order(const ExprPtr& x, const Data& data = {});
 /// of @p x , and how; empty if none
 std::string validity(const ExprPtr& f, const ExprPtr& x, const ExprPtr& r);
 
-/// requires r == diff(f, x) to be @p expected (EquivalentTo; null: the
+/// requires r == differentiate(f, x) to be @p expected (EquivalentTo; null: the
 /// numerical check alone decides), to agree with compare_tangents() at every
 /// element (256 drawn where there are more), with at least one nonzero element
 /// compared unless r is the zero expression, and to pass validity()

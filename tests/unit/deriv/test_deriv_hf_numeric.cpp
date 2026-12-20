@@ -84,7 +84,7 @@ std::function<Number(double)> energy_of(
 
 TEST_CASE("deriv/hf/finite-differences", "[deriv][hf]") {
   using deriv::at_zero;
-  using deriv::diff;
+  using deriv::differentiate;
   using deriv::test::element_of;
   const auto T = [](std::wstring_view s) { return deserialize(s); };
   const deriv::test::Data data{.real = {L"ε"}};
@@ -119,20 +119,21 @@ TEST_CASE("deriv/hf/finite-differences", "[deriv][hf]") {
       const auto E = mbpt::hf::energy(1);
       require_close(
           "rotation, first order",
-          value(at_zero(diff(E, {x}), {kappa}) * k1 +
-                at_zero(diff(E, {adjoint(x)}), {kappa}) * adjoint(k1)),
+          value(at_zero(differentiate(E, {x}), {kappa}) * k1 +
+                at_zero(differentiate(E, {adjoint(x)}), {kappa}) * adjoint(k1)),
           derivatives(energy_of(rotation), step).first, first_order);
     }
 
     // rotation only: the Hessian of energy(2) along κ̂¹
     {
       const auto E = mbpt::hf::energy(2);
-      const auto hessian = at_zero(diff(E, {x, y}), {kappa}) * k1 * k2 +
-                           ex<Constant>(2) *
-                               at_zero(diff(E, {x, adjoint(y)}), {kappa}) * k1 *
-                               adjoint(k2) +
-                           at_zero(diff(E, {adjoint(x), adjoint(y)}), {kappa}) *
-                               adjoint(k1) * adjoint(k2);
+      const auto hessian =
+          at_zero(differentiate(E, {x, y}), {kappa}) * k1 * k2 +
+          ex<Constant>(2) *
+              at_zero(differentiate(E, {x, adjoint(y)}), {kappa}) * k1 *
+              adjoint(k2) +
+          at_zero(differentiate(E, {adjoint(x), adjoint(y)}), {kappa}) *
+              adjoint(k1) * adjoint(k2);
       require_close("rotation, second order", value(hessian),
                     derivatives(energy_of(rotation), step).second,
                     second_order);
@@ -145,17 +146,18 @@ TEST_CASE("deriv/hf/finite-differences", "[deriv][hf]") {
       const auto E = mbpt::hf::orthonormalized(mbpt::hf::energy(0), eps, 2);
       const auto [d1, d2] = derivatives(energy_of(integrals), step);
       require_close("integrals, first order",
-                    value(at_zero(diff(E, {eps}), {eps})), d1, first_order);
+                    value(at_zero(differentiate(E, {eps}), {eps})), d1,
+                    first_order);
       require_close("integrals, second order",
-                    value(at_zero(diff(E, {eps, eps}), {eps})), d2,
+                    value(at_zero(differentiate(E, {eps, eps}), {eps})), d2,
                     second_order);
     }
 
     // the integrals, and the orbitals along κ(ε)
     const auto E = mbpt::hf::orthonormalized(mbpt::hf::energy(2), eps, 2);
     const auto Et = at_zero(mbpt::taylor_series(E, L"κ̂", eps, 2), {kappa});
-    const auto E1 = value(at_zero(diff(Et, {eps}), {eps}));
-    const auto hessian = at_zero(diff(Et, {eps, eps}), {eps});
+    const auto E1 = value(at_zero(differentiate(Et, {eps}), {eps}));
+    const auto hessian = at_zero(differentiate(Et, {eps, eps}), {eps});
     const auto E2 = value(hessian);
     const auto [d1, d2] = derivatives(energy_of(m), step);
     require_close("both, first order", E1, d1, first_order);
@@ -191,8 +193,8 @@ TEST_CASE("deriv/hf/finite-differences", "[deriv][hf]") {
     const auto E = mbpt::hf::orthonormalized(mbpt::hf::energy(2), strength, 2);
     const auto Et = at_zero(mbpt::taylor_series(E, L"κ̂", strength, 2), {kappa});
     const auto e3 = T(L"ε{;;z_3}:N-N-N"), e4 = T(L"ε{;;z_4}:N-N-N");
-    const auto E1 = at_zero(diff(Et, {e3}), {strength});
-    const auto E2 = at_zero(diff(Et, {e3, e4}), {strength});
+    const auto E1 = at_zero(differentiate(Et, {e3}), {strength});
+    const auto E2 = at_zero(differentiate(Et, {e3, e4}), {strength});
     // E along x = t (e_a + sign e_b)
     const auto along = [&](std::size_t a, std::size_t b, double sign) {
       return [&m, &z, a, b, sign](double t) {

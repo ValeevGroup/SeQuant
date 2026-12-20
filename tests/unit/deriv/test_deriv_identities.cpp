@@ -49,7 +49,8 @@ struct Counts {
   std::size_t taylor = 0, schwarz = 0;
   /// the I1, I3 and I4 pairs that read a nonzero element
   std::size_t pairs_read = 0, taylor_read = 0, schwarz_read = 0;
-  /// the differentiation variables diff rejects, by the text of the rejection
+  /// the differentiation variables differentiate rejects, by the text of the
+  /// rejection
   container::map<std::string, std::size_t> rejected;
   bool operator==(const Counts&) const = default;
 };
@@ -88,8 +89,8 @@ TEST_CASE("deriv/identities/over-the-cc-variants", "[deriv][identities]") {
   // I1 and I6 over every equation of every CC variant by every checked
   // differentiation variable, I3 and I4 by every amplitude; a CC variant
   // marked reduced, by its amplitudes on t::reduced_pairs() only
-  const auto diff = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::diff(E, {x});
+  const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
+    return sequant::deriv::differentiate(E, {x});
   };
   container::map<std::string, Counts> counts;
   // the texts of the sampled differentiation variables other than amplitudes
@@ -165,7 +166,7 @@ TEST_CASE("deriv/identities/over-the-cc-variants", "[deriv][identities]") {
                     << t::text_of(x) << "\n";
           INFO("by " << t::text_of(x));
           const auto seed = seed_of(m, name, x);
-          const auto r = diff(e, x);
+          const auto r = differentiate(e, x);
           ++c.pairs;
           const auto i1 = t::definition(e, x, r, seed);
           INFO("I1: " << i1.difference);
@@ -363,14 +364,14 @@ TEST_CASE("deriv/taylor-series/cc-lagrangian", "[deriv][taylor-series]") {
 TEST_CASE("deriv/identities/each-identity-can-fail", "[deriv][identities]") {
   // one deliberately wrong result per identity, each caught, on ℒ by t₂ of
   // the canonical spin-orbital CC variant
-  const auto diff = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::diff(E, {x});
+  const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
+    return sequant::deriv::differentiate(E, {x});
   };
   t::with_variant_equations({}, [&](const t::VariantEquations& f) {
     const auto L = t::equation_named(f, L"ℒ");
     const auto t2 = T(L"t{a_51,a_52;i_51,i_52}:A-N-S"),
                l2 = T(L"λ{i_51,i_52;a_51,a_52}:A-N-S");
-    const auto r = diff(L, t2);
+    const auto r = differentiate(L, t2);
     // I1: twice the derivative; the derivative without its Â
     REQUIRE(t::definition(L, t2, r, 1).difference.empty());
     REQUIRE_FALSE(
@@ -382,7 +383,7 @@ TEST_CASE("deriv/identities/each-identity-can-fail", "[deriv][identities]") {
     // I6: the derivative written with other indices than x's
     REQUIRE(t::validity(L, t2, r).empty());
     REQUIRE_FALSE(
-        t::validity(L, t2, diff(L, t::renamed_apart(t2, 10))).empty());
+        t::validity(L, t2, differentiate(L, t::renamed_apart(t2, 10))).empty());
     // I3: 1 for the number of operations that keep t₂'s block (4)
     REQUIRE(t::block_order(t2) == 4);
     REQUIRE(t::taylor(L, t2, 1).difference.empty());
