@@ -524,6 +524,12 @@ Context get_default_context_snapshot(Statistics s = Statistics::Arbitrary);
 std::shared_ptr<const IndexBasisRegistry> get_default_index_basis_registry(
     Statistics s = Statistics::Arbitrary);
 
+/// @param s Statistics
+/// @return `get_default_context(s).first_dummy_index_ordinal()`, read like
+/// get_default_index_basis_registry() reads the registry
+std::size_t get_default_first_dummy_index_ordinal(
+    Statistics s = Statistics::Arbitrary);
+
 /// @deprecated use get_default_index_basis_registry()
 [[deprecated("use get_default_index_basis_registry()")]] inline std::shared_ptr<
     const IndexBasisRegistry>

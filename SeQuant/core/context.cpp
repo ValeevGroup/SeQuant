@@ -269,7 +269,10 @@ static const Context& cached_default_context(Statistics s) {
 }
 #endif
 
-Context get_default_context_snapshot(Statistics s) {
+/// @return the default Context for Statistics @p s, read without the lock that
+/// guards the process-wide contexts unless they changed since this thread's
+/// previous read; valid until this thread's next call
+static const Context& default_context_for_read(Statistics s) {
 #ifdef SEQUANT_CONTEXT_MANIPULATION_THREADSAFE
   // a scoped context is thread-local, hence needs no lock
   if (detail::implicit_context_overlay<container::map<Statistics, Context>>())
@@ -280,16 +283,17 @@ Context get_default_context_snapshot(Statistics s) {
 #endif
 }
 
+Context get_default_context_snapshot(Statistics s) {
+  return default_context_for_read(s);
+}
+
 std::shared_ptr<const IndexBasisRegistry> get_default_index_basis_registry(
     Statistics s) {
-#ifdef SEQUANT_CONTEXT_MANIPULATION_THREADSAFE
-  // a scoped context is thread-local, hence needs no lock
-  if (detail::implicit_context_overlay<container::map<Statistics, Context>>())
-    return get_default_context(s).index_basis_registry();
-  return cached_default_context(s).index_basis_registry();
-#else
-  return get_default_context(s).index_basis_registry();
-#endif
+  return default_context_for_read(s).index_basis_registry();
+}
+
+std::size_t get_default_first_dummy_index_ordinal(Statistics s) {
+  return default_context_for_read(s).first_dummy_index_ordinal();
 }
 
 IndexBasis default_registry_resolved(const IndexBasis& basis) {

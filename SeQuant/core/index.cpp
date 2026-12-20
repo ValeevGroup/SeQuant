@@ -13,7 +13,7 @@
 namespace sequant {
 
 std::size_t Index::min_tmp_index() noexcept {
-  return get_default_context().first_dummy_index_ordinal();
+  return get_default_first_dummy_index_ordinal();
 }
 
 void Index::reset_tmp_index() noexcept {
