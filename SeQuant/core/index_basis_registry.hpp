@@ -456,7 +456,8 @@ class IndexBasisRegistry {
   /// @throw Exception if that entry was registered with an extent of its own,
   /// which does not tell the extent of its part
   IndexBasis resolve(const IndexBasis& b) const {
-    if (!b.has_basis_instance() || named_count_ == 0) return b;
+    // every space includes the null space, which has no basis to be part of
+    if (!b.has_basis_instance() || !b.space() || named_count_ == 0) return b;
     const auto& named = named_bases();
     const IndexBasis* whole = nullptr;
     for (auto it = std::ranges::lower_bound(named, b.basis_instance(), {},

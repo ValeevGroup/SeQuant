@@ -637,6 +637,8 @@ TEST_CASE("index-basis-part-in-subspace", "[elements][index][basis]") {
   CHECK(registry.resolve(IndexBasis{i, 1}).metric() == IndexBasisMetric::Unit);
   // an instance with an extent of its own does not tell that of its parts
   CHECK_THROWS_AS(registry.resolve(IndexBasis{u, 2}), Exception);
+  // it has no part in the null space, which every space includes
+  CHECK_FALSE(registry.resolve(IndexBasis{IndexSpace::null, 2}).space());
 }
 
 TEST_CASE("index-basis-resolve-follows-registry", "[elements][index][basis]") {
