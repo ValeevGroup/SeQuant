@@ -837,9 +837,16 @@ TEST_CASE("index_space", "[elements]") {
                     sequant::mbpt::make_min_mr_spaces()}) {
       REQUIRE_NOTHROW(mbpt::add_pao_basis(mr, mbpt::Spin::any));
       CHECK(mr->retrieve(L"μ̃").space() == mr->retrieve_space(L"a"));
-      CHECK(mr->retrieve(L"μ̃↑").space().type() ==
-            mr->retrieve_space(L"a").type());
+      CHECK(mr->retrieve(L"μ̃↑").space() == mr->retrieve_space(L"a↑"));
+      CHECK(mr->retrieve(L"μ̃↓").space() == mr->retrieve_space(L"a↓"));
     }
+    // ... which leaves nothing if the reference occupies all of it
+    auto all_occ = sequant::mbpt::make_min_sr_spaces();
+    all_occ->reference_occupied_space(L"a");
+    CHECK_THROWS_WITH(
+        mbpt::add_pao_basis(all_occ, mbpt::Spin::any),
+        Catch::Matchers::ContainsSubstring("occupies all of the particle"));
+    CHECK_FALSE(all_occ->contains(L"μ̃"));
     // ... and the PAO bases cannot take the label of the basis they follow
     auto mu_label = sequant::mbpt::make_min_sr_spaces();
     CHECK_THROWS_WITH(
