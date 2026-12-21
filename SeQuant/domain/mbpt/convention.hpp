@@ -81,9 +81,10 @@ inline constexpr IndexBasis::instance_type default_ao_basis_instance =
 /// @param spin_any the quantum numbers of the spin-agnostic orbital spaces
 ///        in the target convention (Spin::null for SpinConvention::Legacy,
 ///        else Spin::any)
-/// @throw Exception if `μ` is already registered, the instance of the space
-///        is named, or the space is not registered; the registry is then
-///        left untouched
+/// @throw Exception if `μ` is already registered, the instance is named over
+///        the space, a space that includes it or one it includes (`μ` and that
+///        basis would be a basis and its part), or the space is not
+///        registered; the registry is then left untouched
 void add_ao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
                   IndexSpace::QuantumNumbers spin_any);
 
@@ -97,7 +98,10 @@ void add_ao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
 /// basis spans must be registered. Each basis is an instance of its own,
 /// counting down from \p instance in the order above: one AO basis is not the
 /// part of another in a subspace, since the other AOs of a union overlap with
-/// that subspace. An integer third argument still selects this overload
+/// that subspace. A basis whose instance is already named over the space, a
+/// space that includes it or one it includes is rejected, as by
+/// add_ao_basis(ibr, spin_any). An integer third argument still selects this
+/// overload
 /// (`add_ao_basis(ibr, spin_any, 1)` is \p vbs); an instance cannot be given
 /// to add_ao_basis(ibr, spin_any).
 /// @param vbs if true, have separate virtual basis
@@ -177,7 +181,9 @@ struct PAOBasisSpec {
 ///        name (see PAOBasisSpec), e.g. `{.ao_basis = L"Γ"}`
 /// @throw Exception if the label is that of the AO basis or it or a
 ///        spin-annotated version of it is already registered, if the
-///        instance of a particle space is already named, if the AO basis is
+///        instance is already named over a particle space, a space that
+///        includes it or one it includes (as that of the AO basis is: the
+///        PAOs are not a part of it), if the AO basis is
 ///        missing and is not `μ` or `μ` cannot be registered (see
 ///        add_ao_basis()), or if it is registered but is a space, follows an
 ///        entry itself or does not span the particle space; the registry is

@@ -753,6 +753,14 @@ TEST_CASE("index_space", "[elements]") {
             std::numeric_limits<IndexBasis::instance_type>::min() + 1),
         Catch::Matchers::ContainsSubstring("leaves no room"));
     CHECK_FALSE(low->contains(L"μ"));
+    // nor may a counted-down instance be one that is named over a space
+    // which includes, or is included in, that of the AO basis
+    auto part = sequant::mbpt::make_F12_sr_spaces();
+    part->add(L"ν", L"a", mbpt::default_ao_basis_instance - 2);  // ρ's
+    CHECK_THROWS_WITH(
+        mbpt::add_ao_basis(part, mbpt::Spin::any, false, true),
+        Catch::Matchers::ContainsSubstring("is included in the space κ"));
+    CHECK_FALSE(part->contains(L"μ"));
     // ... but no m + α', which ρ spans with both, and a failure registers
     // nothing
     auto both = sequant::mbpt::make_F12_sr_spaces();
@@ -892,6 +900,21 @@ TEST_CASE("index_space", "[elements]") {
     }
     // the label is taken
     CHECK_THROWS(mbpt::add_pao_basis(ibr, mbpt::Spin::any));
+    // the PAOs are not the part of the AO basis in the particle space: its
+    // instance is rejected, whether μ is registered already or not
+    for (const bool with_mu : {true, false}) {
+      CAPTURE(with_mu);
+      auto at_ao = sequant::mbpt::make_min_sr_spaces();
+      if (with_mu) mbpt::add_ao_basis(at_ao, mbpt::Spin::any);
+      CHECK_THROWS_WITH(
+          mbpt::add_pao_basis(at_ao, mbpt::Spin::any,
+                              {.instance = mbpt::default_ao_basis_instance}),
+          Catch::Matchers::ContainsSubstring(
+              with_mu ? "one would be a part of the other"
+                      : "is that of the AO basis"));
+      CHECK(at_ao->contains(L"μ") == with_mu);
+      CHECK_FALSE(at_ao->contains(L"μ̃"));
+    }
     // the deprecated spelling registers the same entry
     SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
     auto ibr2 = sequant::mbpt::make_min_sr_spaces();
