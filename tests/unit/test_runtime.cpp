@@ -548,6 +548,35 @@ TEST_CASE("context", "[runtime]") {
     auto scoped = set_scoped_default_context(snapshot);
     CHECK(get_default_context_snapshot() == snapshot);
   }
+
+  SECTION("first dummy index ordinal") {
+    const auto initial_ctx = get_default_context();
+    auto restore = sequant::detail::make_scope_exit(
+        [&initial_ctx] { set_default_context(initial_ctx); });
+    const auto n0 = initial_ctx.first_dummy_index_ordinal();
+    auto with_ordinal = [&initial_ctx](std::size_t n) {
+      return Context(initial_ctx).set_first_dummy_index_ordinal(n);
+    };
+
+    // this thread has read the process-wide context ...
+    CHECK(get_default_first_dummy_index_ordinal() == n0);
+    CHECK(Index::min_tmp_index() == n0);
+
+    // ... and sees every change of it, including one made on another thread
+    std::thread([&] { set_default_context(with_ordinal(n0 + 1)); }).join();
+    CHECK(get_default_first_dummy_index_ordinal() == n0 + 1);
+    CHECK(Index::min_tmp_index() == n0 + 1);
+    CHECK_NOTHROW(Index(L"i_" + std::to_wstring(n0)));
+    CHECK_THROWS_AS(Index(L"i_" + std::to_wstring(n0 + 1)), Exception);
+
+    // on a thread with a scoped context, that of the scoped context
+    {
+      auto scoped = set_scoped_default_context(with_ordinal(n0 + 2));
+      CHECK(get_default_first_dummy_index_ordinal() == n0 + 2);
+      CHECK(Index::min_tmp_index() == n0 + 2);
+    }
+    CHECK(get_default_first_dummy_index_ordinal() == n0 + 1);
+  }
 }
 
 TEST_CASE("scoped contexts", "[runtime]") {
