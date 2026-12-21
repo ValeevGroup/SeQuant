@@ -51,8 +51,6 @@ enum class Spelling {
   Named,
   // the space and instance of a named entry, without its name
   Bare,
-  // a named instance in a subspace of the space it is registered with
-  Part,
   // a space and an instance that the registry does not know
   Unregistered
 };
@@ -67,9 +65,6 @@ IndexBasis make_basis(Spelling spelling) {
       return pao;
     case Spelling::Bare:
       return IndexBasis(pao.space(), pao.basis_instance());
-    case Spelling::Part:
-      return IndexBasis(ibr.retrieve_space(L"i"),
-                        ibr.retrieve(L"μ").basis_instance());
     case Spelling::Unregistered:
       return IndexBasis(pao.space(), 1000);
   }
@@ -104,7 +99,6 @@ void index_from_basis(benchmark::State &state, Spelling spelling) {
 
 SEQUANT_NAMED_BASIS_BENCHMARK(resolve_basis, Named);
 SEQUANT_NAMED_BASIS_BENCHMARK(resolve_basis, Bare);
-SEQUANT_NAMED_BASIS_BENCHMARK(resolve_basis, Part);
 SEQUANT_NAMED_BASIS_BENCHMARK(resolve_basis, Unregistered);
 
 SEQUANT_NAMED_BASIS_BENCHMARK(index_from_basis, Space)
@@ -114,9 +108,6 @@ SEQUANT_NAMED_BASIS_BENCHMARK(index_from_basis, Named)
     ->ThreadRange(1, 16)
     ->UseRealTime();
 SEQUANT_NAMED_BASIS_BENCHMARK(index_from_basis, Bare)
-    ->ThreadRange(1, 16)
-    ->UseRealTime();
-SEQUANT_NAMED_BASIS_BENCHMARK(index_from_basis, Part)
     ->ThreadRange(1, 16)
     ->UseRealTime();
 SEQUANT_NAMED_BASIS_BENCHMARK(index_from_basis, Unregistered)
