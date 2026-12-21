@@ -751,6 +751,16 @@ struct PeakModel {
             first.inputs + second.inputs};
   }
 
+  /// Whether the sorted ranges \p a and \p b have a common element
+  static bool intersect(container::svector<size_t> const& a,
+                        container::svector<size_t> const& b) {
+    for (auto i = a.begin(), j = b.begin(); i != a.end() && j != b.end();) {
+      if (*i == *j) return true;
+      *i < *j ? ++i : ++j;
+    }
+    return false;
+  }
+
   /// The point formed by contracting \p l and \p r with CSE, in the order
   /// with the lower peak; \p footprint and \p flops are those of this
   /// contraction. The id of the root is set by the caller.
@@ -758,10 +768,15 @@ struct PeakModel {
                                     Cost const& footprint, Cost const& flops)
     requires SubnetCSE
   {
+    // without a common intermediate the second child takes what it takes alone
+    bool const share = intersect(l.tree.ids, r.tree.ids);
     auto const in_order = [&](FrontPoint const& first,
                               FrontPoint const& second) {
-      container::svector<size_t> computed = first.tree.ids;
-      Needs const b = evaluate(second.tree.nodes, 0, computed);
+      Needs b{second.peak, second.flops, second.tree.nodes.front().inputs};
+      if (share) {
+        container::svector<size_t> computed = first.tree.ids;
+        b = evaluate(second.tree.nodes, 0, computed);
+      }
       TreeNode const& a = first.tree.nodes.front();
       Cost const both =
           a.footprint + second.tree.nodes.front().footprint + footprint;
