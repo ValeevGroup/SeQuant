@@ -23,9 +23,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
@@ -654,6 +656,270 @@ inline constexpr TA::DeNest to_ta_denest(DeNest d) noexcept {
     }
   }
   return TA::TiledRange(dims.begin(), dims.end());
+}
+
+/// \brief A process map that owns a tile by its position along chosen ("key")
+///        modes only, through the ELEMENT lower bounds of its tiles along
+///        them rather than their tile indices.
+///
+/// Two arrays that carry the same key modes therefore agree on where the
+/// tiles of a given key live, whatever their other modes, the order of the key
+/// modes (the contributions of the key modes are added), and whether an array
+/// is a tile block of another (a block keeps the element bounds of its
+/// parent). See keyed_product_placement().
+class KeyedPmap final : public TA::Pmap {
+ public:
+  /// \param world the world
+  /// \param dims the modes, in order
+  /// \param is_key whether each mode is a key mode
+  KeyedPmap(TA::World& world, std::vector<TA::TiledRange1> const& dims,
+            container::svector<bool> const& is_key)
+      : TA::Pmap(world, volume(dims)),
+        weight_(dims.size()),
+        extent_(dims.size()),
+        contrib_(dims.size()) {
+    SEQUANT_ASSERT(is_key.size() == dims.size());
+    std::size_t w = 1;
+    for (std::size_t m = dims.size(); m-- != 0;) {
+      weight_[m] = w;
+      extent_[m] = static_cast<std::size_t>(dims[m].tile_extent());
+      w *= extent_[m];
+      if (!is_key[m]) continue;
+      using index1_type = TA::TiledRange1::index1_type;
+      index1_type const first = dims[m].tiles_range().first;
+      contrib_[m].reserve(extent_[m]);
+      for (std::size_t t = 0; t != extent_[m]; ++t)
+        contrib_[m].push_back(mix(static_cast<std::uint64_t>(
+            dims[m].tile(first + static_cast<index1_type>(t)).first)));
+    }
+  }
+
+  /// \return the key of the tile of ordinal \p tile: a function of the
+  ///         element lower bounds of its tiles along the key modes only, the
+  ///         same on every rank and for any number of ranks (the owner is
+  ///         the key modulo the number of ranks)
+  [[nodiscard]] std::uint64_t key(const size_type tile) const {
+    std::uint64_t sum = 0;
+    for (std::size_t m = 0; m != weight_.size(); ++m)
+      if (!contrib_[m].empty())
+        sum += contrib_[m][(tile / weight_[m]) % extent_[m]];
+    return sum;
+  }
+
+  size_type owner(const size_type tile) const override {
+    return static_cast<size_type>(key(tile) % procs_);
+  }
+  bool is_local(const size_type tile) const override {
+    return owner(tile) == rank_;
+  }
+  bool known_local_size() const override { return false; }
+
+ private:
+  static std::size_t volume(std::vector<TA::TiledRange1> const& dims) {
+    std::size_t v = 1;
+    for (auto const& d : dims) v *= static_cast<std::size_t>(d.tile_extent());
+    return v;
+  }
+  /// splitmix64 finalizer
+  static std::uint64_t mix(std::uint64_t x) {
+    x += 0x9e3779b97f4a7c15ull;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return x ^ (x >> 31);
+  }
+  std::vector<std::size_t> weight_;  ///< row-major weight of each mode
+  std::vector<std::size_t> extent_;  ///< tile extent of each mode
+  /// per key mode, per tile: its contribution to the key (empty for the
+  /// other modes)
+  std::vector<std::vector<std::uint64_t>> contrib_;
+};
+
+/// The maps on which a binary product is computed and left (see
+/// keyed_product_placement()); a null map leaves TiledArray's own choice.
+struct KeyedProductPlacement {
+  /// the map of the result (TiledArray's Expr::set_pmap())
+  std::shared_ptr<const TA::Pmap> result_pmap;
+  /// the map over the fused modes that names the rank computing each slab
+  /// (TiledArray's Expr::set_slab_pmap())
+  std::shared_ptr<const TA::Pmap> slab_pmap;
+};
+
+/// \return whether \p arr is kept on a KeyedPmap
+template <typename ArrayT>
+[[nodiscard]] bool is_keyed(ArrayT const& arr) {
+  return arr.is_initialized() &&
+         dynamic_cast<KeyedPmap const*>(arr.pmap().get()) != nullptr;
+}
+
+/// \return whether products are placed by key (keyed_product_placement()): set
+///         the environment variable SEQUANT_TA_KEYED_PMAP to anything but "0"
+///         to enable; read once
+[[nodiscard]] inline bool keyed_product_placement_enabled() {
+  static const bool enabled = [] {
+    const char* v = std::getenv("SEQUANT_TA_KEYED_PMAP");
+    return v != nullptr && std::string(v) != "0";
+  }();
+  return enabled;
+}
+
+/// \return whether the outer label \p outer is a proto-index of the inner
+///         label \p inner (the annotation of an inner index is its own label
+///         followed by those of its proto-indices, see csv_labels()); "i_1"
+///         does not match inside "i_12"
+[[nodiscard]] inline bool is_proto_of(std::string const& outer,
+                                      std::string const& inner) {
+  if (outer.empty()) return false;
+  for (auto pos = inner.find(outer, 1); pos != std::string::npos;
+       pos = inner.find(outer, pos + 1)) {
+    auto const end = pos + outer.size();
+    if (end == inner.size() ||
+        !std::isdigit(static_cast<unsigned char>(inner[end])))
+      return true;
+  }
+  return false;
+}
+
+/// What keyed_product_decision() decides for a binary product
+struct KeyedProductDecision {
+  /// per outer mode of the result, in its order: whether it is a key mode of
+  /// the result (one of its inner modes depends on it)
+  container::svector<bool> result_key;
+  /// per outer mode of the result: whether it is fused (an outer mode of
+  /// both operands as well)
+  container::svector<bool> fused;
+  /// per outer mode of the result: whether it is a key mode of the left
+  /// operand, the right operand or the result
+  container::svector<bool> any_key;
+  /// the result goes on a KeyedPmap of its key modes (result_key)
+  bool result_by_key = false;
+  /// the slabs are computed on a KeyedPmap of the fused modes, keyed on
+  /// those that are a key mode of any of the three (any_key)
+  bool slabs_by_key = false;
+};
+
+/// \brief The keyed placement of a binary product, from its annotations
+///        alone (no world, no environment; see keyed_product_placement()).
+///
+/// The key modes of an array are its outer modes that its inner
+/// (proto-indexed) modes depend on: in a tensor of tensors `I(i,j,K;a<i,j>)`
+/// they are `i` and `j`. The slabs of a product whose fused (Hadamard) outer
+/// modes include every key mode among the result's outer modes are computed
+/// by key, if an operand is kept by key already: computing by key pulls
+/// every operand to the key map, which arrays kept elsewhere (leaves, values
+/// read back from disk) should not pay at every product that uses them. The
+/// result goes on its key map if it has key modes and either its slabs are
+/// computed by key or it has no fused modes: a product with fused modes that
+/// cannot be computed by key keeps TiledArray's result map, since moving its
+/// result to the key map afterwards would cost as much as the result.
+/// \param lannot,rannot,cannot the annotations of the left and right operands
+///        and of the result (`outer,...[;inner,...]`)
+/// \param any_operand_keyed whether an operand is kept on a KeyedPmap
+[[nodiscard]] inline KeyedProductDecision keyed_product_decision(
+    std::string const& lannot, std::string const& rannot,
+    std::string const& cannot, bool any_operand_keyed) {
+  KeyedProductDecision d;
+  auto const lo = outer_annot_labels(lannot);
+  auto const ro = outer_annot_labels(rannot);
+  auto const co = outer_annot_labels(cannot);
+  auto const li = inner_annot_labels(lannot);
+  auto const ri = inner_annot_labels(rannot);
+  auto const ci = inner_annot_labels(cannot);
+  auto const proto_in = [](std::string const& lbl,
+                           container::svector<std::string> const& inner) {
+    return std::any_of(inner.begin(), inner.end(), [&](std::string const& in) {
+      return is_proto_of(lbl, in);
+    });
+  };
+  bool any_result_key = false, any_fused = false, any_slab_key = false,
+       all_keys_fused = true;
+  for (auto const& lbl : co) {
+    bool const result_key = proto_in(lbl, ci);
+    bool const fused = find_position(lo, lbl).has_value() &&
+                       find_position(ro, lbl).has_value();
+    bool const key = result_key || proto_in(lbl, li) || proto_in(lbl, ri);
+    d.result_key.push_back(result_key);
+    d.fused.push_back(fused);
+    d.any_key.push_back(key);
+    any_result_key = any_result_key || result_key;
+    any_fused = any_fused || fused;
+    if (key && fused) any_slab_key = true;
+    if (key && !fused) all_keys_fused = false;
+  }
+  d.slabs_by_key = any_slab_key && all_keys_fused && any_operand_keyed;
+  d.result_by_key = any_result_key && (d.slabs_by_key || !any_fused);
+  return d;
+}
+
+/// \brief The maps on which to compute a binary product and leave its result,
+///        by key (see keyed_product_decision()).
+///
+/// The result map is a KeyedPmap over the result's outer modes, keyed on its
+/// key modes; the slab map a KeyedPmap over the fused modes in the result's
+/// order (as TiledArray's set_slab_pmap() takes them). Each changes where
+/// tiles are computed and kept, never a value.
+/// \param world the world the result is evaluated in
+/// \param ltr,rtr the outer tiled ranges of the left and right operands, as
+///        their expressions see them (a block keeps its element bounds)
+/// \param lannot,rannot,cannot the annotations of the operands and the result
+/// \param any_operand_keyed whether an operand is kept on a KeyedPmap (see
+///        is_keyed())
+/// \return the maps to request (place_product_by_key()); both null if
+///         placement by key is disabled (keyed_product_placement_enabled()),
+///         there is one rank, or the decision places nothing
+[[nodiscard]] inline KeyedProductPlacement keyed_product_placement(
+    TA::World& world, TA::TiledRange const& ltr, std::string const& lannot,
+    TA::TiledRange const& rtr, std::string const& rannot,
+    std::string const& cannot, bool any_operand_keyed) {
+  KeyedProductPlacement place;
+  if (!keyed_product_placement_enabled() || world.size() == 1) return place;
+  auto const d =
+      keyed_product_decision(lannot, rannot, cannot, any_operand_keyed);
+#ifndef TILEDARRAY_HAS_EXPR_SLAB_PMAP
+  // TiledArray cannot compute the slabs by key: a product with fused modes
+  // keeps its maps (see keyed_product_decision())
+  if (d.slabs_by_key) return place;
+#endif
+  if (!d.result_by_key && !d.slabs_by_key) return place;
+  auto const lo = outer_annot_labels(lannot);
+  auto const ro = outer_annot_labels(rannot);
+  auto const co = outer_annot_labels(cannot);
+  std::vector<TA::TiledRange1> dims;
+  dims.reserve(co.size());
+  for (auto const& lbl : co) {
+    if (auto const i = find_position(lo, lbl))
+      dims.push_back(ltr.dim(*i));
+    else if (auto const j = find_position(ro, lbl))
+      dims.push_back(rtr.dim(*j));
+    else
+      return place;  // not a product of these operands: no placement
+  }
+  if (d.result_by_key)
+    place.result_pmap = std::make_shared<KeyedPmap>(world, dims, d.result_key);
+  if (d.slabs_by_key) {
+    std::vector<TA::TiledRange1> fused_dims;
+    container::svector<bool> fused_key;
+    for (std::size_t m = 0; m != co.size(); ++m) {
+      if (!d.fused[m]) continue;
+      fused_dims.push_back(dims[m]);
+      fused_key.push_back(d.any_key[m]);
+    }
+    place.slab_pmap = std::make_shared<KeyedPmap>(world, fused_dims, fused_key);
+  }
+  return place;
+}
+
+/// Requests the placement \p place on the product expression \p e: its result
+/// map (TiledArray's Expr::set_pmap()) and, where TiledArray has it, its slab
+/// map (Expr::set_slab_pmap()); a null map requests nothing. Only the ranks
+/// that compute and keep the tiles change, not the values.
+/// \return \p e
+template <typename E>
+decltype(auto) place_product_by_key(E&& e, KeyedProductPlacement const& place) {
+  if (place.result_pmap) e.set_pmap(place.result_pmap);
+#ifdef TILEDARRAY_HAS_EXPR_SLAB_PMAP
+  if (place.slab_pmap) e.set_slab_pmap(place.slab_pmap);
+#endif
+  return std::forward<E>(e);
 }
 
 /// Map a contiguous element range `[elem_lo, elem_hi)` on a mode's TiledRange1
@@ -2492,6 +2758,14 @@ class ResultTensorTA final : public Result {
            detail::ta_placement_tag(view_base(), !has_value());
   }
 
+  /// whether the array whose tiles an expression of this result reads is
+  /// kept on a detail::KeyedPmap: the held value, else the parent of the
+  /// pending view (an alias, never keyed, for a doublet slice or a time
+  /// reversal that exchanges halves)
+  [[nodiscard]] bool on_keyed_pmap() const {
+    return detail::is_keyed(view_base());
+  }
+
   /// Hands \p f the TiledArray expression of this result's value for the
   /// logical annotation \p annot: `value(annot)` when the value is held, else
   /// the parent array with the pending view folded in -- its modes relabeled,
@@ -3338,6 +3612,12 @@ class ResultTensorOfTensorTA final : public Result {
            detail::ta_placement_tag(view_base(), !has_value());
   }
 
+  /// whether the array whose tiles an expression of this result reads is
+  /// kept on a detail::KeyedPmap (see the flat result's on_keyed_pmap())
+  [[nodiscard]] bool on_keyed_pmap() const {
+    return detail::is_keyed(view_base());
+  }
+
   /// the STORED annotation for the logical nested annotation \p logical
   [[nodiscard]] std::string translate(std::string const& logical) const {
     if (has_value()) return logical;
@@ -4027,23 +4307,43 @@ class ResultTensorOfTensorTA final : public Result {
   /// produced in the natural one and permuted into place.
   /// With a result shape \p shape the product is assigned with it imposed;
   /// a product that needs an inner reorder takes no shape (the caller
-  /// declines it before).
+  /// declines it before). The product is computed and left on the maps
+  /// \p place (detail::place_product_by_key()).
   template <typename ResultArrayT, typename L, typename R>
   static void emit_product(ResultArrayT& result, L&& le, R&& re,
                            annot_wrap const& a,
-                           TA::SparseShape<float> const* shape) {
+                           TA::SparseShape<float> const* shape,
+                           detail::KeyedProductPlacement const& place) {
     if (!detail::tot_product_needs_inner_reorder(a.lannot, a.rannot,
                                                  a.this_annot)) {
-      detail::assign_product(result, a.this_annot, le * re, shape);
+      detail::assign_product(result, a.this_annot,
+                             detail::place_product_by_key(le * re, place),
+                             shape);
       return;
     }
     SEQUANT_ASSERT(!shape && "a shaped product with an inner reorder");
     auto const natural =
         detail::tot_product_natural_annot(a.lannot, a.rannot, a.this_annot);
     ResultArrayT tmp;
-    tmp(natural) = le * re;
+    // the placement names outer modes only, which the two layouts share; the
+    // inner reorder below keeps the outer layout, and with it the map
+    tmp(natural) = detail::place_product_by_key(le * re, place);
     ::sequant::detail::drain_lazy_cleanup(tmp);
     result(a.this_annot) = tmp(natural);
+  }
+
+  /// detail::keyed_product_placement() of the product of \p x and \p y for
+  /// the annotations \p a, from the arrays their expressions read: to be
+  /// called once the product's operands are in hand (a pending view that
+  /// had to be applied first has been)
+  template <typename Y>
+  [[nodiscard]] static detail::KeyedProductPlacement keyed_placement_of(
+      this_type const& x, Y const& y, annot_wrap const& a) {
+    if (!detail::keyed_product_placement_enabled()) return {};
+    return detail::keyed_product_placement(
+        TA::get_default_world(), x.logical_trange(), a.lannot,
+        y.logical_trange(), a.rannot, a.this_annot,
+        x.on_keyed_pmap() || y.on_keyed_pmap());
   }
 
   [[nodiscard]] ResultPtr prod(Result const& other,
@@ -4154,7 +4454,8 @@ class ResultTensorOfTensorTA final : public Result {
       try {
         detail::with_nested_product_operands(
             lx, a.lannot, ly, a.rannot, [&](auto&& le, auto&& re) {
-              emit_product(result, le, re, a, shape);
+              emit_product(result, le, re, a, shape,
+                           keyed_placement_of(lx, ly, a));
             });
       } catch (std::exception const& ex) {
         throw std::runtime_error(describe(ex.what()));
@@ -4179,8 +4480,10 @@ class ResultTensorOfTensorTA final : public Result {
       try {
         detail::with_nested_product_operands(
             lx, a.lannot, ly, a.rannot, [&](auto&& le, auto&& re) {
-              detail::assign_product(result, a.this_annot, le.dot_inner(re),
-                                     shape);
+              auto const place = keyed_placement_of(lx, ly, a);
+              detail::assign_product(
+                  result, a.this_annot,
+                  detail::place_product_by_key(le.dot_inner(re), place), shape);
             });
       } catch (std::exception const& ex) {
         throw std::runtime_error(describe(ex.what()));
@@ -4204,7 +4507,8 @@ class ResultTensorOfTensorTA final : public Result {
       try {
         detail::with_nested_product_operands(
             lx, a.lannot, ly, a.rannot, [&](auto&& le, auto&& re) {
-              emit_product(result, le, re, a, shape);
+              emit_product(result, le, re, a, shape,
+                           keyed_placement_of(lx, ly, a));
             });
       } catch (std::exception const& ex) {
         throw std::runtime_error(describe(ex.what()));

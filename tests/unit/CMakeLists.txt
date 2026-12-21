@@ -141,6 +141,7 @@ if (SEQUANT_HAS_TILEDARRAY)
         "test_eval_ta_batched_external.cpp"
         "test_eval_ta_doublets.cpp"
         "test_eval_ta_evaluators.cpp"
+        "test_eval_ta_keyed_pmap.cpp"
         "test_eval_ta_lazy_views.cpp"
         "test_eval_ta_ordered.cpp"
         "test_eval_ta_shapes.cpp"
