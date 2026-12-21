@@ -3,6 +3,7 @@
 
 #include <SeQuant/core/expr_fwd.hpp>
 #include <SeQuant/core/optimize/options.hpp>
+#include <SeQuant/core/rational.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -151,6 +152,7 @@ struct GlobalOptimizationOptions {
   bool fuse_permuted_terms = false;
 };
 
+/// The costs are exact, in units of the objective function.
 struct GlobalOptimizationReport {
   /// Seed of the random number generator (0 if none was used)
   std::uint64_t seed = 0;
@@ -172,16 +174,16 @@ struct GlobalOptimizationReport {
   /// Cost of all distinct subexpressions after the first pass, in which the
   /// terms are optimized one after the other, each against the subexpressions
   /// the previous ones compute (what sequential optimization achieves)
-  double cost_standalone = 0;
+  sequant::intmax_t cost_standalone = 0;
   /// The same after the global optimization
-  double cost_global = 0;
+  sequant::intmax_t cost_global = 0;
   /// Stage-1 diagnostics: subnetworks that occur in >= 2 terms, how many of
   /// them were factorized in more than one way, and the cost of the distinct
   /// factorizations vs. one (the cheapest) factorization per subnetwork
   std::size_t n_shared_nets = 0;
   std::size_t n_shared_nets_split = 0;
-  double cost_split_distinct = 0;
-  double cost_split_best = 0;
+  sequant::intmax_t cost_split_distinct = 0;
+  sequant::intmax_t cost_split_best = 0;
 };
 
 /// Jointly optimizes the factorization of the summands of all \p roots such

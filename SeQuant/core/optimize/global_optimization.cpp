@@ -646,7 +646,7 @@ GlobalOptimizationReport global_optimize(
     index_term(ti);
     claim(t);
   }
-  report.cost_standalone = total.convert_to<double>();
+  report.cost_standalone = total;
   // Only subnetworks of at least two terms can be shared
   std::unordered_map<std::size_t, std::vector<std::size_t>> net_terms;
   for (std::size_t ti = 0; ti < s.terms.size(); ++ti)
@@ -687,8 +687,8 @@ GlobalOptimizationReport global_optimize(
         if (first || c < best) best = c;
         first = false;
       }
-      report.cost_split_distinct += sum.convert_to<double>();
-      report.cost_split_best += best.convert_to<double>();
+      report.cost_split_distinct += sum;
+      report.cost_split_best += best;
     }
   }
 
@@ -1398,7 +1398,7 @@ GlobalOptimizationReport global_optimize(
     best_total = winner.cost;
   }
 
-  report.cost_global = best_total.convert_to<double>();
+  report.cost_global = best_total;
   for (const FusionGroup& group : s.groups)
     if (s.terms[group.fused].active) ++report.n_fused_groups;
 

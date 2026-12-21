@@ -85,8 +85,9 @@ static void global_optimize_cc_residuals(benchmark::State &state,
 
     benchmark::DoNotOptimize(roots);
   }
-  state.counters["cost_standalone"] = report.cost_standalone;
-  state.counters["cost_global"] = report.cost_global;
+  state.counters["cost_standalone"] =
+      report.cost_standalone.convert_to<double>();
+  state.counters["cost_global"] = report.cost_global.convert_to<double>();
 }
 
 BENCHMARK_CAPTURE(global_optimize_cc_residuals, coordinate_descent,
