@@ -98,8 +98,14 @@ void add_ao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
 /// basis spans must be registered. Each basis is an instance of its own,
 /// counting down from \p instance in the order above: one AO basis is not the
 /// part of another in a subspace, since the other AOs of a union overlap with
-/// that subspace. A basis whose instance is already named over the space, a
-/// space that includes it or one it includes is rejected, as by
+/// that subspace. The instances so taken (up to six, \p instance down to
+/// \p instance - 5) can no longer serve as unnamed instances of these spaces
+/// or their subspaces: an index given one over a subspace is taken as the part
+/// of the AO basis there, and is rejected unless that part is registered (see
+/// IndexBasisRegistry::resolve()). Keep \p instance clear of the instance
+/// numbers the program uses otherwise (e.g. for CSVs); the default is. A
+/// basis whose instance is already named over the space, a space that
+/// includes it or one it includes is rejected, as by
 /// add_ao_basis(ibr, spin_any). An integer third argument still selects this
 /// overload
 /// (`add_ao_basis(ibr, spin_any, 1)` is \p vbs); an instance cannot be given
