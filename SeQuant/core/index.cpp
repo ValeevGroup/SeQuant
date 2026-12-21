@@ -25,7 +25,7 @@ std::wstring Index::to_latex() const noexcept {
   const auto instance = basis_->unnamed_instance();
   if (has_proto_indices() || instance) {
     protos += L"^{";
-    for (auto &&pidx : proto_indices()) protos += pidx.to_latex();
+    for (auto&& pidx : proto_indices()) protos += pidx.to_latex();
     if (instance) protos += basis_->instance_suffix();
     protos += L"}";
   }
@@ -75,7 +75,7 @@ Index::obtain_default_index_registry() {
   return get_default_index_basis_registry();
 }
 
-const IndexBasis &Index::normalized(const IndexBasis &basis) {
+const IndexBasis& Index::normalized(const IndexBasis& basis) {
   // a named basis is an entry of a registry already, and a basis without an
   // instance is that of its space
   if (basis.has_name() || !basis.has_basis_instance()) return intern(basis);
