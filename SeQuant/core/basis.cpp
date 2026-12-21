@@ -62,7 +62,7 @@ struct FullEqual {
 struct FullHash {
   std::size_t operator()(const IndexBasis& b) const {
     std::size_t result = hash_value(b);
-    hash::combine(result, b.name());
+    if (b.has_name()) hash::combine(result, b.name());
     hash::combine(result, b.space().dimension());
     hash::combine(result, static_cast<int>(b.space().field()));
     hash::combine(result, b.own_extent().value_or(0));
