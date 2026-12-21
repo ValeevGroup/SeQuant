@@ -169,9 +169,20 @@ void add_ao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
     if (vbs)  // VABS+ = VBS+ + ABS
       bases.emplace_back(L"Ρ", union_space(L"Ρ", vbs_plus, abs_space));
   }
-  require_unregistered(*ibr, "add_ao_basis", bases, instance);
-  for (const auto& [label, space] : bases)
-    ibr->add(label, space, instance, {.metric = IndexBasisMetric::General});
+  // each basis is an instance of its own: with one instance an AO basis
+  // would be the part of the union bases in its space, i.e. the other AOs of
+  // a union would have no overlap with that space
+  using instance_type = IndexBasis::instance_type;
+  const auto last = static_cast<instance_type>(bases.size() - 1);
+  if (instance < std::numeric_limits<instance_type>::min() + last)
+    throw Exception("add_ao_basis: instance " + std::to_string(instance) +
+                    " leaves no room below it for the instances of the " +
+                    std::to_string(bases.size()) + " AO bases");
+  for (instance_type i = 0; i <= last; ++i)
+    require_unregistered(*ibr, "add_ao_basis", {bases[i]}, instance - i);
+  for (instance_type i = 0; i <= last; ++i)
+    ibr->add(bases[i].first, bases[i].second, instance - i,
+             {.metric = IndexBasisMetric::General});
 }
 
 void add_ao_spaces(std::shared_ptr<IndexBasisRegistry>& ibr,

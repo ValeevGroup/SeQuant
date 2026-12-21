@@ -724,12 +724,35 @@ TEST_CASE("index_space", "[elements]") {
     CHECK(vbs->retrieve(L"μ").space() == vbs->retrieve_space(L"m"));
     CHECK(vbs->retrieve(L"Α").space() == vbs->retrieve_space(L"e"));
     CHECK(vbs->retrieve(L"Γ").space() == vbs->retrieve_space(L"p"));
+    // each is an instance of its own, so μ and Α are not the parts of Γ in
+    // m and e
+    CHECK(vbs->retrieve(L"μ").basis_instance() ==
+          mbpt::default_ao_basis_instance);
+    CHECK(vbs->retrieve(L"Α").basis_instance() ==
+          mbpt::default_ao_basis_instance - 1);
+    CHECK(vbs->retrieve(L"Γ").basis_instance() ==
+          mbpt::default_ao_basis_instance - 2);
+    CHECK(vbs->is_unregistered_part(IndexBasis{
+        vbs->retrieve_space(L"m"), vbs->retrieve(L"Γ").basis_instance()}));
     auto abs = sequant::mbpt::make_F12_sr_spaces();
     REQUIRE_NOTHROW(mbpt::add_ao_basis(abs, mbpt::Spin::any, /*vbs=*/false,
                                        /*abs=*/true));
     CHECK(abs->retrieve(L"μ").space() == abs->retrieve_space(L"p"));
     CHECK(abs->retrieve(L"σ").space() == abs->retrieve_space(L"α'"));
     CHECK(abs->retrieve(L"ρ").space() == abs->retrieve_space(L"κ"));
+    for (const auto* part : {L"p", L"α'"}) {
+      CAPTURE(part);
+      CHECK(abs->is_unregistered_part(IndexBasis{
+          abs->retrieve_space(part), abs->retrieve(L"ρ").basis_instance()}));
+    }
+    // no room below the instance for the other bases
+    auto low = sequant::mbpt::make_F12_sr_spaces();
+    CHECK_THROWS_WITH(
+        mbpt::add_ao_basis(
+            low, mbpt::Spin::any, false, true,
+            std::numeric_limits<IndexBasis::instance_type>::min() + 1),
+        Catch::Matchers::ContainsSubstring("leaves no room"));
+    CHECK_FALSE(low->contains(L"μ"));
     // ... but no m + α', which ρ spans with both, and a failure registers
     // nothing
     auto both = sequant::mbpt::make_F12_sr_spaces();
