@@ -1499,7 +1499,8 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
           sequant::detail::apply_index_replacement_rules(
               product_ptr, replacement_rules, all_indices);
         }
-        // an external index keeps its label in any other slot, e.g. an aux one
+        // an external or a projected index keeps its label in any other
+        // slot, e.g. an aux one
         if (!rdm_replacement_rules.empty()) {
           for (auto& factor : product_ptr->factors()) {
             if (!factor->is<AbstractTensor>()) continue;
