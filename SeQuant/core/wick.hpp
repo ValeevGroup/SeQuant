@@ -1824,10 +1824,7 @@ class WickTheorem {
     }
 
     auto project = [&](const Index &idx) {
-      const Index projection = detail::projected_on(*ibr, qpspace_common, idx);
-      return Index::make_tmp_index(projection.basis(),
-                                   projection.proto_indices(),
-                                   projection.symmetric_proto_indices());
+      return detail::tmp_projected_on(*ibr, qpspace_common, idx);
     };
 
     std::optional<Index> left_qp_idx;

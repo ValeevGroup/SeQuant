@@ -40,6 +40,13 @@ Index projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
                      idx.symmetric_proto_indices());
 }
 
+Index tmp_projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
+                       const Index &idx) {
+  const Index projection = projected_on(ibr, sp, idx);
+  return Index::make_tmp_index(projection.basis(), projection.proto_indices(),
+                               projection.symmetric_proto_indices());
+}
+
 ExprPtr projection_relation(const IndexBasisRegistry &ibr, const Index &bra,
                             const Index &ket) {
   return ibr.is_projection_on_own_basis(bra.basis(), ket.basis())

@@ -403,6 +403,26 @@ TEST_CASE("mbpt multireference regressions", "[mbpt]") {
     CHECK(protoindexed == 1);
   }
 
+  SECTION("an RDM index in a basis with no part in the active space") {
+    // the AO basis μ is named over p only: an AO index is projected on the
+    // own basis of the active space, and keeps its label outside the RDM
+    auto ibr = make_mr_spaces();
+    add_ao_basis(ibr, Spin::any);
+    auto ao_ctx = get_default_context();
+    ao_ctx.set(std::move(ibr));
+    auto ao_resetter = set_scoped_default_context(ao_ctx);
+    const Index m1(L"μ_1"), m2(L"μ_2");
+    ExprPtr r;
+    REQUIRE_NOTHROW(r = tensor::ref_av(ex<Tensor>(L"f", bra{m1}, ket{m2}) *
+                                       ex<FNOperator>(cre{m1}, ann{m2})));
+    CHECK(serialize(r) ==
+          L"γ{u_1;u_2}:N-C-S * f{μ_2;μ_1}:N-N-N * "
+          L"s{μ_1;u_1}:N-C-S * s{u_2;μ_2}:N-C-S");
+    // an index in the bra and the ket of the RDM cannot be projected once
+    CHECK_THROWS_AS(tensor::ref_av(ex<FNOperator>(cre{m1}, ann{m1})),
+                    Exception);
+  }
+
   SECTION("named indices must include every external bra/ket index") {
     if (assert_behavior() != AssertBehavior::Abort) {
       auto opts = CanonicalizeOptions::default_options();

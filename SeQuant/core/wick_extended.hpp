@@ -39,6 +39,11 @@ void assert_protoindexed_not_active(const IndexBasisRegistry &ibr,
 Index projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
                    const Index &idx);
 
+/// @return a globally-unique temporary index (see Index::make_tmp_index())
+/// that projects @p idx on its subspace @p sp (see projected_on())
+Index tmp_projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
+                       const Index &idx);
+
 /// @return what relates an index to its projection on a subspace (see
 /// projected_on()), one of which is @p bra and the other @p ket : a Kronecker
 /// delta if the projection is in the basis of the index, else their overlap
