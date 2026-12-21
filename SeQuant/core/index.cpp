@@ -72,7 +72,7 @@ std::string Index::to_string() const { return toUtf8(this->label()); }
 
 std::shared_ptr<const IndexBasisRegistry>
 Index::obtain_default_index_registry() {
-  return get_default_context().index_basis_registry();
+  return get_default_index_basis_registry();
 }
 
 Index Index::replace_basis_instance(
