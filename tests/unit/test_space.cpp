@@ -674,7 +674,12 @@ TEST_CASE("index_space", "[elements]") {
     // ordering: after every other basis of p
     CHECK((IndexBasis{p} < ao && IndexBasis{p, 0} < ao &&
            IndexBasis{p, 10} < ao));
-    CHECK(Index(ibr->retrieve_space(L"i"), 1) < Index(ao, 1));
+    {
+      auto ctx = set_scoped_default_context(
+          Context({.index_basis_registry_shared_ptr = ibr,
+                   .vacuum = Vacuum::SingleProduct}));
+      CHECK(Index(ibr->retrieve_space(L"i"), 1) < Index(ao, 1));
+    }
 
     // with a CABS the OBS AOs span the complete space less it: p, not κ
     auto f12 = sequant::mbpt::make_F12_sr_spaces();
@@ -856,7 +861,12 @@ TEST_CASE("index_space", "[elements]") {
     // ordering: after every basis of a (I2), between i and Κ as before
     CHECK((IndexBasis{uocc} < pao && IndexBasis{uocc, 0} < pao &&
            IndexBasis{uocc, 10} < pao));
-    CHECK(Index(ibr->retrieve_space(L"i"), 1) < Index(pao, 1));
+    {
+      auto ctx = set_scoped_default_context(
+          Context({.index_basis_registry_shared_ptr = ibr,
+                   .vacuum = Vacuum::SingleProduct}));
+      CHECK(Index(ibr->retrieve_space(L"i"), 1) < Index(pao, 1));
+    }
     // the label is taken
     CHECK_THROWS(mbpt::add_pao_basis(ibr, mbpt::Spin::any));
     // the deprecated spelling registers the same entry

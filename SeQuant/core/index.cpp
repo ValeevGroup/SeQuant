@@ -5,6 +5,7 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
 #include <format>
@@ -76,10 +77,17 @@ Index::obtain_default_index_registry() {
 }
 
 const IndexBasis& Index::normalized(const IndexBasis& basis) {
-  // a named basis is an entry of a registry already, and a basis without an
-  // instance is that of its space
-  if (basis.has_name() || !basis.has_basis_instance()) return intern(basis);
-  return intern(default_registry_resolved(basis));
+  // the basis of a space, without an instance, has nothing to look up
+  if (!basis.has_basis_instance()) return intern(basis);
+  // the name and the metadata are the registry's to give, whatever @p basis
+  // carries
+  IndexBasis known = default_registry_resolved(
+      IndexBasis(basis.space(), basis.basis_instance()));
+  if (basis.has_name() && !known.has_name())
+    throw Exception("Index: the basis '" + toUtf8(basis.name()) +
+                    "' is not known to the index basis registry of the "
+                    "default Context");
+  return intern(known);
 }
 
 Index Index::replace_basis_instance(

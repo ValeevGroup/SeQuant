@@ -35,6 +35,8 @@ namespace sequant {
 /// one-to-one within a space (see IndexBasisRegistry::resolve()), and an
 /// Index holds its basis as the default registry knows it, so it carries the
 /// name and the metadata however the basis was given to it.
+/// A named basis that the default registry does not know cannot be given
+/// to an Index (it throws).
 ///
 /// A basis has an extent (the number of functions in it), a metric (whether it
 /// is orthonormal) and a scalar field. Like the name, these describe the

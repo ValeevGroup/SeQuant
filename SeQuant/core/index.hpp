@@ -214,6 +214,9 @@ class Index {
 
   // clang-format off
   /// @name constructors from an IndexBasis
+  /// The basis is taken as the registry of the default Context knows its
+  /// space and instance, so it must be known there if it has a name: these
+  /// throw Exception for a named basis of another registry
   /// @{
   // clang-format on
 
@@ -1053,10 +1056,13 @@ class Index {
   static std::shared_ptr<const IndexBasisRegistry>
   obtain_default_index_registry();
 
-  /// @return the interned basis that the default registry knows @p basis as
-  /// (see IndexBasisRegistry::resolve()), so that an Index never holds a
-  /// basis without the name and the metadata that its space and instance
-  /// are registered with
+  /// @return the interned basis that the default registry knows the space
+  /// and instance of @p basis as (see IndexBasisRegistry::resolve()), so that
+  /// an Index never holds a basis without the name and the metadata they are
+  /// registered with, nor with another's
+  /// @throw Exception if @p basis has a name but the default registry does
+  /// not name its space and instance, or if IndexBasisRegistry::resolve()
+  /// throws
   static const IndexBasis &normalized(const IndexBasis &basis);
 
   /// moves this index into @p space, keeping its basis instance; resets the

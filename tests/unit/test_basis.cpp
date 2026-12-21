@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "catch2_sequant.hpp"
 
@@ -776,15 +777,16 @@ TEST_CASE("index-basis-named", "[elements][index][basis]") {
     CHECK(memo.replace_basis_instance(1).full_label() == L"a_3<;1>");
   }
 
-  // the name travels with the basis, whatever registry is current when the
-  // index is printed (the nested scope is a thread-local overlay, #655)
+  // an index keeps its basis, whatever registry is current when it is
+  // printed (the nested scope is a thread-local overlay, #655), but a new
+  // index takes a named basis from the current registry only
   {
     auto plain = set_scoped_default_context(
         Context({.index_basis_registry_shared_ptr = mbpt::make_min_sr_spaces(),
                  .vacuum = Vacuum::SingleProduct}));
     CHECK(Index(m3).label() == L"μ̃_3");
-    CHECK(Index(pao, 3).full_label() == L"μ̃_3");
-    CHECK(Index(pao, 3).basis().base_key() == L"μ̃");
+    CHECK_THROWS_WITH(Index(pao, 3),
+                      Catch::Matchers::ContainsSubstring("is not known"));
   }
 }
 
