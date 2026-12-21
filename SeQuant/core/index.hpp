@@ -214,18 +214,21 @@ class Index {
 
   // clang-format off
   /// @name constructors from an IndexBasis
+  /// The basis is taken as the registry of the default Context knows its
+  /// space and instance, so it must be known there if it has a name: these
+  /// throw Exception for a named basis of another registry
   /// @{
   // clang-format on
 
   /// @param basis the IndexBasis
-  explicit Index(const IndexBasis &basis) : basis_(&intern(basis)) {
+  explicit Index(const IndexBasis &basis) : basis_(&normalized(basis)) {
     check_nonreserved();
   }
 
   /// @param basis the IndexBasis
   /// @param ord the index ordinal
   Index(const IndexBasis &basis, meta::integral auto ord)
-      : basis_(&intern(basis)), ordinal_(pack_ordinal(to_ordinal(ord))) {
+      : basis_(&normalized(basis)), ordinal_(pack_ordinal(to_ordinal(ord))) {
     check_nonreserved();
   }
 
@@ -233,7 +236,7 @@ class Index {
   /// @param ord the index ordinal
   template <meta::integral I>
   Index(const IndexBasis &basis, std::optional<I> ord)
-      : basis_(&intern(basis)), ordinal_(pack_ordinal(ord)) {
+      : basis_(&normalized(basis)), ordinal_(pack_ordinal(ord)) {
     check_nonreserved();
   }
 
@@ -777,7 +780,6 @@ class Index {
     for (const Index &idx : protoindex_range)
       if (idx.basis().has_basis_instance()) {
         hash::combine(result, int64_t(*idx.basis().basis_instance()));
-        if (idx.basis().has_name()) hash::combine(result, idx.basis().name());
       }
     return result;
   }
@@ -797,7 +799,6 @@ class Index {
     if (has_proto_indices()) hash::combine(result, int64_t(space().attr()));
     if (basis_->has_basis_instance()) {
       hash::combine(result, int64_t(*basis_->basis_instance()));
-      if (basis_->has_name()) hash::combine(result, basis_->name());
     }
     return result;
   }
@@ -1002,7 +1003,7 @@ class Index {
   // this ctor is only used by make_tmp_index and IndexFactory and bypasses
   // check for nontmp index
   Index(const IndexBasis &basis, ordinal_type ordinal, IndexFactoryTag)
-      : basis_(&intern(basis)), ordinal_(ordinal), proto_indices_() {}
+      : basis_(&normalized(basis)), ordinal_(ordinal), proto_indices_() {}
 
   /// @param interned_basis a basis returned by intern()
   Index(const IndexBasis *interned_basis, std::optional<ordinal_type> ordinal,
@@ -1013,7 +1014,7 @@ class Index {
 
   /// @return true if @c index1 is identical to @c index2 , i.e. they belong to
   /// the same space, they have the same label, the same proto-indices (if
-  /// any), and the same basis (instance and name, or none)
+  /// any), and the same basis (instance, or none)
   friend bool operator==(const Index &i1, const Index &i2) noexcept {
     return (i1.basis_ == i2.basis_ || i1.basis() == i2.basis()) &&
            (i1.space().attr() != default_space_attr ||
@@ -1033,7 +1034,7 @@ class Index {
 
   /// The canonical order of Index objects is
   /// lexicographical, first by qns, then by space, then by ordinal, then by
-  /// protoindices (if any), then by basis (instance, then name, if any)
+  /// protoindices (if any), then by basis instance (if any)
   friend std::strong_ordering operator<=>(const Index &i1,
                                           const Index &i2) noexcept {
     using SO = std::strong_ordering;
@@ -1054,6 +1055,15 @@ class Index {
 
   static std::shared_ptr<const IndexBasisRegistry>
   obtain_default_index_registry();
+
+  /// @return the interned basis that the default registry knows the space
+  /// and instance of @p basis as (see IndexBasisRegistry::resolve()), so that
+  /// an Index never holds a basis without the name and the metadata they are
+  /// registered with, nor with another's
+  /// @throw Exception if @p basis has a name but the default registry does
+  /// not name its space and instance, or if IndexBasisRegistry::resolve()
+  /// throws
+  static const IndexBasis &normalized(const IndexBasis &basis);
 
   /// moves this index into @p space, keeping its basis instance; resets the
   /// memoized labels
@@ -1224,7 +1234,6 @@ inline auto hash_value(const Index &idx) {
   if (idx.ordinal()) hash::combine(val, idx.ordinal().value());
   if (idx.basis().has_basis_instance()) {
     hash::combine(val, *idx.basis().basis_instance());
-    if (idx.basis().has_name()) hash::combine(val, idx.basis().name());
   }
   return val;
 }

@@ -270,7 +270,10 @@ static const Context& cached_default_context(Statistics s) {
 }
 #endif
 
-Context get_default_context_snapshot(Statistics s) {
+/// @return the default Context for Statistics @p s, read without the lock that
+/// guards the process-wide contexts unless they changed since this thread's
+/// previous read; valid until this thread's next call
+static const Context& default_context_for_read(Statistics s) {
 #ifdef SEQUANT_CONTEXT_MANIPULATION_THREADSAFE
   // a scoped context is thread-local, hence needs no lock
   if (detail::implicit_context_overlay<container::map<Statistics, Context>>())
@@ -281,23 +284,35 @@ Context get_default_context_snapshot(Statistics s) {
 #endif
 }
 
+Context get_default_context_snapshot(Statistics s) {
+  return default_context_for_read(s);
+}
+
 std::shared_ptr<const IndexBasisRegistry> get_default_index_basis_registry(
     Statistics s) {
-#ifdef SEQUANT_CONTEXT_MANIPULATION_THREADSAFE
-  // a scoped context is thread-local, hence needs no lock
-  if (detail::implicit_context_overlay<container::map<Statistics, Context>>())
-    return get_default_context(s).index_basis_registry();
-  return cached_default_context(s).index_basis_registry();
-#else
-  return get_default_context(s).index_basis_registry();
-#endif
+  return default_context_for_read(s).index_basis_registry();
+}
+
+std::size_t get_default_first_dummy_index_ordinal(Statistics s) {
+  return default_context_for_read(s).first_dummy_index_ordinal();
 }
 
 IndexBasis default_registry_resolved(const IndexBasis& basis) {
   if (!basis.has_basis_instance()) return basis;
-  if (auto registry = get_default_index_basis_registry())
+  // read through the Context: a copy of its shared_ptr would have every
+  // thread write the one reference count
+  if (const auto& registry =
+          default_context_for_read(Statistics::Arbitrary).idx_basis_reg_)
     return registry->resolve(basis);
   return basis;
+}
+
+bool default_registry_is_projection_on_own_basis(const IndexBasis& b1,
+                                                 const IndexBasis& b2) {
+  if (b1.has_basis_instance() == b2.has_basis_instance()) return false;
+  const auto& registry =
+      default_context_for_read(Statistics::Arbitrary).idx_basis_reg_;
+  return registry && registry->is_projection_on_own_basis(b1, b2);
 }
 
 void set_default_context(Context ctx, Statistics s) {

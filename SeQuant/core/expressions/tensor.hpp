@@ -1542,15 +1542,21 @@ inline ExprPtr make_kronecker(
 /// @return true if an overlap between @p bra and @p ket is a Kronecker delta:
 /// the indices are in one basis, i.e. have the same protoindices (compared in
 /// order, as by Index::operator==; symmetric ones are kept sorted) and are
-/// not in two different basis instances, and either neither basis has a
-/// general metric (IndexBasis::metric()) or one slot is covariant and the
-/// other contravariant
+/// not in two different basis instances, neither is the own basis of a space
+/// in which the other, a named basis instance, has no registered part
+/// (IndexBasisRegistry::is_projection_on_own_basis()), and either neither
+/// basis has a general metric (IndexBasis::metric()) or one slot is covariant
+/// and the other contravariant
+/// @note the condition on registered parts is a relation between spaces,
+/// which only a registry records: it is read from the registry of the default
+/// Context, so the result holds for that Context only
 inline bool is_kronecker_equivalent(
     const Index &bra, const Index &ket,
     SlotVariance bra_variance = SlotVariance::Unspecified,
     SlotVariance ket_variance = SlotVariance::Unspecified) {
   if (bra.proto_indices() != ket.proto_indices() ||
-      different_instances(bra.basis(), ket.basis()))
+      different_instances(bra.basis(), ket.basis()) ||
+      default_registry_is_projection_on_own_basis(bra.basis(), ket.basis()))
     return false;
   return (bra.basis().metric() == IndexBasisMetric::Unit &&
           ket.basis().metric() == IndexBasisMetric::Unit) ||
@@ -1561,7 +1567,8 @@ inline bool is_kronecker_equivalent(
 /// @param bra,ket the indices in the bra and the ket slot
 /// @param bra_variance,ket_variance the variances of the two slots
 /// @return the identity between @p bra and @p ket: their Kronecker delta if
-/// is_kronecker_equivalent() of the arguments, else their overlap
+/// is_kronecker_equivalent() of the arguments, else their overlap; like that
+/// function, it reads the registry of the default Context
 inline ExprPtr make_identity(
     const Index &bra, const Index &ket,
     SlotVariance bra_variance = SlotVariance::Unspecified,

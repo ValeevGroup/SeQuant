@@ -149,9 +149,14 @@ struct PAOBasisSpec {
 };
 
 /// @brief registers the PAO basis as a named instance of the particle space
+/// less the part of it that the reference occupies
 
 /// expects \p ibr to have a defined particle space. The PAOs are the AOs
-/// projected on the particle space, so the entry follows the AO basis they
+/// with the orbitals that the reference occupies projected out, so they span
+/// the particle space less its reference-occupied part: all of it in a
+/// single-reference convention, the virtual space (without the active
+/// orbitals) in a multireference one; "particle space" stands for that space
+/// below. The entry follows the AO basis they
 /// are projected from (IndexBasisRegistry::follow()), `spec.ao_basis`: the
 /// OBS AO basis `μ` by default, which add_ao_basis() registers first if
 /// \p ibr has no `μ`; any other AO basis (e.g. the OBS+VBS one of a program

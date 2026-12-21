@@ -7,6 +7,7 @@
 #include <SeQuant/core/expressions/sum.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
 #include <SeQuant/core/index_basis_registry.hpp>
+#include <SeQuant/core/index_projection.hpp>
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -45,15 +46,6 @@ IndexFactory fresh_index_factory(const Expr &expr) {
   return IndexFactory([labels = std::move(labels)](const Index &idx) {
     return !labels.contains(std::wstring(idx.label()));
   });
-}
-
-/// @return a fresh index in @p sp in the basis of @p idx, i.e. with its basis
-/// instance and protoindices
-Index make_in_basis_of(IndexFactory &idxfac, const IndexSpace &sp,
-                       const Index &idx) {
-  return idxfac.make(Index(
-      default_registry_resolved(IndexBasis(sp, idx.basis().basis_instance())),
-      idx.proto_indices(), idx.symmetric_proto_indices()));
 }
 
 /// the core (R minus U), active (R ∩ U) and virtual (U minus R) parts of
@@ -286,9 +278,10 @@ container::svector<IndexSpace> registered_pieces(
 using Alternatives = container::svector<container::svector<ExprPtr>>;
 
 /// @return the split of a 1-body γ (@p is_gamma) or η {@p bra; @p ket} into
-/// a δ over its core (γ) or virtual (η) part, in the basis of @p bra and so an
-/// overlap if @p ket is in another (e.g. a cluster-specific virtual of another
-/// pair, or another basis instance), and a γ/η over its active part, or
+/// a δ over its core (γ) or virtual (η) part, in the basis of @p bra (see
+/// projected_on()) and so an overlap if @p ket is in another (e.g. a
+/// cluster-specific virtual of another pair, or another basis instance), and
+/// a γ/η over its active part, or
 /// nullopt if both indices are already active and it has no
 /// @p binding_deltas ; the virtual part of a γ and the
 /// core part of an η vanish, so the indices may range over any space (e.g. an
@@ -350,10 +343,10 @@ std::optional<Alternatives> split_density(
   Alternatives result;
   for (const auto &sp : registered_pieces(
            ibr, common.type().intersection(inactive), common.qns())) {
-    const auto d = make_in_basis_of(idxfac, sp, bra);
+    const auto d = idxfac.make(projected_on(ibr, sp, bra));
     result.push_back(
-        {make_kronecker(bra, d, bra_identity_variance,
-                        opposite(bra_identity_variance)),
+        {projection_relation(ibr, bra, d, bra_identity_variance,
+                             opposite(bra_identity_variance)),
          make_identity(d, ket, bra_identity_variance, ket_identity_variance)});
     append_binding_deltas(result.back(), /*of_identity=*/true);
   }
@@ -362,9 +355,10 @@ std::optional<Alternatives> split_density(
     const auto b = idxfac.make(sp);
     const auto k = idxfac.make(sp);
     result.push_back(
-        {make_kronecker(bra, b, bra_variance, opposite(bra_variance)),
+        {projection_relation(ibr, bra, b, bra_variance, opposite(bra_variance)),
          make_density(b, k),
-         make_kronecker(k, ket, opposite(ket_variance), ket_variance)});
+         projection_relation(ibr, k, ket, opposite(ket_variance),
+                             ket_variance)});
     append_binding_deltas(result.back(), /*of_identity=*/false);
   }
   return result;
@@ -402,10 +396,15 @@ Alternatives split_survivors(const IndexBasisRegistry &ibr,
         continue;
       }
       for (const auto &sp : targets) {
-        const auto j = make_in_basis_of(idxfac, sp, idx);
+        const auto j = idxfac.make(projected_on(ibr, sp, idx));
         auto &[ops2, deltas2] = next.emplace_back(ops, deltas);
         ops2.emplace_back(j, op.action(), op.variance());
-        deltas2.push_back(binding_delta(op, j));
+        const SlotVariance variance = op.variance();
+        deltas2.push_back(
+            op.action() == Action::Create
+                ? projection_relation(ibr, j, idx, opposite(variance), variance)
+                : projection_relation(ibr, idx, j, variance,
+                                      opposite(variance)));
       }
     }
     partials = std::move(next);
@@ -536,25 +535,33 @@ container::svector<std::shared_ptr<Product>> split_mixed_spaces(
   return partials;
 }
 
-/// adds to @p prov every index bound by a chain of Kronecker deltas of
-/// @p product to an index already in @p prov
-void extend_provenance(const Product &product, OpProvenance &prov) {
+/// adds to @p prov every index bound to an index already in @p prov by a
+/// chain of Kronecker deltas of @p product or of overlaps that bind a basis
+/// instance to its projection on the own basis of a subspace (see
+/// projected_on()); the latter are followed from the instance to the
+/// projection only, the direction in which the theorem makes them
+void extend_provenance(const Product &product, const IndexBasisRegistry &ibr,
+                       OpProvenance &prov) {
   bool extended;
   do {
     extended = false;
     for (const auto &f : product.factors()) {
       if (!f->is<Tensor>()) continue;
       const auto &t = f->as<Tensor>();
-      if (t.label() != reserved::kronecker_label()) continue;
+      const bool is_delta = t.label() == reserved::kronecker_label();
+      if (!is_delta && t.label() != reserved::overlap_label()) continue;
       const Index &b = t.bra()[0], &k = t.ket()[0];
-      const auto b_it = prov.find(b), k_it = prov.find(k);
-      if (b_it != prov.end() && k_it == prov.end()) {
-        prov.emplace(k, b_it->second);
+      if (!is_delta && !ibr.is_projection_on_own_basis(b.basis(), k.basis()))
+        continue;
+      auto extend = [&](const Index &from, const Index &to) {
+        if (!is_delta && !from.basis().has_basis_instance()) return;
+        const auto from_it = prov.find(from);
+        if (from_it == prov.end() || prov.contains(to)) return;
+        prov.emplace(to, from_it->second);
         extended = true;
-      } else if (k_it != prov.end() && b_it == prov.end()) {
-        prov.emplace(b, k_it->second);
-        extended = true;
-      }
+      };
+      extend(b, k);
+      extend(k, b);
     }
   } while (extended);
 }
@@ -819,7 +826,7 @@ ExprPtr extended_wick(ExprPtr input, const ExtendedWickOptions &opts,
         reducer.reduce(reduced);
         if (!reduced->is<Product>()) continue;  // vanished
         OpProvenance prov = provenance;
-        extend_provenance(reduced->as<Product>(), prov);
+        extend_provenance(reduced->as<Product>(), ibr, prov);
         ExprPtr expanded = cumulant_expand<S>(reduced, prov, opts);
         for (const auto &d : shared_deltas) expanded = expanded * d;
         expand(expanded);

@@ -406,6 +406,9 @@ class Context {
   };
 
   friend bool operator==(const Context& ctx1, const Context& ctx2);
+  friend IndexBasis default_registry_resolved(const IndexBasis& basis);
+  friend bool default_registry_is_projection_on_own_basis(const IndexBasis& b1,
+                                                          const IndexBasis& b2);
 
   /// replaces the canonicalization configuration by a copy owned by this
   /// @return the copy, for the caller to modify
@@ -535,6 +538,17 @@ Context get_default_context_snapshot(Statistics s = Statistics::Arbitrary);
 std::shared_ptr<const IndexBasisRegistry> get_default_index_basis_registry(
     Statistics s = Statistics::Arbitrary);
 
+/// @brief the first dummy index ordinal of the default Context for the given
+/// Statistics
+/// @param s Statistics
+/// @return `get_default_context(s).first_dummy_index_ordinal()`, read from the
+/// calling thread's innermost scoped context if it has one, else from this
+/// thread's copy of the published process-wide contexts, so the lock that
+/// guards them is taken only when they changed since the previous read on this
+/// thread
+std::size_t get_default_first_dummy_index_ordinal(
+    Statistics s = Statistics::Arbitrary);
+
 /// @deprecated use get_default_index_basis_registry()
 [[deprecated("use get_default_index_basis_registry()")]] inline std::shared_ptr<
     const IndexBasisRegistry>
@@ -547,6 +561,11 @@ get_default_index_space_registry(Statistics s = Statistics::Arbitrary) {
 /// which carries a named basis instance's name, extent, metric and field;
 /// @p basis if there is no such registry
 IndexBasis default_registry_resolved(const IndexBasis& basis);
+
+/// @return IndexBasisRegistry::is_projection_on_own_basis() of the registry
+/// of get_default_index_basis_registry(); false if there is no such registry
+bool default_registry_is_projection_on_own_basis(const IndexBasis& b1,
+                                                 const IndexBasis& b2);
 
 /// @brief sets default Context for the given Statistics
 /// @param ctx Context object

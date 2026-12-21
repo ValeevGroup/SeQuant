@@ -452,14 +452,18 @@ TEST_CASE("tensor", "[elements]") {
     REQUIRE(!is_kronecker_equivalent(a1, a3));
     REQUIRE(!is_kronecker_equivalent(a2, a3));
     // an index in a non-orthonormal basis overlaps, never identifies
-    IndexBasisRegistry registry = *get_default_context().index_basis_registry();
-    registry.add(L"ã", a1.space(), 1, {.metric = IndexBasisMetric::General});
-    const IndexBasis general = registry.retrieve(L"ã");
+    REQUIRE(is_kronecker_equivalent(
+        a1, Index(IndexBasis{a1.space(), 1}, 1, {i2, i1})));
+    auto registry = std::make_shared<IndexBasisRegistry>(
+        *get_default_context().index_basis_registry());
+    registry->add(L"ã", a1.space(), 1, {.metric = IndexBasisMetric::General});
+    const IndexBasis general = registry->retrieve(L"ã");
+    Context ctx = get_default_context();
+    ctx.set(registry);
+    auto scoped = set_scoped_default_context(ctx);
     const Index a1g(general, 1, {i2, i1}), a2g(general, 2, {i2, i1});
     REQUIRE(!is_kronecker_equivalent(a1g, a2g));
     REQUIRE(!is_kronecker_equivalent(a1, a1g));
-    REQUIRE(is_kronecker_equivalent(
-        a1, Index(IndexBasis{a1.space(), 1}, 1, {i2, i1})));
   }
 }
 

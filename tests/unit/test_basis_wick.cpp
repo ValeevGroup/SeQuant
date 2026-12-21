@@ -441,6 +441,72 @@ TEST_CASE("basis-wick-reduce", "[algorithms][wick][basis]") {
   }
 }
 
+TEST_CASE("basis-wick-projection", "[algorithms][wick][basis]") {
+  using namespace sequant;
+  using sequant::tests::csv::tensors_labelled;
+  // the AO basis μ is named over p and has no part in the occupied or the
+  // unoccupied space, so an AO index is projected on their own bases:
+  // <μ| Σ_m |m><m| = s(μ,m) <m|
+  auto ibr = mbpt::make_sr_spaces();
+  mbpt::add_ao_basis(ibr, mbpt::Spin::any);
+  auto ctx = set_scoped_default_context(
+      sequant::Context({.index_basis_registry_shared_ptr = std::move(ibr),
+                        .vacuum = Vacuum::SingleProduct}));
+  // <h{b1;k1} a†(b1) a(k1) t{b2;k2} a†(b2) a(k2)>
+  auto vev = [](std::wstring_view b1, std::wstring_view k1,
+                std::wstring_view b2, std::wstring_view k2) {
+    Index::reset_tmp_index();
+    const Index B1(b1), K1(k1), B2(b2), K2(k2);
+    return serialize(FWickTheorem{
+        ex<Tensor>(L"h", bra{B1}, ket{K1}) * ex<FNOperator>(cre{B1}, ann{K1}) *
+        ex<Tensor>(L"t", bra{B2}, ket{K2}) * ex<FNOperator>(cre{B2}, ann{K2})}
+                         .full_contractions(true)
+                         .compute());
+  };
+  // against an MO index, which is narrowed as ever
+  CHECK(vev(L"p_1", L"p_2", L"μ_1", L"μ_2") ==
+        L"h{m_1;e_1}:N-N-N * s{e_1;μ_1}:N-C-S * s{μ_2;m_1}:N-C-S * "
+        L"t{μ_1;μ_2}:N-N-N");
+  CHECK(vev(L"μ_1", L"μ_2", L"a_1", L"i_1") ==
+        L"h{μ_1;μ_2}:N-N-N * s{i_1;μ_1}:N-C-S * s{μ_2;a_1}:N-C-S * "
+        L"t{a_1;i_1}:N-N-N");
+  // against another AO index: the projector's index is summed over
+  CHECK(vev(L"μ_1", L"μ_2", L"μ_3", L"μ_4") ==
+        L"h{μ_1;μ_2}:N-N-N * s{m_1;μ_1}:N-C-S * s{e_1;μ_3}:N-C-S * "
+        L"s{μ_2;e_1}:N-C-S * s{μ_4;m_1}:N-C-S * t{μ_3;μ_4}:N-N-N");
+
+  SECTION("an orthonormal basis with no part in a subspace") {
+    // X, like μ, is named over p only, but is orthonormal: its overlap with
+    // an index of a subspace is still not an identity
+    auto ibr = mbpt::make_sr_spaces();
+    ibr->add(L"X", L"p", 7);
+    auto x_ctx = set_scoped_default_context(
+        sequant::Context({.index_basis_registry_shared_ptr = std::move(ibr),
+                          .vacuum = Vacuum::SingleProduct}));
+    const Index a1(L"a_1"), i1(L"i_1"), X1(L"X_1"), X2(L"X_2"), p1(L"p_1"),
+        p2(L"p_2");
+    CHECK_FALSE(is_kronecker_equivalent(a1, X2));
+    // between two external indices it stands as an overlap
+    ExprPtr r;
+    REQUIRE_NOTHROW(r = FWickTheorem{ex<FNOperator>(cre{}, ann{a1}) *
+                                     ex<FNOperator>(cre{X2}, ann{})}
+                            .full_contractions(true)
+                            .compute());
+    CHECK(serialize(r) == L"s{a_1;X_2}:N-C-S");
+    // and with an index that a delta has narrowed to the subspace
+    REQUIRE_NOTHROW(r = FWickTheorem{ex<Tensor>(L"s", bra{p1}, ket{X1}) *
+                                     ex<Tensor>(L"d", bra{X1}, ket{p2}) *
+                                     ex<FNOperator>(cre{p1}, ann{p2}) *
+                                     ex<Tensor>(L"t", bra{a1}, ket{i1}) *
+                                     ex<FNOperator>(cre{a1}, ann{i1})}
+                            .full_contractions(true)
+                            .compute());
+    INFO(toUtf8(serialize(r)));
+    CHECK(tensors_labelled(r, reserved::overlap_label()).size() == 1);
+    CHECK(tensors_labelled(r, reserved::kronecker_label()).empty());
+  }
+}
+
 TEST_CASE("basis-wick-bernoulli-commutator", "[algorithms][wick][basis]") {
   using namespace sequant;
   using namespace sequant::mbpt;
@@ -474,6 +540,56 @@ TEST_CASE("basis-wick-bernoulli-commutator", "[algorithms][wick][basis]") {
                                                              {3, 32}});
   REQUIRE(ab->is<Sum>());
   CHECK(ab->size() == 8);
+
+  // the block of a general index is its part in the block's space, in the
+  // same basis instance
+  const IndexBasis general{ibr->retrieve_space(L"p"), 3};
+  const Index p1(general, 1), p2(general, 2);
+  const auto blocks = bernoulli::detail::expand_to_blocks(
+      ex<Tensor>(L"f", bra{p1}, ket{p2}) * ex<FNOperator>(cre{p1}, ann{p2}));
+  REQUIRE(blocks->is<Sum>());
+  CHECK(blocks->size() == 4);
+  CHECK(instance_histogram(blocks) ==
+        std::map<IndexBasis::optional_instance, std::size_t>{{3, 16}});
+
+  // the split is for orthonormal bases that have a part in each block: the
+  // AO basis μ, named over p only, is neither
+  auto ao_ibr = make_min_sr_spaces();
+  add_ao_basis(ao_ibr, Spin::any);
+  auto ao_ctx = set_scoped_default_context(
+      sequant::Context({.index_basis_registry_shared_ptr = std::move(ao_ibr),
+                        .vacuum = Vacuum::SingleProduct,
+                        .spbasis = SPBasis::Spinor}));
+  const Index m1(L"μ_1"), m2(L"μ_2");
+  CHECK_THROWS_WITH(
+      bernoulli::detail::expand_to_blocks(ex<Tensor>(L"f", bra{m1}, ket{m2}) *
+                                          ex<FNOperator>(cre{m1}, ann{m2})),
+      Catch::Matchers::ContainsSubstring("bernoulli:"));
+
+  // an orthonormal basis named over p is split only once its part in each
+  // block is registered
+  const auto split_nu = [](bool with_parts) {
+    auto nu_ibr = make_min_sr_spaces();
+    nu_ibr->add(L"ν", L"p", 5);
+    if (with_parts) {
+      nu_ibr->add(L"ι", L"i", 5);
+      nu_ibr->add(L"α", L"a", 5);
+    }
+    auto nu_ctx = set_scoped_default_context(
+        sequant::Context({.index_basis_registry_shared_ptr = std::move(nu_ibr),
+                          .vacuum = Vacuum::SingleProduct,
+                          .spbasis = SPBasis::Spinor}));
+    const Index n1(L"ν_1"), n2(L"ν_2");
+    return bernoulli::detail::expand_to_blocks(
+        ex<Tensor>(L"f", bra{n1}, ket{n2}) * ex<FNOperator>(cre{n1}, ann{n2}));
+  };
+  CHECK_THROWS_WITH(split_nu(false),
+                    Catch::Matchers::ContainsSubstring("bernoulli:"));
+  ExprPtr nu_blocks;
+  REQUIRE_NOTHROW(nu_blocks = split_nu(true));
+  CHECK(nu_blocks->size() == 4);
+  CHECK(instance_histogram(nu_blocks) ==
+        std::map<IndexBasis::optional_instance, std::size_t>{{5, 16}});
 }
 
 TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
@@ -733,6 +849,72 @@ TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
           CHECK(slot.variance() ==
                 (slot.index().basis().has_basis_instance() ? C : U));
     }
+  }
+
+  SECTION("a named basis of a space that straddles the active space") {
+    // Ã: a named basis of A = u + a; a contraction of its operators is split
+    // into the parts over u and over a, which must be registered
+    auto ibr = mbpt::make_mr_spaces();
+    ibr->add(L"Ã", L"A", 1);
+    auto named_ctx = get_default_context();
+    const auto make_expr = [] {
+      const Index p1(L"p_1"), p2(L"p_2"), A1(L"Ã_1"), A2(L"Ã_2");
+      return ex<Tensor>(L"h", bra{p1}, ket{p2}) *
+             ex<FNOperator>(cre{p1}, ann{p2}) *
+             ex<Tensor>(L"t", bra{A1}, ket{A2}) *
+             ex<FNOperator>(cre{A1}, ann{A2});
+    };
+    {
+      // unregistered, they are not bases: Ã is projected on the own bases of
+      // u and of a, and the overlaps with them stand
+      named_ctx.set(std::make_shared<IndexBasisRegistry>(*ibr));
+      auto named_resetter = set_scoped_default_context(named_ctx);
+      ExprPtr r;
+      REQUIRE_NOTHROW(
+          r = FWickTheorem{make_expr()}.full_contractions(true).compute());
+      INFO(toUtf8(serialize(r)));
+      CHECK(tensors_labelled(r, reserved::kronecker_label()).empty());
+      const auto overlaps = tensors_labelled(r, reserved::overlap_label());
+      CHECK(!overlaps.empty());
+      for (const auto* s : overlaps) {
+        const Index b = s->_bra()[0], k = s->_ket()[0];
+        const Index& named = b.basis().has_name() ? b : k;
+        const Index& own = b.basis().has_name() ? k : b;
+        CHECK(named.basis().name() == L"Ã");
+        CHECK(named.space() ==
+              named_ctx.index_basis_registry()->retrieve_space(L"A"));
+        CHECK_FALSE(own.basis().has_basis_instance());
+      }
+    }
+    {
+      // an overlap of the input is not a projection the theorem made: the
+      // operators that s{u_1;Ã_9} s{Ã_9;u_2} joins are not connected by it
+      named_ctx.set(std::make_shared<IndexBasisRegistry>(*ibr));
+      auto named_resetter = set_scoped_default_context(named_ctx);
+      const Index u1(L"u_1"), u2(L"u_2"), u3(L"u_3"), u4(L"u_4"), A9(L"Ã_9");
+      auto terms = [&](std::wstring_view second) {
+        FWickTheorem wick{ex<Tensor>(L"s", bra{u1}, ket{A9}) *
+                          ex<Tensor>(second, bra{A9}, ket{u2}) *
+                          ex<Tensor>(L"g", bra{u4}, ket{u3}) *
+                          ex<FNOperator>(cre{u1}, ann{u3}) *
+                          ex<FNOperator>(cre{u4}, ann{u2})};
+        wick.full_contractions(false).set_nop_connections(
+            std::vector<std::pair<std::size_t, std::size_t>>{{0, 1}});
+        auto r = wick.compute();
+        simplify(r);
+        return r->is<Sum>() ? r->as<Sum>().size() : std::size_t(1);
+      };
+      CHECK(terms(L"s") == terms(L"W"));
+    }
+    ibr->add(L"ũ", L"u", 1).add(L"ã", L"a", 1);
+    named_ctx.set(std::move(ibr));
+    auto named_resetter = set_scoped_default_context(named_ctx);
+    ExprPtr r;
+    REQUIRE_NOTHROW(
+        r = FWickTheorem{make_expr()}.full_contractions(true).compute());
+    INFO(toUtf8(serialize(r)));
+    CHECK(tensors_labelled(r, reserved::kronecker_label()).empty());
+    CHECK(tensors_labelled(r, reserved::overlap_label()).empty());
   }
 }
 

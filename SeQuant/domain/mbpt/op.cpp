@@ -3,6 +3,7 @@
 #include <SeQuant/core/density.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
+#include <SeQuant/core/index_projection.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/math.hpp>
 #include <SeQuant/core/op.hpp>
@@ -1505,17 +1506,20 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
           SlotVariance variance;
         };
         container::map<Index, RDMSlot> rdm_slots;
+        container::set<Index> rdm_indices_in_bra_and_ket;
         std::set<Index, Index::LabelCompare> all_indices;
-        auto retrieve_rdm_and_all_indices = [&rdm_slots, &all_indices,
-                                             &rdm_label](const IndexSlot& slot,
-                                                         const auto& tensor) {
-          all_indices.insert(slot.index());
-          if (tensor._label() == rdm_label) {
-            rdm_slots.emplace(
-                slot.index(),
-                RDMSlot{slot.type() == SlotType::Bra, slot.variance()});
-          }
-        };
+        auto retrieve_rdm_and_all_indices =
+            [&rdm_slots, &rdm_indices_in_bra_and_ket, &all_indices, &rdm_label](
+                const IndexSlot& slot, const auto& tensor) {
+              all_indices.insert(slot.index());
+              if (tensor._label() == rdm_label) {
+                const bool in_bra = slot.type() == SlotType::Bra;
+                const auto [it, inserted] = rdm_slots.emplace(
+                    slot.index(), RDMSlot{in_bra, slot.variance()});
+                if (!inserted && it->second.in_bra != in_bra)
+                  rdm_indices_in_bra_and_ket.insert(slot.index());
+              }
+            };
         for_each_slot_in_tn(product_ptr, retrieve_rdm_and_all_indices);
         if (rdm_slots.empty()) return product_ptr;
 
@@ -1526,7 +1530,12 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
         // index keeps its label: the RDM vanishes outside the target space, so
         // if the index's space extends beyond it the RDM gets a target-space
         // index instead and a Kronecker delta ties the two (bra/ket placement
-        // as in WickTheorem's contractions)
+        // as in WickTheorem's contractions). The target-space index is in the
+        // basis of the index it replaces. An index in a named basis that has
+        // no registered part in the target space is projected on the target
+        // space's own basis instead (see detail::projected_on()): dummy or
+        // not, it keeps its label outside the RDM, to which its overlap with
+        // the target-space index ties it
         const auto index_counts = get_used_indices_with_counts(product_ptr);
         // an index in a single bra or ket slot cannot be summed over, so the
         // named indices must include it; aux slots carry no such constraint
@@ -1557,18 +1566,29 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
           if (!target_type) continue;
           const bool external = is_external(idx);
           if (external && target_type == idx.space()) continue;
-          Index target = Index::make_tmp_index(target_type);
-          (external ? rdm_replacement_rules : replacement_rules)
+          using sequant::detail::projection_relation;
+          const Index target =
+              sequant::detail::tmp_projected_on(*ibr, target_type, idx);
+          const bool projected =
+              ibr->is_projection_on_own_basis(idx.basis(), target.basis());
+          if (projected && rdm_indices_in_bra_and_ket.contains(idx))
+            throw Exception(
+                "ref_av: index " + toUtf8(idx.full_label()) +
+                " is in the bra and the ket of an RDM, in a basis that has "
+                "no registered part in the space the RDM is restricted to");
+          const bool keeps_label = external || projected;
+          (keeps_label ? rdm_replacement_rules : replacement_rules)
               .emplace(idx, target);
           // the slot of idx stands for the RDM's slot, that of target is
           // summed with it
-          if (external) {
+          if (keeps_label) {
             const SlotVariance variance = rdm_slot.variance;
             restrictions.emplace_back(
                 rdm_slot.in_bra
-                    ? make_kronecker(idx, target, variance, opposite(variance))
-                    : make_kronecker(target, idx, opposite(variance),
-                                     variance));
+                    ? projection_relation(*ibr, idx, target, variance,
+                                          opposite(variance))
+                    : projection_relation(*ibr, target, idx, opposite(variance),
+                                          variance));
           }
         }
 
@@ -1576,7 +1596,8 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
           sequant::detail::apply_index_replacement_rules(
               product_ptr, replacement_rules, all_indices);
         }
-        // an external index keeps its label in any other slot, e.g. an aux one
+        // an external or a projected index keeps its label in any other
+        // slot, e.g. an aux one
         if (!rdm_replacement_rules.empty()) {
           for (auto& factor : product_ptr->factors()) {
             if (!factor->is<AbstractTensor>()) continue;
