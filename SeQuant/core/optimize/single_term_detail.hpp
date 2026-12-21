@@ -564,6 +564,14 @@ struct SubnetPool {
     return structs.try_emplace(std::array<size_t, 3>{net, a, b}, structs.size())
         .first->second;
   }
+  /// \returns the id struct_id would return if it is interned already, no_id
+  /// otherwise
+  size_t find_struct_id(size_t net, size_t a, size_t b) const {
+    if (a > b) std::swap(a, b);
+    auto const it = structs.find({net, a, b});
+    return it == structs.end() ? no_id : it->second;
+  }
+  static constexpr size_t no_id = std::numeric_limits<size_t>::max();
   static constexpr size_t no_child = std::numeric_limits<size_t>::max();
 
   container::unordered_set<size_t> available;

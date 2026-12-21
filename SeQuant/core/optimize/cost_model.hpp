@@ -8,6 +8,7 @@
 #include <range/v3/view/concat.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <concepts>
@@ -506,9 +507,20 @@ struct PeakModel {
     /// evaluated)
     Cost inputs;
   };
-  struct NoTree {};
-  using Tree =
-      std::conditional_t<SubnetCSE, container::vector<TreeNode>, NoTree>;
+  /// The tree of a frontier point and what it offers to reuse (CSE only)
+  struct Subtree {
+    container::vector<TreeNode> nodes;
+    /// sorted structural ids of the intermediates; that of the root is added
+    /// by finalize
+    container::svector<size_t> ids;
+    /// sorted structural ids of the two children, which identify the root
+    /// while it has no id of its own
+    std::array<size_t, 2> children = {};
+
+    bool is_contraction() const { return nodes.size() > 1; }
+  };
+  struct NoSubtree {};
+  using Tree = std::conditional_t<SubnetCSE, Subtree, NoSubtree>;
 
   /// One non-dominated (peak, flops) trade-off for a subset, with the
   /// bipartition / order / child-frontier-indices needed to reconstruct it.
@@ -610,7 +622,8 @@ struct PeakModel {
     if (pool)
       p.sid = pool->struct_id(ctx.net_ids[n], SubnetPool::no_child,
                               SubnetPool::no_child);
-    if constexpr (SubnetCSE) p.tree = {{p.sid, 1, ctx.S[n], Cost(0), ctx.S[n]}};
+    if constexpr (SubnetCSE)
+      p.tree.nodes = {{p.sid, 1, ctx.S[n], Cost(0), ctx.S[n]}};
     return State{p};
   }
 
@@ -655,18 +668,22 @@ struct PeakModel {
         cand.rp = rp;
         cand.lp_idx = li;
         cand.rp_idx = ri;
+        if constexpr (SubnetCSE)
+          cand.tree.children = {std::min(lp_st[li].sid, rp_st[ri].sid),
+                                std::max(lp_st[li].sid, rp_st[ri].sid)};
         if (pool) {
-          cand.sid =
-              pool->struct_id(ctx.net_ids[n], lp_st[li].sid, rp_st[ri].sid);
+          // only the points that survive get an id (see finalize)
+          size_t const sid = pool->find_struct_id(ctx.net_ids[n], lp_st[li].sid,
+                                                  rp_st[ri].sid);
           // already computed elsewhere (never the root: its term must be
           // evaluated): just loaded, everything below is free
-          if (n + 1 != ctx.S.size() && pool->available.contains(cand.sid)) {
+          if (n + 1 != ctx.S.size() && pool->available.contains(sid)) {
             cand.peak = ctx.S[n];
             cand.flops = Cost(0);
-            if constexpr (SubnetCSE)
-              cand.tree = {{cand.sid, 1, ctx.S[n], Cost(0), ctx.L[n]}};
-          } else if constexpr (SubnetCSE) {
-            cand.tree.front().sid = cand.sid;
+            if constexpr (SubnetCSE) {
+              cand.tree.nodes = {{sid, 1, ctx.S[n], Cost(0), ctx.L[n]}};
+              cand.tree.ids.clear();
+            }
           }
         }
         if constexpr (SubnetCSE)
@@ -674,18 +691,6 @@ struct PeakModel {
         else
           pareto_insert(acc, cand);
       }
-  }
-
-  /// The sorted ids of the intermediates of \p tree
-  static container::svector<size_t> intermediates(Tree const& tree)
-    requires SubnetCSE
-  {
-    container::svector<size_t> ids;
-    for (TreeNode const& node : tree)
-      if (node.n_nodes > 1) ids.push_back(node.sid);
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-    return ids;
   }
 
   /// Cap on the frontier of a subset with CSE, which can otherwise grow
@@ -698,18 +703,17 @@ struct PeakModel {
   static void insert_reusable(State& frontier, FrontPoint&& p)
     requires SubnetCSE
   {
-    auto const ids = intermediates(p.tree);
-    auto const dominates = [](FrontPoint const& a, auto const& a_ids,
-                              FrontPoint const& b, auto const& b_ids) {
-      return a.peak <= b.peak && a.flops <= b.flops &&
-             std::includes(a_ids.begin(), a_ids.end(), b_ids.begin(),
-                           b_ids.end());
+    auto const dominates = [](FrontPoint const& a, FrontPoint const& b) {
+      if (a.peak > b.peak || a.flops > b.flops) return false;
+      if (!b.tree.is_contraction()) return true;
+      return a.tree.is_contraction() && a.tree.children == b.tree.children &&
+             std::includes(a.tree.ids.begin(), a.tree.ids.end(),
+                           b.tree.ids.begin(), b.tree.ids.end());
     };
     for (FrontPoint const& e : frontier)
-      if (dominates(e, intermediates(e.tree), p, ids)) return;
-    std::erase_if(frontier, [&](FrontPoint const& e) {
-      return dominates(p, ids, e, intermediates(e.tree));
-    });
+      if (dominates(e, p)) return;
+    std::erase_if(frontier,
+                  [&](FrontPoint const& e) { return dominates(p, e); });
     frontier.push_back(std::move(p));
     if (frontier.size() > max_reusable_points)
       frontier.erase(std::max_element(
@@ -726,7 +730,7 @@ struct PeakModel {
 
   /// Evaluates the subtree of \p tree rooted at node \p i, given the
   /// subexpressions \p computed so far (to which it adds its own)
-  static Needs evaluate(Tree const& tree, size_t i,
+  static Needs evaluate(container::vector<TreeNode> const& tree, size_t i,
                         container::svector<size_t>& computed)
     requires SubnetCSE
   {
@@ -756,12 +760,11 @@ struct PeakModel {
   {
     auto const in_order = [&](FrontPoint const& first,
                               FrontPoint const& second) {
-      container::svector<size_t> computed;
-      for (TreeNode const& node : first.tree)
-        if (node.n_nodes > 1) computed.push_back(node.sid);
-      Needs const b = evaluate(second.tree, 0, computed);
-      TreeNode const& a = first.tree.front();
-      Cost const both = a.footprint + second.tree.front().footprint + footprint;
+      container::svector<size_t> computed = first.tree.ids;
+      Needs const b = evaluate(second.tree.nodes, 0, computed);
+      TreeNode const& a = first.tree.nodes.front();
+      Cost const both =
+          a.footprint + second.tree.nodes.front().footprint + footprint;
       return Needs{std::max({Cost(b.inputs + first.peak),
                              Cost(a.footprint + b.peak), both}),
                    first.flops + b.flops + flops, a.inputs + b.inputs};
@@ -776,17 +779,35 @@ struct PeakModel {
     result.peak = best.peak;
     result.flops = best.flops;
     result.lp_first = lp_first;
-    result.tree.reserve(1 + first.tree.size() + second.tree.size());
-    result.tree.push_back({0, 1 + first.tree.size() + second.tree.size(),
-                           footprint, flops, best.inputs});
-    result.tree.insert(result.tree.end(), first.tree.begin(), first.tree.end());
-    result.tree.insert(result.tree.end(), second.tree.begin(),
-                       second.tree.end());
+    auto const& a = first.tree.nodes;
+    auto const& b = second.tree.nodes;
+    auto& nodes = result.tree.nodes;
+    nodes.reserve(1 + a.size() + b.size());
+    nodes.push_back(
+        {0, 1 + a.size() + b.size(), footprint, flops, best.inputs});
+    nodes.insert(nodes.end(), a.begin(), a.end());
+    nodes.insert(nodes.end(), b.begin(), b.end());
+    std::set_union(first.tree.ids.begin(), first.tree.ids.end(),
+                   second.tree.ids.begin(), second.tree.ids.end(),
+                   std::back_inserter(result.tree.ids));
     return result;
   }
 
-  void finalize(Context& /*ctx*/, size_t /*n*/,
-                container::vector<State>& /*st*/) const {}
+  /// Gives the frontier points of subset \p n their structural ids
+  void finalize(Context& ctx, size_t n, container::vector<State>& st) const {
+    if (!pool) return;
+    for (FrontPoint& p : st[n]) {
+      p.sid = pool->struct_id(ctx.net_ids[n], st[p.lp][p.lp_idx].sid,
+                              st[p.rp][p.rp_idx].sid);
+      if constexpr (SubnetCSE) {
+        p.tree.nodes.front().sid = p.sid;
+        if (p.tree.is_contraction()) {
+          auto& ids = p.tree.ids;
+          ids.insert(std::lower_bound(ids.begin(), ids.end(), p.sid), p.sid);
+        }
+      }
+    }
+  }
 
   EvalSequence reconstruct(Context const& ctx,
                            container::vector<State> const& st) const {
