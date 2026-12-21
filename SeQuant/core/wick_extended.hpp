@@ -29,27 +29,6 @@ void assert_protoindexed_not_active(const IndexBasisRegistry &ibr,
                                     const IndexSpace &sp, const Index &a,
                                     const Index &b);
 
-/// @return the index, without an ordinal, that projects @p idx on its
-/// subspace @p sp : in the basis instance of @p idx and with its
-/// protoindices if the part of that basis in @p sp is a basis (a subset of a
-/// basis is still that basis). A named basis whose part in @p sp is not
-/// registered does not decompose (the AOs have no part in the occupied
-/// space), so its index is projected on the own, orthonormal, basis of
-/// @p sp : <μ| Σ_m |m><m| = s(μ,m) <m|
-Index projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
-                   const Index &idx);
-
-/// @return a globally-unique temporary index (see Index::make_tmp_index())
-/// that projects @p idx on its subspace @p sp (see projected_on())
-Index tmp_projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
-                       const Index &idx);
-
-/// @return what relates an index to its projection on a subspace (see
-/// projected_on()), one of which is @p bra and the other @p ket : a Kronecker
-/// delta if the projection is in the basis of the index, else their overlap
-ExprPtr projection_relation(const IndexBasisRegistry &ibr, const Index &bra,
-                            const Index &ket);
-
 /// controls extended_wick() and cumulant_expand(); see the WickTheorem setters
 /// of the same names
 struct ExtendedWickOptions {
