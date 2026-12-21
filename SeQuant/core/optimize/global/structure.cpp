@@ -1,0 +1,340 @@
+#include <SeQuant/core/container.hpp>
+#include <SeQuant/core/hash.hpp>
+#include <SeQuant/core/optimize/global/detail.hpp>
+#include <SeQuant/core/permuted_factoring.hpp>
+#include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/indices.hpp>
+
+#include <algorithm>
+#include <functional>
+#include <string_view>
+#include <tuple>
+
+namespace sequant::opt::detail::global {
+
+namespace {
+
+/// Label prefix of the placeholder tensors that stand in for the sum factors
+/// of a product during the optimization of its tensor factors. The label
+/// carries the content hash of the sum, so equal sums have equal (and
+/// different sums different) placeholders.
+inline constexpr std::wstring_view placeholder_prefix = L"@__global_";
+
+/// The label of \p t and its indices regardless of their order
+std::wstring tensor_key(const Tensor& t) {
+  std::vector<std::wstring> labels;
+  for (const Index& i : t.braketaux())
+    labels.push_back(std::wstring(i.full_label()));
+  std::ranges::sort(labels);
+  std::wstring key(t.label());
+  for (const auto& l : labels) key += L"," + l;
+  return key;
+}
+
+/// A sum of the same tensor in different index orders (with coefficients) in a
+/// form that does not depend on the names of the indices
+struct PermutationSum {
+  std::size_t hash;
+  /// The slots of the tensor that all summands are expressed in
+  Tensor reference;
+};
+
+/// @returns the canonical form of \p expr if it is a sum of scalar multiples of
+/// the same tensor (with the same set of indices)
+std::optional<PermutationSum> as_permutation_sum(const ExprPtr& expr) {
+  if (!expr->is<Sum>()) return std::nullopt;
+  struct Summand {
+    const Tensor* tensor;
+    std::wstring coefficient;
+  };
+  std::vector<Summand> summands;
+  for (const ExprPtr& term : expr->as<Sum>().summands()) {
+    if (term->is<Tensor>()) {
+      summands.push_back({&term->as<Tensor>(), L"1"});
+    } else if (term->is<Product>() &&
+               term->as<Product>().factors().size() == 1 &&
+               term->as<Product>().factors()[0]->is<Tensor>()) {
+      const Product& prod = term->as<Product>();
+      summands.push_back({&prod.factors()[0]->as<Tensor>(),
+                          ex<Constant>(prod.scalar())->to_latex()});
+    } else {
+      return std::nullopt;
+    }
+  }
+  if (summands.size() < 2) return std::nullopt;
+
+  const auto slots = [](const Tensor& t) {
+    std::vector<std::wstring> labels;
+    for (const Index& i : t.braketaux())
+      labels.push_back(i.nonnull() ? std::wstring(i.full_label()) : L"");
+    return labels;
+  };
+  const Tensor& first = *summands.front().tensor;
+  std::vector<std::wstring> sorted_first = slots(first);
+  std::ranges::sort(sorted_first);
+  for (const Summand& sm : summands) {
+    const Tensor& t = *sm.tensor;
+    std::vector<std::wstring> sorted = slots(t);
+    std::ranges::sort(sorted);
+    if (t.label() != first.label() || t.bra().size() != first.bra().size() ||
+        t.ket().size() != first.ket().size() ||
+        t.aux().size() != first.aux().size() || sorted != sorted_first)
+      return std::nullopt;
+  }
+
+  // Express every summand by where the indices of the reference summand sit in
+  // it; the reference is chosen such that this is minimal
+  using SumKey =
+      std::vector<std::tuple<std::wstring, std::vector<std::size_t>>>;
+  std::optional<SumKey> best;
+  std::size_t best_ref = 0;
+  for (std::size_t r = 0; r < summands.size(); ++r) {
+    const std::vector<std::wstring> ref = slots(*summands[r].tensor);
+    SumKey key;
+    for (const Summand& sm : summands) {
+      std::vector<std::size_t> perm;
+      for (const std::wstring& label : slots(*sm.tensor))
+        perm.push_back(std::ranges::find(ref, label) - ref.begin());
+      key.emplace_back(sm.coefficient, std::move(perm));
+    }
+    std::ranges::sort(key);
+    if (!best || key < *best) {
+      best = std::move(key);
+      best_ref = r;
+    }
+  }
+  std::size_t hash = std::hash<std::wstring>{}(std::wstring(first.label()));
+  hash::combine(hash, first.bra().size());
+  hash::combine(hash, first.ket().size());
+  hash::combine(hash, first.aux().size());
+  // The cost of forming the sum depends on the spaces of the indices
+  const Tensor& reference = *summands[best_ref].tensor;
+  for (const Index& i : reference.braketaux())
+    hash::combine(hash, i.nonnull()
+                            ? std::hash<std::wstring>{}(i.space().base_key())
+                            : std::size_t{0});
+  for (const auto& [coefficient, perm] : *best) {
+    hash::combine(hash, std::hash<std::wstring>{}(coefficient));
+    for (std::size_t p : perm) hash::combine(hash, p);
+    hash::combine(hash, std::size_t{0xfffffff});
+  }
+  return PermutationSum{hash, reference};
+}
+
+/// Collects the factors of (nested) products. Sums are replaced by
+/// placeholder tensors whose own structure is collected recursively.
+class Collector {
+ public:
+  Collector(Structure& s, bool fuse) : s_(s), fuse_(fuse) {}
+
+  std::size_t collect(const ExprPtr& expr) {
+    const std::size_t me = s_.nodes.size();
+    s_.nodes.emplace_back();
+    if (expr->is<Sum>()) {
+      s_.nodes[me].kind = Node::Kind::Sum;
+      for (const ExprPtr& summand : expr->as<Sum>().summands()) {
+        const std::size_t c = collect(summand);
+        s_.nodes[me].children.push_back(c);
+      }
+      if (fuse_) {
+        // The fused terms are alternatives to the terms they replace; they take
+        // part in the result once they are switched on
+        // The summands may have been factorized already; what is searched are
+        // the flat products of tensors
+        std::vector<ExprPtr> flat_summands;
+        const Sum& sum = expr->as<Sum>();
+        for (std::size_t k = 0; k < sum.size(); ++k) {
+          const Node& child = s_.nodes[s_.nodes[me].children[k]];
+          const bool flat = child.kind == Node::Kind::Term &&
+                            s_.terms[child.term].sub_labels.empty();
+          flat_summands.push_back(flat ? s_.terms[child.term].result
+                                       : sum.summand(k));
+        }
+        for (PermutedTermGroup& g :
+             find_permuted_term_groups(ex<Sum>(std::move(flat_summands)))) {
+          FusionGroup group;
+          for (std::size_t t : g.terms) {
+            const Node& member = s_.nodes[s_.nodes[me].children[t]];
+            SEQUANT_ASSERT(member.kind == Node::Kind::Term);
+            group.members.push_back(member.term);
+          }
+          const std::size_t c = collect(g.fused);
+          s_.nodes[me].children.push_back(c);
+          group.fused = s_.nodes[c].term;
+          Term& fused = s_.terms[group.fused];
+          fused.flat_saved = std::move(fused.flat);
+          fused.flat = nullptr;
+          fused.active = false;
+          s_.groups.push_back(std::move(group));
+        }
+      }
+    } else if (expr->is<Product>()) {
+      s_.nodes[me].kind = Node::Kind::Term;
+      s_.nodes[me].term = s_.terms.size();
+      s_.terms.emplace_back();
+      const std::size_t term_idx = s_.nodes[me].term;
+
+      container::svector<ExprPtr> tensors, scalars;
+      std::vector<std::pair<std::wstring, ExprPtr>> subs;
+      Product::scalar_type prefactor = 1;
+      flatten(expr, tensors, scalars, subs, prefactor);
+
+      container::svector<ExprPtr> factors;
+      for (auto& f : tensors) factors.push_back(f);
+      const std::size_t n_tensors = tensors.size();
+      for (auto& f : scalars) factors.push_back(f);
+
+      Term& term = s_.terms[term_idx];
+      for (const auto& [label, sum] : subs) {
+        term.sub_labels.push_back(label);
+        term.sub_exprs.push_back(sum);
+      }
+      ExprPtr product = ex<Product>(Product{
+          prefactor, factors.begin(), factors.end(), Product::Flatten::No});
+      term.result = product;
+      if (n_tensors >= (fuse_ ? 2 : 3)) term.flat = product;
+      // The sum factors are collected last: this may grow s_.terms
+      std::vector<std::size_t> children;
+      for (const auto& [label, sum] : subs) children.push_back(collect(sum));
+      s_.nodes[me].children = std::move(children);
+      if (subs.empty() && n_tensors < (fuse_ ? 2 : 3))
+        s_.terms[term_idx].result = expr;
+    } else {
+      s_.nodes[me].kind = Node::Kind::Other;
+      s_.nodes[me].expr = expr;
+    }
+    return me;
+  }
+
+ private:
+  void flatten(const ExprPtr& expr, container::svector<ExprPtr>& tensors,
+               container::svector<ExprPtr>& scalars,
+               std::vector<std::pair<std::wstring, ExprPtr>>& subs,
+               Product::scalar_type& prefactor) {
+    if (is_tensor_factor(*expr)) {
+      tensors.push_back(expr);
+    } else if (expr->is<Product>()) {
+      const Product& prod = expr->as<Product>();
+      prefactor *= prod.scalar();
+      for (const ExprPtr& f : prod.factors())
+        flatten(f, tensors, scalars, subs, prefactor);
+    } else if (expr->is<Sum>()) {
+      if (auto perm = as_permutation_sum(expr)) {
+        // Equal sums have equal placeholders whatever their indices are called
+        const std::wstring label =
+            std::wstring(placeholder_prefix) + std::to_wstring(perm->hash);
+        const Tensor& ref = perm->reference;
+        tensors.push_back(
+            ex<Tensor>(label, bra(ref.bra()), ket(ref.ket()), aux(ref.aux())));
+        subs.emplace_back(label, expr);
+      } else {
+        const std::wstring label =
+            std::wstring(placeholder_prefix) +
+            std::to_wstring(static_cast<std::size_t>(expr->hash_value()));
+        auto idxs = get_unique_indices(expr);
+        tensors.push_back(
+            ex<Tensor>(label, bra(idxs.bra), ket(idxs.ket), aux(idxs.aux)));
+        subs.emplace_back(label, expr);
+      }
+    } else if (expr->is_scalar()) {
+      scalars.push_back(expr);
+    } else {
+      throw Exception("global_optimize: unsupported factor in a product: " +
+                      toUtf8(expr->to_latex()));
+    }
+  }
+
+  Structure& s_;
+  bool fuse_;
+};
+
+/// Forming a sum factor: every element of the result is touched once per
+/// summand and once more per distinct tensor among the summands
+cost_t sum_cost(const ExprPtr& sum, const OptimizeOptions& opts,
+                std::size_t sum_element_cost) {
+  const auto idxs = get_unique_indices(sum);
+  cost_t size = 1;
+  for (const auto* group : {&idxs.bra, &idxs.ket, &idxs.aux})
+    for (const Index& idx : *group)
+      if (idx.nonnull()) size *= static_cast<cost_t>(opts.idx_to_extent(idx));
+  std::unordered_set<std::wstring> tensors;
+  std::size_t summands = 0;
+  for (const ExprPtr& term : sum->as<Sum>().summands()) {
+    const Tensor* t =
+        term->is<Tensor>() ? &term->as<Tensor>()
+        : (term->is<Product>() && term->as<Product>().factors().size() == 1 &&
+           term->as<Product>().factors()[0]->is<Tensor>())
+            ? &term->as<Product>().factors()[0]->as<Tensor>()
+            : nullptr;
+    tensors.insert(t ? tensor_key(*t) : L"#" + std::to_wstring(summands));
+    ++summands;
+  }
+  return size * static_cast<cost_t>(sum_element_cost) *
+         static_cast<cost_t>(summands + tensors.size());
+}
+
+}  // namespace
+
+std::vector<std::size_t> collect_structure(Structure& s,
+                                           const std::vector<ExprPtr>& roots,
+                                           bool fuse) {
+  std::vector<std::size_t> root_nodes;
+  Collector collector(s, fuse);
+  for (const ExprPtr& root : roots)
+    root_nodes.push_back(collector.collect(root));
+  return root_nodes;
+}
+
+void price_sum_factors(Structure& s, const OptimizeOptions& opts,
+                       std::size_t sum_element_cost) {
+  for (Term& t : s.terms)
+    for (std::size_t i = 0; i < t.sub_exprs.size(); ++i)
+      t.sum_costs.emplace_back(
+          std::hash<std::wstring>{}(t.sub_labels[i]) | (Key{1} << 63),
+          sum_cost(t.sub_exprs[i], opts, sum_element_cost));
+}
+
+ExprPtr rebuild(const Structure& s, std::size_t n) {
+  const Node& node = s.nodes[n];
+  switch (node.kind) {
+    case Node::Kind::Other:
+      return node.expr;
+    case Node::Kind::Sum: {
+      Sum::summands_type summands;
+      for (std::size_t c : node.children) {
+        const Node& child = s.nodes[c];
+        if (child.kind == Node::Kind::Term && !s.terms[child.term].active)
+          continue;
+        summands.push_back(rebuild(s, c));
+      }
+      if (summands.size() == 1) return summands.front();
+      return ex<Sum>(std::move(summands));
+    }
+    case Node::Kind::Term: {
+      const Term& term = s.terms[node.term];
+      if (term.sub_labels.empty()) return term.result;
+      // Equal sums share the label of their placeholder, so the indices tell
+      // the occurrences apart
+      std::unordered_map<std::wstring, ExprPtr> subs;
+      for (std::size_t i = 0; i < term.sub_labels.size(); ++i) {
+        ExprPtr sub = rebuild(s, node.children[i]);
+        const auto idxs = get_unique_indices(term.sub_exprs[i]);
+        const ExprPtr placeholder = ex<Tensor>(
+            term.sub_labels[i], bra(idxs.bra), ket(idxs.ket), aux(idxs.aux));
+        subs.emplace(tensor_key(placeholder->as<Tensor>()), std::move(sub));
+      }
+      ExprPtr result = term.result.clone();
+      result->visit(
+          [&subs](ExprPtr& out) {
+            if (!out->is<Tensor>()) return;
+            auto it = subs.find(tensor_key(out->as<Tensor>()));
+            if (it != subs.end()) out = it->second.clone();
+          },
+          /* atoms_only = */ true);
+      return result;
+    }
+  }
+  return {};
+}
+
+}  // namespace sequant::opt::detail::global

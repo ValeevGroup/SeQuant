@@ -1,0 +1,240 @@
+#ifndef SEQUANT_CORE_OPTIMIZE_GLOBAL_DETAIL_HPP
+#define SEQUANT_CORE_OPTIMIZE_GLOBAL_DETAIL_HPP
+
+#include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/optimize/global_optimization.hpp>
+#include <SeQuant/core/optimize/single_term_detail.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <map>
+#include <optional>
+#include <random>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+/// Internals of global_optimize, shared between its translation units
+namespace sequant::opt::detail::global {
+
+using Key = std::size_t;
+
+/// A node of the structure of the expressions that are optimized
+struct Node {
+  enum class Kind { Sum, Term, Other };
+  Kind kind = Kind::Other;
+  /// Sum: nodes of the summands; Term: nodes of the sum factors (see
+  /// Term::sub_labels)
+  std::vector<std::size_t> children;
+  /// Term: index into the terms
+  std::size_t term = 0;
+  /// Other: the expression itself
+  ExprPtr expr;
+};
+
+/// A product of tensors, placeholders and scalars
+struct Term {
+  /// What is (re-)factorized; null if the term is left untouched (or inactive)
+  ExprPtr flat;
+  /// Whether the term is part of the result. A term that is the fusion of other
+  /// terms is only active while they are not.
+  bool active = true;
+  /// The factorization input of an inactive term
+  ExprPtr flat_saved;
+  /// The sum factors of the term (in the order of sub_labels) and what it costs
+  /// to form each of them (key, cost)
+  std::vector<ExprPtr> sub_exprs;
+  std::vector<std::pair<Key, cost_t>> sum_costs;
+  /// The current factorization (or the term with placeholders)
+  ExprPtr result;
+  /// Labels of the placeholders in result, in the order of Node::children
+  std::vector<std::wstring> sub_labels;
+  /// Nodes of the current factorization (pre-order) from the cost model
+  std::vector<detail::SubnetPool::Entry> nodes;
+  /// The nodes this term pays for, i.e. computes (and their costs)
+  std::vector<Key> owned;
+  std::vector<cost_t> owned_cost;
+  /// Canonical subnetworks of the factors of this term that occur in at least
+  /// two terms (sorted)
+  std::vector<std::size_t> nets;
+};
+
+/// Terms that can be fused into one (see CoordinateDescent). The group is fused
+/// if the term \c fused is active (and the members are not).
+struct FusionGroup {
+  std::vector<std::size_t> members;
+  std::size_t fused = 0;
+};
+
+struct Structure {
+  std::vector<Node> nodes;
+  std::vector<Term> terms;
+  std::vector<FusionGroup> groups;
+};
+
+template <typename T>
+void sort_unique(std::vector<T>& v) {
+  std::sort(v.begin(), v.end());
+  v.erase(std::unique(v.begin(), v.end()), v.end());
+}
+
+/// Flattens \p roots into \p s. \returns the node of every root
+std::vector<std::size_t> collect_structure(Structure& s,
+                                           const std::vector<ExprPtr>& roots,
+                                           bool fuse);
+
+/// Sets the cost of forming every sum factor of the terms
+void price_sum_factors(Structure& s, const OptimizeOptions& opts,
+                       std::size_t sum_element_cost);
+
+/// Rebuilds the expression of node \p n from the (optimized) terms
+ExprPtr rebuild(const Structure& s, std::size_t n);
+
+/// \brief The factorizations of the terms and what they cost together.
+///
+/// Keeps track of which term pays for which node, such that total() is the
+/// cost of all distinct nodes, and of the best state seen.
+class SearchState {
+ public:
+  SearchState(Structure& s, const OptimizeOptions& opts, bool share,
+              GlobalOptimizationReport& report);
+
+  Structure& structure() { return s_; }
+  GlobalOptimizationReport& report() { return report_; }
+  SubnetPool& pool() { return pool_; }
+  bool share() const { return share_; }
+  const cost_t& total() const { return total_; }
+  /// Subnetwork -> the (at least two) terms that have it
+  const std::unordered_map<std::size_t, std::vector<std::size_t>>& net_terms()
+      const {
+    return net_terms_;
+  }
+
+  /// Optimizes \p t against what is available, without claiming anything
+  void optimize_term(Term& t);
+  /// optimize_term with the subnetwork \p net forced to be a block.
+  /// \returns false if that is not possible
+  bool optimize_term_with_block(Term& t, std::size_t net);
+
+  /// The nodes of \p t that have to be computed given what is available
+  std::vector<std::size_t> charged(const Term& t) const;
+  /// The cost of the charged nodes of \p t
+  cost_t marginal(const Term& t) const;
+  /// The key under which \p t (a term of the structure) owns the node \p sid
+  Key own_key(const Term& t, Key sid);
+
+  /// Makes \p t pay for what it has to compute
+  void claim(Term& t);
+  /// Takes back what \p t pays for. \returns the keys no one computes anymore
+  std::vector<Key> release(Term& t);
+  /// Makes \p t pay for exactly the given nodes
+  void set_owned(Term& t, std::vector<Key> keys, std::vector<cost_t> costs);
+  /// \returns the elements of \p keys that no term computes
+  std::vector<Key> unavailable(const std::vector<Key>& keys) const;
+  /// Terms that relied on a node that no one computes anymore pay for it now;
+  /// this may in turn drop what they computed for others, and so on
+  void repair(std::vector<Key> worklist, std::size_t exclude);
+
+  /// Replaces term \p ti as a whole
+  void replace_term(std::size_t ti, Term&& t);
+  /// Replaces only the factorization (nodes and result) of term \p ti
+  void adopt_factorization(std::size_t ti, Term&& from);
+
+  /// Starts a new journal of the ownership changes of a tentative move; they
+  /// are recorded only if \p record is set
+  void start_journal(bool record = true);
+  void stop_journal() { journaling_ = false; }
+  /// Restores what the journaled changes of the usage and of the terms'
+  /// ownership altered
+  void rollback(const cost_t& old_total);
+
+  /// Fuses the terms of \p group into one term (or splits it again) and keeps
+  /// that only if the total cost decreases. \returns whether the move was
+  /// kept
+  bool fusion_move(FusionGroup& group);
+
+  /// Stage 1: one term after the other, each against what the previous ones
+  /// compute
+  void optimize_sequentially();
+  /// Determines the subnetworks that at least two terms have
+  void find_shared_nets();
+  /// Fills the diagnostics on split subnetworks of the report
+  void report_split_nets();
+
+  /// Remembers the current state as the best one
+  void save_as_best();
+  void save_if_best() {
+    if (total_ < best_total_) save_as_best();
+  }
+  /// Sets the terms to the best state (without restoring the ownership)
+  void restore_best() { s_.terms = std::move(best_terms_); }
+  const cost_t& best_total() const { return best_total_; }
+
+ private:
+  struct Usage {
+    std::size_t count = 0;
+    cost_t cost = 0;
+  };
+  /// The ownership of a term before a journaled change
+  struct Saved {
+    std::size_t term;
+    std::vector<Key> owned;
+    std::vector<cost_t> owned_cost;
+  };
+
+  std::size_t index_of(const Term& t) const {
+    return static_cast<std::size_t>(&t - s_.terms.data());
+  }
+  void touch(const Key& k);
+  void note(const Term& t);
+  /// Adds what \p t owns to the usage
+  void pay(const Term& t);
+  void index_term(std::size_t ti);
+  void unindex_term(std::size_t ti);
+
+  Structure& s_;
+  GlobalOptimizationReport& report_;
+  const OptimizeOptions& opts_;
+  const CostParams cost_;
+  const bool share_;
+
+  SubnetPool pool_;
+  // Total cost and the cost-bearing nodes the terms pay for. pool_.available
+  // is always the set of the keys with a non-zero count.
+  std::unordered_map<Key, Usage> usage_;
+  cost_t total_ = 0;
+  // Without sharing every term pays for all its nodes (a node of another term
+  // is no help), so the keys under which a term owns nodes are its own
+  std::map<std::pair<Key, std::size_t>, Key> own_keys_;
+  // key -> terms that have a node with this key
+  std::unordered_map<Key, std::vector<std::size_t>> users_;
+  std::unordered_map<std::size_t, std::vector<std::size_t>> net_terms_;
+
+  bool journaling_ = false;
+  std::vector<Saved> journal_;
+  std::unordered_set<std::size_t> journaled_;
+  // The state of the usage entries before the journaled change. Restoring
+  // them (instead of re-deriving them) makes undoing exact
+  std::unordered_map<Key, std::optional<Usage>> usage_journal_;
+
+  cost_t best_total_ = 0;
+  std::vector<Term> best_terms_;
+};
+
+/// Stage 2 by progressive freezing
+void progressive_freeze(SearchState& state, const ProgressiveFreeze& method);
+
+/// Stage 2 by coordinate descent; \p rng is only used for annealing
+void coordinate_descent(SearchState& state, const CoordinateDescent& method,
+                        std::mt19937_64& rng);
+
+/// Genetic algorithm, started from the current state of the terms, which it
+/// sets to the best state found. \returns the cost of that state
+cost_t genetic_search(SearchState& state, const Genetic& method,
+                      std::mt19937_64& rng);
+
+}  // namespace sequant::opt::detail::global
+
+#endif  // SEQUANT_CORE_OPTIMIZE_GLOBAL_DETAIL_HPP

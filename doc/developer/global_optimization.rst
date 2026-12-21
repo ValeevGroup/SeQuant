@@ -1,7 +1,7 @@
 Global optimization internals
 =============================
 
-This page describes how :func:`sequant::opt::global_optimize` (``SeQuant/core/optimize/global_optimization.cpp``) is implemented: the data
+This page describes how :func:`sequant::opt::global_optimize` (``SeQuant/core/optimize/global_optimization.cpp`` and ``SeQuant/core/optimize/global/``) is implemented: the data
 structures, the algorithms and the invariants they rely on. What is optimized, the modes and their options are described in the user guide
 (:ref:`optimize-global`); the single-term optimizer it builds on is described in :doc:`cost_model`.
 
@@ -18,6 +18,15 @@ Overview
 
 The objective is the cost of the *distinct* cost-bearing nodes of all active terms; this requires an additive objective function
 (``ObjectiveProperties::additive``, checked first). Costs are exact integers (``cost_t``), so comparisons do not depend on rounding.
+
+The code is split by responsibility (all but the first file are in ``global/``):
+
+- ``global_optimization.cpp``: ``global_optimize`` itself, which validates the options and runs the steps above;
+- ``structure.cpp``: collection of the input and write back;
+- ``search_state.cpp``: ``SearchState``, the factorizations of the terms together with what they cost (see
+  *Cost accounting* below), stage 1 and the fusion moves;
+- ``coordinate_descent.cpp``, ``progressive_freeze.cpp``, ``genetic.cpp``: the methods of stage 2;
+- ``detail.hpp``: the declarations they share.
 
 Data structures
 ---------------
