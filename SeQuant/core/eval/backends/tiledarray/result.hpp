@@ -14,6 +14,7 @@
 
 #include <TiledArray/disk/disk_array.h>
 #include <TiledArray/einsum/tiledarray.h>
+#include <TiledArray/pmap/user_pmap.h>
 #include <tiledarray.h>
 
 #include <boost/core/demangle.hpp>
@@ -29,10 +30,12 @@
 #include <cstdlib>
 #include <format>
 #include <iostream>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <typeinfo>
 #include <unordered_set>
 #include <utility>
@@ -1046,6 +1049,59 @@ mode_batches_of_trange1(TA::TiledRange1 const& tr1,
   return batches;
 }
 
+/// \brief The doublet shift of a Kramers-union mode tiled \p tr1: the offset
+///        of its down half from its up half.
+///
+/// A space blocked [up half | down half] whose batch loops iterate doublet
+/// blocks (BackendArrayOps::axis_doublet_shift, Result::slice_mode_doublet)
+/// must be tiled in two congruent halves: an even number of tiles, the
+/// extents of the tiles of the second half those of the first, in order.
+/// Element p of the up half and element p + shift of the down half are then
+/// partners, and every block of whole tiles of the up half has a partner
+/// block of whole tiles of the same extents.
+/// \return half the extent of \p tr1 if it is so tiled, else 0
+[[nodiscard]] inline std::size_t doublet_shift_of_trange1(
+    TA::TiledRange1 const& tr1) {
+  auto const n = static_cast<std::size_t>(tr1.tile_extent());
+  if (n == 0 || n % 2 != 0) return 0;
+  auto const h = n / 2;
+  for (std::size_t t = 0; t != h; ++t) {
+    auto const& up = tr1.tile(t);
+    auto const& dn = tr1.tile(t + h);
+    if (up.second - up.first != dn.second - dn.first) return 0;
+  }
+  auto const& er = tr1.elements_range();
+  return static_cast<std::size_t>(er.second - er.first) / 2;
+}
+
+/// \brief The batches of a loop over a doublet axis tiled \p tr1 (see
+///        doublet_shift_of_trange1): a partition of its up half into blocks of
+///        whole tiles, each of which the loop joins with its partner block of
+///        the down half (Result::slice_mode_doublet).
+///
+/// \p target_batch_size counts elements of the whole space, as for any axis
+/// (BackendArrayOps::axis_batches): a block of the up half holds at most
+/// `target_batch_size / 2` elements, packed as mode_batches_of_trange1()
+/// packs them (a single tile larger than that is a block of its own). The
+/// ranges are in \p tr1's element coordinates.
+/// \throw Exception if \p tr1 is not tiled in two congruent halves
+[[nodiscard]] inline container::svector<std::pair<std::size_t, std::size_t>>
+doublet_batches_of_trange1(TA::TiledRange1 const& tr1,
+                           std::size_t target_batch_size) {
+  if (doublet_shift_of_trange1(tr1) == 0) {
+    std::ostringstream os;
+    os << tr1;
+    throw Exception("doublet_batches_of_trange1: the range " + os.str() +
+                    " is not tiled in two congruent halves");
+  }
+  auto const h = static_cast<std::size_t>(tr1.tile_extent()) / 2;
+  std::vector<std::size_t> bounds{static_cast<std::size_t>(tr1.tile(0).first)};
+  for (std::size_t t = 0; t != h; ++t)
+    bounds.push_back(static_cast<std::size_t>(tr1.tile(t).second));
+  return mode_batches_of_trange1(TA::TiledRange1(bounds.begin(), bounds.end()),
+                                 target_batch_size / 2);
+}
+
 /// \brief The on-disk form of a TiledArray result (see \c Result::on_disk ).
 template <typename InMemoryResult, typename ArrayT>
 class ResultOnDiskTA;
@@ -1081,6 +1137,318 @@ inline void fill_signed_bounds(TA::TiledRange const& tr,
     SEQUANT_ASSERT(m < tr.rank());
     bounds.push_back(kramers_half_boundary(tr.dim(m)));
   }
+}
+
+/// \return the tile at whose start the element \p elem lies, among the tiles
+///         `[t_lo, t_hi)` of \p dim: the t with `dim.tile(t).first == elem`,
+///         or t_hi if \p elem is the end of tile `t_hi - 1`; nullopt if
+///         \p elem is no such tile boundary
+[[nodiscard]] inline std::optional<std::size_t> tile_boundary_at(
+    TA::TiledRange1 const& dim, std::size_t t_lo, std::size_t t_hi,
+    std::size_t elem) {
+  if (t_lo >= t_hi) return std::nullopt;
+  auto const first = static_cast<std::size_t>(dim.tile(t_lo).first);
+  auto const end = static_cast<std::size_t>(dim.tile(t_hi - 1).second);
+  if (elem < first || elem > end) return std::nullopt;
+  if (elem == end) return t_hi;
+  auto const t = static_cast<std::size_t>(
+      dim.element_to_tile(static_cast<TA::TiledRange1::index1_type>(elem)));
+  if (static_cast<std::size_t>(dim.tile(t).first) != elem) return std::nullopt;
+  return t;
+}
+
+/// \brief The tiles of the doublet block `[elem_lo, elem_hi)` +
+///        `[elem_lo + shift, elem_hi + shift)` (Result::slice_mode_doublet)
+///        of mode \p mode, tiled \p dim, among its tiles `[t_lo, t_hi)` (the
+///        block a value already is along the mode, or all its tiles).
+/// \return the tile ranges `{up_lo, up_hi, down_lo, down_hi}` of the up and
+///         the down block
+/// \throw Exception naming \p who, the mode and both ranges, unless the
+///        block is not empty, its two ranges do not overlap, both lie within
+///        the tiles `[t_lo, t_hi)` and on their boundaries, and they are
+///        tiled congruently (the same tile extents, in order): a host may
+///        hand in a union space whose halves are tiled differently
+[[nodiscard]] inline std::array<std::size_t, 4> doublet_tiles(
+    TA::TiledRange1 const& dim, std::size_t t_lo, std::size_t t_hi,
+    std::size_t mode, std::size_t elem_lo, std::size_t elem_hi,
+    std::size_t shift, std::string_view who) {
+  auto const fail = [&](std::string const& why) {
+    std::ostringstream os;
+    os << who << ": the doublet block [" << elem_lo << ", " << elem_hi
+       << ") + [" << elem_lo + shift << ", " << elem_hi + shift << ") of mode "
+       << mode << " " << why;
+    if (t_lo < t_hi)
+      os << " (the mode: the elements [" << dim.tile(t_lo).first << ", "
+         << dim.tile(t_hi - 1).second << ") in " << t_hi - t_lo << " tiles)";
+    return Exception(os.str());
+  };
+  if (elem_lo >= elem_hi) throw fail("is empty");
+  if (elem_hi - elem_lo > shift)
+    throw fail("overlaps: each half is wider than the shift");
+  if (t_lo >= t_hi ||
+      elem_lo < static_cast<std::size_t>(dim.tile(t_lo).first) ||
+      elem_hi + shift > static_cast<std::size_t>(dim.tile(t_hi - 1).second))
+    throw fail("does not lie within the mode");
+  auto const up_lo = tile_boundary_at(dim, t_lo, t_hi, elem_lo);
+  auto const up_hi = tile_boundary_at(dim, t_lo, t_hi, elem_hi);
+  auto const dn_lo = tile_boundary_at(dim, t_lo, t_hi, elem_lo + shift);
+  auto const dn_hi = tile_boundary_at(dim, t_lo, t_hi, elem_hi + shift);
+  if (!up_lo || !up_hi || !dn_lo || !dn_hi)
+    throw fail("does not lie on tile boundaries");
+  bool congruent = *up_hi - *up_lo == *dn_hi - *dn_lo;
+  for (std::size_t k = 0; congruent && k != *up_hi - *up_lo; ++k) {
+    auto const& u = dim.tile(*up_lo + k);
+    auto const& d = dim.tile(*dn_lo + k);
+    congruent = u.second - u.first == d.second - d.first;
+  }
+  if (!congruent) {
+    std::ostringstream extents;
+    std::array<std::pair<std::size_t, std::size_t>, 2> const blocks{
+        std::pair{*up_lo, *up_hi}, std::pair{*dn_lo, *dn_hi}};
+    for (std::size_t b = 0; b != 2; ++b) {
+      extents << (b == 0 ? "{" : " and {");
+      for (auto t = blocks[b].first; t != blocks[b].second; ++t)
+        extents << (t == blocks[b].first ? "" : ", ")
+                << dim.tile(t).second - dim.tile(t).first;
+      extents << "}";
+    }
+    throw fail("is not tiled congruently: tiles of the extents " +
+               extents.str());
+  }
+  return {*up_lo, *up_hi, *dn_lo, *dn_hi};
+}
+
+/// doublet_tiles() of the mode \p mode of a value laid out \p tr, over all
+/// the mode's tiles
+/// \throw Exception if \p tr has no mode \p mode, or from doublet_tiles()
+[[nodiscard]] inline std::array<std::size_t, 4> doublet_tiles_of_mode(
+    TA::TiledRange const& tr, std::size_t mode, std::size_t elem_lo,
+    std::size_t elem_hi, std::size_t shift, std::string_view who) {
+  if (mode >= tr.rank())
+    throw Exception(std::string(who) + ": no mode " + std::to_string(mode) +
+                    " in a value of rank " + std::to_string(tr.rank()));
+  return doublet_tiles(tr.dim(mode), 0, tr.dim(mode).tile_extent(), mode,
+                       elem_lo, elem_hi, shift, who);
+}
+
+/// \return the layout of the doublet block over the tiles \p t
+///         (doublet_tiles) of mode \p mode of a value laid out \p tr, as
+///         Result::slice_mode_doublet makes it: along the mode the up block's
+///         tiles at their element coordinates, the down block's following on
+///         from the end of the up block; every other mode as in \p tr
+[[nodiscard]] inline TA::TiledRange doublet_trange(
+    TA::TiledRange const& tr, std::size_t mode,
+    std::array<std::size_t, 4> const& t) {
+  std::vector<TA::TiledRange1> dims;
+  dims.reserve(tr.rank());
+  for (std::size_t m = 0; m != tr.rank(); ++m) {
+    auto const& d = tr.dim(m);
+    if (m != mode) {
+      dims.push_back(d);
+      continue;
+    }
+    std::vector<std::int64_t> b{static_cast<std::int64_t>(d.tile(t[0]).first)};
+    for (auto u = t[0]; u != t[1]; ++u) b.push_back(d.tile(u).second);
+    for (auto u = t[2]; u != t[3]; ++u)
+      b.push_back(b.back() + (d.tile(u).second - d.tile(u).first));
+    dims.emplace_back(b.begin(), b.end());
+  }
+  return TA::TiledRange(dims.begin(), dims.end());
+}
+
+/// \throw Exception naming \p who unless \p block, the layout of a block to
+///        be written into a value laid out \p tr, is that of the doublet
+///        block `[lo, hi)` + `[lo + shift, hi + shift)` of its mode \p mode,
+///        whose tiles are \p t (doublet_trange)
+inline void check_doublet_layout(TA::TiledRange const& block,
+                                 TA::TiledRange const& tr, std::size_t mode,
+                                 std::array<std::size_t, 4> const& t,
+                                 std::size_t lo, std::size_t hi,
+                                 std::size_t shift, std::string_view who) {
+  if (block == doublet_trange(tr, mode, t)) return;
+  std::ostringstream os;
+  os << who << ": the block, laid out " << block
+     << ", is not the doublet block [" << lo << ", " << hi << ") + ["
+     << lo + shift << ", " << hi + shift << ") of mode " << mode
+     << " of a value laid out " << tr;
+  throw Exception(os.str());
+}
+
+/// \return the tile bounds of the block of a value laid out \p tr that is its
+///         tiles `[t_lo, t_hi)` along mode \p mode and all its tiles along
+///         every other mode
+[[nodiscard]] inline std::pair<container::svector<std::size_t>,
+                               container::svector<std::size_t>>
+tile_block(TA::TiledRange const& tr, std::size_t mode, std::size_t t_lo,
+           std::size_t t_hi) {
+  container::svector<std::size_t> lo(tr.rank(), 0), hi(tr.rank());
+  for (std::size_t m = 0; m != tr.rank(); ++m) hi[m] = tr.dim(m).tile_extent();
+  lo[mode] = t_lo;
+  hi[mode] = t_hi;
+  return {std::move(lo), std::move(hi)};
+}
+
+/// The tiles an alias array takes from its source arrays (alias_tiles).
+struct TileAlias {
+  /// per mode: the tile index of the source along that mode of every tile
+  /// of the alias along it, in order
+  container::svector<container::svector<std::size_t>> tiles;
+  /// per mode: the element coordinate at which the alias's tiles along it
+  /// begin, each following the previous one
+  container::svector<std::int64_t> starts;
+  /// the mode along which the alias joins the tiles of two sources
+  std::size_t join = 0;
+  /// per tile of the alias along \c join: its source, 0 or 1; empty: every
+  /// tile is the first source's
+  container::svector<std::size_t> source;
+};
+
+/// \brief An array whose tiles are tiles of \p srcs, shared rather than
+///        copied: the tile at tile index `t` is the tile of source `k` at the
+///        tile index `s`, `s[m] = map.tiles[m][t[m]]`, `k` the source of
+///        `t[map.join]` (see TileAlias), re-based onto the alias's tiling.
+///
+/// Along mode m the alias's tiles have the extents of their source tiles, in
+/// order, from `map.starts[m]` on; its shape takes the source tiles' norms.
+/// Every tile lives on the rank that holds its source tile (a
+/// TA::detail::UserPmap), so building the alias moves no data and allocates
+/// nothing but tile handles: a tile is a shallow copy of its source tile (a
+/// TiledArray tile shares its data when copied) with its range shifted, made
+/// by a local task once the source tile is ready. The alias and its sources
+/// share tiles: neither may be written to while the other is read, which the
+/// backend's views guarantee (a view is materialized into an array of its own
+/// before it is written to). Along every mode but \c map.join the two sources
+/// are tiled alike.
+template <typename ArrayT>
+[[nodiscard]] ArrayT alias_tiles(std::array<ArrayT const*, 2> const& srcs,
+                                 TileAlias map) {
+  using value_type = typename ArrayT::value_type;
+  using shape_type = typename ArrayT::shape_type;
+  using index1_type = typename TA::Range::index1_type;
+  SEQUANT_ASSERT(srcs[0] != nullptr);
+  auto& world = srcs[0]->world();
+  std::size_t const rank = srcs[0]->trange().rank();
+  SEQUANT_ASSERT(map.tiles.size() == rank && map.starts.size() == rank);
+  SEQUANT_ASSERT(map.source.empty() || srcs[1] != nullptr);
+  // the tiling: the source tiles' extents along every mode
+  std::vector<TA::TiledRange1> dims;
+  dims.reserve(rank);
+  for (std::size_t m = 0; m != rank; ++m) {
+    std::vector<std::int64_t> b{map.starts[m]};
+    for (std::size_t t = 0; t != map.tiles[m].size(); ++t) {
+      std::size_t const k =
+          m == map.join && !map.source.empty() ? map.source[t] : 0;
+      auto const& r = srcs[k]->trange().dim(m).tile(map.tiles[m][t]);
+      b.push_back(b.back() + (r.second - r.first));
+    }
+    dims.emplace_back(b.begin(), b.end());
+  }
+  TA::TiledRange const tr(dims.begin(), dims.end());
+  // copies, not references: the process map below outlives this call
+  TA::Range const tiles = tr.tiles_range();
+  std::array<TA::Range, 2> src_tiles;
+  std::array<std::shared_ptr<TA::Pmap const>, 2> src_pmaps;
+  for (std::size_t k = 0; k != 2; ++k)
+    if (srcs[k]) {
+      src_tiles[k] = srcs[k]->trange().tiles_range();
+      src_pmaps[k] = srcs[k]->pmap();
+    }
+  auto const amap = std::make_shared<TileAlias const>(std::move(map));
+  // the source and the source tile ordinal of the alias's tile ord
+  auto const locate = [amap, tiles, src_tiles](std::size_t ord) {
+    auto idx = tiles.idx(ord);
+    auto const& mp = *amap;
+    std::size_t const k =
+        mp.source.empty() ? 0
+                          : mp.source[static_cast<std::size_t>(idx[mp.join])];
+    for (std::size_t m = 0; m != idx.size(); ++m)
+      idx[m] = static_cast<index1_type>(
+          mp.tiles[m][static_cast<std::size_t>(idx[m])]);
+    return std::pair{k, static_cast<std::size_t>(src_tiles[k].ordinal(idx))};
+  };
+  shape_type shape;
+  if constexpr (!shape_type::is_dense()) {
+    TA::Tensor<typename shape_type::value_type> norms(tiles, 0);
+    for (std::size_t ord = 0; ord != tiles.volume(); ++ord) {
+      auto const [k, so] = locate(ord);
+      norms.data()[ord] = srcs[k]->shape().data().data()[so];
+    }
+    // the norms are the sources' stored (already scaled) values
+    shape = shape_type(norms, tr, /*do_not_scale=*/true);
+  }
+  // every tile lives where its source tile lives
+  auto const owner = [src_pmaps, locate](std::size_t ord) {
+    auto const [k, so] = locate(ord);
+    return src_pmaps[k]->owner(so);
+  };
+  std::size_t n_local = 0;
+  for (std::size_t ord = 0; ord != tiles.volume(); ++ord)
+    if (owner(ord) == static_cast<std::size_t>(world.rank())) ++n_local;
+  auto pmap = std::make_shared<TA::detail::UserPmap>(world, tiles.volume(),
+                                                     n_local, owner);
+  ArrayT dst(world, tr, shape, pmap);
+  for (auto it = pmap->begin(); it != pmap->end(); ++it) {
+    auto const ord = *it;
+    if (dst.is_zero(ord)) continue;
+    auto const [k, so] = locate(ord);
+    SEQUANT_ASSERT(!srcs[k]->is_zero(so) && srcs[k]->is_local(so));
+    auto const range = tr.make_tile_range(ord);
+    // the source tile's future is local: the task only re-bases a handle
+    dst.set(ord, world.taskq.add(
+                     [range](value_type const& src) -> value_type {
+                       value_type out = src;  // shallow: shares the data
+                       typename TA::Range::index_type shift(range.rank());
+                       for (std::size_t d = 0; d != range.rank(); ++d)
+                         shift[d] =
+                             static_cast<index1_type>(range.lobound(d)) -
+                             static_cast<index1_type>(out.range().lobound(d));
+                       out.shift_to(shift);
+                       return out;
+                     },
+                     srcs[k]->find(so)));
+  }
+  return dst;
+}
+
+/// \brief The doublet block of the tiles \p t (doublet_tiles) of mode
+///        \p mode of \p src, an array on disk or of lazy tiles, in memory:
+///        the up and the down block each read as a block of \p src (only
+///        their tiles are read or evaluated), joined into one array without
+///        a copy (alias_tiles), the down block's tiles following the up
+///        block's (the layout doublet_trange gives).
+///
+/// The reads release what the reads before them left behind
+/// (release_earlier_reads). Every tile of the result lives on the rank that
+/// holds the tile it was read into.
+/// \param annot an annotation of \p src's modes (nested for a tensor of
+///        tensors)
+template <typename ArrayT, typename SourceT>
+[[nodiscard]] ArrayT read_doublet(SourceT const& src, std::string const& annot,
+                                  std::size_t mode,
+                                  std::array<std::size_t, 4> const& t) {
+  auto const& tr = src.trange();
+  std::array<ArrayT, 2> half;
+  for (std::size_t h = 0; h != 2; ++h) {
+    auto const [lo, hi] = tile_block(tr, mode, t[2 * h], t[2 * h + 1]);
+    half[h](annot) = src(annot).block(lo, hi, TA::preserve_lobound);
+  }
+  ::sequant::detail::release_earlier_reads(half[1]);
+  TileAlias map;
+  map.tiles.resize(tr.rank());
+  map.starts.resize(tr.rank());
+  map.join = mode;
+  for (std::size_t m = 0; m != tr.rank(); ++m) {
+    auto const& d = half[0].trange().dim(m);
+    map.starts[m] = static_cast<std::int64_t>(d.tile(0).first);
+    for (std::size_t u = 0; u != static_cast<std::size_t>(d.tile_extent()); ++u)
+      map.tiles[m].push_back(u);
+  }
+  auto const up = map.tiles[mode];
+  auto const n = up.size();
+  map.tiles[mode].insert(map.tiles[mode].end(), up.begin(), up.end());
+  map.source.assign(2 * n, 0);
+  std::fill(map.source.begin() + n, map.source.end(), std::size_t{1});
+  return alias_tiles<ArrayT>({&half[0], &half[1]}, std::move(map));
 }
 
 /// A copy of @p arr with a pending transform applied: @p factor times (the
@@ -1850,14 +2218,22 @@ struct ArrayView {
 /// exchanged inner mode; a sign \p v already carries on the ⇓ half of an
 /// exchanged mode lands on the ⇑ half, which is -1 times the sign on the ⇓
 /// half, and two signs on one half cancel. The exchanged outer modes are
-/// whole axes (the caller checks it), so a block of the view along other
-/// modes stays.
+/// whole axes of the view (the caller checks it), so a block of the view
+/// along other modes stays.
+/// The ⇓ half of an exchanged mode begins at the middle of the tiles of
+/// \p tr, the tiling of the view's parent along it (the alias that
+/// exchanges the halves keeps it); a sign the view carries on another mode
+/// keeps its bound, a coordinate of the index space, which the parent's
+/// tiling need not show (the parent of a doublet slice holds only the block
+/// the view was along every other mode).
 /// \return the STORED outer modes whose halves are exchanged: the caller
 ///         reads the parent through an alias that swaps their partner tiles
 template <typename Scalar>
 container::svector<std::size_t> compose_time_reversal(
     ArrayView<Scalar>& v, container::svector<HalfExchange> const& outer,
-    container::svector<HalfExchange> const& inner) {
+    container::svector<HalfExchange> const& inner, TA::TiledRange const& tr) {
+  auto const had = v.signed_halves;
+  auto const had_bounds = v.signed_bounds;
   container::svector<std::size_t> swapped;
   for (std::size_t m = 0; m != outer.size(); ++m) {
     if (outer[m] == HalfExchange::None) continue;
@@ -1867,8 +2243,7 @@ container::svector<std::size_t> compose_time_reversal(
       if (s == st) v.scale = -v.scale;
     if (outer[m] == HalfExchange::Signed) v.signed_halves.push_back(st);
   }
-  // two signs on the ⇓ half of one mode cancel; the bounds are the whole
-  // axes', filled from the parent's tiling when the view is built
+  // two signs on the ⇓ half of one mode cancel
   container::svector<std::size_t> kept;
   for (auto const s : v.signed_halves) {
     auto const n = std::ranges::count(v.signed_halves, s);
@@ -1877,6 +2252,14 @@ container::svector<std::size_t> compose_time_reversal(
   }
   v.signed_halves = std::move(kept);
   v.signed_bounds.clear();
+  for (auto const st : v.signed_halves) {
+    auto const it = std::ranges::find(had, st);
+    if (std::ranges::find(swapped, st) == swapped.end() && it != had.end() &&
+        had_bounds.size() == had.size())
+      v.signed_bounds.push_back(had_bounds[it - had.begin()]);
+    else
+      v.signed_bounds.push_back(kramers_half_boundary(tr.dim(st)));
+  }
   if (std::ranges::any_of(
           inner, [](HalfExchange x) { return x != HalfExchange::None; })) {
     if (v.inner_maps.empty()) v.inner_maps.assign(inner.size(), HalfMap{});
@@ -1892,6 +2275,105 @@ container::svector<std::size_t> compose_time_reversal(
   v.conj = !v.conj;
   if constexpr (TA::detail::is_complex_v<Scalar>) v.scale = std::conj(v.scale);
   return swapped;
+}
+
+/// \brief The doublet slice (Result::slice_mode_doublet) of the value the
+///        view \p view of \p base stands for, along its logical mode
+///        \p mode: an alias of \p base's tiles (alias_tiles), \p view turned
+///        into the view of that alias that stands for the slice.
+///
+/// Along the sliced mode the alias holds the tiles of `[elem_lo, elem_hi)`
+/// at their element coordinates, followed by those of
+/// `[elem_lo + shift, elem_hi + shift)`, re-based to begin at `elem_hi`: the
+/// mode begins at `elem_lo` and has the extent `2 (elem_hi - elem_lo)`.
+/// Along every other mode it holds the tiles of the block \p view is along
+/// it (all of them if none) at their element coordinates, and \p view loses
+/// its block. A half-sign of \p view on the sliced mode negates the tiles
+/// at or past its bound in \p base's coordinates, a suffix of the alias's
+/// tiles along the mode (the up block precedes its partner in \p base too):
+/// its bound becomes the alias's coordinate of the first of them. Every
+/// other part of \p view (the relabelings, the conjugation, the factor, the
+/// other half-signs, the inner half maps) is unchanged.
+/// \throw Exception naming \p who if \p base has no mode \p mode, or from
+///        doublet_tiles()
+template <typename ArrayT, typename Scalar>
+[[nodiscard]] ArrayT doublet_alias(ArrayT const& base, ArrayView<Scalar>& view,
+                                   std::size_t mode, std::size_t elem_lo,
+                                   std::size_t elem_hi, std::size_t shift,
+                                   std::string_view who) {
+  auto const& tr = base.trange();
+  std::size_t const rank = tr.rank();
+  if (mode >= rank)
+    throw Exception(std::string(who) + ": no mode " + std::to_string(mode) +
+                    " in a value of rank " + std::to_string(rank));
+  auto const lo_of = [&](std::size_t m) -> std::size_t {
+    return view.blk_lo.empty() ? 0 : view.blk_lo[m];
+  };
+  auto const hi_of = [&](std::size_t m) -> std::size_t {
+    return view.blk_lo.empty() ? tr.dim(m).tile_extent() : view.blk_hi[m];
+  };
+  std::size_t const s = view.stored_mode(mode);
+  auto const t = doublet_tiles(tr.dim(s), lo_of(s), hi_of(s), mode, elem_lo,
+                               elem_hi, shift, who);
+  TileAlias map;
+  map.tiles.resize(rank);
+  map.starts.resize(rank);
+  for (std::size_t m = 0; m != rank; ++m) {
+    auto& tiles = map.tiles[m];
+    if (m == s) {
+      for (auto u = t[0]; u != t[1]; ++u) tiles.push_back(u);
+      for (auto u = t[2]; u != t[3]; ++u) tiles.push_back(u);
+      map.starts[m] = static_cast<std::int64_t>(elem_lo);
+    } else {
+      for (auto u = lo_of(m); u != hi_of(m); ++u) tiles.push_back(u);
+      map.starts[m] = static_cast<std::int64_t>(tr.dim(m).tile(lo_of(m)).first);
+    }
+  }
+  SEQUANT_ASSERT(view.signed_bounds.size() == view.signed_halves.size());
+  for (std::size_t k = 0; k != view.signed_halves.size(); ++k) {
+    if (view.signed_halves[k] != s) continue;
+    auto at = static_cast<std::int64_t>(elem_lo);
+    for (auto const u : map.tiles[s]) {
+      auto const& r = tr.dim(s).tile(u);
+      if (static_cast<std::int64_t>(r.first) >= view.signed_bounds[k]) break;
+      at += static_cast<std::int64_t>(r.second - r.first);
+    }
+    view.signed_bounds[k] = at;
+  }
+  view.blk_lo.clear();
+  view.blk_hi.clear();
+  return alias_tiles<ArrayT>({&base, nullptr}, std::move(map));
+}
+
+/// \return the two halves of the value the view \p v of \p base stands for
+///         along its logical mode \p mode, whose tile count is even (a
+///         doublet block, see Result::write_into_slice_doublet): results of
+///         type \p R, views of \p base over the first and the second half of
+///         the mode's tiles, in its element coordinates; \p v's other parts
+///         kept
+template <typename R, typename ArrayT, typename Scalar>
+[[nodiscard]] std::array<ResultPtr, 2> view_halves(ArrayT const& base,
+                                                   ArrayView<Scalar> v,
+                                                   std::size_t mode) {
+  auto const& tr = base.trange();
+  if (v.blk_lo.empty()) {
+    v.blk_lo.assign(tr.rank(), 0);
+    v.blk_hi.resize(tr.rank());
+    for (std::size_t m = 0; m != tr.rank(); ++m)
+      v.blk_hi[m] = tr.dim(m).tile_extent();
+  }
+  auto const s = v.stored_mode(mode);
+  auto const lo = v.blk_lo[s];
+  auto const n = v.blk_hi[s] - lo;
+  SEQUANT_ASSERT(n % 2 == 0 && "a doublet block has an even tile count");
+  std::array<ResultPtr, 2> out;
+  for (std::size_t h = 0; h != 2; ++h) {
+    auto w = v;
+    w.blk_lo[s] = lo + h * (n / 2);
+    w.blk_hi[s] = lo + (h + 1) * (n / 2);
+    out[h] = eval_result<R>(base, std::move(w));
+  }
+  return out;
 }
 
 /// Hands \p f the factor of a product of two flat operands, \p l and \p r
@@ -1975,6 +2457,15 @@ class ResultTensorTA final : public Result {
                    "a flat result relabels no inner modes");
     detail::fill_signed_bounds(parent_.trange(), view_.signed_halves,
                                view_.signed_bounds);
+  }
+
+  /// a view of \p parent with \p view pending, \p parent an alias of some of
+  /// the tiles of \p origin (a doublet slice, see slice_mode_doublet(); an
+  /// empty \p origin: none). The view holds \p origin as a view holds its
+  /// parent, and is accounted as a view of it (measured_size_in_bytes()).
+  ResultTensorTA(ArrayT parent, view_type view, ArrayT origin)
+      : ResultTensorTA(std::move(parent), std::move(view)) {
+    origin_ = std::move(origin);
   }
 
   /// @return whether this result is a pending view of another array (see
@@ -2104,10 +2595,22 @@ class ResultTensorTA final : public Result {
   [[nodiscard]] ResultPtr time_reversed(
       container::svector<HalfExchange> const& outer, Alias&& alias) const {
     view_type v = base_view();
-    auto const swapped = detail::compose_time_reversal(v, outer, {});
     ArrayT const& par = view_base();
+    auto const swapped =
+        detail::compose_time_reversal(v, outer, {}, par.trange());
     ArrayT p = swapped.empty() ? par : alias(par, swapped);
-    return eval_result<this_type>(std::move(p), std::move(v));
+    return eval_result<this_type>(std::move(p), std::move(v), view_origin());
+  }
+
+  /// The two halves of this value along its logical mode \p mode, a doublet
+  /// block (see write_into_slice_doublet()): views of it over the first and
+  /// the second half of the mode's tiles, sharing its tiles, in its element
+  /// coordinates. A view with half-signs is materialized first, as
+  /// with_expr() would.
+  [[nodiscard]] std::array<ResultPtr, 2> doublet_halves(
+      std::size_t mode) const {
+    if (!has_value() && !view_.signed_halves.empty()) ensure_materialized();
+    return detail::view_halves<this_type>(view_base(), base_view(), mode);
   }
 
  private:
@@ -2118,6 +2621,10 @@ class ResultTensorTA final : public Result {
   /// held (mutable: released by the const materialization)
   mutable ArrayT parent_;
   view_type view_;
+  /// the array whose tiles parent_ aliases, of a doublet slice (see
+  /// slice_mode_doublet()): held as a view holds its parent; else, and once
+  /// the value is held, an empty handle
+  mutable ArrayT origin_;
 
   [[nodiscard]] id_t type_id() const noexcept override {
     return id_for_type<this_type>();
@@ -2139,8 +2646,18 @@ class ResultTensorTA final : public Result {
   [[nodiscard]] view_type base_view() const {
     return has_value() ? view_type{} : view_;
   }
+  /// the origin of a pending doublet slice (see origin_), passed on to a
+  /// further view of it; else an empty handle
+  [[nodiscard]] ArrayT view_origin() const {
+    return has_value() ? ArrayT() : origin_;
+  }
+  /// the array whose tiles this result shares: the origin of a pending
+  /// doublet slice, else view_base()
+  [[nodiscard]] ArrayT const& tile_owner() const {
+    return !has_value() && origin_.is_initialized() ? origin_ : view_base();
+  }
   [[nodiscard]] ResultPtr with_view(view_type v) const {
-    return eval_result<this_type>(view_base(), std::move(v));
+    return eval_result<this_type>(view_base(), std::move(v), view_origin());
   }
 
   /// Hands \p f the TiledArray expression of the pending view without its
@@ -2218,6 +2735,7 @@ class ResultTensorTA final : public Result {
     if (has_value()) return;
     reset_value(materialize());
     parent_ = ArrayT();
+    origin_ = ArrayT();
   }
 
   /// the value this result stands for, without storing it: the held value
@@ -2324,7 +2842,34 @@ class ResultTensorTA final : public Result {
                    "result already is");
     view.blk_lo[s] = tile_lo;
     view.blk_hi[s] = tile_hi;
-    return eval_result<this_type>(base, std::move(view));
+    return eval_result<this_type>(base, std::move(view), view_origin());
+  }
+
+  /// A doublet slice (Result::slice_mode_doublet) is a pending view, as a
+  /// batch slice is: of an alias of this value's tiles (detail::doublet_alias)
+  /// whose logical mode \p mode holds the tiles of `[elem_lo, elem_hi)` at
+  /// their element coordinates followed by those of
+  /// `[elem_lo + shift, elem_hi + shift)` re-based to begin at `elem_hi` (the
+  /// mode begins at `elem_lo`, its extent `2 (elem_hi - elem_lo)`); every
+  /// other mode keeps its element coordinates, the block this result already
+  /// is along it cut into the alias. No tile is copied; the relabeling, the
+  /// conjugation, the factor and the half-signs stay pending. The view holds
+  /// this value's array (or its parent's tiles' owner) as a batch slice
+  /// holds its parent, and is accounted alike (measured_size_in_bytes()).
+  /// \throw Exception if the two ranges are not two disjoint, tile-aligned,
+  ///        congruently tiled blocks of the mode (within the block this
+  ///        result already is along it; detail::doublet_tiles)
+  [[nodiscard]] ResultPtr slice_mode_doublet(std::size_t mode,
+                                             std::size_t elem_lo,
+                                             std::size_t elem_hi,
+                                             std::size_t shift) const override {
+    ::sequant::detail::note_slice();
+    view_type view = base_view();
+    ArrayT joined =
+        detail::doublet_alias(view_base(), view, mode, elem_lo, elem_hi, shift,
+                              "ResultTensorTA::slice_mode_doublet");
+    return eval_result<this_type>(std::move(joined), std::move(view),
+                                  tile_owner());
   }
 
   /// The norm of the pending view is its expression's, without the
@@ -2384,6 +2929,48 @@ class ResultTensorTA final : public Result {
                          annot + " mode=" + std::to_string(mode) + " tiles=[" +
                              std::to_string(tile_lo) + "," +
                              std::to_string(tile_hi) + ")");
+    log_ta_tensor_host_memory_use();
+  }
+
+  /// Scatter the doublet block \p block (Result::write_into_slice_doublet):
+  /// the first half of its mode \p mode into the tiles of
+  /// `[block_lo, block_hi)`, the second half into those of
+  /// `[block_lo + shift, block_hi + shift)`, each as write_into_slice()
+  /// writes a block (this result materialized first if it is a pending view;
+  /// the block may be one, each half folded into its assignment, which
+  /// re-bases the second half's tiles).
+  /// \throw Exception if the two ranges are not a doublet block of the mode
+  ///        (detail::doublet_tiles) or \p block is not laid out as one
+  void write_into_slice_doublet(Result const& block, std::size_t mode,
+                                std::size_t block_lo, std::size_t block_hi,
+                                std::size_t shift) override {
+    constexpr std::string_view who = "ResultTensorTA::write_into_slice_doublet";
+    if (!block.is<this_type>())
+      throw Exception(std::string(who) +
+                      ": the block is not a result of this type");
+    auto const& b = static_cast<this_type const&>(block);
+    auto& dest = get<ArrayT>();
+    auto const t = detail::doublet_tiles_of_mode(dest.trange(), mode, block_lo,
+                                                 block_hi, shift, who);
+    detail::check_doublet_layout(b.logical_trange(), dest.trange(), mode, t,
+                                 block_lo, block_hi, shift, who);
+    auto const halves = b.doublet_halves(mode);
+    auto const annot = dummy_annot();
+    auto const t0 = std::chrono::steady_clock::now();
+    for (std::size_t h = 0; h != 2; ++h) {
+      auto const [lo, hi] =
+          detail::tile_block(dest.trange(), mode, t[2 * h], t[2 * h + 1]);
+      static_cast<this_type const&>(*halves[h])
+          .with_expr(annot, [&](auto&& be) {
+            dest(annot).block(lo, hi, TA::preserve_lobound) = be;
+          });
+    }
+    ::sequant::detail::drain_lazy_cleanup(dest);
+    detail::log_batch_op("Scatter", std::chrono::steady_clock::now() - t0, dest,
+                         annot + " mode=" + std::to_string(mode) + " tiles=[" +
+                             std::to_string(t[0]) + "," + std::to_string(t[1]) +
+                             ")+[" + std::to_string(t[2]) + "," +
+                             std::to_string(t[3]) + ")");
     log_ta_tensor_host_memory_use();
   }
 
@@ -2641,16 +3228,18 @@ class ResultTensorTA final : public Result {
   /// the bytes the value holds: the held array's, or the parent's when this
   /// pending view is its sole holder (0 while any rank holds another handle to
   /// the parent: the storage is counted once, on the holder). A tracer charges
-  /// a view 0 allocated bytes through is_buffer_alias().
+  /// a view 0 allocated bytes through is_buffer_alias(). A doublet slice
+  /// counts as a view of the array whose tiles its parent aliases
+  /// (tile_owner()).
   [[nodiscard]] std::size_t measured_size_in_bytes() const final {
-    auto const& v = view_base();
+    auto const& v = tile_owner();
     // one collective for both the bytes and the sole-holder test: whether a
     // rank still holds another handle to the parent (a deferred deleter, a
     // task in flight) can differ between ranks, and the bytes are counted
     // only if no rank does
     std::array<std::size_t, 2> buf{
         TA::size_of<TA::MemorySpace::Host>(v),
-        (has_value() || parent_.is_unique()) ? std::size_t{0} : 1};
+        (has_value() || v.is_unique()) ? std::size_t{0} : 1};
     v.world().gop.sum(buf.data(), 2);
     return buf[1] ? 0 : buf[0];
   }
@@ -2707,6 +3296,13 @@ class ResultTensorOfTensorTA final : public Result {
     SEQUANT_ASSERT(parent_.is_initialized());
     detail::fill_signed_bounds(parent_.trange(), view_.signed_halves,
                                view_.signed_bounds);
+  }
+
+  /// a view of \p parent with \p view pending, \p parent an alias of some of
+  /// the tiles of \p origin (a doublet slice; see the flat result's)
+  ResultTensorOfTensorTA(ArrayT parent, view_type view, ArrayT origin)
+      : ResultTensorOfTensorTA(std::move(parent), std::move(view)) {
+    origin_ = std::move(origin);
   }
 
   [[nodiscard]] bool is_view() const noexcept { return !has_value(); }
@@ -2888,7 +3484,11 @@ class ResultTensorOfTensorTA final : public Result {
   /// the conjugation, the sign of every Signed outer mode's ⇓ half and the
   /// half exchange of every exchanged inner mode pend on the view (see
   /// ArrayView). A block of the pending view stays: it cuts no exchanged mode
-  /// (the caller checks that the exchanged modes are whole).
+  /// (the caller checks that the exchanged modes are whole). A doublet slice
+  /// (slice_mode_doublet()) is whole along its joined mode: its parent, an
+  /// alias, holds that mode as [up block | down block], two congruently
+  /// tiled halves that are Kramers partners, which \p alias exchanges by
+  /// tile count / 2 as it exchanges the halves of a whole mode.
   /// \param outer,inner the half exchanges of the logical outer and inner
   ///        modes; the view's own half-signs and half maps compose with them
   ///        (detail::compose_time_reversal)
@@ -2897,11 +3497,27 @@ class ResultTensorOfTensorTA final : public Result {
       container::svector<HalfExchange> const& outer,
       container::svector<HalfExchange> const& inner, Alias&& alias) const {
     view_type v = base_view();
-    auto const swapped = detail::compose_time_reversal(v, outer, inner);
     ArrayT const& par = view_base();
+    auto const swapped =
+        detail::compose_time_reversal(v, outer, inner, par.trange());
     ArrayT p = swapped.empty() ? par : alias(par, swapped);
-    return noted(eval_result<this_type>(std::move(p), std::move(v)),
-                 inner_rank_);
+    return noted(
+        eval_result<this_type>(std::move(p), std::move(v), view_origin()),
+        inner_rank_);
+  }
+
+  /// The two halves of this value along its outer logical mode \p mode, a
+  /// doublet block (see the flat result's doublet_halves()). A view that
+  /// carries half-signs, half maps or an inner relabeling is materialized
+  /// first, as write_into_slice() would.
+  [[nodiscard]] std::array<ResultPtr, 2> doublet_halves(
+      std::size_t mode) const {
+    if (!has_value() && (view_.needs_copy() || !view_.iperm.empty()))
+      ensure_materialized();
+    auto halves =
+        detail::view_halves<this_type>(view_base(), base_view(), mode);
+    for (auto& h : halves) noted(h, inner_rank_);
+    return halves;
   }
 
  private:
@@ -2921,6 +3537,9 @@ class ResultTensorOfTensorTA final : public Result {
 
   mutable ArrayT parent_;
   view_type view_;
+  /// the array whose tiles parent_ aliases, of a doublet slice (see the flat
+  /// result's origin_)
+  mutable ArrayT origin_;
   mutable std::optional<std::size_t> inner_rank_;
 
   static std::size_t inner_count(std::string const& annot) {
@@ -2949,9 +3568,17 @@ class ResultTensorOfTensorTA final : public Result {
   [[nodiscard]] view_type base_view() const {
     return has_value() ? view_type{} : view_;
   }
+  /// see the flat result's view_origin() and tile_owner()
+  [[nodiscard]] ArrayT view_origin() const {
+    return has_value() ? ArrayT() : origin_;
+  }
+  [[nodiscard]] ArrayT const& tile_owner() const {
+    return !has_value() && origin_.is_initialized() ? origin_ : view_base();
+  }
   [[nodiscard]] ResultPtr with_view(view_type v) const {
-    return noted(eval_result<this_type>(view_base(), std::move(v)),
-                 inner_rank_);
+    return noted(
+        eval_result<this_type>(view_base(), std::move(v), view_origin()),
+        inner_rank_);
   }
 
   /// Hands \p f the TiledArray expression of the pending view without its
@@ -3035,6 +3662,7 @@ class ResultTensorOfTensorTA final : public Result {
     if (has_value()) return;
     reset_value(materialize());
     parent_ = ArrayT();
+    origin_ = ArrayT();
   }
 
   /// the value as an array (materialized if pending)
@@ -3178,7 +3806,25 @@ class ResultTensorOfTensorTA final : public Result {
                    "result already is");
     view.blk_lo[s] = tile_lo;
     view.blk_hi[s] = tile_hi;
-    return noted(eval_result<this_type>(base, std::move(view)), inner_rank_);
+    return noted(eval_result<this_type>(base, std::move(view), view_origin()),
+                 inner_rank_);
+  }
+
+  /// A doublet slice (Result::slice_mode_doublet) of outer \p mode is a
+  /// pending view of an alias of this value's tiles, as the flat result's
+  /// is; the inner rank is the parent's.
+  [[nodiscard]] ResultPtr slice_mode_doublet(std::size_t mode,
+                                             std::size_t elem_lo,
+                                             std::size_t elem_hi,
+                                             std::size_t shift) const override {
+    ::sequant::detail::note_slice();
+    view_type view = base_view();
+    ArrayT joined =
+        detail::doublet_alias(view_base(), view, mode, elem_lo, elem_hi, shift,
+                              "ResultTensorOfTensorTA::slice_mode_doublet");
+    return noted(eval_result<this_type>(std::move(joined), std::move(view),
+                                        tile_owner()),
+                 inner_rank_);
   }
 
   /// A pending block is reduced in place, not materialized, and the view's
@@ -3259,6 +3905,48 @@ class ResultTensorOfTensorTA final : public Result {
                          annot + " mode=" + std::to_string(mode) + " tiles=[" +
                              std::to_string(tile_lo) + "," +
                              std::to_string(tile_hi) + ")");
+    log_ta_tensor_host_memory_use();
+  }
+
+  /// Scatter the doublet block \p block along outer \p mode (see the flat
+  /// result's write_into_slice_doublet()). A block whose inner tiles are all
+  /// empty is zero and leaves the destination as it was.
+  void write_into_slice_doublet(Result const& block, std::size_t mode,
+                                std::size_t block_lo, std::size_t block_hi,
+                                std::size_t shift) override {
+    constexpr std::string_view who =
+        "ResultTensorOfTensorTA::write_into_slice_doublet";
+    if (!block.is<this_type>())
+      throw Exception(std::string(who) +
+                      ": the block is not a result of this type");
+    auto const& b = static_cast<this_type const&>(block);
+    auto& dest = get<ArrayT>();
+    auto const t = detail::doublet_tiles_of_mode(dest.trange(), mode, block_lo,
+                                                 block_hi, shift, who);
+    detail::check_doublet_layout(b.logical_trange(), dest.trange(), mode, t,
+                                 block_lo, block_hi, shift, who);
+    auto const inner = b.inner_rank();
+    if (inner == 0) return;
+    auto const halves = b.doublet_halves(mode);
+    auto const annot = TA::detail::dummy_annotation(
+        static_cast<unsigned int>(dest.trange().rank()),
+        static_cast<unsigned int>(inner));
+    auto const t0 = std::chrono::steady_clock::now();
+    for (std::size_t h = 0; h != 2; ++h) {
+      auto const [lo, hi] =
+          detail::tile_block(dest.trange(), mode, t[2 * h], t[2 * h + 1]);
+      static_cast<this_type const&>(*halves[h])
+          .with_expr(annot, [&](auto&& be) {
+            dest(annot).block(lo, hi, TA::preserve_lobound) = be;
+          });
+    }
+    ::sequant::detail::drain_lazy_cleanup(dest);
+    inner_rank_ = inner;
+    detail::log_batch_op("Scatter", std::chrono::steady_clock::now() - t0, dest,
+                         annot + " mode=" + std::to_string(mode) + " tiles=[" +
+                             std::to_string(t[0]) + "," + std::to_string(t[1]) +
+                             ")+[" + std::to_string(t[2]) + "," +
+                             std::to_string(t[3]) + ")");
     log_ta_tensor_host_memory_use();
   }
 
@@ -3652,7 +4340,7 @@ class ResultTensorOfTensorTA final : public Result {
   /// cell's storage counted once however many cells view it
   /// (detail::nested_bytes_held)
   [[nodiscard]] std::size_t measured_size_in_bytes() const final {
-    auto const& v = view_base();
+    auto const& v = tile_owner();
     // one collective for both the bytes and the sole-holder test: whether a
     // rank still holds another handle to the parent (a deferred deleter, a
     // task in flight) can differ between ranks, and the bytes are counted
@@ -3660,7 +4348,7 @@ class ResultTensorOfTensorTA final : public Result {
     // many cells view it (detail::nested_bytes_held)
     std::array<std::size_t, 2> buf{
         detail::nested_bytes_held(v),
-        (has_value() || parent_.is_unique()) ? std::size_t{0} : 1};
+        (has_value() || v.is_unique()) ? std::size_t{0} : 1};
     v.world().gop.sum(buf.data(), 2);
     return buf[1] ? 0 : buf[0];
   }
@@ -3672,8 +4360,10 @@ class ResultTensorOfTensorTA final : public Result {
 ///
 /// It is for storage (see \c Result::on_disk ): \c in_memory() loads the
 /// value, \c slice_mode() loads one tile block of it, and
-/// \c write_into_slice() writes a block of it; every other operation throws.
-/// A slice, like the whole value, comes back as an ordinary in-memory result.
+/// \c write_into_slice() writes a block of it (\c slice_mode_doublet() and
+/// \c write_into_slice_doublet() a doublet block); every other operation
+/// throws. A slice, like the whole value, comes back as an ordinary
+/// in-memory result.
 ///
 /// \tparam InMemoryResult the in-memory result class of the value (\c
 ///         ResultTensorTA or \c ResultTensorOfTensorTA )
@@ -3737,6 +4427,29 @@ class ResultOnDiskTA final : public Result {
     return eval_result<InMemoryResult>(std::move(out));
   }
 
+  /// Loads the doublet block `[elem_lo, elem_hi)` + `[elem_lo + shift,
+  /// elem_hi + shift)` of \p mode (Result::slice_mode_doublet): the two
+  /// blocks are read as slice_mode() reads one, only their tiles, and joined
+  /// without a copy (detail::read_doublet), laid out as the doublet slice of
+  /// the in-memory value is.
+  /// \throw Exception if the ranges are not a doublet block of the mode
+  ///        (detail::doublet_tiles)
+  [[nodiscard]] ResultPtr slice_mode_doublet(std::size_t mode,
+                                             std::size_t elem_lo,
+                                             std::size_t elem_hi,
+                                             std::size_t shift) const override {
+    auto const& d = get<disk_array_type>();
+    auto const t =
+        detail::doublet_tiles_of_mode(d.trange(), mode, elem_lo, elem_hi, shift,
+                                      "ResultOnDiskTA::slice_mode_doublet");
+    if (annot_.empty())  // nothing was ever written: slice the zero value
+      return eval_result<InMemoryResult>(
+                 detail::make_zero_array<ArrayT>(d.world(), d.trange()))
+          ->slice_mode_doublet(mode, elem_lo, elem_hi, shift);
+    return eval_result<InMemoryResult>(
+        detail::read_doublet<ArrayT>(d, annot_, mode, t));
+  }
+
   /// Writes \p block , an in-memory result, to the tile block of \p mode
   /// covering elements [\p block_lo, \p block_hi). The tiles of the block
   /// are replaced; the rest of the value is not touched.
@@ -3762,6 +4475,50 @@ class ResultOnDiskTA final : public Result {
     b.with_expr(annot_, [&](auto&& be) {
       d(annot_).block(lo, hi, TA::preserve_lobound) = be;
     });
+    ::sequant::detail::wait_for_lazy_cleanup(d);
+  }
+
+  /// Writes \p block, an in-memory doublet block of \p mode
+  /// (Result::write_into_slice_doublet): the first half of its mode to the
+  /// tiles of `[block_lo, block_hi)`, the second half to those of
+  /// `[block_lo + shift, block_hi + shift)`, each as write_into_slice()
+  /// writes a block. The rest of the value is not touched.
+  /// \throw Exception if the ranges are not a doublet block of the mode or
+  ///        \p block is not laid out as one
+  void write_into_slice_doublet(Result const& block, std::size_t mode,
+                                std::size_t block_lo, std::size_t block_hi,
+                                std::size_t shift) override {
+    constexpr std::string_view who = "ResultOnDiskTA::write_into_slice_doublet";
+    if (!block.is<InMemoryResult>())
+      throw Exception(std::string(who) +
+                      ": the block is not an in-memory result of this value");
+    auto& d = get<disk_array_type>();
+    auto const t = detail::doublet_tiles_of_mode(d.trange(), mode, block_lo,
+                                                 block_hi, shift, who);
+    auto const& b = block.as<InMemoryResult>();
+    detail::check_doublet_layout(b.logical_trange(), d.trange(), mode, t,
+                                 block_lo, block_hi, shift, who);
+    // an all-empty nested block stands for zero (see write_into_slice)
+    std::size_t inner = 0;
+    if constexpr (requires { b.inner_rank(); }) {
+      inner = b.inner_rank();
+      if (inner == 0) return;
+    }
+    if (annot_.empty())
+      annot_ = inner ? TA::detail::dummy_annotation(
+                           static_cast<unsigned int>(d.trange().rank()),
+                           static_cast<unsigned int>(inner))
+                     : TA::detail::dummy_annotation(
+                           static_cast<unsigned int>(d.trange().rank()));
+    auto const halves = b.doublet_halves(mode);
+    for (std::size_t h = 0; h != 2; ++h) {
+      auto const [lo, hi] =
+          detail::tile_block(d.trange(), mode, t[2 * h], t[2 * h + 1]);
+      halves[h]->template as<InMemoryResult>().with_expr(
+          annot_, [&](auto&& be) {
+            d(annot_).block(lo, hi, TA::preserve_lobound) = be;
+          });
+    }
     ::sequant::detail::wait_for_lazy_cleanup(d);
   }
 
@@ -3836,7 +4593,8 @@ class ResultOnDiskTA final : public Result {
 ///        it is read.
 ///
 /// \c in_memory() evaluates the whole value and \c slice_mode() only the
-/// tiles of one block; a pending phase and conjugation (\c apply_transform,
+/// tiles of one block (\c slice_mode_doublet() of a doublet block); a
+/// pending phase and conjugation (\c apply_transform,
 /// \c mult_by_phase) are applied to what is read. It holds nothing of its own
 /// (\c size_in_bytes() is 0), and every arithmetic operation throws: the
 /// evaluator reads it first (Result::is_lazy).
@@ -3884,6 +4642,25 @@ class ResultLazyTA final : public Result {
     out(annot_) = d(annot_).block(lo, hi, TA::preserve_lobound);
     ::sequant::detail::release_earlier_reads(out);
     return finish(eval_result<InMemoryResult>(std::move(out)));
+  }
+
+  /// Evaluates the doublet block `[elem_lo, elem_hi)` + `[elem_lo + shift,
+  /// elem_hi + shift)` of \p mode (Result::slice_mode_doublet): the tiles of
+  /// the two blocks only, each block as slice_mode() evaluates one, joined
+  /// without a copy (detail::read_doublet); the pending phase and
+  /// conjugation applied as there.
+  /// \throw Exception if the ranges are not a doublet block of the mode
+  ///        (detail::doublet_tiles)
+  [[nodiscard]] ResultPtr slice_mode_doublet(std::size_t mode,
+                                             std::size_t elem_lo,
+                                             std::size_t elem_hi,
+                                             std::size_t shift) const override {
+    auto const& d = get<LazyArrayT>();
+    auto const t =
+        detail::doublet_tiles_of_mode(d.trange(), mode, elem_lo, elem_hi, shift,
+                                      "ResultLazyTA::slice_mode_doublet");
+    return finish(eval_result<InMemoryResult>(
+        detail::read_doublet<InMemoryArrayT>(d, annot_, mode, t)));
   }
 
   /// A phase and a conjugation stay pending; a bra-ket swap or a relabeling

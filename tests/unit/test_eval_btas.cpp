@@ -49,6 +49,7 @@
 #include <initializer_list>
 #include <map>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -3057,8 +3058,13 @@ struct Leaves {
   }
 };
 
+/// the base keys of the Kramers-union spaces, declared doublet axes
+/// (BackendArrayOps::axis_doublet_shift): a batch loop over one of them
+/// iterates blocks of its up half, each joined with its down partner block
+std::set<std::wstring> doublet_spaces() { return {L"i", L"a"}; }
+
 /// the array ops of the BTAS backend, with its time reversal (the eager
-/// reference half exchange)
+/// reference half exchange), the union spaces declared doublet axes
 sequant::BackendArrayOps const& array_ops() {
   // the extents of every space: the time reversal checks an exchanged mode
   // against its whole space
@@ -3068,7 +3074,8 @@ sequant::BackendArrayOps const& array_ops() {
                                                              {L"a↑", n_vir},
                                                              {L"a↓", n_vir},
                                                              {L"a", 2 * n_vir},
-                                                             {L"Κ", n_df}});
+                                                             {L"Κ", n_df}},
+                                                            doublet_spaces());
   return aops;
 }
 
@@ -3249,13 +3256,16 @@ std::map<std::wstring, std::size_t> space_extents() {
 /// the result of the ordered executor over @p forest, laid out as
 /// @p layout, with the loops over the indices @p batchable accepts, in
 /// batches of @p batch elements (one by default); @p assembles receives the
-/// number of assemble steps of the run
+/// number of assemble steps of the run; the spaces @p doublets (base keys)
+/// are declared doublet axes of the backend ops (none by default: a loop
+/// over a union space slices contiguous blocks of it)
 sequant::ResultPtr evaluate_ordered_batched_result(
     sequant::container::svector<Node> const& forest,
     sequant::EvalExprBTAS::annot_t const& layout, Leaves const& leaves,
     std::function<bool(sequant::Index const&)> batchable,
     std::size_t* assembles = nullptr,
-    std::function<std::size_t(sequant::Index const&)> batch = {}) {
+    std::function<std::size_t(sequant::Index const&)> batch = {},
+    std::set<std::wstring> const& doublets = {}) {
   using namespace sequant;
   BatchPolicy policy;
   policy.is_batchable_contracted_index = batchable;
@@ -3271,7 +3281,7 @@ sequant::ResultPtr evaluate_ordered_batched_result(
   auto const ordered = eval::build_ordered_schedule(
       rich, legality, policy, std::initializer_list<std::wstring>{});
   REQUIRE(eval::well_formed(ordered));
-  auto aops = make_btas_array_ops<BT>(space_extents());
+  auto aops = make_btas_array_ops<BT>(space_extents(), doublets);
   auto cache = CacheManager<Node>::empty();
   cache.set_array_ops(&aops);
   auto got = eval::evaluate_ordered_schedule(forest, ordered, rich, layout,
@@ -3286,10 +3296,11 @@ BT evaluate_ordered_batched(
     sequant::EvalExprBTAS::annot_t const& layout, Leaves const& leaves,
     std::function<bool(sequant::Index const&)> batchable,
     std::size_t* assembles = nullptr,
-    std::function<std::size_t(sequant::Index const&)> batch = {}) {
+    std::function<std::size_t(sequant::Index const&)> batch = {},
+    std::set<std::wstring> const& doublets = {}) {
   return evaluate_ordered_batched_result(forest, layout, leaves,
                                          std::move(batchable), assembles,
-                                         std::move(batch))
+                                         std::move(batch), doublets)
       ->get<BT>();
 }
 
@@ -3900,6 +3911,46 @@ TEST_CASE("eval_time_reversal_refuses_a_sliced_exchanged_mode",
                Catch::Matchers::ContainsSubstring(Y->label()) &&
                    Catch::Matchers::ContainsSubstring("i_1"));
   }
+  // A doublet block of the union mode (the slice of a batch loop over a
+  // doublet axis: an up block joined with its down partner block) is closed
+  // under the half exchange. Declared at the sliced position, the read and
+  // the store go through and give the doublet blocks of what the whole value
+  // is read and stored as; a doublet block declared at another position
+  // licenses no slice of the union mode.
+  {
+    using dbl_t = std::span<DoubletBlock const>;
+    DoubletBlock const dbl[] = {{.mode = 0, .lo = 1, .hi = 2, .shift = n_occ}};
+    DoubletBlock const elsewhere[] = {
+        {.mode = 1, .lo = 0, .hi = 1, .shift = 1}};
+    auto const block = stored->slice_mode_doublet(0, 1, 2, n_occ);
+    auto const doublet_of = [](ResultPtr const& whole) {
+      return whole->slice_mode_doublet(0, 1, 2, n_occ)->get<BT>();
+    };
+    auto const read =
+        read_canon_orientation(Y, block, &aops, pos_t{union_mode}, dbl_t{dbl});
+    CHECK(max_diff(read->get<BT>(), doublet_of(read_canon_orientation(
+                                        Y, stored, &aops))) < 1e-14);
+    auto const store = convert_canon_orientation(Y, block, &aops,
+                                                 pos_t{union_mode}, dbl_t{dbl});
+    CHECK(max_diff(store->get<BT>(), doublet_of(convert_canon_orientation(
+                                         Y, stored, &aops))) < 1e-14);
+    CHECK_NOTHROW(detail::check_unsliced_exchange(
+        Y, Y->canon_transform(), pos_t{union_mode}, dbl_t{dbl}));
+    CHECK_THROWS_AS(
+        detail::check_unsliced_exchange(Y, Y->canon_transform(),
+                                        pos_t{union_mode}, dbl_t{elsewhere}),
+        SlicedTimeReversalImage);
+    CHECK_THROWS_AS(read_canon_orientation(Y, block, &aops, pos_t{union_mode},
+                                           dbl_t{elsewhere}),
+                    SlicedTimeReversalImage);
+    auto cache =
+        cache_manager(std::array{Y}, [](auto const&) { return false; });
+    cache.set_array_ops(&aops);
+    CHECK(max_diff(apply_canon_transform<Trace::Off>(
+                       Y, block, cache, false, pos_t{union_mode}, dbl_t{dbl})
+                       ->get<BT>(),
+                   read->get<BT>()) < 1e-14);
+  }
   // the batched forest evaluator's hoisted invariants: their leaves are
   // sliced by label along the enclosing loops, so a node of the tree read as
   // an image must not have an exchanged mode labeled by a loop axis
@@ -4200,6 +4251,282 @@ TEST_CASE("eval_ordered_time_reversal_refuses_sliced_union_reads",
   }
 }
 
+TEST_CASE("eval_ordered_time_reversal_doublet_loops",
+          "[eval_btas][ordered][time-reversal]") {
+  // Real batched runs of the ordered executor with the time-reversal
+  // identity on and a loop over a Kramers-union index declared a doublet
+  // axis (BackendArrayOps::axis_doublet_shift): a batch is a block of the up
+  // half, and the loop slices every mode it slices as that block joined with
+  // its down partner block, [up block | down block], which the half exchange
+  // maps onto itself. A value read or stored as a time-reversal image inside
+  // the loop is then the image of the block: the runs that
+  // eval_ordered_time_reversal_refuses_sliced_union_reads refuses with
+  // contiguous blocks go through. Over the union occupied index i_2 (two
+  // doublets, in blocks of one) and the union virtual index a_2 (three
+  // doublets, in blocks of two: one block of two doublets, one of one), with
+  // V = p{u_2;u↑_1} q{u↑_1;o↑_5} and its image V' = p{u_2;u↓_1}
+  // q{u↓_1;o↓_5} (a signed exchange of the union mode u_2) one value, the
+  // numbers are those of the unbatched evaluation without the identity.
+  using namespace sequant;
+  using namespace trs_numeric;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  Leaves leaves;
+  /// the union index u_2 of space u, the flavoured index o f_5 of the other
+  /// space o, and the batch target of the loop over u_2 (elements of the
+  /// union space)
+  struct Case {
+    std::wstring u, o;
+    std::size_t target;
+    std::wstring name() const { return u + L"_2"; }
+  };
+  std::vector<Case> const cases{{L"i", L"a", 2}, {L"a", L"i", 4}};
+  auto const p_of = [](Case const& c, std::wstring const& f) {
+    return L"p{" + c.u + L"_2;" + c.u + f + L"_1}";
+  };
+  auto const q_of = [](Case const& c, std::wstring const& f) {
+    return L"q{" + c.u + f + L"_1;" + c.o + f + L"_5}";
+  };
+  auto const flavoured = [](Case const& c, std::wstring const& f) {
+    return Index(c.o + f + L"_5");
+  };
+  // the loops: over the union index, in blocks of the case's target, and
+  // over the flavoured indices of the other space, in blocks of one
+  auto const batchable = [](Case const& c) {
+    return [c](Index const& ix) {
+      auto const isr = get_default_context().index_basis_registry();
+      return ix.space() == isr->retrieve_space(c.u) ||
+             ix.space() == isr->retrieve_space(c.o + L"↑") ||
+             ix.space() == isr->retrieve_space(c.o + L"↓");
+    };
+  };
+  auto const blocks = [](Case const& c) {
+    return std::function<std::size_t(Index const&)>{
+        [c](Index const& ix) -> std::size_t {
+          return ix.label() == c.name() ? c.target : 1;
+        }};
+  };
+  auto const plain = [](std::wstring const& str) {
+    auto const t = T(str)->as<Tensor>();
+    return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                      Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
+                      ColumnSymmetry::Nonsymm, KramersSymmetry::Nonsymm);
+  };
+
+  // scalars R1 = V r, R2 = V' s: the closing factors have no time-reversal
+  // symmetry (read as they are), so V' is the only image read
+  enum class Loops {
+    /// a contracted loop over u_2 opened at the roots: V is built per
+    /// doublet block and R2 reads it as V' in the loop
+    union_at_root,
+    /// an external loop over u_2 opened at V: V is assembled over the loop
+    /// and R2 reads it whole, as V', after the loop
+    union_at_V,
+    /// union_at_root, and an external loop over the flavoured o f_5 opened
+    /// at V, inside the loop over u_2
+    union_outside_flavoured,
+    /// a contracted loop over the flavoured o f_5 opened at the roots, and an
+    /// external loop over u_2 opened at V, inside it
+    flavoured_outside_union
+  };
+  auto const make_scalars = [&](Case const& c, bool fold, Loops loops) {
+    auto scope = set_scoped_default_context(context(fold));
+    BinarizationOptions opts{.kramers_fold_intermediates = fold};
+    container::svector<Node> f;
+    for (auto const& [fl, r] : {std::pair{L"↑", L"r"}, std::pair{L"↓", L"s"}}) {
+      auto const e = ex<Product>(
+          ExprPtrList{T(p_of(c, fl)), T(q_of(c, fl)),
+                      plain(r + (L"{" + c.o + fl + L"_5;" + c.u + L"_2}"))});
+      Index const U(c.name()), O = flavoured(c, fl);
+      switch (loops) {
+        case Loops::union_at_root:
+          opts.node_batch_axes = external_axes(e, {}, opts, {U}, U);
+          break;
+        case Loops::union_at_V:
+          opts.node_batch_axes = external_axes(e, {}, opts, {U});
+          REQUIRE(opts.node_batch_axes.size() == 2);
+          opts.node_batch_axes[0].opened_here = opts.node_batch_axes[0].axes;
+          break;
+        case Loops::union_outside_flavoured:
+          opts.node_batch_axes = external_axes(e, {}, opts, {U}, U);
+          REQUIRE(opts.node_batch_axes.size() == 2);
+          opts.node_batch_axes[0].axes.push_back({O, BatchModeType::External});
+          opts.node_batch_axes[0].opened_here = {{O, BatchModeType::External}};
+          break;
+        case Loops::flavoured_outside_union:
+          opts.node_batch_axes = external_axes(e, {}, opts, {O}, O);
+          REQUIRE(opts.node_batch_axes.size() == 2);
+          opts.node_batch_axes[0].axes.push_back({U, BatchModeType::External});
+          opts.node_batch_axes[0].opened_here = {{U, BatchModeType::External}};
+          break;
+      }
+      f.push_back(tree(e, {}, opts));
+    }
+    return f;
+  };
+  auto const scalar_reference = [&](Case const& c, Loops loops) {
+    auto const off = make_scalars(c, false, loops);
+    auto scope = set_scoped_default_context(context(false));
+    Cplx ref = 0;
+    for (auto const& r : off)
+      ref += own_value(r, r->annot(), leaves)->get<Cplx>();
+    return ref;
+  };
+  // the scalar runs of @p loops: the batched sum of R1 and R2 is the
+  // reference; @return the number of assemble steps
+  auto const check_scalars = [&](Case const& c, Loops loops) {
+    auto const forest = make_scalars(c, true, loops);
+    auto scope = set_scoped_default_context(context(true));
+    auto const& V = forest[0].left();
+    auto const& Vr = forest[1].left();
+    INFO("V " << describe(V) << "\nV' " << describe(Vr));
+    REQUIRE(V->hash_value() == Vr->hash_value());
+    REQUIRE(reversed(V) != reversed(Vr));
+    REQUIRE_FALSE(reversed(forest[0]));
+    REQUIRE_FALSE(reversed(forest[1]));
+    auto const ref = scalar_reference(c, loops);
+    REQUIRE(std::abs(ref) > 0.05);
+    std::size_t assembles = 0;
+    auto const got = evaluate_ordered_batched_result(
+                         forest, forest[0]->annot(), leaves, batchable(c),
+                         &assembles, blocks(c), doublet_spaces())
+                         ->get<Cplx>();
+    CHECK(std::abs(got - ref) < 1e-12 * std::abs(ref));
+    return assembles;
+  };
+
+  SECTION(
+      "a reversed member reads, inside the loop, the doublet block its "
+      "representative produced") {
+    for (auto const& c : cases) {
+      INFO("loop over " << toUtf8(c.name()));
+      CHECK(check_scalars(c, Loops::union_at_root) > 0);
+      // with contiguous blocks of the union space, refused
+      auto const forest = make_scalars(c, true, Loops::union_at_root);
+      auto scope = set_scoped_default_context(context(true));
+      CHECK_THROWS_AS(
+          evaluate_ordered_batched_result(forest, forest[0]->annot(), leaves,
+                                          batchable(c), nullptr, blocks(c)),
+          SlicedTimeReversalImage);
+    }
+  }
+
+  SECTION("the reversed member reads the value assembled over the loop") {
+    for (auto const& c : cases) {
+      INFO("loop over " << toUtf8(c.name()));
+      CHECK(check_scalars(c, Loops::union_at_V) > 0);
+    }
+  }
+
+  SECTION("an image stored per doublet block and assembled") {
+    // R{u_2,o_7} = V' t{o↓_5;o_7}, the root batched over u_2 (an external
+    // loop opened at the root): V', a reversed production, is stored per
+    // block through the inverse of its transform, and the root is assembled
+    // over the loop
+    for (auto const& c : cases) {
+      INFO("loop over " << toUtf8(c.name()));
+      auto const root = [&] {
+        return P({p_of(c, L"↓"), q_of(c, L"↓"),
+                  L"t{" + c.o + L"↓_5;" + c.o + L"_7}"});
+      };
+      auto const forest_of = [&](bool fold) {
+        auto scope = set_scoped_default_context(context(fold));
+        auto const e = root();
+        auto const open = indices({c.name(), c.o + L"_7"});
+        BinarizationOptions opts{.kramers_fold_intermediates = fold};
+        opts.node_batch_axes = external_axes(e, open, opts, {Index(c.name())});
+        return container::svector<Node>{tree(e, open, opts)};
+      };
+      auto const off = forest_of(false);
+      auto const layout = off[0]->annot();
+      BT const ref = [&] {
+        auto scope = set_scoped_default_context(context(false));
+        return own_value(off[0], layout, leaves)->get<BT>();
+      }();
+      REQUIRE(max_abs(ref) > 0.05);
+      auto const forest = forest_of(true);
+      auto scope = set_scoped_default_context(context(true));
+      REQUIRE(reversed(forest[0].left()));
+      std::size_t assembles = 0;
+      auto const got =
+          evaluate_ordered_batched(forest, layout, leaves, batchable(c),
+                                   &assembles, blocks(c), doublet_spaces());
+      CHECK(assembles > 0);
+      CHECK(max_diff(got, ref) < 1e-12 * max_abs(ref));
+    }
+  }
+
+  SECTION("two union modes sliced by two nested doublet loops") {
+    // R{i_2,a_3} = p{i_2;i↓_1} q{i↓_1;a_3}, the image of its ↑ spelling,
+    // batched over both of its union modes (external loops opened at the
+    // root, one inside the other): its leaves are read as images inside the
+    // loops, and its partials are doublet blocks along both modes
+    auto const root = [] { return P({L"p{i_2;i↓_1}", L"q{i↓_1;a_3}"}); };
+    auto const forest_of = [&](bool fold) {
+      auto scope = set_scoped_default_context(context(fold));
+      auto const e = root();
+      auto const open = indices({L"i_2", L"a_3"});
+      BinarizationOptions opts{.kramers_fold_intermediates = fold};
+      opts.node_batch_axes =
+          external_axes(e, open, opts, {Index(L"i_2"), Index(L"a_3")});
+      REQUIRE(opts.node_batch_axes.back().opened_here.size() == 2);
+      return container::svector<Node>{tree(e, open, opts)};
+    };
+    auto const off = forest_of(false);
+    auto const layout = off[0]->annot();
+    BT const ref = [&] {
+      auto scope = set_scoped_default_context(context(false));
+      return own_value(off[0], layout, leaves)->get<BT>();
+    }();
+    REQUIRE(max_abs(ref) > 0.05);
+    auto const forest = forest_of(true);
+    auto scope = set_scoped_default_context(context(true));
+    INFO("R " << describe(forest[0]));
+    REQUIRE((reversed(forest[0].left()) || reversed(forest[0].right())));
+    auto const batchable = [](Index const& ix) {
+      auto const isr = get_default_context().index_basis_registry();
+      return ix.space() == isr->retrieve_space(L"i") ||
+             ix.space() == isr->retrieve_space(L"a");
+    };
+    // i_2 in blocks of one doublet, a_3 in blocks of two
+    std::function<std::size_t(Index const&)> const blocks =
+        [](Index const& ix) -> std::size_t {
+      return ix.label() == L"a_3" ? 4 : 2;
+    };
+    std::size_t assembles = 0;
+    auto const got =
+        evaluate_ordered_batched(forest, layout, leaves, batchable, &assembles,
+                                 blocks, doublet_spaces());
+    // a partial per batch of the inner loop in each batch of the outer, and
+    // one per batch of the outer: 2 * 2 + 2
+    CHECK(assembles == 6);
+    CHECK(max_diff(got, ref) < 1e-12 * max_abs(ref));
+  }
+
+  SECTION("nested with a fused loop over a flavoured index") {
+    // under the Kramers-blind loop fusion the loops over o↑_5 and o↓_5 are
+    // one loop; V is sliced by it and by the loop over u_2, in either order
+    struct ErasureGuard {
+      ~ErasureGuard() { eval::set_loop_space_erasure(nullptr); }
+    } const erasure_guard;
+    eval::set_loop_space_erasure([](IndexSpace const& sp) {
+      if ((sp.qns().to_int32() & mbpt::mask_v<mbpt::Spin>) == 0) return sp;
+      if (mbpt::to_spin(sp.qns()) == mbpt::Spin::any) return sp;
+      return mbpt::make_spinalpha(Index(sp, 1)).space();
+    });
+    for (auto const& c : cases) {
+      INFO("loop over " << toUtf8(c.name()));
+      {
+        INFO("the loop over the union index outside");
+        CHECK(check_scalars(c, Loops::union_outside_flavoured) > 0);
+      }
+      {
+        INFO("the loop over the union index inside");
+        CHECK(check_scalars(c, Loops::flavoured_outside_union) > 0);
+      }
+    }
+  }
+}
+
 TEST_CASE("eval_forest_hoisted_invariant_with_time_reversal",
           "[eval_btas][time-reversal]") {
   // The batched forest evaluator builds an intermediate invariant to its
@@ -4299,6 +4626,72 @@ TEST_CASE("btas_result_slice_mode_and_write_into_slice", "[eval_btas]") {
                   Exception);
 }
 
+TEST_CASE("btas_result_slice_mode_doublet_and_write_into_slice_doublet",
+          "[eval_btas]") {
+  // the doublet blocks a batch loop over a doublet axis takes and assembles:
+  // a block [lo, hi) of the up half of a mode joined with its partner block
+  // [lo + shift, hi + shift) of the down half, up part first
+  using namespace sequant;
+  using BTensorD = btas::Tensor<double>;
+  BTensorD t(4, 6, 3);
+  double v = 0;
+  for (auto& x : t) x = (v += 1.25);
+  ResultPtr const r = eval_result<ResultTensorBTAS<BTensorD>>(t);
+  for (std::size_t mode : {0, 1}) {
+    INFO("mode " << mode);
+    std::size_t const half = t.extent(mode) / 2;
+    for (std::size_t lo = 0; lo != half; ++lo)
+      for (std::size_t hi = lo + 1; hi <= half; ++hi) {
+        INFO("[" << lo << ", " << hi << ")");
+        std::size_t const n = hi - lo;
+        auto const s =
+            r->slice_mode_doublet(mode, lo, hi, half)->get<BTensorD>();
+        auto const up = r->slice_mode(mode, lo, hi)->get<BTensorD>();
+        auto const dn =
+            r->slice_mode(mode, lo + half, hi + half)->get<BTensorD>();
+        REQUIRE(s.extent(mode) == 2 * n);
+        for (std::size_t m = 0; m != 3; ++m)
+          if (m != mode) REQUIRE(s.extent(m) == t.extent(m));
+        // the two plain slices joined along the mode
+        for (std::size_t i = 0; i != s.extent(0); ++i)
+          for (std::size_t j = 0; j != s.extent(1); ++j)
+            for (std::size_t k = 0; k != s.extent(2); ++k) {
+              std::size_t const x = mode == 0 ? i : j;
+              std::size_t const y = x < n ? x : x - n;
+              auto const& part = x < n ? up : dn;
+              CHECK(s(i, j, k) ==
+                    part(mode == 0 ? y : i, mode == 1 ? y : j, k));
+            }
+      }
+    // writing the doublet block of every batch of a partition of the up half
+    // (blocks of two doublets, the last of one when the half is odd) back
+    // into a zero result rebuilds the whole
+    ResultPtr const z =
+        eval_result<ResultTensorBTAS<BTensorD>>(BTensorD(t.range(), 0.0));
+    for (std::size_t b = 0; b < half; b += 2) {
+      std::size_t const e = std::min(half, b + 2);
+      z->write_into_slice_doublet(*r->slice_mode_doublet(mode, b, e, half),
+                                  mode, b, e, half);
+    }
+    auto const& w = z->get<BTensorD>();
+    CHECK(std::equal(w.begin(), w.end(), t.begin()));
+  }
+  // the two blocks overlap, the partner block runs past the mode, no such
+  // mode
+  CHECK_THROWS_AS(r->slice_mode_doublet(1, 0, 4, 3), Exception);
+  CHECK_THROWS_AS(r->slice_mode_doublet(1, 2, 4, 3), Exception);
+  CHECK_THROWS_AS(r->slice_mode_doublet(3, 0, 1, 1), Exception);
+  // a block that is not the doublet block written
+  ResultPtr const z =
+      eval_result<ResultTensorBTAS<BTensorD>>(BTensorD(t.range(), 0.0));
+  CHECK_THROWS_AS(
+      z->write_into_slice_doublet(*r->slice_mode(1, 0, 2), 1, 0, 2, 3),
+      Exception);
+  CHECK_THROWS_AS(z->write_into_slice_doublet(
+                      *r->slice_mode_doublet(1, 0, 2, 3), 1, 0, 1, 3),
+                  Exception);
+}
+
 TEST_CASE("btas time reversal refuses a block of an exchanged union mode",
           "[eval_btas][time-reversal]") {
   // Defence in depth for the slice guard: the backend's time reversal
@@ -4333,25 +4726,74 @@ TEST_CASE("btas time reversal refuses a block of an exchanged union mode",
     container::svector<HalfExchange> const ex{x, HalfExchange::None};
     auto const whole = make(0, N);
     BT const ref = btas_time_reverse(whole->get<BT>(), ex);
-    BT const got = aops.time_reverse(*whole, ix, ex)->get<BT>();
+    BT const got = aops.time_reverse(*whole, ix, ex, {})->get<BT>();
     CHECK(std::equal(got.begin(), got.end(), ref.begin()));
     // the first batch: [0, 2)
-    CHECK_THROWS_WITH(aops.time_reverse(*make(0, 2), ix, ex),
+    CHECK_THROWS_WITH(aops.time_reverse(*make(0, 2), ix, ex, {}),
                       ContainsSubstring("not its whole space"));
     // a block symmetric about the midpoint: [1, 5)
-    CHECK_THROWS_WITH(aops.time_reverse(*make(1, N - 2), ix, ex),
+    CHECK_THROWS_WITH(aops.time_reverse(*make(1, N - 2), ix, ex, {}),
                       ContainsSubstring("not at the start of its space"));
     // that block rebased to zero: [0, 4)
-    CHECK_THROWS_WITH(aops.time_reverse(*make(0, N - 2), ix, ex),
+    CHECK_THROWS_WITH(aops.time_reverse(*make(0, N - 2), ix, ex, {}),
                       ContainsSubstring("not its whole space"));
     // the whole extent moved off 0
-    CHECK_THROWS_WITH(aops.time_reverse(*make(1, N), ix, ex),
+    CHECK_THROWS_WITH(aops.time_reverse(*make(1, N), ix, ex, {}),
                       ContainsSubstring("not at the start of its space"));
+
+    // A doublet block (the slice of a batch loop over a doublet axis):
+    // [up block | down block], whose halves are Kramers partners. Declared,
+    // it is exchanged as the whole mode is: the doublet block of the
+    // image.
+    using dbl_t = container::svector<DoubletBlock>;
+    for (auto const& [lo, hi] :
+         std::vector<std::pair<std::size_t, std::size_t>>{
+             {0, 1}, {1, 3}, {0, 3}}) {
+      INFO("doublet block [" << lo << ", " << hi << ")");
+      auto const block = whole->slice_mode_doublet(0, lo, hi, n_vir);
+      dbl_t const declared{
+          DoubletBlock{.mode = 0, .lo = lo, .hi = hi, .shift = n_vir}};
+      BT const image = aops.time_reverse(*block, ix, ex, declared)->get<BT>();
+      ResultPtr const ref_image = eval_result<ResultTensorBTAS<BT>>(ref);
+      BT const want =
+          ref_image->slice_mode_doublet(0, lo, hi, n_vir)->get<BT>();
+      REQUIRE(extents_of(image) == extents_of(want));
+      CHECK(std::equal(image.begin(), image.end(), want.begin()));
+      // undeclared, it is a block of the space (unless it is the doublet
+      // block of the whole up half, the whole space)
+      if (hi - lo != n_vir)
+        CHECK_THROWS_WITH(aops.time_reverse(*block, ix, ex, {}),
+                          ContainsSubstring("not its whole space"));
+    }
+    // declared, but not of the declared extent 2 (hi - lo)
+    CHECK_THROWS_WITH(
+        aops.time_reverse(
+            *make(0, 2), ix, ex,
+            dbl_t{DoubletBlock{.mode = 0, .lo = 0, .hi = 2, .shift = n_vir}}),
+        ContainsSubstring("doublet block"));
+    // declared with a shift that is not half the space
+    CHECK_THROWS_WITH(
+        aops.time_reverse(
+            *make(0, 2), ix, ex,
+            dbl_t{DoubletBlock{.mode = 0, .lo = 0, .hi = 1, .shift = 2}}),
+        ContainsSubstring("doublet block"));
+    // declared, but moved off 0 (a BTAS slice starts at 0)
+    CHECK_THROWS_WITH(
+        aops.time_reverse(
+            *make(1, 2), ix, ex,
+            dbl_t{DoubletBlock{.mode = 0, .lo = 0, .hi = 1, .shift = n_vir}}),
+        ContainsSubstring("not at the start of its space"));
+    // a doublet block declared for another mode licenses no block of this one
+    CHECK_THROWS_WITH(
+        aops.time_reverse(
+            *make(0, 2), ix, ex,
+            dbl_t{DoubletBlock{.mode = 1, .lo = 0, .hi = 1, .shift = 1}}),
+        ContainsSubstring("not its whole space"));
   }
   // a mode the time reversal does not exchange may be any block
   container::svector<HalfExchange> const none{HalfExchange::None,
                                               HalfExchange::None};
-  CHECK_NOTHROW(aops.time_reverse(*make(1, 2), ix, none));
+  CHECK_NOTHROW(aops.time_reverse(*make(1, 2), ix, none, {}));
 }
 
 TEST_CASE("schedule document records the time-reversal kind of each read",
@@ -4498,13 +4940,14 @@ TEST_CASE("eval_forest_time_reversal_batched_reads",
     return own_value(off, off->annot(), leaves)->get<Cplx>();
   }();
   REQUIRE(std::abs(ref) > 0.05);
-  auto const run = [&](Index const& axis, std::size_t block) {
+  auto const run = [&](Index const& axis, std::size_t block,
+                       std::set<std::wstring> const& doublets = {}) {
     BinarizationOptions const on{.kramers_fold_intermediates = true};
     auto node = tree(expr(), {}, on);
     REQUIRE(reversed(node.left()));
     REQUIRE_FALSE(reversed(node));
     node->set_node_slice_mask({{axis, BatchModeType::Contracted}});
-    auto aops = make_btas_array_ops<BT>(space_extents());
+    auto aops = make_btas_array_ops<BT>(space_extents(), doublets);
     auto cache = CacheManager<Node>::empty();
     cache.set_array_ops(&aops);
     cache.set_custom_evaluator(make_batched_custom_evaluator(
@@ -4528,6 +4971,16 @@ TEST_CASE("eval_forest_time_reversal_batched_reads",
     CHECK_THROWS_WITH(run(Index(L"a_2"), 2),
                       ContainsSubstring("time-reversal image") &&
                           ContainsSubstring("Kramers-union mode"));
+  }
+  SECTION("batched over the union mode declared a doublet axis") {
+    // the forest slices a value by contiguous blocks of the batches: over a
+    // doublet axis those are blocks of the up half, which would cover half
+    // the space. Refused when the loop over it is picked, whatever it reads;
+    // a loop over another axis is not
+    CHECK_THROWS_WITH(run(Index(L"a_2"), 2, doublet_spaces()),
+                      ContainsSubstring("doublet axis"));
+    CHECK(std::abs(run(Index(L"i↓_5"), 1, doublet_spaces()) - ref) <
+          1e-12 * std::abs(ref));
   }
   SECTION("a reversed root batched over its own modes") {
     // V' itself the root, batched over an open index (an external loop)

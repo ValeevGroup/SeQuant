@@ -5,10 +5,14 @@
 #include <SeQuant/core/eval/backend_array_ops.hpp>
 #include <SeQuant/core/eval/backends/tiledarray/result.hpp>
 #include <SeQuant/core/index.hpp>
+#include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/string.hpp>
 
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <set>
+#include <sstream>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -26,27 +30,63 @@ namespace sequant {
 /// TA::TiledRange1. \param world       the World the zero destinations are
 /// built in; it must
 ///                    outlive the returned closures' use.
+/// \param doublet_bases the base keys of the Kramers-union spaces (blocked
+///        [up half | down half]) whose batch loops iterate doublet blocks
+///        (BackendArrayOps::axis_doublet_shift): such a space must be tiled
+///        in two congruent halves (doublet_shift_of_trange1), its shift half
+///        its extent, its batches blocks of its up half
+///        (doublet_batches_of_trange1). Default: none.
+/// \throw Exception if a space of \p doublet_bases has no tiling in
+///        \p tr1_of_base or is not tiled in two congruent halves
 ///
 /// \details The two closures are the TA realization of external-axis batching's
 /// backend needs (see \c BackendArrayOps): \c make_zeros builds a zero
 /// destination -- flat or nested per the descriptor's proto structure, with a
 /// sparse result's shape all zero (given a positive SparseShape threshold) and
 /// a dense nested result's inner tiles left empty for the scatter writes to
-/// fill -- and \c axis_batches chunks an axis on its basis' tile boundaries.
+/// fill -- and \c axis_batches chunks an axis on its basis' tile boundaries
+/// (a doublet axis its up half, see \p doublet_bases).
 /// Tiling is a property of the basis, so both are sourced from \p tr1_of_base
 /// alone; no array in the DAG is consulted. Both mpqc (from its orbital/basis
 /// registries) and unit tests (from the tranges they build their leaves with)
 /// supply the map and call this.
 template <typename FlatArray, typename ToTArray = FlatArray>
 [[nodiscard]] BackendArrayOps make_ta_array_ops(
-    std::map<std::wstring, TA::TiledRange1> tr1_of_base, TA::World& world) {
+    std::map<std::wstring, TA::TiledRange1> tr1_of_base, TA::World& world,
+    std::set<std::wstring> doublet_bases = {}) {
   auto map = std::make_shared<std::map<std::wstring, TA::TiledRange1>>(
       std::move(tr1_of_base));
+  // the doublet shift of every declared doublet space
+  auto shifts = std::make_shared<std::map<std::wstring, std::size_t>>();
+  for (auto const& base : doublet_bases) {
+    auto const it = map->find(base);
+    if (it == map->end())
+      throw Exception("make_ta_array_ops: the doublet space " + toUtf8(base) +
+                      " has no tiling");
+    auto const shift = doublet_shift_of_trange1(it->second);
+    if (shift == 0) {
+      std::ostringstream os;
+      os << it->second;
+      throw Exception("make_ta_array_ops: the doublet space " + toUtf8(base) +
+                      " is tiled " + os.str() +
+                      ", not in two congruent halves");
+    }
+    shifts->emplace(base, shift);
+  }
   BackendArrayOps aops;
-  aops.axis_batches = [map](Index const& axis, std::size_t target_batch_size) {
-    return mode_batches_of_trange1(
-        map->at(std::wstring(axis.basis().base_key())), target_batch_size);
+  aops.axis_batches = [map, shifts](Index const& axis,
+                                    std::size_t target_batch_size) {
+    std::wstring const base(axis.basis().base_key());
+    auto const& tr1 = map->at(base);
+    return shifts->contains(base)
+               ? doublet_batches_of_trange1(tr1, target_batch_size)
+               : mode_batches_of_trange1(tr1, target_batch_size);
   };
+  if (!shifts->empty())
+    aops.axis_doublet_shift = [shifts](Index const& axis) -> std::size_t {
+      auto const it = shifts->find(std::wstring(axis.basis().base_key()));
+      return it == shifts->end() ? 0 : it->second;
+    };
   aops.make_zeros =
       [map, &world](container::vector<Index> const& descriptor) -> ResultPtr {
     std::vector<TA::TiledRange1> outer;
@@ -116,7 +156,8 @@ template <typename FlatArray, typename ToTArray = FlatArray>
   // not implemented for this backend yet; the half exchange of a union mode
   // and its sign are tile operations (detail::signed_copy has the signs)
   aops.time_reverse = [](Result const&, Index::index_vector const&,
-                         container::svector<HalfExchange> const&) -> ResultPtr {
+                         container::svector<HalfExchange> const&,
+                         container::svector<DoubletBlock> const&) -> ResultPtr {
     throw Exception(
         "make_ta_array_ops: time_reverse is not implemented for the "
         "TiledArray backend");

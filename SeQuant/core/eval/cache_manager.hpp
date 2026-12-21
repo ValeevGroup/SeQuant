@@ -675,12 +675,43 @@ namespace sequant {
 /// \c axis in practice, but keeping the two fields separate lets a level-based
 /// resolution tell the two strategies apart without re-deriving which one
 /// produced this entry.
+/// \c doublet_shift is non-zero for a loop over a doublet axis
+/// (BackendArrayOps::axis_doublet_shift, set by the ordered executor where it
+/// opens the loop): \c range is then a block of the up half, and the loop
+/// slices a mode as that block joined with the congruent block \c
+/// doublet_shift elements on (DoubletBlock, Result::slice_mode_doublet).
 struct BatchContextEntry {
   Index axis;
   DagScopeLevel level{};
   std::pair<std::size_t, std::size_t> range{};
   std::optional<Index> exact_axis{};
+  std::size_t doublet_shift = 0;
 };
+
+/// \return \p value sliced along its mode \p mode by the loop \p loop: its
+///         current block (\c BatchContextEntry::range), joined with the
+///         congruent down block for a doublet loop
+///         (Result::slice_mode_doublet)
+[[nodiscard]] inline ResultPtr slice_by_loop(Result const& value,
+                                             std::size_t mode,
+                                             BatchContextEntry const& loop) {
+  auto const [lo, hi] = loop.range;
+  return loop.doublet_shift != 0
+             ? value.slice_mode_doublet(mode, lo, hi, loop.doublet_shift)
+             : value.slice_mode(mode, lo, hi);
+}
+
+/// writes \p block, a slice of \p dest along its mode \p mode by the loop
+/// \p loop (slice_by_loop), into \p dest (Result::write_into_slice, or
+/// Result::write_into_slice_doublet for a doublet loop)
+inline void write_by_loop(Result& dest, Result const& block, std::size_t mode,
+                          BatchContextEntry const& loop) {
+  auto const [lo, hi] = loop.range;
+  if (loop.doublet_shift != 0)
+    dest.write_into_slice_doublet(block, mode, lo, hi, loop.doublet_shift);
+  else
+    dest.write_into_slice(block, mode, lo, hi);
+}
 
 ///
 /// This class implements a cache manager useful for the cases when the number

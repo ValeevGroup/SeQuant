@@ -554,9 +554,10 @@ class CellReadResolver {
   /// and persistent cross-call values are seeded into the registry at entry,
   /// see \c run_ordered_schedule_pre_results), so this is a genuine table/tree
   /// or recording gap, never deferred. Otherwise the sliced source: each \c
-  /// (pos, key) of the matched Read's \c slice is applied as \c slice_mode(pos,
-  /// range.first, range.second) with \c range taken from the \p ctx entry whose
-  /// \c level.key() equals \c key. Throws when the consumer has no remaining
+  /// (pos, key) of the matched Read's \c slice is applied as \c
+  /// slice_by_loop(pos, loop), \c loop the \p ctx entry whose \c level.key()
+  /// equals \c key (its current block, a doublet block for a loop over a
+  /// doublet axis). Throws when the consumer has no remaining
   /// Read of that value at all (table/tree disagreement), or when a declared
   /// slice names a loop instance absent from \p ctx.
   /// \param taken_over if given, set to the value the read took over from
@@ -620,16 +621,16 @@ class CellReadResolver {
         !v->is_lazy())
       *taken_over = v;
     for (auto const& [pos, key] : r.slice) {
-      std::optional<std::pair<std::size_t, std::size_t>> range;
+      BatchContextEntry const* loop = nullptr;
       for (auto const& e : ctx)
-        if (detail::same_key(e.level.key(), key)) range = e.range;
-      if (!range)
+        if (detail::same_key(e.level.key(), key)) loop = &e;
+      if (!loop)
         throw Exception("CellReadResolver: read of cell#" +
                         std::to_string(r.source) + " by cell#" +
                         std::to_string(consumer_) + " binds position " +
                         std::to_string(pos) +
                         " to a loop instance not in the batch context");
-      v = v->slice_mode(pos, range->first, range->second);
+      v = slice_by_loop(*v, pos, *loop);
     }
     // a value kept on disk or evaluated lazily is used from memory: a read
     // that slices it has loaded just the slice, any other loads it whole

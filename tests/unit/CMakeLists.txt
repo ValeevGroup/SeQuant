@@ -139,6 +139,7 @@ if (SEQUANT_HAS_TILEDARRAY)
     set(eval_ta_test_sources
         "test_eval_ta.cpp"
         "test_eval_ta_batched_external.cpp"
+        "test_eval_ta_doublets.cpp"
         "test_eval_ta_evaluators.cpp"
         "test_eval_ta_lazy_views.cpp"
         "test_eval_ta_ordered.cpp"

@@ -432,6 +432,50 @@ class Result {
   }
 
   ///
+  /// \brief Restrict this result to a doublet block of one mode: elements
+  ///        `[elem_lo, elem_hi)` and `[elem_lo + shift, elem_hi + shift)`
+  ///        of mode \p mode, joined into one mode of extent
+  ///        `2 (elem_hi - elem_lo)`, the first range first.
+  ///
+  /// The slice a batch loop over a doublet axis takes
+  /// (BackendArrayOps::axis_doublet_shift): `[elem_lo, elem_hi)` is a block
+  /// of the up half of a Kramers-union mode, \p shift the offset of the down
+  /// half, and the joined block [up block | down block] is closed under the
+  /// exchange of the halves, as the whole mode is. Every other mode keeps all
+  /// its elements. Element semantics, as slice_mode(): a backend places the
+  /// joined mode as it places a slice (a backend that rebases a slice to
+  /// zero rebases this one too). Requires `elem_hi - elem_lo <= shift` (the
+  /// two ranges do not overlap) and `elem_hi + shift` within the mode. Not a
+  /// pure virtual: the default throws (not implemented by this backend).
+  ///
+  [[nodiscard]] virtual ResultPtr slice_mode_doublet(
+      std::size_t /*mode*/, std::size_t /*elem_lo*/, std::size_t /*elem_hi*/,
+      std::size_t /*shift*/) const {
+    throw detail::unimplemented_method("slice_mode_doublet");
+  }
+
+  ///
+  /// \brief Scatter the doublet block \p block into elements
+  ///        `[block_lo, block_hi)` and `[block_lo + shift, block_hi + shift)`
+  ///        of this result's mode \p mode.
+  ///
+  /// The inverse of slice_mode_doublet(), as write_into_slice() is of
+  /// slice_mode(): \p block's mode \p mode has extent
+  /// `2 (block_hi - block_lo)`, its first half written to the first range and
+  /// its second half to the second; every other mode of \p block is this
+  /// result's. Writing the doublet blocks of a partition of the up half
+  /// rebuilds the whole mode. Not a pure virtual: the default throws (not
+  /// implemented by this backend).
+  ///
+  virtual void write_into_slice_doublet(Result const& /*block*/,
+                                        std::size_t /*mode*/,
+                                        std::size_t /*block_lo*/,
+                                        std::size_t /*block_hi*/,
+                                        std::size_t /*shift*/) {
+    throw detail::unimplemented_method("write_into_slice_doublet");
+  }
+
+  ///
   /// \brief Build a zero-filled result shaped like \c *this but with mode
   ///        \p mode carrying the FULL extent of an external (spectator) axis.
   ///
@@ -462,7 +506,8 @@ class Result {
   /// form: a result that holds the same value without holding it in memory.
   /// The on-disk form is for storage, not arithmetic: of the operations
   /// above it need only support \c slice_mode, which reads a slice into
-  /// memory, and \c write_into_slice, which writes a block; the rest may
+  /// memory, and \c write_into_slice, which writes a block (and their
+  /// doublet forms, for a value batched over a doublet axis); the rest may
   /// throw. \c size_in_bytes of an on-disk form is the size of the value,
   /// wherever it is.
   /// @{
