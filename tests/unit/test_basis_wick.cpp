@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include "catch2_sequant.hpp"
 #include "csv_test_utils.hpp"
 
@@ -555,10 +556,35 @@ TEST_CASE("basis-wick-bernoulli-commutator", "[algorithms][wick][basis]") {
                         .vacuum = Vacuum::SingleProduct,
                         .spbasis = SPBasis::Spinor}));
   const Index m1(L"μ_1"), m2(L"μ_2");
-  CHECK_THROWS_AS(
+  CHECK_THROWS_WITH(
       bernoulli::detail::expand_to_blocks(ex<Tensor>(L"f", bra{m1}, ket{m2}) *
                                           ex<FNOperator>(cre{m1}, ann{m2})),
-      Exception);
+      Catch::Matchers::ContainsSubstring("bernoulli:"));
+
+  // an orthonormal basis named over p is split only once its part in each
+  // block is registered
+  const auto split_nu = [](bool with_parts) {
+    auto nu_ibr = make_min_sr_spaces();
+    nu_ibr->add(L"ν", L"p", 5);
+    if (with_parts) {
+      nu_ibr->add(L"ι", L"i", 5);
+      nu_ibr->add(L"α", L"a", 5);
+    }
+    auto nu_ctx = set_scoped_default_context(
+        sequant::Context({.index_basis_registry_shared_ptr = std::move(nu_ibr),
+                          .vacuum = Vacuum::SingleProduct,
+                          .spbasis = SPBasis::Spinor}));
+    const Index n1(L"ν_1"), n2(L"ν_2");
+    return bernoulli::detail::expand_to_blocks(
+        ex<Tensor>(L"f", bra{n1}, ket{n2}) * ex<FNOperator>(cre{n1}, ann{n2}));
+  };
+  CHECK_THROWS_WITH(split_nu(false),
+                    Catch::Matchers::ContainsSubstring("bernoulli:"));
+  ExprPtr nu_blocks;
+  REQUIRE_NOTHROW(nu_blocks = split_nu(true));
+  CHECK(nu_blocks->size() == 4);
+  CHECK(instance_histogram(nu_blocks) ==
+        std::map<IndexBasis::optional_instance, std::size_t>{{5, 16}});
 }
 
 TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
