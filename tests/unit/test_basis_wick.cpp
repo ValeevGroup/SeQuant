@@ -686,7 +686,7 @@ TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
       const auto overlaps = tensors_labelled(r, reserved::overlap_label());
       CHECK(!overlaps.empty());
       for (const auto* s : overlaps) {
-        const Index &b = s->_bra()[0], &k = s->_ket()[0];
+        const Index b = s->_bra()[0], k = s->_ket()[0];
         const Index& named = b.basis().has_name() ? b : k;
         const Index& own = b.basis().has_name() ? k : b;
         CHECK(named.basis().name() == L"Ã");
