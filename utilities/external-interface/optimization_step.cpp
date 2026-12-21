@@ -383,12 +383,12 @@ void OptimizationStep::set_replay_options(const nlohmann::json &options) {
     } else if (key == "weight") {
       options_.volatile_weight =
           parse_volatile_weight(value, name + " option '" + key + "'");
-    } else if (key == "extract") {
+    } else if (key == "extract_persistent") {
       if (!value.is_boolean()) {
         throw Exception("Value for " + name + " option '" + key +
                         "' must be a boolean");
       }
-      replay.extract = value.get<bool>();
+      replay.extract_persistent = value.get<bool>();
     } else if (key == "intermediate_label") {
       replay.intermediate_label = get_string(key, value);
       extraction_option_given = true;
@@ -407,15 +407,15 @@ void OptimizationStep::set_replay_options(const nlohmann::json &options) {
     throw Exception("The 'volatile' option for " + name + " is mandatory");
   }
 
-  // extract == false with the default weight of 1 is allowed and acts as a
-  // no-op unless batch.persistent_only is also set.
-  if (!replay.extract && extraction_option_given) {
+  // extract_persistent == false with the default weight of 1 is allowed and
+  // acts as a no-op unless batch.persistent_only is also set.
+  if (!replay.extract_persistent && extraction_option_given) {
     throw Exception(name +
                     " options 'intermediate_label', 'persistent_id' and "
-                    "'volatile_id' require 'extract' to be true");
+                    "'volatile_id' require 'extract_persistent' to be true");
   }
 
-  if (replay.extract) {
+  if (replay.extract_persistent) {
     for (const std::string &id : {replay.persistent_id, replay.volatile_id}) {
       if (!ExecutionContext::is_valid_id(id, false)) {
         throw Exception("Invalid output ID '" + id + "' in " + name);
@@ -451,7 +451,7 @@ std::size_t OptimizationStep::run(std::string_view step_id,
                                   const std::vector<std::string_view> &inputs) {
   check_batch_spaces();
 
-  if (!replay_.has_value() || !replay_->extract) {
+  if (!replay_.has_value() || !replay_->extract_persistent) {
     return OneByOneProcessingStep<ExpressionData, true,
                                   InputAccess::WorkingCopy>::run(step_id, ctx,
                                                                  inputs);
@@ -605,7 +605,7 @@ std::size_t OptimizationStep::process(std::string_view id_prefix,
                                       std::size_t id_start,
                                       ExecutionContext &ctx,
                                       WorkingCopy<ExpressionData> &input) {
-  SEQUANT_ASSERT(!replay_.has_value() || !replay_->extract);
+  SEQUANT_ASSERT(!replay_.has_value() || !replay_->extract_persistent);
 
   for (ResultExpr &expr : input.data.expressions) {
     std::optional<ExprPtr> symmetrizer = optimize_unsymmetrized(expr, options_);

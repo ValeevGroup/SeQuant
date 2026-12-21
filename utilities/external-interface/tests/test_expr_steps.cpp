@@ -499,7 +499,8 @@ TEST_CASE("optimize step", "[extint]") {
       OptimizationStep other;
       REQUIRE_NOTHROW(other.set_options(options));
       json no_extract = with_batch(persistent);
-      no_extract["replay"] = {{"volatile", "T2"}, {"extract", false}};
+      no_extract["replay"] = {{"volatile", "T2"},
+                              {"extract_persistent", false}};
       OptimizationStep third;
       REQUIRE_NOTHROW(third.set_options(no_extract));
     }
@@ -537,22 +538,24 @@ TEST_CASE("optimize step", "[extint]") {
     rejects(json{{"volatile_weight", 10}}, "Unknown option");
     rejects(json{{"replay", {{"volatile", "T2"}, {"weight", 0.5}}}},
             "at least 1");
-    rejects(json{{"replay", {{"volatile", "T2"}, {"extract", "no"}}}},
-            "boolean");
+    rejects(
+        json{{"replay", {{"volatile", "T2"}, {"extract_persistent", "no"}}}},
+        "boolean");
     rejects(json{{"replay",
                   {{"volatile", "T2"},
-                   {"extract", false},
+                   {"extract_persistent", false},
                    {"intermediate_label", "P"}}}},
-            "extract");
-    rejects(
-        json{
-            {"replay",
-             {{"volatile", "T2"}, {"extract", false}, {"persistent_id", "p"}}}},
-        "extract");
-    rejects(
-        json{{"replay",
-              {{"volatile", "T2"}, {"extract", false}, {"volatile_id", "v"}}}},
-        "extract");
+            "extract_persistent");
+    rejects(json{{"replay",
+                  {{"volatile", "T2"},
+                   {"extract_persistent", false},
+                   {"persistent_id", "p"}}}},
+            "extract_persistent");
+    rejects(json{{"replay",
+                  {{"volatile", "T2"},
+                   {"extract_persistent", false},
+                   {"volatile_id", "v"}}}},
+            "extract_persistent");
     // 1 is the default: no weighting
     REQUIRE_NOTHROW(OptimizationStep{}.set_options(
         json{{"replay", {{"volatile", "T2"}, {"weight", 1}}}}));
@@ -565,18 +568,17 @@ TEST_CASE("optimize step", "[extint]") {
     rejects(json{{"roofline", {{"fast_mem_elems", -1}}}}, "non-negative");
     rejects(json{{"roofline", {{"fast_mem_elems", 1e6}}}}, "machine_balance");
 
-    OptimizationStep step;
-    REQUIRE_NOTHROW(step.set_options(json{
+    REQUIRE_NOTHROW(OptimizationStep{}.set_options(json{
         {"replay",
          {{"volatile", {"T1", {{"label", "T2"}}}},
           {"weight", 10},
-          {"extract", false}}},
+          {"extract_persistent", false}}},
         {"roofline", {{"machine_balance", 10}, {"fast_mem_elems", 1e6}}}}));
   }
 
   SECTION(
-      "replay with extract=false weights volatile contractions without "
-      "splitting") {
+      "replay with extract_persistent=false weights volatile contractions "
+      "without splitting") {
     // Whether T1, the only volatile tensor, is contracted last: then it is a
     // factor of the outermost product rather than of a nested one
     auto t1_contracted_last = [](const json &options) {
@@ -603,7 +605,7 @@ TEST_CASE("optimize step", "[extint]") {
     const json flops = {{"objective", "DenseFLOPs"}};
     json weighted = flops;
     weighted["replay"] = {
-        {"volatile", "T1"}, {"weight", 1000}, {"extract", false}};
+        {"volatile", "T1"}, {"weight", 1000}, {"extract_persistent", false}};
     REQUIRE_FALSE(t1_contracted_last(flops));
     REQUIRE(t1_contracted_last(weighted));
   }

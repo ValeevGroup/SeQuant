@@ -906,7 +906,7 @@ labels given in :code:`index_spaces`:
        At least 1; 1 means no weighting.
      - 1.0
      - No
-   * - :code:`extract`
+   * - :code:`extract_persistent`
      - Whether to extract persistent subexpressions into named intermediates and split each input into :code:`persistent` and :code:`volatile`
        outputs. Set to :code:`false` to weight volatile contractions for an evaluation backend (such as :code:`cost_report`) without splitting the
        expressions. When :code:`false`, :code:`intermediate_label`, :code:`persistent_id` and :code:`volatile_id` are not allowed.
@@ -925,12 +925,12 @@ labels given in :code:`index_spaces`:
      - :code:`volatile`
      - No
 
-With :code:`replay` and :code:`extract` set to :code:`true` (the default), every largest subexpression that contains at least two tensors but no
-volatile one is replaced by a *persistent* intermediate, which only needs to be computed once. Equal subexpressions share an intermediate across
+With :code:`replay` and :code:`extract_persistent` set to :code:`true` (the default), every largest subexpression that contains at least two tensors
+but no volatile one is replaced by a *persistent* intermediate, which only needs to be computed once. Equal subexpressions share an intermediate across
 all inputs of the step. Every input then produces two outputs: the definitions of the persistent intermediates (the *persistent* part) and the
 input's optimized expressions, which reference these intermediates (the *volatile* part). For every ID :code:`<id>` under which the outputs can
 be referenced (including the step ID itself), the two parts are available as :code:`<id>.persistent` and :code:`<id>.volatile`. :code:`<id>`
-still refers to both parts. With :code:`extract` set to :code:`false`, expressions are left unsplit and each input produces one output.
+still refers to both parts. With :code:`extract_persistent` set to :code:`false`, expressions are left unsplit and each input produces one output.
 
 The main use case is to export the persistent parts into their own code section, which is run once, before the sections that are run in every
 iteration:
