@@ -1292,13 +1292,16 @@ inline ExprPtr make_kronecker(const Index &bra_index, const Index &ket_index) {
 /// @return true if an overlap between @p bra and @p ket is a Kronecker delta:
 /// the indices are in one orthonormal basis, i.e. have the same protoindices
 /// (compared in order, as by Index::operator==; symmetric ones are kept
-/// sorted), are not in two different basis instances, and neither basis has
-/// a general metric (IndexBasis::metric())
+/// sorted), are not in two different basis instances, neither basis has
+/// a general metric (IndexBasis::metric()), and neither is the own basis of
+/// a space in which the other, a named basis instance, has no registered
+/// part (IndexBasisRegistry::is_projection_on_own_basis())
 inline bool is_kronecker_equivalent(const Index &bra, const Index &ket) {
   return bra.proto_indices() == ket.proto_indices() &&
          !different_instances(bra.basis(), ket.basis()) &&
          bra.basis().metric() == IndexBasisMetric::Unit &&
-         ket.basis().metric() == IndexBasisMetric::Unit;
+         ket.basis().metric() == IndexBasisMetric::Unit &&
+         !default_registry_is_projection_on_own_basis(bra.basis(), ket.basis());
 }
 
 /// @return the identity between @p bra and @p ket: their Kronecker delta if

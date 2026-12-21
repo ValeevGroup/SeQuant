@@ -109,9 +109,10 @@ class index_repl_dst_t {
 /// A basis instance (IndexBasis) is reduced like a subspace: an index without
 /// one is in its space's own basis, which includes every instance of the
 /// space, and a delta or overlap between two different instances yields no
-/// rule. With a basis instance present the deltas are applied first, then the
-/// overlaps, those between two indices without one last, so that the rules do
-/// not depend on the order of the factors.
+/// rule, nor does an overlap between a named instance and a subspace in
+/// which its part is not registered. With a basis instance present the deltas
+/// are applied first, then the overlaps, those between two indices without one
+/// last, so that the rules do not depend on the order of the factors.
 /// @return index replacement map + whether found any kronecker tensors or
 /// overlaps equivalent to them; the
 /// former may be empty even if the latter is true, if, e.g., contain trivial
@@ -495,7 +496,7 @@ compute_index_replacement_rules(
     if (is_overlap && !do_skip &&
         (bra_basis.has_basis_instance() || ket_basis.has_basis_instance())) {
       const auto &common =
-          ibr->intersection(bra_basis.space(), ket_basis.space());
+          ibr->intersection(resolved_space(bra), resolved_space(ket));
       if (!common) return Outcome::Zero;
       do_skip = ibr->is_unregistered_part(IndexBasis(
           common, bra_basis.has_basis_instance() ? bra_basis.basis_instance()

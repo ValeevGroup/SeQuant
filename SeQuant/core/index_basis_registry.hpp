@@ -470,6 +470,20 @@ class IndexBasisRegistry {
     return !entry && whole;
   }
 
+  /// @return whether one of @p b1 and @p b2 is the own basis of its space
+  /// (it has no basis instance) and the other a basis instance whose part in
+  /// that space is_unregistered_part(): the latter does not decompose into
+  /// that space, so the former is not a rotation of a part of it and their
+  /// overlap is not an identity
+  bool is_projection_on_own_basis(const IndexBasis& b1,
+                                  const IndexBasis& b2) const {
+    if (b1.has_basis_instance() == b2.has_basis_instance()) return false;
+    const auto& [named, own] =
+        b1.has_basis_instance() ? std::tie(b1, b2) : std::tie(b2, b1);
+    return is_unregistered_part(
+        IndexBasis(own.space(), named.basis_instance()));
+  }
+
   /// @brief sets the extent of the entry registered under a label: the
   /// dimension of a space (the extent of its own basis, and of its named
   /// basis instances registered without an extent of their own), or the

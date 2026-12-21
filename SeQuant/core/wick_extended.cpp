@@ -42,15 +42,9 @@ Index projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
 
 ExprPtr projection_relation(const IndexBasisRegistry &ibr, const Index &bra,
                             const Index &ket) {
-  const auto &b1 = bra.basis(), &b2 = ket.basis();
-  const bool projected_on_own_basis =
-      b1.has_basis_instance() != b2.has_basis_instance() &&
-      ibr.is_unregistered_part(
-          b1.has_basis_instance()
-              ? IndexBasis(b2.space(), b1.basis_instance())
-              : IndexBasis(b1.space(), b2.basis_instance()));
-  return projected_on_own_basis ? make_overlap(bra, ket)
-                                : make_kronecker(bra, ket);
+  return ibr.is_projection_on_own_basis(bra.basis(), ket.basis())
+             ? make_overlap(bra, ket)
+             : make_kronecker(bra, ket);
 }
 
 namespace {
@@ -289,9 +283,10 @@ container::svector<IndexSpace> registered_pieces(
 using Alternatives = container::svector<container::svector<ExprPtr>>;
 
 /// @return the split of a 1-body γ (@p is_gamma) or η {@p bra; @p ket} into
-/// a δ over its core (γ) or virtual (η) part, in the basis of @p bra and so an
-/// overlap if @p ket is in another (e.g. a cluster-specific virtual of another
-/// pair, or another basis instance), and a γ/η over its active part, or
+/// a δ over its core (γ) or virtual (η) part, in the basis of @p bra (see
+/// projected_on()) and so an overlap if @p ket is in another (e.g. a
+/// cluster-specific virtual of another pair, or another basis instance), and
+/// a γ/η over its active part, or
 /// nullopt if both indices are already active; the virtual part of a γ and the
 /// core part of an η vanish, so the indices may range over any space (e.g. an
 /// input γ over the complete space)
@@ -312,12 +307,7 @@ std::optional<Alternatives> split_density(const IndexBasisRegistry &ibr,
   for (const auto &sp : registered_pieces(
            ibr, common.type().intersection(inactive), common.qns())) {
     const auto d = idxfac.make(projected_on(ibr, sp, bra));
-    // the basis of ket may have no part in sp either
-    const bool ket_has_part =
-        !ibr.is_unregistered_part(IndexBasis(sp, ket.basis().basis_instance()));
-    result.push_back(
-        {projection_relation(ibr, bra, d),
-         ket_has_part ? make_identity(d, ket) : make_overlap(d, ket)});
+    result.push_back({projection_relation(ibr, bra, d), make_identity(d, ket)});
   }
   if (const auto active = common.type().intersection(parts.active)) {
     const auto &sp = ibr.retrieve_space(active, common.qns());
@@ -424,29 +414,33 @@ container::svector<std::shared_ptr<Product>> split_mixed_spaces(
   return partials;
 }
 
-/// adds to @p prov every index bound by a chain of Kronecker deltas or
-/// overlaps of @p product to an index already in @p prov; an overlap binds an
-/// index to its projection on the own basis of a subspace (see
-/// projected_on())
-void extend_provenance(const Product &product, OpProvenance &prov) {
+/// adds to @p prov every index bound to an index already in @p prov by a
+/// chain of Kronecker deltas of @p product or of overlaps that bind a basis
+/// instance to its projection on the own basis of a subspace (see
+/// projected_on()); the latter are followed from the instance to the
+/// projection only, the direction in which the theorem makes them
+void extend_provenance(const Product &product, const IndexBasisRegistry &ibr,
+                       OpProvenance &prov) {
   bool extended;
   do {
     extended = false;
     for (const auto &f : product.factors()) {
       if (!f->is<Tensor>()) continue;
       const auto &t = f->as<Tensor>();
-      if (t.label() != reserved::kronecker_label() &&
-          t.label() != reserved::overlap_label())
-        continue;
+      const bool is_delta = t.label() == reserved::kronecker_label();
+      if (!is_delta && t.label() != reserved::overlap_label()) continue;
       const Index &b = t.bra()[0], &k = t.ket()[0];
-      const auto b_it = prov.find(b), k_it = prov.find(k);
-      if (b_it != prov.end() && k_it == prov.end()) {
-        prov.emplace(k, b_it->second);
+      if (!is_delta && !ibr.is_projection_on_own_basis(b.basis(), k.basis()))
+        continue;
+      auto extend = [&](const Index &from, const Index &to) {
+        if (!is_delta && !from.basis().has_basis_instance()) return;
+        const auto from_it = prov.find(from);
+        if (from_it == prov.end() || prov.contains(to)) return;
+        prov.emplace(to, from_it->second);
         extended = true;
-      } else if (k_it != prov.end() && b_it == prov.end()) {
-        prov.emplace(b, k_it->second);
-        extended = true;
-      }
+      };
+      extend(b, k);
+      extend(k, b);
     }
   } while (extended);
 }
@@ -710,7 +704,7 @@ ExprPtr extended_wick(ExprPtr input, const ExtendedWickOptions &opts,
         reducer.reduce(reduced);
         if (!reduced->is<Product>()) continue;  // vanished
         OpProvenance prov = provenance;
-        extend_provenance(reduced->as<Product>(), prov);
+        extend_provenance(reduced->as<Product>(), ibr, prov);
         ExprPtr expanded = cumulant_expand<S>(reduced, prov, opts);
         for (const auto &d : shared_deltas) expanded = expanded * d;
         expand(expanded);

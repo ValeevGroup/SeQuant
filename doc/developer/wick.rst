@@ -149,7 +149,8 @@ analysis, where the standard path contracts them in parallel. Each resulting ter
   for an operator, an index with protoindices must not reach the active part), a survivor onto its active part and, with partial
   contractions, its core and virtual parts. A part that is not a registered space is split over its base spaces. The pieces are
   reduced with the operator indices kept fixed, so each projected index stays :math:`\delta`-bound to an input index and
-  inherits its provenance;
+  inherits its provenance. An index in a named basis instance that has no registered part in a piece is projected on the piece's
+  own basis and bound by an overlap instead, as in the standard theorem, through which the provenance is inherited as well;
 - is handed to ``detail::cumulant_expand``, which groups the surviving *active* operators into disjoint blocks of :math:`k`
   creators and :math:`k` annihilators, :math:`2 \le k \le` ``WickTheorem::max_cumulant_rank``, with legs from at least two
   input operators. Each block is valued :math:`\kappa_k` (``detail::block_value``), the term takes the parity of the permutation that
@@ -194,7 +195,8 @@ and eliminating deltas wherever the internal/external status of the indices they
 its indices is *covariant*, a dummy that appears exactly twice and neither has nor is a protoindex, since such an index can be rotated
 into the basis of the other; between two noncovariant indices it stands. The exception is an overlap that is itself a Kronecker delta
 (:func:`sequant::is_kronecker_equivalent`: both indices in one orthonormal basis, i.e. with the same protoindices, not in two
-different basis instances and neither in a basis of general metric): it identifies
+different basis instances, neither in a basis of general metric, and neither in the own basis of a subspace in which the other, a
+named basis instance, has no registered part): it identifies
 its indices, through the indices they are protoindices of as well, so it is applied unless both are unpaired dummies (not
 appearing exactly twice); unlike a Kronecker delta between them, which is applied, it then stands. These rules apply only if the
 input of Wick's theorem has noncovariant indices; otherwise every overlap is applied. A *self-delta*, a Kronecker delta (or
@@ -215,7 +217,9 @@ replaces the generic one by the specific one, and a specific index is never repl
 instances are not related by an identity: an overlap between them (or between indices that the rules collected so far
 reduce to different instances) stands and yields no rule, and a Kronecker delta between them throws
 :class:`sequant::Exception`, since basis functions of different bases cannot be compared for equality; either is zero
-if the spaces of its indices (as narrowed by the rules collected so far) are disjoint, whatever the bases. When a basis
+if the spaces of its indices (as narrowed by the rules collected so far) are disjoint, whatever the bases. Likewise an overlap
+between a named instance and an index of a subspace in which its part is not registered stands: the instance has no part there
+for the index to be replaced by. When a basis
 instance is present the deltas are applied first, then the overlaps, and an overlap between two generic indices last,
 once every index that will be specific is, so the result does not depend on the order of the factors.
 

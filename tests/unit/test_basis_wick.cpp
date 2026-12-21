@@ -437,6 +437,7 @@ TEST_CASE("basis-wick-reduce", "[algorithms][wick][basis]") {
 
 TEST_CASE("basis-wick-projection", "[algorithms][wick][basis]") {
   using namespace sequant;
+  using sequant::tests::csv::tensors_labelled;
   // the AO basis μ is named over p and has no part in the occupied or the
   // unoccupied space, so an AO index is projected on their own bases:
   // <μ| Σ_m |m><m| = s(μ,m) <m|
@@ -467,6 +468,37 @@ TEST_CASE("basis-wick-projection", "[algorithms][wick][basis]") {
   CHECK(vev(L"μ_1", L"μ_2", L"μ_3", L"μ_4") ==
         L"h{μ_1;μ_2}:N-N-N * s{m_1;μ_1}:N-C-S * s{e_1;μ_3}:N-C-S * "
         L"s{μ_2;e_1}:N-C-S * s{μ_4;m_1}:N-C-S * t{μ_3;μ_4}:N-N-N");
+
+  SECTION("an orthonormal basis with no part in a subspace") {
+    // X, like μ, is named over p only, but is orthonormal: its overlap with
+    // an index of a subspace is still not an identity
+    auto ibr = mbpt::make_sr_spaces();
+    ibr->add(L"X", L"p", 7);
+    auto x_ctx = set_scoped_default_context(
+        sequant::Context({.index_basis_registry_shared_ptr = std::move(ibr),
+                          .vacuum = Vacuum::SingleProduct}));
+    const Index a1(L"a_1"), i1(L"i_1"), X1(L"X_1"), X2(L"X_2"), p1(L"p_1"),
+        p2(L"p_2");
+    CHECK_FALSE(is_kronecker_equivalent(a1, X2));
+    // between two external indices it stands as an overlap
+    ExprPtr r;
+    REQUIRE_NOTHROW(r = FWickTheorem{ex<FNOperator>(cre{}, ann{a1}) *
+                                     ex<FNOperator>(cre{X2}, ann{})}
+                            .full_contractions(true)
+                            .compute());
+    CHECK(serialize(r) == L"s{a_1;X_2}:N-C-S");
+    // and with an index that a delta has narrowed to the subspace
+    REQUIRE_NOTHROW(r = FWickTheorem{ex<Tensor>(L"s", bra{p1}, ket{X1}) *
+                                     ex<Tensor>(L"d", bra{X1}, ket{p2}) *
+                                     ex<FNOperator>(cre{p1}, ann{p2}) *
+                                     ex<Tensor>(L"t", bra{a1}, ket{i1}) *
+                                     ex<FNOperator>(cre{a1}, ann{i1})}
+                            .full_contractions(true)
+                            .compute());
+    INFO(toUtf8(serialize(r)));
+    CHECK(tensors_labelled(r, reserved::overlap_label()).size() == 1);
+    CHECK(tensors_labelled(r, reserved::kronecker_label()).empty());
+  }
 }
 
 TEST_CASE("basis-wick-bernoulli-commutator", "[algorithms][wick][basis]") {
@@ -622,6 +654,26 @@ TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
               named_ctx.index_basis_registry()->retrieve_space(L"A"));
         CHECK_FALSE(own.basis().has_basis_instance());
       }
+    }
+    {
+      // an overlap of the input is not a projection the theorem made: the
+      // operators that s{u_1;Ã_9} s{Ã_9;u_2} joins are not connected by it
+      named_ctx.set(std::make_shared<IndexBasisRegistry>(*ibr));
+      auto named_resetter = set_scoped_default_context(named_ctx);
+      const Index u1(L"u_1"), u2(L"u_2"), u3(L"u_3"), u4(L"u_4"), A9(L"Ã_9");
+      auto terms = [&](std::wstring_view second) {
+        FWickTheorem wick{ex<Tensor>(L"s", bra{u1}, ket{A9}) *
+                          ex<Tensor>(second, bra{A9}, ket{u2}) *
+                          ex<Tensor>(L"g", bra{u4}, ket{u3}) *
+                          ex<FNOperator>(cre{u1}, ann{u3}) *
+                          ex<FNOperator>(cre{u4}, ann{u2})};
+        wick.full_contractions(false).set_nop_connections(
+            std::vector<std::pair<std::size_t, std::size_t>>{{0, 1}});
+        auto r = wick.compute();
+        simplify(r);
+        return r->is<Sum>() ? r->as<Sum>().size() : std::size_t(1);
+      };
+      CHECK(terms(L"s") == terms(L"W"));
     }
     ibr->add(L"ũ", L"u", 1).add(L"ã", L"a", 1);
     named_ctx.set(std::move(ibr));

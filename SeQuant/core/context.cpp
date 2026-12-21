@@ -306,6 +306,14 @@ IndexBasis default_registry_resolved(const IndexBasis& basis) {
   return basis;
 }
 
+bool default_registry_is_projection_on_own_basis(const IndexBasis& b1,
+                                                 const IndexBasis& b2) {
+  if (b1.has_basis_instance() == b2.has_basis_instance()) return false;
+  const auto& registry =
+      default_context_for_read(Statistics::Arbitrary).idx_basis_reg_;
+  return registry && registry->is_projection_on_own_basis(b1, b2);
+}
+
 void set_default_context(Context ctx, Statistics s) {
   // versioned before it is shared, so that no two threads compute its version
   ctx.version();

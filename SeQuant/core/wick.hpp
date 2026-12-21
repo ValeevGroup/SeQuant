@@ -1794,9 +1794,11 @@ class WickTheorem {
     // intersection with the hole/particle spaces (l = L ∩ H, r = R ∩ P)
     // before adding the contraction result, i.e. overlap:
     // - both pure (L ⊆ H and R ⊆ P): result = s(L,R)
-    // - neither pure: result = δ(L,l) s(s,r) δ(R,r)
+    // - neither pure: result = δ(L,l) s(l,r) δ(R,r)
     // - only L ⊆ H: result = s(L,r) δ(R,r)
-    // - only R ⊆ P: result = δ(L,l) s(s,R)
+    // - only R ⊆ P: result = δ(L,l) s(l,R)
+    // where δ(L,l) is the overlap s(L,l) if the basis of L has no part in
+    // the subspace (see detail::projected_on())
     // N.B. This is a simplified version of the reality, since qp character
     // depends on the Op's action, so the H/P depend on whether left/right is
     // a creator/annihilator
