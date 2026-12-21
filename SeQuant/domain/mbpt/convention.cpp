@@ -198,7 +198,15 @@ void add_pao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
   if (label == followed)
     throw Exception("add_pao_basis: '" + toUtf8(label) +
                     "' is the label of the AO basis the PAO bases follow");
-  const auto uocc_type = ibr->particle_space(/* nulltype_ok = */ false);
+  // the PAOs have the orbitals that the reference occupies projected out, so
+  // they span the particle space less any part of it that the reference
+  // occupies (the active orbitals of a multireference convention)
+  const auto particle_type = ibr->particle_space(/* nulltype_ok = */ false);
+  const auto uocc_type = particle_type.xOr(particle_type.intersection(
+      ibr->reference_occupied_space(/* nulltype_ok = */ true)));
+  if (!uocc_type)
+    throw Exception(
+        "add_pao_basis: the reference occupies all of the particle space");
   container::svector<std::pair<std::wstring, IndexSpace>> bases;
   bases.emplace_back(label, ibr->retrieve_space(uocc_type, spin_any));
   for (const auto spin : {Spin::alpha, Spin::beta})

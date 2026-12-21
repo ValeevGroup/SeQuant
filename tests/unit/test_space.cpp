@@ -831,6 +831,15 @@ TEST_CASE("index_space", "[elements]") {
                       Catch::Matchers::ContainsSubstring("κ"));
     CHECK_FALSE(mu_follows->contains(L"μ̃"));
     CHECK_FALSE(mu_follows->contains(L"μ̃↑"));
+    // in a multireference convention the particle space includes the active
+    // orbitals, which the reference occupies and the PAOs have projected out
+    for (auto mr : {sequant::mbpt::make_mr_spaces(),
+                    sequant::mbpt::make_min_mr_spaces()}) {
+      REQUIRE_NOTHROW(mbpt::add_pao_basis(mr, mbpt::Spin::any));
+      CHECK(mr->retrieve(L"μ̃").space() == mr->retrieve_space(L"a"));
+      CHECK(mr->retrieve(L"μ̃↑").space().type() ==
+            mr->retrieve_space(L"a").type());
+    }
     // ... and the PAO bases cannot take the label of the basis they follow
     auto mu_label = sequant::mbpt::make_min_sr_spaces();
     CHECK_THROWS_WITH(

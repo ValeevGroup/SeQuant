@@ -149,8 +149,9 @@ it was parsed from the name, minted by SeQuant, or given the instance by number 
 span with a general metric (the other AO bases of a computation, a VBS, an ABS and their unions, are the layout of the
 program's basis registry, which registers them itself); :func:`sequant::mbpt::add_pao_basis` registers the PAOs as the named instance ``μ̃`` of the
 particle space (an index in it prints as ``μ̃_1``), together with its α- and β-spin counterparts ``μ̃↑`` and ``μ̃↓``
-of the spin-cased particle spaces, so that a PAO index can be spin-cased. The PAOs are the AOs projected on the particle
-space, so the three follow the AO basis they are projected from, the OBS AO basis ``μ`` unless another is named, for
+of the spin-cased particle spaces, so that a PAO index can be spin-cased. The PAOs are the AOs with the orbitals that the
+reference occupies projected out: in a multireference convention, whose particle space includes the active orbitals, they span
+the particle space less the active orbitals. The three follow the AO basis they are projected from, the OBS AO basis ``μ`` unless another is named, for
 their extent, metric and field, which are set through that basis's label; if ``μ`` is absent it is registered first, so
 a program that registers its own AO layout does so before the PAOs.
 Instances are granted per operator label and leg space with :func:`sequant::mbpt::OpRegistry::grant_basis`,
