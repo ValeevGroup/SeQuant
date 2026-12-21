@@ -9,23 +9,29 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace sequant::tests::eval_ta;
 
 // The placement of products by key in the TiledArray backend: the process map
-// detail::KeyedPmap, which owns a tile by the element bounds of its tiles
-// along chosen (key) modes; the decision detail::keyed_product_decision(),
-// made from the annotations of a product alone; detail::is_proto_of(), which
-// tells the key modes of an annotation; the maps keyed_product_placement()
-// builds; and the results' on_keyed_pmap(). Every test passes on any number of
-// ranks.
+// detail::KeyedPmap, which owns a tile by the coordinates of its tiles along
+// chosen (key) modes (by default their element lower bounds, else as a rule
+// the application installs says: detail::set_keyed_tile_coordinates()); the
+// decision detail::keyed_product_decision(), made from the annotations of a
+// product alone; detail::is_proto_of(), which tells the key modes of an
+// annotation; the maps keyed_product_placement() builds; the results'
+// on_keyed_pmap(); and the aliases of an array kept by key (an alias that
+// exchanges tiles, a doublet slice), which are kept by key when the rule says
+// their tiles are owned where their source tiles are
+// (detail::keyed_alias_pmap()). Every test passes on any number of ranks.
 
 namespace {
 
 using sequant::container::svector;
 using sequant::detail::KeyedPmap;
 using bools = svector<bool>;
+using labels_t = svector<std::string>;
 
 // the tilings of the tests: no two of them share an inner tile boundary, so
 // tiles of different modes have different element lower bounds; t_i is a
@@ -68,6 +74,101 @@ auto annot2(std::string pre, std::string post) {
 /// \p s, a wide string literal, in UTF-8: the encoding of the annotations
 /// (sequant::csv_labels())
 std::string utf8(std::wstring_view s) { return sequant::toUtf8(s); }
+
+/// Installs \p f as the rule for the coordinates of the tiles of key modes
+/// (detail::set_keyed_tile_coordinates()) while the guard lives, and the rule
+/// installed before it after
+class TileCoordinatesGuard {
+ public:
+  explicit TileCoordinatesGuard(sequant::detail::KeyedTileCoordinates f)
+      : saved_(sequant::detail::set_keyed_tile_coordinates(std::move(f))) {}
+  TileCoordinatesGuard(TileCoordinatesGuard const&) = delete;
+  TileCoordinatesGuard& operator=(TileCoordinatesGuard const&) = delete;
+  ~TileCoordinatesGuard() {
+    sequant::detail::set_keyed_tile_coordinates(std::move(saved_));
+  }
+
+ private:
+  sequant::detail::KeyedTileCoordinates saved_;
+};
+
+/// the element lower bounds of the tiles of \p d
+std::vector<std::uint64_t> lower_bounds(TA::TiledRange1 const& d) {
+  std::vector<std::uint64_t> c;
+  for (std::size_t t = 0; t != ext(d); ++t)
+    c.push_back(static_cast<std::uint64_t>(d.tile(t).first));
+  return c;
+}
+
+/// A made-up rule of the tests for the coordinates of the tiles of a key
+/// mode: along a mode labeled `i_<n>` the elements p and p + 5 of t_i share a
+/// coordinate (its tiles t and t + 2 are owned alike), and so do the
+/// elements p and p + n of a block of t_i joined as Result::
+/// slice_mode_doublet() lays one out (a first part at its element
+/// coordinates [L, L + n), the second following on at [L + n, L + 2n));
+/// along every other mode, the element lower bounds
+std::vector<std::uint64_t> fold_i(std::string_view label,
+                                  TA::TiledRange1 const& d) {
+  auto c = lower_bounds(d);
+  if (!label.starts_with("i_")) return c;
+  bool const whole = d == t_i;
+  auto const first = static_cast<std::uint64_t>(d.elements_range().first);
+  auto const n = static_cast<std::uint64_t>(d.extent()) / 2;
+  auto const at = whole ? std::uint64_t{5} : first + n;
+  auto const shift = whole ? std::uint64_t{5} : n;
+  for (auto& x : c)
+    if (x >= at) x -= shift;
+  return c;
+}
+
+/// an array over \p tr on the process map \p pmap (TiledArray's default if
+/// null), every tile nonzero, its elements all different
+template <typename ArrayT>
+ArrayT make_valued(TA::World& world, TA::TiledRange const& tr,
+                   std::shared_ptr<TA::Pmap const> const& pmap) {
+  TA::Tensor<float> const norms(tr.tiles_range(), 1.0f);
+  ArrayT a(world, tr, TA::SparseShape<float>(norms, tr), pmap);
+  for (auto it = a.begin(); it != a.end(); ++it) {
+    typename ArrayT::value_type t(it.make_range());
+    for (auto const& idx : t.range()) {
+      double v = 1.0;
+      for (auto const x : idx) v = 0.37 * v + static_cast<double>(x) + 1.0;
+      t(idx) = v;
+    }
+    *it = t;
+  }
+  world.gop.fence();
+  return a;
+}
+
+/// an alias of \p arr (detail::alias_tiles()) whose tiles along \p mode,
+/// which has an even tile count, are \p arr's with the two halves exchanged
+template <typename ArrayT>
+ArrayT exchange_halves(ArrayT const& arr, std::size_t mode) {
+  auto const& tr = arr.trange();
+  sequant::detail::TileAlias map;
+  map.tiles.resize(tr.rank());
+  map.starts.resize(tr.rank());
+  for (std::size_t m = 0; m != tr.rank(); ++m) {
+    auto const n = ext(tr.dim(m));
+    map.starts[m] = static_cast<std::int64_t>(tr.dim(m).tile(0).first);
+    for (std::size_t t = 0; t != n; ++t)
+      map.tiles[m].push_back(m != mode ? t : (t + n / 2) % n);
+  }
+  return sequant::detail::alias_tiles<ArrayT>({&arr, nullptr}, std::move(map));
+}
+
+/// whether every tile of \p arr is owned where a KeyedPmap of its modes,
+/// keyed on \p is_key and labeled \p labels, puts it (under the rule
+/// installed)
+template <typename ArrayT>
+bool owned_by_key(ArrayT const& arr, bools const& is_key,
+                  labels_t const& labels) {
+  KeyedPmap const k(arr.world(), dims_of(arr.trange()), is_key, labels);
+  for (std::size_t o = 0; o != k.size(); ++o)
+    if (arr.pmap()->owner(o) != k.owner(o)) return false;
+  return true;
+}
 
 }  // namespace
 
@@ -362,8 +463,213 @@ TEST_CASE("ta_keyed_pmap_of_results", "[eval][ta][keyed_pmap]") {
   CHECK(rk->mult_by_phase(-1)->as<ResultT>().on_keyed_pmap());
   // a copy keeps the map
   CHECK(rk->clone()->as<ResultT>().on_keyed_pmap());
-  // a doublet slice reads an alias of the tiles, on a map of its own
+  // a doublet slice reads an alias of the tiles; under the element lower
+  // bounds its second part, re-based, has other coordinates than its source
+  // tiles, so the alias is not kept by key (see ta_keyed_alias)
   CHECK_FALSE(
       rk->slice_mode_doublet(0, 0, 2, 5)->as<ResultT>().on_keyed_pmap());
+  world.gop.fence();
+}
+
+TEST_CASE("ta_keyed_tile_coordinates", "[eval][ta][keyed_pmap]") {
+  using sequant::detail::keyed_tile_coordinates;
+  auto& world = TA::get_default_world();
+
+  SECTION("by default the element lower bounds, else the installed rule") {
+    CHECK(keyed_tile_coordinates("i_1", t_i) == lower_bounds(t_i));
+    CHECK(keyed_tile_coordinates("", t_a) == lower_bounds(t_a));
+    {
+      TileCoordinatesGuard const g(fold_i);
+      CHECK(keyed_tile_coordinates("i_1", t_i) ==
+            std::vector<std::uint64_t>{0, 2, 0, 2});
+      CHECK(keyed_tile_coordinates("j_1", t_j) == lower_bounds(t_j));
+      CHECK(keyed_tile_coordinates("", t_i) == lower_bounds(t_i));
+    }
+    // the rule installed before is back
+    CHECK(keyed_tile_coordinates("i_1", t_i) == lower_bounds(t_i));
+  }
+
+  SECTION("a rule that does not give one coordinate per tile is refused") {
+    TileCoordinatesGuard const g([](std::string_view, TA::TiledRange1 const&) {
+      return std::vector<std::uint64_t>{0};
+    });
+    CHECK_THROWS_AS(keyed_tile_coordinates("i_1", t_i), sequant::Exception);
+  }
+
+  SECTION("tiles whose coordinates are equal are owned alike") {
+    TileCoordinatesGuard const g(fold_i);
+    std::vector<TA::TiledRange1> const ijk{t_i, t_j, t_k};
+    KeyedPmap const p(world, ijk, bools{true, true, false},
+                      labels_t{"i_1", "j_1", "k_1"});
+    std::set<std::uint64_t> keys;
+    for (std::size_t i = 0; i != ext(t_i) / 2; ++i)
+      for (std::size_t j = 0; j != ext(t_j); ++j)
+        for (std::size_t k = 0; k != ext(t_k); ++k) {
+          auto const o = ord(ijk, {i, j, k});
+          auto const o2 = ord(ijk, {i + ext(t_i) / 2, j, k});
+          CHECK(p.key(o) == p.key(o2));
+          CHECK(p.owner(o) == p.owner(o2));
+          keys.insert(p.key(o));
+        }
+    CHECK(keys.size() == ext(t_i) / 2 * ext(t_j));
+    // a joined block of t_i, [2, 5) followed by [7, 10) re-based to [5, 8):
+    // its tiles have the keys of the tiles of t_i they hold
+    std::vector<TA::TiledRange1> const joined_j{TA::TiledRange1{2, 5, 8}, t_j};
+    KeyedPmap const q(world, joined_j, bools{true, true},
+                      labels_t{"i_1", "j_1"});
+    for (std::size_t j = 0; j != ext(t_j); ++j) {
+      CHECK(q.key(ord(joined_j, {0, j})) == p.key(ord(ijk, {1, j, 0})));
+      CHECK(q.key(ord(joined_j, {1, j})) == p.key(ord(ijk, {3, j, 0})));
+    }
+    // an unlabeled mode is keyed by its element lower bounds
+    KeyedPmap const u(world, ijk, bools{true, true, false});
+    CHECK(u.key(ord(ijk, {0, 0, 0})) != u.key(ord(ijk, {2, 0, 0})));
+  }
+
+  SECTION("a map remembers its key modes and labels") {
+    KeyedPmap const p(world, {t_i, t_j}, bools{true, false},
+                      labels_t{"i_1", "j_1"});
+    CHECK((p.is_key() == bools{true, false}));
+    CHECK((p.labels() == labels_t{"i_1", "j_1"}));
+    KeyedPmap const u(world, {t_i, t_j}, bools{true, false});
+    CHECK((u.labels() == labels_t{"", ""}));
+  }
+}
+
+TEST_CASE("ta_keyed_alias", "[eval][ta][keyed_pmap]") {
+  using ArrayT = TA::TSpArrayD;
+  using ResultT = sequant::ResultTensorTA<ArrayT>;
+  using sequant::eval_result;
+  using sequant::ResultPtr;
+  using sequant::detail::is_keyed;
+  auto& world = TA::get_default_world();
+  TA::TiledRange const tr{t_i, t_j, t_k};
+  labels_t const labels{"i_1", "j_1", "k_1"};
+  bools const ij{true, true, false};
+  // a map of tr keyed on is_key, under the rule installed now
+  auto const keyed_map = [&](bools const& is_key) {
+    return std::make_shared<KeyedPmap const>(world, dims_of(tr), is_key,
+                                             labels);
+  };
+  // the ordinal of the tile of tr whose halves along i are exchanged
+  auto const partner = [&](std::size_t o) {
+    auto idx = tr.tiles_range().idx(o);
+    auto const h = static_cast<TA::Range::index1_type>(ext(t_i) / 2);
+    idx[0] = idx[0] < h ? idx[0] + h : idx[0] - h;
+    return static_cast<std::size_t>(tr.tiles_range().ordinal(idx));
+  };
+
+  SECTION("an alias that exchanges the halves of a key mode") {
+    // under a rule that owns the two halves alike: kept by key, every tile
+    // where its source tile is
+    {
+      TileCoordinatesGuard const g(fold_i);
+      auto const A = make_valued<ArrayT>(world, tr, keyed_map(ij));
+      REQUIRE(is_keyed(A));
+      auto const I = exchange_halves(A, 0);
+      CHECK(is_keyed(I));
+      CHECK(owned_by_key(I, ij, labels));
+      for (std::size_t o = 0; o != tr.tiles_range().volume(); ++o)
+        CHECK(I.pmap()->owner(o) == A.pmap()->owner(partner(o)));
+    }
+    // under the element lower bounds the halves are owned apart: the alias
+    // asks its source's map, as an alias of an array not kept by key does
+    {
+      auto const A = make_valued<ArrayT>(world, tr, keyed_map(ij));
+      auto const I = exchange_halves(A, 0);
+      CHECK_FALSE(is_keyed(I));
+      for (std::size_t o = 0; o != tr.tiles_range().volume(); ++o)
+        CHECK(I.pmap()->owner(o) == A.pmap()->owner(partner(o)));
+    }
+    {
+      TileCoordinatesGuard const g(fold_i);
+      auto const A = make_valued<ArrayT>(world, tr, nullptr);
+      CHECK_FALSE(is_keyed(exchange_halves(A, 0)));
+    }
+  }
+
+  SECTION("an alias that exchanges the halves of a mode that is no key") {
+    bools const j_only{false, true, false};
+    auto const A = make_valued<ArrayT>(world, tr, keyed_map(j_only));
+    auto const I = exchange_halves(A, 0);
+    CHECK(is_keyed(I));
+    CHECK(owned_by_key(I, j_only, labels));
+  }
+
+  SECTION("a doublet slice") {
+    TileCoordinatesGuard const g(fold_i);
+    auto const A = make_valued<ArrayT>(world, tr, keyed_map(ij));
+    ResultPtr const rA = eval_result<ResultT>(A);
+    for (auto const& [lo, hi] :
+         {std::pair{0, 2}, std::pair{2, 5}, std::pair{0, 5}}) {
+      INFO("the doublet slice [" << lo << ", " << hi << ") + [" << lo + 5
+                                 << ", " << hi + 5 << ")");
+      CHECK(
+          rA->slice_mode_doublet(0, lo, hi, 5)->as<ResultT>().on_keyed_pmap());
+      sequant::detail::ArrayView<double> v;
+      auto const S = sequant::detail::doublet_alias(A, v, 0, lo, hi, 5, "test");
+      CHECK(is_keyed(S));
+      CHECK(owned_by_key(S, ij, labels));
+    }
+  }
+
+  SECTION("products that read the aliases give the same numbers placed") {
+    // C(i,j,a) = L(i,j,k) R(i,j,k,a), computed on the maps
+    // keyed_product_placement() builds for it (the result over (i,j,a), the
+    // slabs over (i,j), keyed on (i,j)) and on TiledArray's own; R is not
+    // kept by key
+    TileCoordinatesGuard const g(fold_i);
+    auto const A = make_valued<ArrayT>(world, tr, keyed_map(ij));
+    auto const R =
+        make_valued<ArrayT>(world, TA::TiledRange{t_i, t_j, t_k, t_a}, nullptr);
+    auto const product = [&](ArrayT const& L, ArrayT const& Rr, bool placed) {
+      sequant::detail::KeyedProductPlacement place;
+      if (placed) {
+        std::vector<TA::TiledRange1> const res{
+            L.trange().dim(0), L.trange().dim(1), Rr.trange().dim(3)};
+        place.result_pmap = std::make_shared<KeyedPmap const>(
+            world, res, bools{true, true, false},
+            labels_t{"i_1", "j_1", "a_1"});
+        place.slab_pmap = std::make_shared<KeyedPmap const>(
+            world, std::vector<TA::TiledRange1>{res[0], res[1]},
+            bools{true, true}, labels_t{"i_1", "j_1"});
+      }
+      ArrayT C;
+      C("i,j,a") = sequant::detail::place_product_by_key(
+          L("i,j,k") * Rr("i,j,k,a"), place);
+      world.gop.fence();
+      return C;
+    };
+    auto const check = [&](ArrayT const& L, ArrayT const& Rr) {
+      auto const placed = product(L, Rr, true);
+      auto const plain = product(L, Rr, false);
+      REQUIRE(placed.trange() == plain.trange());
+      // the result is left where its key puts it
+      CHECK(owned_by_key(placed, bools{true, true, false},
+                         labels_t{"i_1", "j_1", "a_1"}));
+      ArrayT d;
+      d("i,j,a") = placed("i,j,a") - plain("i,j,a");
+      world.gop.fence();
+      auto const n = TA::norm2(plain);
+      CHECK(n > 0);
+      CHECK(TA::norm2(d) <= 1e-12 * n);
+    };
+    // an operand read as an alias that exchanges the halves of i
+    {
+      auto const I = exchange_halves(A, 0);
+      REQUIRE(is_keyed(I));
+      check(I, R);
+    }
+    // both operands doublet slices along i
+    for (auto const& [lo, hi] : {std::pair{0, 2}, std::pair{2, 5}}) {
+      INFO("the doublet slice [" << lo << ", " << hi << ") + [" << lo + 5
+                                 << ", " << hi + 5 << ")");
+      sequant::detail::ArrayView<double> v, w;
+      auto const S = sequant::detail::doublet_alias(A, v, 0, lo, hi, 5, "test");
+      auto const T = sequant::detail::doublet_alias(R, w, 0, lo, hi, 5, "test");
+      REQUIRE(is_keyed(S));
+      check(S, T);
+    }
+  }
   world.gop.fence();
 }

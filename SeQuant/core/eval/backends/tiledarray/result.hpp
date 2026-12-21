@@ -31,10 +31,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <format>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -658,46 +660,125 @@ inline constexpr TA::DeNest to_ta_denest(DeNest d) noexcept {
   return TA::TiledRange(dims.begin(), dims.end());
 }
 
+/// \brief The rule for the coordinates of the tiles of a key mode of a
+///        KeyedPmap: from the mode's label (as an annotation spells it) and
+///        its tiling, one coordinate per tile. A KeyedPmap owns alike the
+///        tiles whose key modes have equal coordinates.
+///
+/// The application installs a rule (set_keyed_tile_coordinates()) when tiles
+/// whose element bounds differ are to be owned alike; with none installed the
+/// coordinates are the element lower bounds of the tiles. A rule gives a
+/// block of a mode at its element coordinates the coordinates of the tiles
+/// of the mode it holds, so that a block and the whole agree on where a key
+/// lives, and gives two labels of one index space the same coordinates (a
+/// map of an array keeps the labels the array was made under, and a product
+/// that reads the array names its modes with labels of its own).
+using KeyedTileCoordinates = std::function<std::vector<std::uint64_t>(
+    std::string_view label, TA::TiledRange1 const& dim)>;
+
+/// the rule set_keyed_tile_coordinates() installed (empty if none)
+[[nodiscard]] inline KeyedTileCoordinates& installed_keyed_tile_coordinates() {
+  static KeyedTileCoordinates rule;
+  return rule;
+}
+
+/// \brief Installs \p rule as the rule for the coordinates of the tiles of key
+///        modes (KeyedTileCoordinates); an empty \p rule restores the element
+///        lower bounds.
+///
+/// A KeyedPmap reads the rule when it is made, and keeps the coordinates it
+/// was made with: install the rule before the evaluation whose products are
+/// placed by key, from one thread.
+/// \return the rule installed before
+inline KeyedTileCoordinates set_keyed_tile_coordinates(
+    KeyedTileCoordinates rule) {
+  return std::exchange(installed_keyed_tile_coordinates(), std::move(rule));
+}
+
+/// \return the coordinates of the tiles of the mode labeled \p label and tiled
+///         \p dim, one per tile: the installed rule's
+///         (set_keyed_tile_coordinates()), else the element lower bounds
+/// \throw Exception if the installed rule gives a number of coordinates other
+///        than the number of tiles
+[[nodiscard]] inline std::vector<std::uint64_t> keyed_tile_coordinates(
+    std::string_view label, TA::TiledRange1 const& dim) {
+  auto const n = static_cast<std::size_t>(dim.tile_extent());
+  if (auto const& rule = installed_keyed_tile_coordinates()) {
+    auto c = rule(label, dim);
+    if (c.size() != n)
+      throw Exception("keyed_tile_coordinates: the installed rule gives " +
+                      std::to_string(c.size()) + " coordinates to the " +
+                      std::to_string(n) + " tiles of the mode " +
+                      std::string(label));
+    return c;
+  }
+  using index1_type = TA::TiledRange1::index1_type;
+  index1_type const first = dim.tiles_range().first;
+  std::vector<std::uint64_t> c;
+  c.reserve(n);
+  for (std::size_t t = 0; t != n; ++t)
+    c.push_back(static_cast<std::uint64_t>(
+        dim.tile(first + static_cast<index1_type>(t)).first));
+  return c;
+}
+
 /// \brief A process map that owns a tile by its position along chosen ("key")
-///        modes only, through the ELEMENT lower bounds of its tiles along
-///        them rather than their tile indices.
+///        modes only, through the coordinates of its tiles along them
+///        (keyed_tile_coordinates(): by default their ELEMENT lower bounds)
+///        rather than their tile indices.
 ///
 /// Two arrays that carry the same key modes therefore agree on where the
 /// tiles of a given key live, whatever their other modes, the order of the key
 /// modes (the contributions of the key modes are added), and whether an array
 /// is a tile block of another (a block keeps the element bounds of its
-/// parent). See keyed_product_placement().
+/// parent). The map keeps its key modes and the labels of its modes, so that
+/// an alias of an array on it can be put on a map of its own modes keyed as
+/// it is (keyed_alias_pmap()). See keyed_product_placement().
 class KeyedPmap final : public TA::Pmap {
  public:
   /// \param world the world
   /// \param dims the modes, in order
   /// \param is_key whether each mode is a key mode
+  /// \param labels the label of each mode, as an annotation spells it, for
+  ///        the rule for the coordinates of the tiles
+  ///        (keyed_tile_coordinates()); empty: no mode is labeled
   KeyedPmap(TA::World& world, std::vector<TA::TiledRange1> const& dims,
-            container::svector<bool> const& is_key)
+            container::svector<bool> const& is_key,
+            container::svector<std::string> labels = {})
       : TA::Pmap(world, volume(dims)),
+        is_key_(is_key),
+        labels_(labels.empty() ? container::svector<std::string>(dims.size())
+                               : std::move(labels)),
         weight_(dims.size()),
         extent_(dims.size()),
         contrib_(dims.size()) {
     SEQUANT_ASSERT(is_key.size() == dims.size());
+    SEQUANT_ASSERT(labels_.size() == dims.size());
     std::size_t w = 1;
     for (std::size_t m = dims.size(); m-- != 0;) {
       weight_[m] = w;
       extent_[m] = static_cast<std::size_t>(dims[m].tile_extent());
       w *= extent_[m];
       if (!is_key[m]) continue;
-      using index1_type = TA::TiledRange1::index1_type;
-      index1_type const first = dims[m].tiles_range().first;
       contrib_[m].reserve(extent_[m]);
-      for (std::size_t t = 0; t != extent_[m]; ++t)
-        contrib_[m].push_back(mix(static_cast<std::uint64_t>(
-            dims[m].tile(first + static_cast<index1_type>(t)).first)));
+      for (auto const c : keyed_tile_coordinates(labels_[m], dims[m]))
+        contrib_[m].push_back(mix(c));
     }
   }
 
+  /// whether each mode is a key mode
+  [[nodiscard]] container::svector<bool> const& is_key() const noexcept {
+    return is_key_;
+  }
+  /// the label of each mode (empty if it has none)
+  [[nodiscard]] container::svector<std::string> const& labels() const noexcept {
+    return labels_;
+  }
+
   /// \return the key of the tile of ordinal \p tile: a function of the
-  ///         element lower bounds of its tiles along the key modes only, the
-  ///         same on every rank and for any number of ranks (the owner is
-  ///         the key modulo the number of ranks)
+  ///         coordinates of its tiles along the key modes only, the same on
+  ///         every rank and for any number of ranks (the owner is the key
+  ///         modulo the number of ranks)
   [[nodiscard]] std::uint64_t key(const size_type tile) const {
     std::uint64_t sum = 0;
     for (std::size_t m = 0; m != weight_.size(); ++m)
@@ -727,8 +808,10 @@ class KeyedPmap final : public TA::Pmap {
     x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
     return x ^ (x >> 31);
   }
-  std::vector<std::size_t> weight_;  ///< row-major weight of each mode
-  std::vector<std::size_t> extent_;  ///< tile extent of each mode
+  container::svector<bool> is_key_;         ///< whether each mode is a key
+  container::svector<std::string> labels_;  ///< the label of each mode
+  std::vector<std::size_t> weight_;         ///< row-major weight of each mode
+  std::vector<std::size_t> extent_;         ///< tile extent of each mode
   /// per key mode, per tile: its contribution to the key (empty for the
   /// other modes)
   std::vector<std::vector<std::uint64_t>> contrib_;
@@ -749,6 +832,48 @@ template <typename ArrayT>
 [[nodiscard]] bool is_keyed(ArrayT const& arr) {
   return arr.is_initialized() &&
          dynamic_cast<KeyedPmap const*>(arr.pmap().get()) != nullptr;
+}
+
+/// \brief The process map of an alias array laid out \p tr, whose tile of
+///        ordinal `ord` is the tile of ordinal `so` of the source `k`,
+///        `{k, so} = source(ord)`, the sources kept on \p pmaps: a KeyedPmap
+///        of the alias's own modes, keyed on the key modes of the first
+///        source's map and labeled as its modes are, if every source is kept
+///        on a KeyedPmap and that map gives every tile of the alias the key of
+///        its source tile; else null.
+///
+/// An alias keeps every tile on the rank of its source tile, and so does such
+/// a map: the alias is then kept by key as its sources are, and a product
+/// placed by key (keyed_product_placement()) finds its tiles where the key
+/// puts them. Whether the keys agree is for the rule for the coordinates of
+/// the tiles to say (keyed_tile_coordinates()): under the element lower
+/// bounds an alias that moves tiles along a key mode is not kept by key.
+/// Every rank makes the same map; nothing is communicated.
+/// \param source `std::size_t -> std::pair<std::size_t, std::size_t>`
+template <typename Source>
+[[nodiscard]] std::shared_ptr<KeyedPmap const> keyed_alias_pmap(
+    TA::World& world, TA::TiledRange const& tr,
+    std::span<std::shared_ptr<TA::Pmap const> const> pmaps,
+    Source const& source) {
+  container::svector<KeyedPmap const*> keyed(pmaps.size(), nullptr);
+  for (std::size_t k = 0; k != pmaps.size(); ++k) {
+    if (!pmaps[k]) continue;
+    keyed[k] = dynamic_cast<KeyedPmap const*>(pmaps[k].get());
+    if (!keyed[k]) return nullptr;
+  }
+  if (keyed.empty() || !keyed[0] || keyed[0]->is_key().size() != tr.rank())
+    return nullptr;
+  std::vector<TA::TiledRange1> dims;
+  dims.reserve(tr.rank());
+  for (std::size_t m = 0; m != tr.rank(); ++m) dims.push_back(tr.dim(m));
+  auto pmap = std::make_shared<KeyedPmap const>(world, dims, keyed[0]->is_key(),
+                                                keyed[0]->labels());
+  for (std::size_t ord = 0; ord != pmap->size(); ++ord) {
+    auto const [k, so] = source(ord);
+    if (k >= keyed.size() || !keyed[k] || pmap->key(ord) != keyed[k]->key(so))
+      return nullptr;
+  }
+  return pmap;
 }
 
 /// \return whether products are placed by key (keyed_product_placement()): set
@@ -855,7 +980,8 @@ struct KeyedProductDecision {
 ///
 /// The result map is a KeyedPmap over the result's outer modes, keyed on its
 /// key modes; the slab map a KeyedPmap over the fused modes in the result's
-/// order (as TiledArray's set_slab_pmap() takes them). Each changes where
+/// order (as TiledArray's set_slab_pmap() takes them); both labeled with the
+/// result's outer labels (keyed_tile_coordinates()). Each changes where
 /// tiles are computed and kept, never a value.
 /// \param world the world the result is evaluated in
 /// \param ltr,rtr the outer tiled ranges of the left and right operands, as
@@ -894,16 +1020,20 @@ struct KeyedProductDecision {
       return place;  // not a product of these operands: no placement
   }
   if (d.result_by_key)
-    place.result_pmap = std::make_shared<KeyedPmap>(world, dims, d.result_key);
+    place.result_pmap =
+        std::make_shared<KeyedPmap>(world, dims, d.result_key, co);
   if (d.slabs_by_key) {
     std::vector<TA::TiledRange1> fused_dims;
     container::svector<bool> fused_key;
+    container::svector<std::string> fused_labels;
     for (std::size_t m = 0; m != co.size(); ++m) {
       if (!d.fused[m]) continue;
       fused_dims.push_back(dims[m]);
       fused_key.push_back(d.any_key[m]);
+      fused_labels.push_back(co[m]);
     }
-    place.slab_pmap = std::make_shared<KeyedPmap>(world, fused_dims, fused_key);
+    place.slab_pmap = std::make_shared<KeyedPmap>(world, fused_dims, fused_key,
+                                                  std::move(fused_labels));
   }
   return place;
 }
@@ -1577,7 +1707,9 @@ struct TileAlias {
 /// Along mode m the alias's tiles have the extents of their source tiles, in
 /// order, from `map.starts[m]` on; its shape takes the source tiles' norms.
 /// Every tile lives on the rank that holds its source tile (a
-/// TA::detail::UserPmap), so building the alias moves no data and allocates
+/// TA::detail::UserPmap, or a KeyedPmap of the alias's own modes when the
+/// sources are kept by key and the keys agree: keyed_alias_pmap()), so
+/// building the alias moves no data and allocates
 /// nothing but tile handles: a tile is a shallow copy of its source tile (a
 /// TiledArray tile shares its data when copied) with its range shifted, made
 /// by a local task once the source tile is ready. The alias and its sources
@@ -1642,16 +1774,22 @@ template <typename ArrayT>
     // the norms are the sources' stored (already scaled) values
     shape = shape_type(norms, tr, /*do_not_scale=*/true);
   }
-  // every tile lives where its source tile lives
-  auto const owner = [src_pmaps, locate](std::size_t ord) {
-    auto const [k, so] = locate(ord);
-    return src_pmaps[k]->owner(so);
-  };
-  std::size_t n_local = 0;
-  for (std::size_t ord = 0; ord != tiles.volume(); ++ord)
-    if (owner(ord) == static_cast<std::size_t>(world.rank())) ++n_local;
-  auto pmap = std::make_shared<TA::detail::UserPmap>(world, tiles.volume(),
-                                                     n_local, owner);
+  // every tile lives where its source tile lives: on a map of the alias's own
+  // modes keyed as the sources are, if they are kept by key and the keys
+  // agree (keyed_alias_pmap()), else on a map that asks the sources' maps
+  std::shared_ptr<TA::Pmap const> pmap =
+      keyed_alias_pmap(world, tr, src_pmaps, locate);
+  if (!pmap) {
+    auto const owner = [src_pmaps, locate](std::size_t ord) {
+      auto const [k, so] = locate(ord);
+      return src_pmaps[k]->owner(so);
+    };
+    std::size_t n_local = 0;
+    for (std::size_t ord = 0; ord != tiles.volume(); ++ord)
+      if (owner(ord) == static_cast<std::size_t>(world.rank())) ++n_local;
+    pmap = std::make_shared<TA::detail::UserPmap>(world, tiles.volume(),
+                                                  n_local, owner);
+  }
   ArrayT dst(world, tr, shape, pmap);
   for (auto it = pmap->begin(); it != pmap->end(); ++it) {
     auto const ord = *it;
@@ -2760,8 +2898,9 @@ class ResultTensorTA final : public Result {
 
   /// whether the array whose tiles an expression of this result reads is
   /// kept on a detail::KeyedPmap: the held value, else the parent of the
-  /// pending view (an alias, never keyed, for a doublet slice or a time
-  /// reversal that exchanges halves)
+  /// pending view (for a doublet slice or a time reversal that exchanges
+  /// halves, an alias, kept by key if its source is and the keys agree:
+  /// detail::keyed_alias_pmap())
   [[nodiscard]] bool on_keyed_pmap() const {
     return detail::is_keyed(view_base());
   }
