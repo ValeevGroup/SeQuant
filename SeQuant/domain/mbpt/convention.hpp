@@ -55,9 +55,9 @@ std::wstring decorate_label(std::wstring label, bool up);
 /// @brief add fermionic spin spaces to registry
 void add_fermi_spin(IndexBasisRegistry& ibr);
 
-/// the basis instance add_ao_basis registers the AO bases as: above every CSV
-/// instance, below the PAO one, so an AO basis sorts after every other basis
-/// of its space (IndexBasis orders by space, then instance)
+/// the basis instance add_ao_basis registers the OBS AO basis as: above every
+/// CSV instance, below the PAO one, so an AO basis sorts after every other
+/// basis of its space (IndexBasis orders by space, then instance)
 inline constexpr IndexBasis::instance_type default_ao_basis_instance =
     std::numeric_limits<IndexBasis::instance_type>::max() - 1;
 
@@ -94,12 +94,15 @@ void add_ao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
 /// and `Γ` = `μ` + `Α` spans their union; with \p abs the ABS AO basis `σ`
 /// spans `α'`, `ρ` = `μ` + `σ` spans the union of the OBS and `α'`, and with
 /// \p vbs also `Ρ` = `Γ` + `σ` spans the union of all three. Every space a
-/// basis spans must be registered. An integer third argument still selects
-/// this overload (`add_ao_basis(ibr, spin_any, 1)` is \p vbs); an instance
-/// cannot be given to add_ao_basis(ibr, spin_any).
+/// basis spans must be registered. Each basis is an instance of its own,
+/// counting down from \p instance in the order above: one AO basis is not the
+/// part of another in a subspace, since the other AOs of a union overlap with
+/// that subspace. An integer third argument still selects this overload
+/// (`add_ao_basis(ibr, spin_any, 1)` is \p vbs); an instance cannot be given
+/// to add_ao_basis(ibr, spin_any).
 /// @param vbs if true, have separate virtual basis
 /// @param abs if true, have an auxiliary (F12) basis
-/// @param instance the basis instance of the AO bases
+/// @param instance the basis instance of `μ`
 [[deprecated(
     "the VBS and ABS AO bases are the program's basis-registry layout; "
     "register them there, and the OBS AO basis with add_ao_basis(ibr, "
