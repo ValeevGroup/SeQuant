@@ -50,10 +50,11 @@ list is API-reference material (see :class:`sequant::OptimizeOptions`), but a fe
   ``BatchPolicy::is_volatile_leaf``) count more than ones whose results can be cached.
 - The optional ``roofline`` parameters make the performance cost account for data movement as well as arithmetic;
   see :ref:`cost-model-roofline`.
-- Common-subexpression elimination during the contraction search (``CSEOptions::subnet``) is supported only by
-  ``DenseFLOPs``; leave it disabled for ``DenseTimeSpace`` and ``DenseTimeSpaceBatched``. Enabling it with either
-  trips an assertion, and where assertions are compiled out (``SEQUANT_ASSERT_BEHAVIOR=IGNORE``) CSE is silently
-  skipped.
+- Common-subexpression elimination during the contraction search (``CSEOptions::subnet``) counts a subexpression that
+  occurs several times in a term only once. It is supported by ``DenseFLOPs`` and ``DenseTimeSpace``. With
+  ``DenseTimeSpace`` the peak memory, which only breaks ties, is then approximate (holding a result between its uses is
+  not charged). Leave it disabled for ``DenseTimeSpaceBatched``: enabling it trips an assertion, and where assertions
+  are compiled out (``SEQUANT_ASSERT_BEHAVIOR=IGNORE``) CSE is silently skipped.
 
 
 .. _optimize-global:

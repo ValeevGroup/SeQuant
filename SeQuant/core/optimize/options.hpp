@@ -42,8 +42,10 @@ bool is_tensor_factor(Expr const& e);
 ///   count, or the roofline wall-time proxy when \ref RooflineParams is set --
 ///   and breaks ties by peak memory, the maximum over the evaluation schedule
 ///   of the combined size of all simultaneously-live tensors (intermediates and
-///   resident input leaves, the all-co-resident model). Does not support
-///   common-subexpression elimination (`CSEOptions::subnet` must be false).
+///   resident input leaves, the all-co-resident model). With
+///   common-subexpression elimination (`CSEOptions::subnet`) flops are counted
+///   once per distinct subexpression, while the peak is approximate: holding a
+///   result between its uses is not charged.
 /// - `DenseTimeSpaceBatched` extends `DenseTimeSpace` with a per-index
 ///   batchability model: each index satisfying
 ///   `OptimizeOptions::batch_policy.is_batchable_index()` (the derived union of

@@ -43,7 +43,11 @@ baseline that matches the literature's operation-count metric. ``DenseSize``, ``
 - ``PeakModel`` implements ``DenseTimeSpace``: an "all-co-resident" pebble-game DP that tracks, at each step, the total size of every
   tensor simultaneously resident (the currently-forming result plus whatever its sibling subtree's inputs still occupy), maintaining a
   `Pareto frontier <https://en.wikipedia.org/wiki/Pareto_front>`_ of ``(peak, flops)`` points per subset so the lexicographic optimum can be
-  read off at the end.
+  read off at the end. With subnet CSE every frontier point also carries its contraction tree. Combining two points
+  re-evaluates the child that comes second, given the subexpressions the first one computes (identified as in
+  :doc:`global_optimization`): a repeated one costs no flops and is as large as a loaded input. Its residency between
+  the two uses is not tracked, and a point only dominates
+  one whose intermediates it also computes. The frontiers are capped, so the search remains a heuristic.
 - ``PeakBatchedModel`` implements ``DenseTimeSpaceBatched``: the same pebble-game idea, extended with a second
   dimension — for each subset, a DP cell per enclosing *ordered batch nest* over the batchable indices (see :doc:`the user-facing batching guide
   </user/guide/batching>` for what "batchable," "contracted," and "peak" mean) — so slicing a mode is just one more move the DP can make

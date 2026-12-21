@@ -1519,6 +1519,84 @@ TEST_CASE("optimize", "[optimize]") {
       REQUIRE(is_unbalanced);
     }
 
+    SECTION("CSE with DenseTimeSpace") {
+      auto reg = std::make_shared<IndexBasisRegistry>(
+          *get_default_context().index_basis_registry());
+      // the sizes of "CSE effect on optimization result"
+      reg->extent(L"i", 12);
+      reg->extent(L"a", 10);
+      auto ctx_resetter =
+          set_scoped_default_context(get_default_context_snapshot().set(reg));
+      auto const idxsz = [](Index const& ix) -> std::size_t {
+        return ix.nonnull() ? ix.basis().extent() : 1;
+      };
+      auto const time_space = [&](Product const& prod, bool cse,
+                                  opt::detail::SubnetPool* pool = nullptr) {
+        return opt::single_term_opt<ObjectiveFunction::DenseTimeSpace>(
+            prod, idxsz, cse, {}, nullptr, pool);
+      };
+
+      auto const prod =
+          deserialize(L"X{i1;a1} Y{a1;i2} X{i2;a2} Y{a2;i3}")->as<Product>();
+
+      // the balanced tree computes X Y once
+      auto const with_cse = time_space(prod, true);
+      REQUIRE(with_cse->at(0)->is<Product>());
+      REQUIRE(with_cse->at(1)->is<Product>());
+      auto const without_cse = time_space(prod, false);
+      REQUIRE((without_cse->at(0)->is<Tensor>() ||
+               without_cse->at(1)->is<Tensor>()));
+
+      // The cross-term pool reports every contraction of the tree; the two
+      // X Y are the same subexpression
+      for (bool cse : {false, true}) {
+        opt::detail::SubnetPool pool;
+        time_space(prod, cse, &pool);
+        std::map<std::size_t, opt::detail::cost_t> distinct;
+        for (auto const& node : pool.used)
+          distinct.emplace(node.sid, node.cost);
+        opt::detail::cost_t flops = 0;
+        for (auto const& [sid, cost] : distinct) flops += cost;
+        // X Y: 12*10*12, (X Y)(X Y): 12^3; without CSE: X ((Y X) Y)
+        REQUIRE(flops == (cse ? 1440 + 1728 : 1200 + 1200 + 1440));
+      }
+
+      // A candidate that is costlier on its own but offers more to reuse must
+      // survive the pruning
+      {
+        reg->extent(L"i", 9);
+        reg->extent(L"a", 28);
+        auto const resized =
+            set_scoped_default_context(get_default_context_snapshot().set(reg));
+        auto const chain = deserialize(
+                               L"A{i1;a2}:N-N-N B{a2;a3}:N-N-N C{a3;i4}:N-N-N "
+                               L"A{i4;a5}:N-N-N B{a5;a6}:N-N-N")
+                               ->as<Product>();
+        opt::detail::SubnetPool pool;
+        time_space(chain, true, &pool);
+        std::map<std::size_t, opt::detail::cost_t> distinct;
+        for (auto const& node : pool.used)
+          distinct.emplace(node.sid, node.cost);
+        opt::detail::cost_t flops = 0;
+        for (auto const& [sid, cost] : distinct) flops += cost;
+        // A B once (9*28*28), (A B) C (9*28*9), times A B again (9*9*28)
+        REQUIRE(flops == 11592);
+        reg->extent(L"i", 12);
+        reg->extent(L"a", 10);
+      }
+
+      // reachable through OptimizeOptions
+      auto const optimized =
+          optimize(ex<Product>(prod),
+                   OptimizeOptions{
+                       .objective_function = ObjectiveFunction::DenseTimeSpace,
+                       .CSE = {.subnet = true},
+                       .idx_to_extent = idxsz,
+                       .inner_pow = {}});
+      REQUIRE(optimized->at(0)->is<Product>());
+      REQUIRE(optimized->at(1)->is<Product>());
+    }
+
     SECTION("subnet_cse flows through OptimizeOptions") {
       auto reg = std::make_shared<IndexBasisRegistry>(
           *get_default_context().index_basis_registry());

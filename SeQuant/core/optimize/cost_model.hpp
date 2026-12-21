@@ -17,6 +17,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace sequant::opt::detail {
@@ -435,13 +436,22 @@ Cost roofline_op_cost_as(Cost const& flops, Cost const& traffic,
 /// hooks driven by \ref run_single_term_opt. The recurrence minimizes peak
 /// memory: while one child evaluates, the other child's leaf inputs sit
 /// resident. A Pareto frontier of (peak, flops) per subset lets the
-/// lexicographic (peak, then flops) optimum be reached. No CSE.
+/// lexicographic (peak, then flops) optimum be reached.
+///
+/// With \p SubnetCSE a subexpression that occurs more than once in the tree is
+/// computed once, so the flop count is that of the distinct subexpressions.
+/// The peak is approximate: a result that the child evaluated first has already
+/// computed counts like a loaded input in the other child, and keeping it in
+/// memory between its uses is not charged. Requires \ref pool, which provides
+/// the identities of the subexpressions. As for AdditiveModel the search is a
+/// heuristic: a frontier point that offers something to reuse is kept even if
+/// it is costlier, but only up to max_reusable_points per subset.
 ///
 /// \tparam IdxToSz A callable mapping an Index to its extent.
 /// \tparam Cost The type of the counted flops and footprints: \c double
 /// (default) or an exact integer such as \ref cost_t (used by the cross-term
 /// pool, where candidate costs must compare exactly).
-template <typename IdxToSz, typename Cost = double>
+template <typename IdxToSz, typename Cost = double, bool SubnetCSE = false>
 struct PeakModel {
   IdxToSz idxsz;
   /// k-aware inner (CSV/PNO composite) extent; see footprint_counter. Required
@@ -483,6 +493,23 @@ struct PeakModel {
   /// the nodes of the chosen tree with their true flop cost.
   SubnetPool* pool = nullptr;
 
+  /// A node of the tree of a frontier point (CSE only). Trees are stored in
+  /// pre-order, with the child that is evaluated first coming first.
+  struct TreeNode {
+    size_t sid;
+    /// number of nodes of the subtree, itself included
+    size_t n_nodes;
+    Cost footprint;
+    /// flops of this contraction alone
+    Cost flops;
+    /// size of the leaves of the subtree (what waits while a sibling is
+    /// evaluated)
+    Cost inputs;
+  };
+  struct NoTree {};
+  using Tree =
+      std::conditional_t<SubnetCSE, container::vector<TreeNode>, NoTree>;
+
   /// One non-dominated (peak, flops) trade-off for a subset, with the
   /// bipartition / order / child-frontier-indices needed to reconstruct it.
   /// \c lp_idx / \c rp_idx select which frontier point of each child was used.
@@ -496,6 +523,12 @@ struct PeakModel {
     int rp_idx = -1;
     /// structural id of the subtree (pool only)
     size_t sid = 0;
+    // empty without CSE; MSVC only elides it with its own spelling
+#if defined(_MSC_VER) && !defined(__clang__)
+    [[msvc::no_unique_address]] Tree tree{};
+#else
+    [[no_unique_address]] Tree tree{};
+#endif
   };
 
   /// Per-subset DP cell: the PARETO FRONTIER of non-dominated (peak, flops)
@@ -533,8 +566,7 @@ struct PeakModel {
   template <typename TIdxs>
   Context build_context(TensorNetwork const& network,
                         TIdxs const& tidxs) const {
-    // Intra-term CSE is not supported for DenseSpaceTime; the cross-term pool
-    // (if any) is handled separately.
+    SEQUANT_ASSERT(!SubnetCSE || pool);
     Context ctx;
     auto const nt = network.tensors().size();
     auto const sz = size_t{1} << nt;
@@ -578,6 +610,7 @@ struct PeakModel {
     if (pool)
       p.sid = pool->struct_id(ctx.net_ids[n], SubnetPool::no_child,
                               SubnetPool::no_child);
+    if constexpr (SubnetCSE) p.tree = {{p.sid, 1, ctx.S[n], Cost(0), ctx.S[n]}};
     return State{p};
   }
 
@@ -605,18 +638,23 @@ struct PeakModel {
     // Cross every (peak,flops) trade-off of the two children.
     for (int li = 0; li < static_cast<int>(lp_st.size()); ++li)
       for (int ri = 0; ri < static_cast<int>(rp_st.size()); ++ri) {
-        Cost const pL = lp_st[li].peak, pR = rp_st[ri].peak;
-        Cost const lp_first_cand =
-            std::max({Cost(ctx.L[rp] + pL), Cost(ctx.S[lp] + pR), both});
-        Cost const rp_first_cand =
-            std::max({Cost(ctx.L[lp] + pR), Cost(ctx.S[rp] + pL), both});
-        FrontPoint cand{std::min(lp_first_cand, rp_first_cand),
-                        lp_st[li].flops + rp_st[ri].flops + cflops,
-                        lp,
-                        rp,
-                        lp_first_cand <= rp_first_cand,
-                        li,
-                        ri};
+        FrontPoint cand;
+        if constexpr (SubnetCSE) {
+          cand = combine_reusing(lp_st[li], rp_st[ri], ctx.S[n], cflops);
+        } else {
+          Cost const pL = lp_st[li].peak, pR = rp_st[ri].peak;
+          Cost const lp_first_cand =
+              std::max({Cost(ctx.L[rp] + pL), Cost(ctx.S[lp] + pR), both});
+          Cost const rp_first_cand =
+              std::max({Cost(ctx.L[lp] + pR), Cost(ctx.S[rp] + pL), both});
+          cand.peak = std::min(lp_first_cand, rp_first_cand);
+          cand.flops = lp_st[li].flops + rp_st[ri].flops + cflops;
+          cand.lp_first = lp_first_cand <= rp_first_cand;
+        }
+        cand.lp = lp;
+        cand.rp = rp;
+        cand.lp_idx = li;
+        cand.rp_idx = ri;
         if (pool) {
           cand.sid =
               pool->struct_id(ctx.net_ids[n], lp_st[li].sid, rp_st[ri].sid);
@@ -625,10 +663,126 @@ struct PeakModel {
           if (n + 1 != ctx.S.size() && pool->available.contains(cand.sid)) {
             cand.peak = ctx.S[n];
             cand.flops = Cost(0);
+            if constexpr (SubnetCSE)
+              cand.tree = {{cand.sid, 1, ctx.S[n], Cost(0), ctx.L[n]}};
+          } else if constexpr (SubnetCSE) {
+            cand.tree.front().sid = cand.sid;
           }
         }
-        pareto_insert(acc, cand);
+        if constexpr (SubnetCSE)
+          insert_reusable(acc, std::move(cand));
+        else
+          pareto_insert(acc, cand);
       }
+  }
+
+  /// The sorted ids of the intermediates of \p tree
+  static container::svector<size_t> intermediates(Tree const& tree)
+    requires SubnetCSE
+  {
+    container::svector<size_t> ids;
+    for (TreeNode const& node : tree)
+      if (node.n_nodes > 1) ids.push_back(node.sid);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+  }
+
+  /// Cap on the frontier of a subset with CSE, which can otherwise grow
+  /// exponentially with the number of tensors
+  static constexpr size_t max_reusable_points = 8;
+
+  /// pareto_insert for points that can be reused: a point only dominates
+  /// another one if it also computes all of its intermediates. Beyond
+  /// max_reusable_points the costliest point is dropped
+  static void insert_reusable(State& frontier, FrontPoint&& p)
+    requires SubnetCSE
+  {
+    auto const ids = intermediates(p.tree);
+    auto const dominates = [](FrontPoint const& a, auto const& a_ids,
+                              FrontPoint const& b, auto const& b_ids) {
+      return a.peak <= b.peak && a.flops <= b.flops &&
+             std::includes(a_ids.begin(), a_ids.end(), b_ids.begin(),
+                           b_ids.end());
+    };
+    for (FrontPoint const& e : frontier)
+      if (dominates(e, intermediates(e.tree), p, ids)) return;
+    std::erase_if(frontier, [&](FrontPoint const& e) {
+      return dominates(p, ids, e, intermediates(e.tree));
+    });
+    frontier.push_back(std::move(p));
+    if (frontier.size() > max_reusable_points)
+      frontier.erase(std::max_element(
+          frontier.begin(), frontier.end(),
+          [](FrontPoint const& a, FrontPoint const& b) {
+            return a.flops < b.flops || (a.flops == b.flops && a.peak < b.peak);
+          }));
+  }
+
+  /// What the evaluation of a subtree takes
+  struct Needs {
+    Cost peak, flops, inputs;
+  };
+
+  /// Evaluates the subtree of \p tree rooted at node \p i, given the
+  /// subexpressions \p computed so far (to which it adds its own)
+  static Needs evaluate(Tree const& tree, size_t i,
+                        container::svector<size_t>& computed)
+    requires SubnetCSE
+  {
+    TreeNode const& node = tree[i];
+    if (std::find(computed.begin(), computed.end(), node.sid) != computed.end())
+      return {node.footprint, Cost(0), node.footprint};
+    // a leaf, or an intermediate that is loaded as it is available elsewhere
+    if (node.n_nodes == 1) return {node.footprint, Cost(0), node.inputs};
+    size_t const l = i + 1, r = l + tree[l].n_nodes;
+    Needs const first = evaluate(tree, l, computed);
+    Needs const second = evaluate(tree, r, computed);
+    computed.push_back(node.sid);
+    return {std::max(
+                {Cost(second.inputs + first.peak),
+                 Cost(tree[l].footprint + second.peak),
+                 Cost(tree[l].footprint + tree[r].footprint + node.footprint)}),
+            first.flops + second.flops + node.flops,
+            first.inputs + second.inputs};
+  }
+
+  /// The point formed by contracting \p l and \p r with CSE, in the order
+  /// with the lower peak; \p footprint and \p flops are those of this
+  /// contraction. The id of the root is set by the caller.
+  static FrontPoint combine_reusing(FrontPoint const& l, FrontPoint const& r,
+                                    Cost const& footprint, Cost const& flops)
+    requires SubnetCSE
+  {
+    auto const in_order = [&](FrontPoint const& first,
+                              FrontPoint const& second) {
+      container::svector<size_t> computed;
+      for (TreeNode const& node : first.tree)
+        if (node.n_nodes > 1) computed.push_back(node.sid);
+      Needs const b = evaluate(second.tree, 0, computed);
+      TreeNode const& a = first.tree.front();
+      Cost const both = a.footprint + second.tree.front().footprint + footprint;
+      return Needs{std::max({Cost(b.inputs + first.peak),
+                             Cost(a.footprint + b.peak), both}),
+                   first.flops + b.flops + flops, a.inputs + b.inputs};
+    };
+    Needs const lf = in_order(l, r);
+    Needs const rf = in_order(r, l);
+    bool const lp_first = lf.peak <= rf.peak;
+    Needs const& best = lp_first ? lf : rf;
+    FrontPoint const& first = lp_first ? l : r;
+    FrontPoint const& second = lp_first ? r : l;
+    FrontPoint result;
+    result.peak = best.peak;
+    result.flops = best.flops;
+    result.lp_first = lp_first;
+    result.tree.reserve(1 + first.tree.size() + second.tree.size());
+    result.tree.push_back({0, 1 + first.tree.size() + second.tree.size(),
+                           footprint, flops, best.inputs});
+    result.tree.insert(result.tree.end(), first.tree.begin(), first.tree.end());
+    result.tree.insert(result.tree.end(), second.tree.begin(),
+                       second.tree.end());
+    return result;
   }
 
   void finalize(Context& /*ctx*/, size_t /*n*/,

@@ -104,8 +104,8 @@ EvalSequence single_term_opt(
   if constexpr (Metric == ObjectiveFunction::DenseSpaceTime ||
                 Metric == ObjectiveFunction::DenseTimeSpace) {
     SEQUANT_ASSERT(
-        !subnet_cse &&
-        "subnet_cse not supported with DenseSpaceTime / DenseTimeSpace");
+        (!subnet_cse || Metric == ObjectiveFunction::DenseTimeSpace) &&
+        "subnet_cse not supported with DenseSpaceTime");
     SEQUANT_ASSERT(!out_axes &&
                    "out_axes only supported with the batched peak objectives");
     (void)is_batchable_contracted_index;
@@ -116,8 +116,8 @@ EvalSequence single_term_opt(
     // tie-break among equal-peak schedules (peak itself ignores them).
     // With a cross-term pool, candidate costs must compare exactly: use exact
     // integer costs there, plain doubles otherwise.
-    auto const run = [&]<typename Cost>() {
-      PeakModel<std::remove_cvref_t<IdxToSz>, Cost> model{
+    auto const run = [&]<typename Cost, bool CSE>() {
+      PeakModel<std::remove_cvref_t<IdxToSz>, Cost, CSE> model{
           idxsz,
           inner_pow,
           is_volatile_leaf,
@@ -130,10 +130,18 @@ EvalSequence single_term_opt(
       model.perf_first = (Metric == ObjectiveFunction::DenseTimeSpace);
       model.prune_outer_products = prune_outer_products;
       model.pool = pool;
+      // CSE needs the identities of the subexpressions
+      SubnetPool local_pool;
+      if (CSE && !pool) model.pool = &local_pool;
       return run_single_term_opt(model, network, tidxs);
     };
-    return pool ? run.template operator()<cost_t>()
-                : run.template operator()<double>();
+    if constexpr (Metric == ObjectiveFunction::DenseTimeSpace) {
+      if (subnet_cse)
+        return pool ? run.template operator()<cost_t, true>()
+                    : run.template operator()<double, true>();
+    }
+    return pool ? run.template operator()<cost_t, false>()
+                : run.template operator()<double, false>();
   } else if constexpr (Metric == ObjectiveFunction::DenseSpaceTimeBatched ||
                        Metric == ObjectiveFunction::DenseTimeSpaceBatched) {
     SEQUANT_ASSERT(!subnet_cse &&

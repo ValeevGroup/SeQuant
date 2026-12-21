@@ -411,8 +411,14 @@ TEST_CASE("optimize step", "[extint]") {
     }
     {
       OptimizationStep step;
-      REQUIRE_THROWS_WITH(step.set_options(json{{"cse", "subnet"}}),
-                          Catch::Matchers::ContainsSubstring("DenseFLOPs"));
+      REQUIRE_NOTHROW(step.set_options(json{{"cse", "subnet"}}));
+    }
+    {
+      OptimizationStep step;
+      REQUIRE_THROWS_WITH(
+          step.set_options(
+              json{{"objective", "DenseTimeSpaceBatched"}, {"cse", "subnet"}}),
+          Catch::Matchers::ContainsSubstring("'cse' = 'subnet' requires"));
     }
     {
       OptimizationStep step;

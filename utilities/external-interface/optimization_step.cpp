@@ -122,10 +122,11 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
                     " option 'intermediate_size_penalty' requires the "
                     "'DenseFLOPs' objective");
   }
-  if (options_.CSE.subnet && objective != ObjectiveFunction::DenseFLOPs) {
+  if (options_.CSE.subnet && objective != ObjectiveFunction::DenseFLOPs &&
+      objective != ObjectiveFunction::DenseTimeSpace) {
     throw Exception(kind() +
-                    " option 'cse' = 'subnet' requires the 'DenseFLOPs' "
-                    "objective");
+                    " option 'cse' = 'subnet' requires the 'DenseFLOPs' or "
+                    "'DenseTimeSpace' objective");
   }
   if (global_.has_value()) {
     if (!properties(objective).additive) {

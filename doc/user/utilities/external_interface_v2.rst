@@ -836,7 +836,8 @@ tensor contractions, chosen so as to minimize the configured :code:`objective`.
      - No
    * - :code:`cse`
      - Whether to perform common-subexpression elimination while searching for a single term's evaluation order. :code:`subnet` recognizes equivalent
-       subnetworks (more search effort, potentially fewer operations) and requires the :code:`DenseFLOPs` objective; :code:`none` disables this.
+       subnetworks (more search effort, potentially fewer operations) and requires the :code:`DenseFLOPs` or :code:`DenseTimeSpace` objective;
+       :code:`none` disables this.
        Not to be confused with the standalone :code:`cse` step, which operates across a whole processing tree rather than within a single term.
      - :code:`none`
      - No
