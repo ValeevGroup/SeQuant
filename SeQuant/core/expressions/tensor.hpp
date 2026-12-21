@@ -1296,6 +1296,9 @@ inline ExprPtr make_kronecker(const Index &bra_index, const Index &ket_index) {
 /// a general metric (IndexBasis::metric()), and neither is the own basis of
 /// a space in which the other, a named basis instance, has no registered
 /// part (IndexBasisRegistry::is_projection_on_own_basis())
+/// @note the last condition is a relation between spaces, which only a
+/// registry records: it is read from the registry of the default Context, so
+/// the result holds for that Context only
 inline bool is_kronecker_equivalent(const Index &bra, const Index &ket) {
   return bra.proto_indices() == ket.proto_indices() &&
          !different_instances(bra.basis(), ket.basis()) &&
@@ -1305,7 +1308,8 @@ inline bool is_kronecker_equivalent(const Index &bra, const Index &ket) {
 }
 
 /// @return the identity between @p bra and @p ket: their Kronecker delta if
-/// is_kronecker_equivalent(bra, ket), else their overlap
+/// is_kronecker_equivalent(bra, ket), else their overlap; like that
+/// function, it reads the registry of the default Context
 inline ExprPtr make_identity(const Index &bra, const Index &ket) {
   return is_kronecker_equivalent(bra, ket) ? make_kronecker(bra, ket)
                                            : make_overlap(bra, ket);

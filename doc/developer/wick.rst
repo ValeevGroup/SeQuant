@@ -199,7 +199,10 @@ different basis instances, neither in a basis of general metric, and neither in 
 named basis instance, has no registered part): it identifies
 its indices, through the indices they are protoindices of as well, so it is applied unless both are unpaired dummies (not
 appearing exactly twice); unlike a Kronecker delta between them, which is applied, it then stands. These rules apply only if the
-input of Wick's theorem has noncovariant indices; otherwise every overlap is applied. A *self-delta*, a Kronecker delta (or
+input of Wick's theorem has noncovariant indices; otherwise every overlap is applied. Which parts of a basis are registered is not
+a property of the two indices: the spaces do not record how they relate to each other, the registry does, so
+:func:`sequant::is_kronecker_equivalent` (and :func:`sequant::make_identity`) asks the registry of the default context, and its
+answer for one pair of indices holds for that context only. A *self-delta*, a Kronecker delta (or
 Kronecker-equivalent overlap) between an index and itself, which an applied delta leaves behind, is 1 if its index is bound
 elsewhere: it is external, or appears in another slot of the term. If instead it is the only occurrence of a dummy index it is
 the sum over that index, i.e. the extent of its space, and one self-delta per such index stands. The standing Kronecker deltas
