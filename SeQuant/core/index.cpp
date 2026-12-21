@@ -13,7 +13,7 @@
 namespace sequant {
 
 std::size_t Index::min_tmp_index() noexcept {
-  return get_default_context().first_dummy_index_ordinal();
+  return get_default_first_dummy_index_ordinal();
 }
 
 void Index::reset_tmp_index() noexcept {
@@ -72,7 +72,7 @@ std::string Index::to_string() const { return toUtf8(this->label()); }
 
 std::shared_ptr<const IndexBasisRegistry>
 Index::obtain_default_index_registry() {
-  return get_default_context().index_basis_registry();
+  return get_default_index_basis_registry();
 }
 
 Index Index::replace_basis_instance(

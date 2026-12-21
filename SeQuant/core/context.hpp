@@ -524,6 +524,17 @@ Context get_default_context_snapshot(Statistics s = Statistics::Arbitrary);
 std::shared_ptr<const IndexBasisRegistry> get_default_index_basis_registry(
     Statistics s = Statistics::Arbitrary);
 
+/// @brief the first dummy index ordinal of the default Context for the given
+/// Statistics
+/// @param s Statistics
+/// @return `get_default_context(s).first_dummy_index_ordinal()`, read from the
+/// calling thread's innermost scoped context if it has one, else from this
+/// thread's copy of the published process-wide contexts, so the lock that
+/// guards them is taken only when they changed since the previous read on this
+/// thread
+std::size_t get_default_first_dummy_index_ordinal(
+    Statistics s = Statistics::Arbitrary);
+
 /// @deprecated use get_default_index_basis_registry()
 [[deprecated("use get_default_index_basis_registry()")]] inline std::shared_ptr<
     const IndexBasisRegistry>
