@@ -211,7 +211,8 @@ reference. Code that keeps the context beyond a brief read, as the canonicalizer
 copy made by :func:`sequant::get_default_context_snapshot` instead. The copy reflects every change of the process-wide default
 completed before the call and is cheap: it shares the index basis registry and the canonicalizer configuration with its source, and
 takes the lock that guards the process-wide default only if that changed since the previous snapshot on the same thread.
-:func:`sequant::get_default_index_basis_registry` reads only the index basis registry in the same way, without copying the context.
+:func:`sequant::get_default_index_basis_registry` and :func:`sequant::get_default_first_dummy_index_ordinal` read only the index
+basis registry and the first dummy index ordinal, respectively, in the same way, without copying the context.
 
 Code that reads the contexts at several points of one operation, as :func:`sequant::canonicalize`, :func:`sequant::simplify` and
 ``WickTheorem::compute()`` do, pins them instead with :func:`sequant::pin_default_contexts`: on a thread without scoped contexts the
