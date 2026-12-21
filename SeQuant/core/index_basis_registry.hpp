@@ -455,22 +455,19 @@ class IndexBasisRegistry {
   /// a basis only if registered, since the named one need not decompose into
   /// the subspaces (the AOs have no part in the virtual space)
   IndexBasis resolve(const IndexBasis& b) const {
-    // every space includes the null space, which has no basis to be part of
-    if (!b.has_basis_instance() || !b.space() || named_count_ == 0) return b;
-    const auto& named = named_bases();
-    const IndexBasis* whole = nullptr;
-    for (auto it = std::ranges::lower_bound(named, b.basis_instance(), {},
-                                            &IndexBasis::basis_instance);
-         it != named.end() && (*it)->basis_instance() == b.basis_instance();
-         ++it) {
-      const IndexBasis& basis = **it;
-      if (basis.space() == b.space()) return basis;
-      if (includes(basis.space(), b.space())) whole = &basis;
-    }
+    const auto [entry, whole] = named_entry_or_whole(b);
+    if (entry) return *entry;
     if (!whole) return b;
     throw Exception("IndexBasisRegistry::resolve: the part of '" +
                     toUtf8(whole->name()) + "' in the space '" +
                     toUtf8(b.space().base_key()) + "' is not registered");
+  }
+
+  /// @return whether @p b is the part of a named basis in a subspace that is
+  /// not registered, hence not a basis: resolve() throws for it
+  bool is_unregistered_part(const IndexBasis& b) const {
+    const auto [entry, whole] = named_entry_or_whole(b);
+    return !entry && whole;
   }
 
   /// @brief sets the extent of the entry registered under a label: the
@@ -2013,6 +2010,27 @@ class IndexBasisRegistry {
 
   static bool is_space(const table_type::value_type& e) {
     return !e.second.has_basis_instance();
+  }
+
+  /// @return the named entry of the space and instance of @p b, if any, and,
+  /// if there is none, a named entry of that instance over a space that
+  /// includes that of @p b, if any
+  std::pair<const IndexBasis*, const IndexBasis*> named_entry_or_whole(
+      const IndexBasis& b) const {
+    // every space includes the null space, which has no basis to be part of
+    if (!b.has_basis_instance() || !b.space() || named_count_ == 0)
+      return {nullptr, nullptr};
+    const auto& named = named_bases();
+    const IndexBasis* whole = nullptr;
+    for (auto it = std::ranges::lower_bound(named, b.basis_instance(), {},
+                                            &IndexBasis::basis_instance);
+         it != named.end() && (*it)->basis_instance() == b.basis_instance();
+         ++it) {
+      const IndexBasis& basis = **it;
+      if (basis.space() == b.space()) return {&basis, nullptr};
+      if (includes(basis.space(), b.space())) whole = &basis;
+    }
+    return {nullptr, whole};
   }
 
   /// @return (memoized) the named basis instances, sorted by instance, then

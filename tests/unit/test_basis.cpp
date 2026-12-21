@@ -620,6 +620,11 @@ TEST_CASE("index-basis-part-in-subspace", "[elements][index][basis]") {
   CHECK(Index(L"Ã_1").replace_space(a).basis().name() == L"ã");
   // an unregistered one is not a basis, however an index is given it
   CHECK_THROWS_AS(registry.resolve(IndexBasis{u, 1}), Exception);
+  CHECK(registry.is_unregistered_part(IndexBasis{u, 1}));
+  CHECK_FALSE(registry.is_unregistered_part(IndexBasis{a, 1}));
+  CHECK_FALSE(registry.is_unregistered_part(IndexBasis{A, 1}));
+  CHECK_FALSE(registry.is_unregistered_part(IndexBasis{u, 2}));
+  CHECK_FALSE(registry.is_unregistered_part(IndexBasis{u}));
   CHECK_THROWS_AS(Index(IndexBasis{u, 1}, 1), Exception);
   CHECK_THROWS_AS(Index(L"u_1").replace_basis_instance(1), Exception);
   CHECK_THROWS_AS(Index(L"Ã_1").replace_space(u), Exception);
