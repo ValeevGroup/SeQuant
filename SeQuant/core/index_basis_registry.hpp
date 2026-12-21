@@ -449,12 +449,11 @@ class IndexBasisRegistry {
 
   /// @return the named entry of the space and instance of @p b (see
   /// same_instance()), which carries the entry's name, extent, metric and
-  /// field, if they are registered under a name. Otherwise, if the instance
-  /// is named over a space that includes that of @p b, its part in the space
-  /// of @p b : unnamed, with the metric and the field of the smallest such
-  /// entry. Otherwise @p b unchanged
-  /// @throw Exception if that entry was registered with an extent of its own,
-  /// which does not tell the extent of its part
+  /// field, if they are registered under a name; else @p b unchanged
+  /// @throw Exception if they are not, but the instance is named over a space
+  /// that includes that of @p b : the part of a named basis in a subspace is
+  /// a basis only if registered, since the named one need not decompose into
+  /// the subspaces (the AOs have no part in the virtual space)
   IndexBasis resolve(const IndexBasis& b) const {
     // every space includes the null space, which has no basis to be part of
     if (!b.has_basis_instance() || !b.space() || named_count_ == 0) return b;
@@ -466,19 +465,12 @@ class IndexBasisRegistry {
          ++it) {
       const IndexBasis& basis = **it;
       if (basis.space() == b.space()) return basis;
-      if (includes(basis.space(), b.space()) &&
-          (!whole || includes(whole->space(), basis.space())))
-        whole = &basis;
+      if (includes(basis.space(), b.space())) whole = &basis;
     }
     if (!whole) return b;
-    if (whole->own_extent())
-      throw Exception(
-          "IndexBasisRegistry::resolve: '" + toUtf8(whole->name()) +
-          "' is registered with an extent of its own, so its part in the "
-          "space '" +
-          toUtf8(b.space().base_key()) + "' must be registered");
-    return IndexBasis{b.space(),    b.basis_instance(), {},
-                      std::nullopt, whole->metric(),    whole->own_field()};
+    throw Exception("IndexBasisRegistry::resolve: the part of '" +
+                    toUtf8(whole->name()) + "' in the space '" +
+                    toUtf8(b.space().base_key()) + "' is not registered");
   }
 
   /// @brief sets the extent of the entry registered under a label: the

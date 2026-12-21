@@ -53,12 +53,10 @@ label tells a named basis apart from the space's own basis by :func:`sequant::In
 is the space's own basis up to an orthonormal rotation, so its extent is the dimension of the space, its metric is
 unit and its field is the space's, and its basis key is its space's, so evaluation sizes, tiles and slices it as the
 space. That is right for a rotation of the space, such as a localized basis; a basis of a different extent, such as a
-truncated or an overcomplete set, or a non-orthonormal one must be registered under a name. An instance is taken to
-decompose into the subspaces of its space: the part of instance 1 of a space in a subspace is instance 1 of the subspace.
-Unless that part is registered itself, it has the metric and the field of the named instance and the dimension of the
-subspace as its extent. A part that differs, such as the orthonormal occupied orbitals of a basis of occupied orbitals and
-PAOs, must be registered, and so must every part of an instance that was registered with an extent of its own, whose
-parts cannot be sized from the space. A named basis can also be
+truncated or an overcomplete set, or a non-orthonormal one must be registered under a name. The part of a named
+basis in a subspace is the same instance of the subspace, and must be registered itself to be used: a named basis need not
+decompose into the subspaces of its space (the AOs have no part in the virtual space), so an index in an unregistered part
+is an error. A named basis can also be
 made to follow another named basis (:func:`sequant::IndexBasisRegistry::follow`): its extent, metric and field are then
 those of the basis it follows, set through that one's label, as the PAO bases follow the AO basis they are projected
 from.

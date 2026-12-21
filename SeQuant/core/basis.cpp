@@ -21,11 +21,8 @@ IndexBasis::IndexBasis(IndexSpace space, optional_instance basis_instance,
       metric_(metric),
       field_(field) {
   SEQUANT_ASSERT(name_.empty() || basis_instance_);
-  // an unnamed instance can be the part of a named one in a subspace, whose
-  // metric and field it has
-  SEQUANT_ASSERT(!name_.empty() || !extent_);
-  SEQUANT_ASSERT(basis_instance_ ||
-                 (metric_ == IndexBasisMetric::Unit && !field_));
+  SEQUANT_ASSERT(!name_.empty() ||
+                 (!extent_ && metric_ == IndexBasisMetric::Unit && !field_));
 }
 
 std::wstring IndexBasis::instance_suffix() const {

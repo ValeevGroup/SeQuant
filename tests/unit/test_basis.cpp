@@ -602,43 +602,33 @@ TEST_CASE("index-move-into-space-resets-label", "[elements][index]") {
 }
 
 TEST_CASE("index-basis-part-in-subspace", "[elements][index][basis]") {
-  // an instance decomposes into the subspaces of its space: its part in a
-  // subspace is the same instance there, with the metric of the named one
-  // unless the part is registered itself
+  // the part of a named basis in a subspace is the same instance there, and
+  // is a basis only if registered
   auto ibr = mbpt::make_mr_spaces();
   const IndexSpace A = ibr->retrieve_space(L"A"), u = ibr->retrieve_space(L"u"),
                    a = ibr->retrieve_space(L"a"), i = ibr->retrieve_space(L"i");
   ibr->add(L"Ã", A, 1, {.metric = IndexBasisMetric::General});
   ibr->add(L"ã", a, 1);
-  ibr->add(L"X", A, 2, {.extent = 500});
   auto ctx = set_scoped_default_context(
       Context({.index_basis_registry_shared_ptr = std::move(ibr),
                .vacuum = Vacuum::MultiProduct}));
   const auto& registry = *get_default_context().index_basis_registry();
 
-  const IndexBasis part = registry.resolve(IndexBasis{u, 1});
-  CHECK(part == IndexBasis{u, 1});
-  CHECK_FALSE(part.has_name());
-  CHECK(part.metric() == IndexBasisMetric::General);
-  CHECK(part.extent() == u.dimension());
-  CHECK_FALSE(different_instances(part, registry.retrieve(L"Ã")));
-  CHECK(includes(registry.retrieve(L"Ã"), part));
-  // an index holds the part with its metric, however it is made
-  CHECK(Index(IndexBasis{u, 1}, 1).basis().metric() ==
-        IndexBasisMetric::General);
-  CHECK(Index(L"u_1").replace_basis_instance(1).basis().metric() ==
-        IndexBasisMetric::General);
-  CHECK(Index(L"Ã_1").replace_space(u).basis().metric() ==
-        IndexBasisMetric::General);
   // a registered part is the entry
   CHECK(registry.resolve(IndexBasis{a, 1}).name() == L"ã");
   CHECK(registry.resolve(IndexBasis{a, 1}).metric() == IndexBasisMetric::Unit);
-  // a space that the named one does not include has no part of it
-  CHECK(registry.resolve(IndexBasis{i, 1}).metric() == IndexBasisMetric::Unit);
-  // an instance with an extent of its own does not tell that of its parts
-  CHECK_THROWS_AS(registry.resolve(IndexBasis{u, 2}), Exception);
-  // it has no part in the null space, which every space includes
-  CHECK_FALSE(registry.resolve(IndexBasis{IndexSpace::null, 2}).space());
+  CHECK(Index(L"Ã_1").replace_space(a).basis().name() == L"ã");
+  // an unregistered one is not a basis, however an index is given it
+  CHECK_THROWS_AS(registry.resolve(IndexBasis{u, 1}), Exception);
+  CHECK_THROWS_AS(Index(IndexBasis{u, 1}, 1), Exception);
+  CHECK_THROWS_AS(Index(L"u_1").replace_basis_instance(1), Exception);
+  CHECK_THROWS_AS(Index(L"Ã_1").replace_space(u), Exception);
+  // a space that the named one does not include has no part of it, nor has
+  // an instance that is not named
+  CHECK_FALSE(registry.resolve(IndexBasis{i, 1}).has_name());
+  CHECK_FALSE(registry.resolve(IndexBasis{u, 2}).has_name());
+  // nor has the null space, which every space includes
+  CHECK_FALSE(registry.resolve(IndexBasis{IndexSpace::null, 1}).space());
 }
 
 TEST_CASE("index-basis-resolve-follows-registry", "[elements][index][basis]") {
@@ -649,19 +639,17 @@ TEST_CASE("index-basis-resolve-follows-registry", "[elements][index][basis]") {
   CHECK_FALSE(ibr->resolve(IndexBasis{a, 1}).has_name());
   ibr->add(L"Ã", A, 1, {.metric = IndexBasisMetric::General});
   CHECK(ibr->resolve(IndexBasis{A, 1}).name() == L"Ã");
-  CHECK(ibr->resolve(IndexBasis{a, 1}).metric() == IndexBasisMetric::General);
+  CHECK_THROWS_AS(ibr->resolve(IndexBasis{a, 1}), Exception);
   ibr->add(L"ã", a, 1);
   ibr->add(L"ũ", u, 2);
   CHECK(ibr->resolve(IndexBasis{a, 1}).name() == L"ã");
   CHECK(ibr->resolve(IndexBasis{u, 2}).name() == L"ũ");
-  CHECK_FALSE(ibr->resolve(IndexBasis{u, 1}).has_name());
-  CHECK(ibr->resolve(IndexBasis{u, 1}).metric() == IndexBasisMetric::General);
+  CHECK_THROWS_AS(ibr->resolve(IndexBasis{u, 1}), Exception);
   const IndexBasisRegistry copy = *ibr;
   ibr->remove(L"ã");
-  CHECK_FALSE(ibr->resolve(IndexBasis{a, 1}).has_name());
-  CHECK(ibr->resolve(IndexBasis{a, 1}).metric() == IndexBasisMetric::General);
+  CHECK_THROWS_AS(ibr->resolve(IndexBasis{a, 1}), Exception);
   ibr->remove(L"Ã");
-  CHECK(ibr->resolve(IndexBasis{a, 1}).metric() == IndexBasisMetric::Unit);
+  CHECK_FALSE(ibr->resolve(IndexBasis{a, 1}).has_name());
   CHECK(ibr->resolve(IndexBasis{u, 2}).name() == L"ũ");
   // a copy has the entries it was made with
   CHECK(copy.resolve(IndexBasis{a, 1}).name() == L"ã");

@@ -49,11 +49,9 @@ namespace sequant {
 /// truncated or an overcomplete set, a non-orthonormal basis) must be
 /// registered under a name, which gives it a key and metadata of its own (see
 /// IndexBasisRegistry::add(label, space, instance, spec)).
-/// An instance is taken to decompose into the subspaces of its space: its
-/// part in a subspace is the same instance of the subspace, which, unless
-/// registered itself, has the metric and the field of the named instance and
-/// the dimension of the subspace as its extent (see
-/// IndexBasisRegistry::resolve()).
+/// The part of a named basis in a subspace is the same instance of the
+/// subspace, and is a basis only if registered itself: the named one need not
+/// decompose into the subspaces (see IndexBasisRegistry::resolve()).
 /// A named basis registered without an extent or a field follows its space's
 /// (own_extent() and own_field() are null), and so sees the registry's
 /// setters for the space's label; one registered with them, even with the
@@ -109,8 +107,7 @@ class IndexBasis {
   }
 
   /// @return whether the basis is orthonormal (IndexBasisMetric::Unit) or not;
-  /// unit unless it, or the named instance it is a part of, is registered
-  /// otherwise
+  /// unit unless registered otherwise
   IndexBasisMetric metric() const noexcept { return metric_; }
 
   /// @return the scalar field of the basis: that of its space's own basis
@@ -208,9 +205,8 @@ class IndexBasis {
   /// @param field the scalar field of the basis; null for that of the own
   ///        basis of @p space
   /// @pre @p name is empty or @p basis_instance is non-null; @p name is
-  ///      non-empty or @p extent is null; @p basis_instance is non-null or
-  ///      @p metric and @p field are at their defaults (an unnamed basis with
-  ///      metadata is the part of a named instance in a subspace)
+  ///      non-empty or every other argument is at its default (an unnamed
+  ///      basis is the space's own basis up to an orthonormal rotation)
   IndexBasis(IndexSpace space, optional_instance basis_instance,
              std::wstring name, std::optional<std::size_t> extent,
              IndexBasisMetric metric, std::optional<Field> field);
