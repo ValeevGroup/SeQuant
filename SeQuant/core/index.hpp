@@ -513,18 +513,6 @@ class Index {
     return result;
   }
 
-  /// creates a globally-unique temporary index for the part of @p idx in
-  /// @p space : in the basis instance of @p idx and with its proto indices
-  /// (see make_tmp_index())
-  /// @param idx the index whose basis instance and proto indices to keep
-  /// @param space the space of the result, typically a subspace of that of
-  /// @p idx
-  /// @return a unique temporary index in @p space
-  static Index make_tmp_index_in_basis_of(const Index &idx, IndexSpace space) {
-    return make_tmp_index(idx.replace_space(std::move(space)).basis(),
-                          idx.proto_indices(), idx.symmetric_proto_indices());
-  }
-
   template <std::ranges::contiguous_range View>
     requires(std::same_as<std::remove_cvref_t<std::ranges::range_value_t<View>>,
                           char> ||

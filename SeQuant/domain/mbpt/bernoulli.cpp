@@ -276,11 +276,23 @@ ExprPtr expand_to_blocks_reduced(const ExprPtr& expr) {
     container::svector<std::size_t> idx(gens.size(), 0);
     for (;;) {
       container::map<Index, Index> repl;
-      for (std::size_t k = 0; k < gens.size(); ++k)
+      for (std::size_t k = 0; k < gens.size(); ++k) {
         // fresh ordinal: reusing gens[k]'s would collide with a definite index
         // of the same base space already in the term, e.g. from an amplitude
-        repl.emplace(gens[k], Index::make_tmp_index_in_basis_of(
-                                  gens[k], choices[k][idx[k]]));
+        const Index block_idx = sequant::detail::tmp_projected_on(
+            *ibr, choices[k][idx[k]], gens[k]);
+        // the sum over the blocks resolves the identity only in an
+        // orthonormal basis that has a part in each
+        if (gens[k].basis().metric() != IndexBasisMetric::Unit ||
+            block_idx.basis().metric() != IndexBasisMetric::Unit ||
+            ibr->is_projection_on_own_basis(gens[k].basis(), block_idx.basis()))
+          throw Exception(
+              "bernoulli: index " + toUtf8(gens[k].full_label()) +
+              " cannot be split over the hole and particle spaces: its basis "
+              "is not orthonormal or has no registered part in the space " +
+              toUtf8(choices[k][idx[k]].base_key()));
+        repl.emplace(gens[k], block_idx);
+      }
       sum->append(transform_expr(term, repl));
       // increment mixed-radix counter over the assignments
       std::size_t k = 0;

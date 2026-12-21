@@ -545,6 +545,20 @@ TEST_CASE("basis-wick-bernoulli-commutator", "[algorithms][wick][basis]") {
   CHECK(blocks->size() == 4);
   CHECK(instance_histogram(blocks) ==
         std::map<IndexBasis::optional_instance, std::size_t>{{3, 16}});
+
+  // the split is for orthonormal bases that have a part in each block: the
+  // AO basis μ, named over p only, is neither
+  auto ao_ibr = make_min_sr_spaces();
+  add_ao_basis(ao_ibr, Spin::any);
+  auto ao_ctx = set_scoped_default_context(
+      sequant::Context({.index_basis_registry_shared_ptr = std::move(ao_ibr),
+                        .vacuum = Vacuum::SingleProduct,
+                        .spbasis = SPBasis::Spinor}));
+  const Index m1(L"μ_1"), m2(L"μ_2");
+  CHECK_THROWS_AS(
+      bernoulli::detail::expand_to_blocks(ex<Tensor>(L"f", bra{m1}, ket{m2}) *
+                                          ex<FNOperator>(cre{m1}, ann{m2})),
+      Exception);
 }
 
 TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
