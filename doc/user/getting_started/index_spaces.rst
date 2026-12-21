@@ -56,7 +56,8 @@ space. That is right for a rotation of the space, such as a localized basis; a b
 truncated or an overcomplete set, or a non-orthonormal one must be registered under a name. The part of a named
 basis in a subspace is the same instance of the subspace, and must be registered itself to be used: a named basis need not
 decompose into the subspaces of its space (the AOs have no part in the virtual space), so an index in an unregistered part
-is an error. A named basis can also be
+is an error. Wick's theorem projects an index in such a basis on the own basis of the subspace instead, leaving their overlap
+in the result. A named basis can also be
 made to follow another named basis (:func:`sequant::IndexBasisRegistry::follow`): its extent, metric and field are then
 those of the basis it follows, set through that one's label, as the PAO bases follow the AO basis they are projected
 from.

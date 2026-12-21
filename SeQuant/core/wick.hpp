@@ -1821,13 +1821,11 @@ class WickTheorem {
       }
     }
 
-    // the projection of an index onto the quasiparticle space is in the
-    // index's own basis instance: a subset of a basis is still that basis
     auto project = [&](const Index &idx) {
-      return Index::make_tmp_index(
-          ibr->resolve(
-              IndexBasis(qpspace_common, idx.basis().basis_instance())),
-          idx.proto_indices(), idx.symmetric_proto_indices());
+      const Index projection = detail::projected_on(*ibr, qpspace_common, idx);
+      return Index::make_tmp_index(projection.basis(),
+                                   projection.proto_indices(),
+                                   projection.symmetric_proto_indices());
     };
 
     std::optional<Index> left_qp_idx;
@@ -1856,9 +1854,11 @@ class WickTheorem {
                                           ket_qp_idx_opt.value_or(ket_idx),
                                           left_is_ann, vacuum));
       if (!bra_is_pure)
-        result->append(1, make_kronecker(bra_idx, *bra_qp_idx_opt));
+        result->append(
+            1, detail::projection_relation(*ibr, bra_idx, *bra_qp_idx_opt));
       if (!ket_is_pure)
-        result->append(1, make_kronecker(*ket_qp_idx_opt, ket_idx));
+        result->append(
+            1, detail::projection_relation(*ibr, *ket_qp_idx_opt, ket_idx));
       return result;
     }
   }

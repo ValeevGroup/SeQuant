@@ -31,6 +31,28 @@ void assert_protoindexed_not_active(
                  "protoindexed indices must not reach the active space");
 }
 
+Index projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
+                   const Index &idx) {
+  const IndexBasis part(sp, idx.basis().basis_instance());
+  return ibr.is_unregistered_part(part)
+             ? Index(sp)
+             : Index(ibr.resolve(part), idx.proto_indices(),
+                     idx.symmetric_proto_indices());
+}
+
+ExprPtr projection_relation(const IndexBasisRegistry &ibr, const Index &bra,
+                            const Index &ket) {
+  const auto &b1 = bra.basis(), &b2 = ket.basis();
+  const bool projected_on_own_basis =
+      b1.has_basis_instance() != b2.has_basis_instance() &&
+      ibr.is_unregistered_part(
+          b1.has_basis_instance()
+              ? IndexBasis(b2.space(), b1.basis_instance())
+              : IndexBasis(b1.space(), b2.basis_instance()));
+  return projected_on_own_basis ? make_overlap(bra, ket)
+                                : make_kronecker(bra, ket);
+}
+
 namespace {
 
 using Blocks = container::svector<container::svector<std::size_t>>;
@@ -45,15 +67,6 @@ IndexFactory fresh_index_factory(const Expr &expr) {
   return IndexFactory([labels = std::move(labels)](const Index &idx) {
     return !labels.contains(std::wstring(idx.label()));
   });
-}
-
-/// @return a fresh index in @p sp in the basis of @p idx, i.e. with its basis
-/// instance and protoindices
-Index make_in_basis_of(IndexFactory &idxfac, const IndexSpace &sp,
-                       const Index &idx) {
-  return idxfac.make(Index(
-      default_registry_resolved(IndexBasis(sp, idx.basis().basis_instance())),
-      idx.proto_indices(), idx.symmetric_proto_indices()));
 }
 
 /// the core (R minus U), active (R ∩ U) and virtual (U minus R) parts of
@@ -298,17 +311,22 @@ std::optional<Alternatives> split_density(const IndexBasisRegistry &ibr,
   Alternatives result;
   for (const auto &sp : registered_pieces(
            ibr, common.type().intersection(inactive), common.qns())) {
-    const auto d = make_in_basis_of(idxfac, sp, bra);
-    result.push_back({make_kronecker(bra, d), make_identity(d, ket)});
+    const auto d = idxfac.make(projected_on(ibr, sp, bra));
+    // the basis of ket may have no part in sp either
+    const bool ket_has_part =
+        !ibr.is_unregistered_part(IndexBasis(sp, ket.basis().basis_instance()));
+    result.push_back(
+        {projection_relation(ibr, bra, d),
+         ket_has_part ? make_identity(d, ket) : make_overlap(d, ket)});
   }
   if (const auto active = common.type().intersection(parts.active)) {
     const auto &sp = ibr.retrieve_space(active, common.qns());
     const auto b = idxfac.make(sp);
     const auto k = idxfac.make(sp);
     result.push_back(
-        {make_kronecker(bra, b),
+        {projection_relation(ibr, bra, b),
          is_gamma ? density::make_rdm(b, k) : density::make_hole_rdm(b, k),
-         make_kronecker(k, ket)});
+         projection_relation(ibr, k, ket)});
   }
   return result;
 }
@@ -345,12 +363,12 @@ Alternatives split_survivors(const IndexBasisRegistry &ibr,
         continue;
       }
       for (const auto &sp : targets) {
-        const auto j = make_in_basis_of(idxfac, sp, idx);
+        const auto j = idxfac.make(projected_on(ibr, sp, idx));
         auto &[ops2, deltas2] = next.emplace_back(ops, deltas);
         ops2.emplace_back(j, op.action());
         deltas2.push_back(op.action() == Action::Create
-                              ? make_kronecker(j, idx)
-                              : make_kronecker(idx, j));
+                              ? projection_relation(ibr, j, idx)
+                              : projection_relation(ibr, idx, j));
       }
     }
     partials = std::move(next);
@@ -406,8 +424,10 @@ container::svector<std::shared_ptr<Product>> split_mixed_spaces(
   return partials;
 }
 
-/// adds to @p prov every index bound by a chain of Kronecker deltas of
-/// @p product to an index already in @p prov
+/// adds to @p prov every index bound by a chain of Kronecker deltas or
+/// overlaps of @p product to an index already in @p prov; an overlap binds an
+/// index to its projection on the own basis of a subspace (see
+/// projected_on())
 void extend_provenance(const Product &product, OpProvenance &prov) {
   bool extended;
   do {
@@ -415,7 +435,9 @@ void extend_provenance(const Product &product, OpProvenance &prov) {
     for (const auto &f : product.factors()) {
       if (!f->is<Tensor>()) continue;
       const auto &t = f->as<Tensor>();
-      if (t.label() != reserved::kronecker_label()) continue;
+      if (t.label() != reserved::kronecker_label() &&
+          t.label() != reserved::overlap_label())
+        continue;
       const Index &b = t.bra()[0], &k = t.ket()[0];
       const auto b_it = prov.find(b), k_it = prov.find(k);
       if (b_it != prov.end() && k_it == prov.end()) {

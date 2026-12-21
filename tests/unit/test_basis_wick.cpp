@@ -435,6 +435,40 @@ TEST_CASE("basis-wick-reduce", "[algorithms][wick][basis]") {
   }
 }
 
+TEST_CASE("basis-wick-projection", "[algorithms][wick][basis]") {
+  using namespace sequant;
+  // the AO basis μ is named over p and has no part in the occupied or the
+  // unoccupied space, so an AO index is projected on their own bases:
+  // <μ| Σ_m |m><m| = s(μ,m) <m|
+  auto ibr = mbpt::make_sr_spaces();
+  mbpt::add_ao_basis(ibr, mbpt::Spin::any);
+  auto ctx = set_scoped_default_context(
+      sequant::Context({.index_basis_registry_shared_ptr = std::move(ibr),
+                        .vacuum = Vacuum::SingleProduct}));
+  // <h{b1;k1} a†(b1) a(k1) t{b2;k2} a†(b2) a(k2)>
+  auto vev = [](std::wstring_view b1, std::wstring_view k1,
+                std::wstring_view b2, std::wstring_view k2) {
+    Index::reset_tmp_index();
+    const Index B1(b1), K1(k1), B2(b2), K2(k2);
+    return serialize(FWickTheorem{
+        ex<Tensor>(L"h", bra{B1}, ket{K1}) * ex<FNOperator>(cre{B1}, ann{K1}) *
+        ex<Tensor>(L"t", bra{B2}, ket{K2}) * ex<FNOperator>(cre{B2}, ann{K2})}
+                         .full_contractions(true)
+                         .compute());
+  };
+  // against an MO index, which is narrowed as ever
+  CHECK(vev(L"p_1", L"p_2", L"μ_1", L"μ_2") ==
+        L"h{m_1;e_1}:N-N-N * s{e_1;μ_1}:N-C-S * s{μ_2;m_1}:N-C-S * "
+        L"t{μ_1;μ_2}:N-N-N");
+  CHECK(vev(L"μ_1", L"μ_2", L"a_1", L"i_1") ==
+        L"h{μ_1;μ_2}:N-N-N * s{i_1;μ_1}:N-C-S * s{μ_2;a_1}:N-C-S * "
+        L"t{a_1;i_1}:N-N-N");
+  // against another AO index: the projector's index is summed over
+  CHECK(vev(L"μ_1", L"μ_2", L"μ_3", L"μ_4") ==
+        L"h{μ_1;μ_2}:N-N-N * s{m_1;μ_1}:N-C-S * s{e_1;μ_3}:N-C-S * "
+        L"s{μ_2;e_1}:N-C-S * s{μ_4;m_1}:N-C-S * t{μ_3;μ_4}:N-N-N");
+}
+
 TEST_CASE("basis-wick-bernoulli-commutator", "[algorithms][wick][basis]") {
   using namespace sequant;
   using namespace sequant::mbpt;
@@ -568,11 +602,26 @@ TEST_CASE("basis-wick-extended", "[algorithms][wick][basis]") {
              ex<FNOperator>(cre{A1}, ann{A2});
     };
     {
+      // unregistered, they are not bases: Ã is projected on the own bases of
+      // u and of a, and the overlaps with them stand
       named_ctx.set(std::make_shared<IndexBasisRegistry>(*ibr));
       auto named_resetter = set_scoped_default_context(named_ctx);
-      CHECK_THROWS_AS(
-          FWickTheorem{make_expr()}.full_contractions(true).compute(),
-          Exception);
+      ExprPtr r;
+      REQUIRE_NOTHROW(
+          r = FWickTheorem{make_expr()}.full_contractions(true).compute());
+      INFO(toUtf8(serialize(r)));
+      CHECK(tensors_labelled(r, reserved::kronecker_label()).empty());
+      const auto overlaps = tensors_labelled(r, reserved::overlap_label());
+      CHECK(!overlaps.empty());
+      for (const auto* s : overlaps) {
+        const Index &b = s->_bra()[0], &k = s->_ket()[0];
+        const Index& named = b.basis().has_name() ? b : k;
+        const Index& own = b.basis().has_name() ? k : b;
+        CHECK(named.basis().name() == L"Ã");
+        CHECK(named.space() ==
+              named_ctx.index_basis_registry()->retrieve_space(L"A"));
+        CHECK_FALSE(own.basis().has_basis_instance());
+      }
     }
     ibr->add(L"ũ", L"u", 1).add(L"ã", L"a", 1);
     named_ctx.set(std::move(ibr));

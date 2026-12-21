@@ -489,6 +489,18 @@ compute_index_replacement_rules(
         return Outcome::Zero;
       do_skip = true;
     }
+    // - overlap between a named basis and a subspace in which its part is not
+    //   registered: the basis has no part there to identify the other index
+    //   with, so the overlap stands
+    if (is_overlap && !do_skip &&
+        (bra_basis.has_basis_instance() || ket_basis.has_basis_instance())) {
+      const auto &common =
+          ibr->intersection(bra_basis.space(), ket_basis.space());
+      if (!common) return Outcome::Zero;
+      do_skip = ibr->is_unregistered_part(IndexBasis(
+          common, bra_basis.has_basis_instance() ? bra_basis.basis_instance()
+                                                 : ket_basis.basis_instance()));
+    }
     if (do_skip) return Outcome::Done;
     if (defer_generic_overlaps && is_overlap &&
         !bra_basis.has_basis_instance() && !ket_basis.has_basis_instance())
