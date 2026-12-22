@@ -57,6 +57,91 @@ container::vector<typename Model::State> solve_single_term(
   return st;
 }
 
+/// The smallest number of tensors for which solve_capped is faster than
+/// solve_single_term, by whether outer products are pruned
+inline bool capping_pays(std::size_t n_tensors, bool prune_outer_products) {
+  return n_tensors >= (prune_outer_products ? 10 : 8);
+}
+
+/// \brief The solve_single_term DP with cost capping, after
+/// R. N. C. Pfeifer, J. Haegeman and F. Verstraete, "Faster identification of
+/// optimal contraction sequences for tensor networks", Phys. Rev. E 90, 033315
+/// (2014), doi:10.1103/PhysRevE.90.033315, Sec. II.B.1.
+///
+/// Subsets are built bottom-up from pairs of subsets built before, and only by
+/// trees costing at most a cap, which is raised until the whole network has
+/// been built. Costs only accumulate, hence a tree within the cap consists of
+/// subtrees within it: what a subset holds when it is first built is final.
+///
+/// Requires of \p Model, besides what solve_single_term requires, that
+/// split_cost(ctx, lp, rp, lp_state, rp_state), the cost of the cheapest tree
+/// that splits a subset into \c lp and \c rp, is at least that of either
+/// part, and cap_growth(ctx) > 1. The states of the subsets on the optimal tree
+/// equal those of solve_single_term.
+template <class Model>
+container::vector<typename Model::State> solve_capped(
+    Model const& m, TensorNetwork const& network,
+    typename Model::Context& ctx) {
+  auto const nt = network.tensors().size();
+  auto const size = size_t{1} << nt;
+  auto const& connected = ctx.connected;
+  container::vector<typename Model::State> st(size);
+  // built[c]: the subsets of c tensors that have their state
+  container::vector<container::vector<size_t>> built(nt + 1);
+  container::vector<char> is_built(size, 0);
+  for (size_t t = 0; t < nt; ++t) {
+    size_t const n = size_t{1} << t;
+    st[n] = m.leaf(ctx, n);
+    built[1].push_back(n);
+    is_built[n] = 1;
+  }
+  auto const growth = m.cap_growth(ctx);
+  auto cap = m.initial_cap();
+  // the splits of the subsets being built, as (subset, lp)
+  container::vector<std::pair<size_t, size_t>> splits;
+  while (!is_built[size - 1]) {
+    std::optional<decltype(cap)> cheapest_rejected;
+    for (size_t c = 2; c <= nt; ++c) {
+      splits.clear();
+      for (size_t d = 1; 2 * d <= c; ++d)
+        for (size_t a : built[d])
+          for (size_t b : built[c - d]) {
+            size_t const n = a | b;
+            if ((a & b) || (2 * d == c && b < a) || is_built[n] ||
+                !connected[n])
+              continue;
+            // as in bits::bipartitions, rp holds the highest tensor of n
+            auto const [lp, rp] = std::minmax(a, b);
+            auto const cost = m.split_cost(ctx, lp, rp, st[lp], st[rp]);
+            if (cost <= cap)
+              splits.emplace_back(n, lp);
+            else if (!cheapest_rejected || cost < *cheapest_rejected)
+              cheapest_rejected = cost;
+          }
+      // relax in the order of solve_single_term, which decides ties
+      std::sort(splits.begin(), splits.end());
+      for (size_t i = 0; i < splits.size();) {
+        size_t const n = splits[i].first;
+        auto acc = m.init(ctx, n);
+        for (; i < splits.size() && splits[i].first == n; ++i) {
+          size_t const lp = splits[i].second, rp = n ^ lp;
+          m.relax(ctx, n, lp, rp, st[lp], st[rp], acc);
+        }
+        st[n] = std::move(acc);
+        m.finalize(ctx, n, st);
+        built[c].push_back(n);
+        is_built[n] = 1;
+      }
+    }
+    if (!is_built[size - 1]) {
+      SEQUANT_ASSERT(cheapest_rejected);
+      cap *= growth;
+      if (cap < *cheapest_rejected) cap = *cheapest_rejected;
+    }
+  }
+  return st;
+}
+
 /// \brief Generic single-term optimization: build context, solve, reconstruct.
 ///
 /// \tparam Model A type satisfying the CostModel concept (a built-in objective
@@ -76,7 +161,13 @@ EvalSequence run_single_term_opt(Model const& m, TensorNetwork const& network,
   if constexpr (requires { m.pool; }) pooled = m.pool != nullptr;
   if (nt == 2 && !pooled) return EvalSequence{0, 1, -1};
   auto const solve = [&](typename Model::Context& ctx) {
-    auto st = solve_single_term(m, network, tidxs, ctx);
+    auto st = [&] {
+      if constexpr (requires { m.capped(); }) {
+        if (m.capped() && capping_pays(nt, m.prune_outer_products))
+          return solve_capped(m, network, ctx);
+      }
+      return solve_single_term(m, network, tidxs, ctx);
+    }();
     return m.reconstruct(ctx, st);
   };
   if constexpr (requires(typename Model::Context& c) {
@@ -265,6 +356,30 @@ struct AdditiveModel {
       result += cost_scaled<Cost>(footprint_fn(ctx.results[n].indices),
                                   footprint_weight);
     return result;
+  }
+
+  /// Whether run_single_term_opt may use solve_capped: not if a subset may
+  /// cost less than its parts (CSE, pool), nor for unknown cost functions,
+  /// which may be negative
+  bool capped() const {
+    return !pool && !subnet_cse && volatile_weight >= 0.0 &&
+           footprint_weight >= 0.0 &&
+           requires(SubsetCosts<CostFn> const& c) { c.min_growth(); };
+  }
+
+  Cost initial_cap() const { return Cost(1); }
+
+  /// The least factor by which solve_capped raises its cap
+  Cost cap_growth(Context const& ctx) const {
+    if constexpr (requires { ctx.costs.min_growth(); })
+      return Cost(ctx.costs.min_growth());
+    else
+      return Cost(2);
+  }
+
+  Cost split_cost(Context const& ctx, size_t lp, size_t rp, State const& lp_st,
+                  State const& rp_st) const {
+    return node_cost(ctx, lp | rp, lp, rp) + lp_st.ops + rp_st.ops;
   }
 
   void relax(Context& ctx, size_t n, size_t lp, size_t rp, State const& lp_st,
@@ -688,22 +803,47 @@ struct PeakModel {
     return State{};  // empty frontier; relax fills it
   }
 
-  void relax(Context& ctx, size_t n, size_t lp, size_t rp, State const& lp_st,
-             State const& rp_st, State& acc) const {
-    if (pool && SubnetPool::splits_block(ctx.blocks, n)) return;
-    Cost const both = ctx.S[lp] + ctx.S[rp] + ctx.S[lp | rp];
-    // A volatile contraction (subset n contains a volatile leaf) is replayed
-    // every iteration, so its flops are scaled by volatile_weight -- matching
-    // the DenseFLOPs convention. The contraction flops are order-independent.
+  /// Whether run_single_term_opt may use solve_capped, which finds the
+  /// fewest flops: only if they decide first, and every subset is computed
+  bool capped() const {
+    return !pool && !SubnetCSE && perf_first && volatile_weight >= 0.0;
+  }
+
+  Cost initial_cap() const { return Cost(1); }
+
+  /// The least factor by which solve_capped raises its cap
+  Cost cap_growth(Context const& ctx) const {
+    return Cost(ctx.costs.min_growth());
+  }
+
+  /// The fewest flops of a tree that splits a subset into \p lp and \p rp
+  Cost split_cost(Context const& ctx, size_t lp, size_t rp, State const& lp_st,
+                  State const& rp_st) const {
+    auto const fewest = [](State const& st) {
+      return std::ranges::min_element(st, {}, &FrontPoint::flops)->flops;
+    };
+    return contraction_cost(ctx, lp, rp) + fewest(lp_st) + fewest(rp_st);
+  }
+
+  /// The secondary (tie-break) cost of contracting \p lp with \p rp: roofline
+  /// wall-time proxy per replay, charged volatile_weight times for volatile
+  /// (replayed) contractions. traffic = operand+result footprint. With
+  /// machine_balance==0 this reduces to flops.
+  Cost contraction_cost(Context const& ctx, size_t lp, size_t rp) const {
+    size_t const n = lp | rp;
     double const w = (ctx.volatile_mask & n) ? volatile_weight : 1.0;
-    // Secondary (tie-break) cost: roofline wall-time proxy per replay, charged
-    // w times for volatile (replayed) contractions. traffic = operand+result
-    // footprint. With machine_balance==0 this reduces to flops (no change).
-    Cost const cflops = cost_scaled<Cost>(
+    return cost_scaled<Cost>(
         roofline_op_cost_as<Cost>(
             ctx.flops_of(lp, rp), ctx.S[lp] + ctx.S[rp] + ctx.S[n],
             machine_balance, fast_mem_elems, block_tiles, block_prefactor),
         w);
+  }
+
+  void relax(Context& ctx, size_t n, size_t lp, size_t rp, State const& lp_st,
+             State const& rp_st, State& acc) const {
+    if (pool && SubnetPool::splits_block(ctx.blocks, n)) return;
+    Cost const both = ctx.S[lp] + ctx.S[rp] + ctx.S[lp | rp];
+    Cost const cflops = contraction_cost(ctx, lp, rp);
     // Cross every (peak,flops) trade-off of the two children.
     for (int li = 0; li < static_cast<int>(lp_st.size()); ++li)
       for (int ri = 0; ri < static_cast<int>(rp_st.size()); ++ri) {
@@ -908,13 +1048,7 @@ struct PeakModel {
                                                       int parent) {
         if (std::popcount(n) < 2) return;
         FrontPoint const& fp = st[n][idx];
-        double const w = (ctx.volatile_mask & n) ? volatile_weight : 1.0;
-        cost_t const c = to_cost_t<Cost>(cost_scaled<Cost>(
-            roofline_op_cost_as<Cost>(ctx.flops_of(fp.lp, fp.rp),
-                                      ctx.S[fp.lp] + ctx.S[fp.rp] + ctx.S[n],
-                                      machine_balance, fast_mem_elems,
-                                      block_tiles, block_prefactor),
-            w));
+        cost_t const c = to_cost_t<Cost>(contraction_cost(ctx, fp.lp, fp.rp));
         int const me = static_cast<int>(pool->used.size());
         pool->used.push_back({fp.sid, c, parent, ctx.net_ids[n]});
         rec(fp.lp, fp.lp_idx, me);

@@ -178,3 +178,18 @@ Protoindices do not create edges: two composites sharing only their protoindices
 
 The connectivity mask also restricts the per-subset tables built before the search, not just the search itself; in the
 batched model those tables are replicated per sliced context and would otherwise dominate the run time.
+
+Cost capping
+----------------
+
+Larger searches use *cost capping*, introduced by R. N. C. Pfeifer, J. Haegeman and F. Verstraete, *Faster identification
+of optimal contraction sequences for tensor networks*, `Phys. Rev. E 90, 033315 (2014)
+<https://doi.org/10.1103/PhysRevE.90.033315>`_, Sec. II.B.1. Instead of visiting every subset,
+:func:`sequant::opt::detail::solve_capped` builds subsets of increasing size from pairs of already built ones, rejecting
+trees that cost more than a cap, and raises the cap until the whole network has been built. No subset is built that
+costs more than the optimum (beyond the last raise of the cap), which pays off the more, the more subsets the search
+would otherwise visit, in particular with outer products allowed. The result is that of the exhaustive DP, ties included.
+
+It requires costs that only accumulate, so it is not used where a subset may cost less than its parts, i.e. with subnet
+CSE or a cross-term pool. It applies to ``DenseFLOPs``, ``DenseSize`` and ``DenseTimeSpace`` (where the cap is on the
+performance cost) from the number of tensors at which it is faster, see :func:`sequant::opt::detail::capping_pays`.

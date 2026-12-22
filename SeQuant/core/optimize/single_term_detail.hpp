@@ -452,6 +452,14 @@ class SubsetFlops {
     return v == Cost(1) ? Cost(0) : v;
   }
 
+  /// \returns the smallest extent of the network's outer indices, at least 2
+  std::size_t min_extent() const {
+    std::size_t result = 0;
+    for (auto e : extents_)
+      if (e > 1 && (result == 0 || e < result)) result = e;
+    return std::max<std::size_t>(result, 2);
+  }
+
   /// \returns whether subset \p n keeps any composite open
   bool has_composites(std::size_t n) const { return masks_[n].inner != 0; }
 
@@ -493,6 +501,8 @@ struct SubsetCosts<FlopsCounter<Cost, Ixex, InnerPow>> {
   SubsetFlops<Cost> flops;
   bool tabulated = false;
 
+  std::size_t min_growth() const { return tabulated ? flops.min_extent() : 2; }
+
   template <typename Open>
   void build(CostFn const& cost_fn, std::size_t n_tensors, Open const& open) {
     tabulated = flops.build(n_tensors, open, cost_fn.ixex, cost_fn.inner_pow);
@@ -511,6 +521,8 @@ template <typename Cost, typename Ixex, typename InnerPow>
 struct SubsetCosts<MemsizeCounter<Cost, Ixex, InnerPow>> {
   using CostFn = MemsizeCounter<Cost, Ixex, InnerPow>;
   container::vector<Cost> sizes;
+
+  std::size_t min_growth() const { return 2; }
 
   template <typename Open>
   void build(CostFn const& cost_fn, std::size_t n_tensors, Open const& open) {

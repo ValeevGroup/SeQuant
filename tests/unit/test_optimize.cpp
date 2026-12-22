@@ -34,6 +34,8 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <random>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -4195,6 +4197,87 @@ TEST_CASE("tabulated subset costs equal the cost functions",
     check(term, o::cost_t{});
   }
   REQUIRE(composites_checked);
+}
+
+// Cost capping must not change which tree is found, ties included
+TEST_CASE("capped and exhaustive single-term DP agree", "[optimize][capping]") {
+  using namespace sequant;
+  namespace o = opt::detail;
+  std::mt19937 rng(17);
+  auto draw = [&](unsigned n) { return static_cast<unsigned>(rng() % n); };
+
+  for (int sample = 0; sample < 200; ++sample) {
+    // a random network: every tensor shares an index with an earlier one
+    std::size_t const nt = 2 + draw(7);
+    std::vector<std::wstring> bra(nt), ket(nt);
+    int next_index = 0;
+    auto add = [&](std::wstring& slots) {
+      if (!slots.empty()) slots += L',';
+      slots += (draw(2) ? L"a_" : L"i_") + std::to_wstring(++next_index);
+      return slots.substr(slots.find_last_of(L',') + 1);
+    };
+    auto connect = [&](std::size_t from, std::size_t to) {
+      auto const ix = add(bra[from]);
+      if (!ket[to].empty()) ket[to] += L',';
+      ket[to] += ix;
+    };
+    for (std::size_t t = 1; t < nt; ++t) connect(t, draw(t));
+    for (unsigned extra = draw(nt); extra > 0; --extra) {
+      auto const from = draw(nt), to = draw(nt);
+      if (from != to) connect(from, to);
+    }
+    for (std::size_t t = 0; t < nt; ++t)
+      if (draw(2)) add(bra[t]);  // external
+    std::vector<ExprPtr> ts;
+    for (std::size_t t = 0; t < nt; ++t)
+      ts.push_back(deserialize(
+          L"T" + std::to_wstring(t) + L"{" + bra[t] + L";" + ket[t] + L"}",
+          {.def_perm_symm = Symmetry::Nonsymm}));
+    TensorNetwork net{ts};
+    container::svector<Index> const targets;
+
+    // small and mixed extents, so that outer products and ties occur
+    unsigned const salt = draw(100);
+    auto idxsz = [salt](Index const& ix) -> std::size_t {
+      return 2 + (ix.ordinal().value() * 7 + salt) % 4;
+    };
+
+    auto check = [&](auto cost_fn, double footprint_weight, bool prune) {
+      o::AdditiveModel model{cost_fn,
+                             o::footprint_counter(idxsz),
+                             /*volatile_mask=*/0u,
+                             /*volatile_weight=*/1.0,
+                             footprint_weight,
+                             /*subnet_cse=*/false};
+      model.prune_outer_products = prune;
+      REQUIRE(model.capped());
+      auto ctx = model.build_context(net, targets);
+      auto const exhaustive = o::solve_single_term(model, net, targets, ctx);
+      auto const capped = o::solve_capped(model, net, ctx);
+      CAPTURE(sample, nt, prune, footprint_weight);
+      CHECK(capped.back().ops == exhaustive.back().ops);
+      CHECK(model.reconstruct(ctx, capped) ==
+            model.reconstruct(ctx, exhaustive));
+    };
+    // the time-first peak model, whose frontiers hold more than the optimum
+    for (bool prune : {true, false}) {
+      o::PeakModel<decltype(idxsz)> model{idxsz};
+      model.perf_first = true;
+      model.prune_outer_products = prune;
+      REQUIRE(model.capped());
+      auto ctx = model.build_context(net, targets);
+      auto const exhaustive = o::solve_single_term(model, net, targets, ctx);
+      auto const capped = o::solve_capped(model, net, ctx);
+      CAPTURE(sample, nt, prune);
+      CHECK(model.reconstruct(ctx, capped) ==
+            model.reconstruct(ctx, exhaustive));
+    }
+    for (bool prune : {true, false}) {
+      check(o::flops_counter(idxsz), 0.0, prune);
+      check(o::flops_counter(idxsz), 1.5, prune);
+      check(o::memsize_counter(idxsz), 0.0, prune);
+    }
+  }
 }
 
 TEST_CASE("prune-large-connected", "[optimize][pruning]") {
