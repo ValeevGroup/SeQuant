@@ -3,6 +3,7 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include "catch2_sequant.hpp"
+#include "optimize_utils.hpp"
 
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
@@ -548,11 +549,12 @@ TEST_CASE("global optimization through optimize()", "[optimize][global]") {
     REQUIRE_FALSE(optimized.global.has_value());
     for (std::size_t i = 0; i < roots.size(); ++i)
       REQUIRE(*optimized.results[i].expression() ==
-              *optimize(roots[i]->clone(), opts));
+              *test::optimize_headless(roots[i]->clone(), opts));
   }
 
   SECTION("single expressions") {
-    const auto from_expr = optimize_result(roots[0], global_options());
+    const auto from_expr =
+        test::optimize_result_headless(roots[0], global_options());
     REQUIRE(from_expr.global.value().n_terms == 1);
     const auto from_result = optimize_result(inputs[0], global_options());
     REQUIRE(from_result.global.value().n_terms == 1);
@@ -579,9 +581,9 @@ TEST_CASE("global optimization through optimize()", "[optimize][global]") {
         L"A{a1;a2} B{a2;a3} C{a3;a4} + E{a1;a2} F{a2;a3} G{a3;a4}"
         L" + D{a1;a2} B{a2;a3} C{a3;a4}");
     OptimizeOptions opts = global_options();
-    const auto unordered = optimize(sum->clone(), opts);
+    const auto unordered = test::optimize_headless(sum->clone(), opts);
     opts.reorder = ReorderSum::Reorder;
-    const auto ordered = optimize(sum->clone(), opts);
+    const auto ordered = test::optimize_headless(sum->clone(), opts);
     REQUIRE(*ordered == *ex<Sum>(opt::reorder(unordered->as<Sum>())));
     REQUIRE_FALSE(*ordered == *unordered);
   }
@@ -644,8 +646,9 @@ TEST_CASE("global optimization takes the external indices from the heads",
   };
 
   SECTION("a product") {
-    REQUIRE(first_pair_is(optimize_result(result.expression(), opts).expr, L"A",
-                          L"B"));
+    REQUIRE(first_pair_is(
+        test::optimize_result_headless(result.expression(), opts).expr, L"A",
+        L"B"));
     const auto optimized = optimize_result({result, result}, opts);
     for (const ResultExpr& r : optimized.results)
       REQUIRE(first_pair_is(r.expression(), L"B", L"C"));

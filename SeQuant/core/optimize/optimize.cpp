@@ -565,7 +565,9 @@ OptimizeResult optimize_root(ExprPtr const& expr, OptimizeOptions const& opts,
 }  // namespace
 
 ExprPtr optimize(ExprPtr const& expr, OptimizeOptions opts) {
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
   return optimize_result(expr, std::move(opts)).expr;
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
 }
 
 OptimizeResult optimize_result(ExprPtr const& expr, OptimizeOptions opts) {
@@ -635,7 +637,9 @@ inline OptimizeOptions compatibility_opts(bool reorder_sum) {
 }  // namespace
 
 ExprPtr optimize(ExprPtr const& expr, bool reorder_sum) {
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
   return optimize(expr, compatibility_opts(reorder_sum));
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
 }
 
 ResultExpr& optimize(ResultExpr& expr, bool reorder_sum) {

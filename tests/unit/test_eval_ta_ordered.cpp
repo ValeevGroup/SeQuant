@@ -1,3 +1,4 @@
+#include "optimize_utils.hpp"
 #include "test_eval_ta_fixtures.hpp"
 
 using namespace sequant::tests::eval_ta;
@@ -1454,7 +1455,7 @@ TEST_CASE("dp_external_placement_correctness",
     opts.batch_policy.infeasible_is_error = false;  // may be over budget
     opts.term_batch_axes = axes_map;
 
-    auto optimized = optimize(expr, opts);
+    auto optimized = test::optimize_headless(expr, opts);
     REQUIRE(optimized);
     auto it = axes_map->find(optimized.get());
     REQUIRE(it != axes_map->end());

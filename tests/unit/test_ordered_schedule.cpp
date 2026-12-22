@@ -33,6 +33,7 @@
 #include <SeQuant/domain/mbpt/convention.hpp>
 #include <SeQuant/domain/mbpt/space_qns.hpp>  // mbpt::Spin
 #include "csv_size_fixtures.hpp"
+#include "optimize_utils.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -1092,7 +1093,7 @@ struct OrderedSchedFixture {
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }

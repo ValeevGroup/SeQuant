@@ -3,7 +3,9 @@
 #include <benchmark/benchmark.h>
 
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/expressions/result_expr.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 
 #include <cstddef>
 
@@ -39,5 +41,9 @@ BENCHMARK_CAPTURE(nevpt2, simplify, [](ExprPtr &expr) {
   simplify(expr);
 })->Apply(nevpt2_args);
 BENCHMARK_CAPTURE(nevpt2, optimize, [](ExprPtr &expr) {
-  expr = optimize(expr);
+  const auto groups = get_unique_indices(expr);
+  expr = optimize(ResultExpr(Tensor(L"R", bra(groups.bra), ket(groups.ket),
+                                    aux(groups.aux)),
+                             expr))
+             .expression();
 })->Apply(nevpt2_args);

@@ -295,7 +295,7 @@ EquationResult process(const Config& cfg, const ExprPtr& rhs,
   };
 
   auto handle = [&](const ExprPtr& summand) {
-    ExprPtr os = optimize(summand, opts);
+    ExprPtr os = optimize(ResultExpr{head, summand}, opts).expression();
     auto tree = binarize<EvalExpr>(ResultExpr{head, os});
     scan(tree);
     // Peak working set = heaviest single-contraction over the schedule; report

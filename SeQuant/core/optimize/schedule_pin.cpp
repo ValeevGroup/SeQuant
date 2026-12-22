@@ -9,6 +9,7 @@
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/options.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
 #include <algorithm>
@@ -527,10 +528,12 @@ RecordedRoot record_root_of(std::string label, OptimizeOptions opts,
 
 RecordedRoot record_root(std::string label, ExprPtr const& root_sum,
                          OptimizeOptions opts) {
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
   return record_root_of(std::move(label), std::move(opts),
                         [&](OptimizeOptions const& o) {
                           return optimize_result(root_sum, o).expr;
                         });
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
 }
 
 RecordedRoot record_root(std::string label, ResultExpr const& root,

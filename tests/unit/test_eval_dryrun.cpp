@@ -34,6 +34,7 @@
 #include <SeQuant/core/eval/backends/dryrun/size_regime.hpp>
 
 #include "csv_size_fixtures.hpp"
+#include "optimize_utils.hpp"
 #include "tensor_power_fixtures.hpp"
 
 #include <SeQuant/core/basis.hpp>
@@ -565,7 +566,7 @@ TEST_CASE("optimize_result keys batch annotations onto the whole Sum",
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
-  auto res = optimize_result(expr, opts);
+  auto res = test::optimize_result_headless(expr, opts);
   REQUIRE(res.expr);
   REQUIRE(res.expr->is<Sum>());
 
@@ -654,7 +655,7 @@ TEST_CASE("node-axes-match-binarize", "[optimize][batch][r1-offbyone]") {
   opts.batch_policy = policy;
   opts.term_batch_axes = axes_map;
 
-  auto res = optimize_result(prod, opts);
+  auto res = test::optimize_result_headless(prod, opts);
   REQUIRE(res.expr);
 
   BinarizationOptions bopts;
@@ -951,7 +952,7 @@ TEST_CASE("dryrun POST-transform PAO/K batch-mode verdict", "[dryrun-df]") {
     }
     opts.term_batch_axes = axes_map;
 
-    auto term = optimize(terms[ti], opts);
+    auto term = test::optimize_headless(terms[ti], opts);
     if (!static_cast<bool>(term)) {
       std::cerr << " (skipped)\n";
       continue;
@@ -2072,7 +2073,7 @@ TEST_CASE("giant-term-replay", "[dryrun-eval]") {
   opts.term_batch_axes = axes_map;
 
   auto t0 = std::chrono::steady_clock::now();
-  auto optimized = optimize(giant, opts);
+  auto optimized = test::optimize_headless(giant, opts);
   auto const opt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                           std::chrono::steady_clock::now() - t0)
                           .count();
@@ -2377,7 +2378,7 @@ TEST_CASE("perf-first-no-4pao", "[dryrun-objective]") {
     opts.term_batch_axes = axes_map;
 
     auto t0 = std::chrono::steady_clock::now();
-    auto optimized = optimize(giant, opts);
+    auto optimized = test::optimize_headless(giant, opts);
     auto const opt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - t0)
                             .count();
@@ -2788,7 +2789,7 @@ TEST_CASE("external-occ-sizing", "[dryrun-occ-sizing]") {
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
-  auto optimized = optimize(giant, opts);
+  auto optimized = test::optimize_headless(giant, opts);
   REQUIRE(static_cast<bool>(optimized));
   auto it = axes_map->find(optimized.get());
   container::vector<NodeBatchAnnotation> node_axes;
@@ -3105,7 +3106,7 @@ TEST_CASE("c60-perf-first-audit", "[dryrun-c60-batchability-audit]") {
       opts.roofline.fast_mem_elems = 1000000.0;
       opts.term_batch_axes = axes_map;
 
-      auto optimized = optimize(giant, opts);
+      auto optimized = test::optimize_headless(giant, opts);
       if (!optimized) continue;
       // LOCAL DIAGNOSTIC (never committed): print the found factorization so a
       // pruned vs SEQUANT_DISABLE_OUTER_PRODUCT_PRUNING run can be diffed.
@@ -3346,7 +3347,7 @@ TEST_CASE("dryrun scratch-fold captures batched peak", "[dryrun][peak]") {
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
-  auto optimized = optimize(giant, opts);
+  auto optimized = test::optimize_headless(giant, opts);
   REQUIRE(static_cast<bool>(optimized));
   auto it = axes_map->find(optimized.get());
   container::vector<NodeBatchAnnotation> node_axes;
@@ -3685,7 +3686,7 @@ TEST_CASE("dryrun gated cache footprint-gates the giant", "[dryrun][cache]") {
   opts.roofline.machine_balance = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
-  auto optimized = optimize(giant, opts);
+  auto optimized = test::optimize_headless(giant, opts);
   REQUIRE(static_cast<bool>(optimized));
   auto it = axes_map->find(optimized.get());
   container::vector<NodeBatchAnnotation> node_axes;
@@ -5018,7 +5019,7 @@ TEST_CASE("meter-ordered-batched-adjoint-leaf", "[meter][batch]") {
     opts.batch_policy = policy;
     opts.term_batch_axes = std::make_shared<std::unordered_map<
         Expr const*, container::vector<NodeBatchAnnotation>>>();
-    auto rhs = optimize_result(res.expression(), opts).expr;
+    auto rhs = test::optimize_result_headless(res.expression(), opts).expr;
     BinarizationOptions bopts;
     if (auto it = opts.term_batch_axes->find(rhs.get());
         it != opts.term_batch_axes->end())
@@ -5087,7 +5088,7 @@ TEST_CASE("meter-roots-of-different-shapes", "[meter][batch]") {
     opts.batch_policy = policy;
     opts.term_batch_axes = std::make_shared<std::unordered_map<
         Expr const*, container::vector<NodeBatchAnnotation>>>();
-    auto rhs = optimize_result(res.expression(), opts).expr;
+    auto rhs = test::optimize_result_headless(res.expression(), opts).expr;
     BinarizationOptions bopts;
     if (auto it = opts.term_batch_axes->find(rhs.get());
         it != opts.term_batch_axes->end())

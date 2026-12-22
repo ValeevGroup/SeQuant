@@ -19,11 +19,15 @@ int main() {
               ex<Tensor>(L"B", bra{L"i_1"}, ket{L"i_2"}) *
               ex<Tensor>(L"C", bra{L"i_2"}, ket{L"a_2"});
 
+  // the head of the result states the external indices, which are never
+  // inferred from the expression
+  ResultExpr result(Tensor(L"R", bra{L"a_1"}, ket{L"a_2"}), expr);
+
   // optimize() picks a pairwise contraction order (and, for a Sum, reorders
   // summands to share intermediates) that minimizes a cost metric -- by
   // default the total floating-point operation count, using
   // IndexBasis::extent() for index extents
-  auto optimized = optimize(expr);
+  auto optimized = optimize(result).expression();
 
   std::wcout << optimized << std::endl;
   // end-snippet-1

@@ -16,7 +16,7 @@ intermediate that several products could share are only taken into account if ``
 What it does
 --------------
 
-Given an expression (or a :doc:`ResultExpr <expressions>`), :func:`sequant::optimize`:
+Given a :doc:`ResultExpr <expressions>`, :func:`sequant::optimize`:
 
 - picks a pairwise contraction order for every :class:`sequant::Product`, minimizing a cost metric (the total floating-point
   operation count, by default) using each index's basis extent (:func:`sequant::IndexBasis::extent`), and
@@ -37,9 +37,9 @@ External indices
 ------------------
 
 The optimizer has to know which indices of a product stay open, as they decide the size of the intermediates. Given a
-:doc:`ResultExpr <expressions>`, these are the indices of its head. For a bare expression the optimizer assumes that the indices that
-occur only once stay open, which is wrong for an index that several tensors share but that the result keeps. Pass a ``ResultExpr``
-whenever the right-hand side has such indices.
+:doc:`ResultExpr <expressions>`, these are the indices of its head; they are never inferred from the right-hand side, because an index that
+several tensors share may still be kept by the result. The overloads that take a bare ``ExprPtr`` are deprecated: they infer the indices that
+occur only once as the external ones.
 
 Tuning
 --------

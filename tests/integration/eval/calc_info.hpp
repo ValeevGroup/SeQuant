@@ -110,7 +110,8 @@ struct CalcInfo {
           // amplitudes: the unoccupied orbitals and then the occupied ones.
           // The external indices of a residual are those of the head, as the
           // equations are derived; binarize throws for a term that lacks one
-          return binarize<ExprT>(ResultExpr(head, st ? optimize(expr) : expr));
+          return binarize<ExprT>(st ? optimize(ResultExpr(head, expr))
+                                    : ResultExpr(head, expr));
         }) |
         ranges::to_vector;
     if (trimmed.size() > 0) {

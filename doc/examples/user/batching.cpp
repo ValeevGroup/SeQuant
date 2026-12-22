@@ -49,10 +49,12 @@ int main() {
   auto batch_axes = std::make_shared<std::unordered_map<
       Expr const*, container::vector<NodeBatchAnnotation>>>();
 
-  auto optimized = optimize(
-      expr, {.objective_function = ObjectiveFunction::DenseTimeSpaceBatched,
-             .batch_policy = policy,
-             .term_batch_axes = batch_axes});
+  auto optimized =
+      optimize(ResultExpr(Tensor(L"R", bra{L"a_1"}, ket{L"a_2"}), expr),
+               {.objective_function = ObjectiveFunction::DenseTimeSpaceBatched,
+                .batch_policy = policy,
+                .term_batch_axes = batch_axes})
+          .expression();
 
   bool batched_kappa = false;
   for (auto const& [node, annotations] : *batch_axes)

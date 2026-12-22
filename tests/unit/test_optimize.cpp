@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "catch2_sequant.hpp"
+#include "optimize_utils.hpp"
 
 #include <SeQuant/core/algorithm.hpp>
 #include <SeQuant/core/attr.hpp>
@@ -399,12 +400,12 @@ TEST_CASE("optimize", "[optimize]") {
       auto opts1 = base;
       opts1.batch_policy.is_volatile_leaf = is_t;
       opts1.volatile_weight = 1;
-      auto res1 = optimize(ex<Product>(prod), opts1);
+      auto res1 = test::optimize_headless(ex<Product>(prod), opts1);
 
       auto opts10 = base;
       opts10.batch_policy.is_volatile_leaf = is_t;
       opts10.volatile_weight = 10;
-      auto res10 = optimize(ex<Product>(prod), opts10);
+      auto res10 = test::optimize_headless(ex<Product>(prod), opts10);
 
       // a bare top-level t leaf means t was contracted last (persistent-first)
       auto top_has_bare_t = [](ExprPtr const& e) {
@@ -426,7 +427,7 @@ TEST_CASE("optimize", "[optimize]") {
       // regardless
       auto opts_off = base;
       opts_off.volatile_weight = 10;  // ignored: predicate empty
-      auto res_off = optimize(ex<Product>(prod), opts_off);
+      auto res_off = test::optimize_headless(ex<Product>(prod), opts_off);
       REQUIRE(res_off == res1);
     }
 
@@ -457,16 +458,16 @@ TEST_CASE("optimize", "[optimize]") {
           deserialize(L"A{i1;x1} B{x1;i2} C{i2;a1}")->as<Product>();
 
       // footprint_weight == 0 reproduces the pure-FLOPs choice ...
-      auto res0 = optimize(ex<Product>(prod), OptimizeOptions{});
-      auto res0_explicit =
-          optimize(ex<Product>(prod),
-                   OptimizeOptions{.inner_pow = {}, .footprint_weight = 0.0});
+      auto res0 = test::optimize_headless(ex<Product>(prod), OptimizeOptions{});
+      auto res0_explicit = test::optimize_headless(
+          ex<Product>(prod),
+          OptimizeOptions{.inner_pow = {}, .footprint_weight = 0.0});
       REQUIRE(res0 == res0_explicit);  // weight 0 is a no-op
 
       // ... a large footprint_weight changes the chosen factorization.
-      auto resF =
-          optimize(ex<Product>(prod),
-                   OptimizeOptions{.inner_pow = {}, .footprint_weight = 100.});
+      auto resF = test::optimize_headless(
+          ex<Product>(prod),
+          OptimizeOptions{.inner_pow = {}, .footprint_weight = 100.});
       REQUIRE(res0 != resF);
     }
 
@@ -475,7 +476,7 @@ TEST_CASE("optimize", "[optimize]") {
       sum->as<Sum>().append(
           ex<Product>(ExprPtrList{deserialize(L"f{a_1;i_1}")}));
       REQUIRE(sum->as<Sum>().summand(0).as<Product>().factors().size() == 1);
-      auto optimized = optimize(sum);
+      auto optimized = test::optimize_headless(sum);
       REQUIRE(optimized->is<Sum>());
       REQUIRE(optimized->as<Sum>().summands().size() == 1);
       REQUIRE(sum->as<Sum>().summand(0).as<Product>().factors().size() == 1);
@@ -516,7 +517,7 @@ TEST_CASE("optimize", "[optimize]") {
       for (auto objective_function :
            {ObjectiveFunction::DenseFLOPs, ObjectiveFunction::DenseSize}) {
         CAPTURE(static_cast<int>(objective_function));
-        auto res = optimize(
+        auto res = test::optimize_headless(
             prod, OptimizeOptions{.objective_function = objective_function,
                                   .inner_pow = {}});
         REQUIRE(res->is<Product>());
@@ -531,10 +532,10 @@ TEST_CASE("optimize", "[optimize]") {
           L" + g_{i3,i4}^{a3,a4} t_{a3,a4}^{i1,i2} t_{a1}^{i3} t_{a2}^{i4}");
       REQUIRE(sum->is<Sum>());
 
-      auto no_reorder = optimize(
+      auto no_reorder = test::optimize_headless(
           sum,
           OptimizeOptions{.reorder = ReorderSum::NoReorder, .inner_pow = {}});
-      auto reorder = optimize(
+      auto reorder = test::optimize_headless(
           sum,
           OptimizeOptions{.reorder = ReorderSum::Reorder, .inner_pow = {}});
       REQUIRE(no_reorder->is<Sum>());
@@ -542,7 +543,7 @@ TEST_CASE("optimize", "[optimize]") {
       REQUIRE(no_reorder->as<Sum>().size() == sum->as<Sum>().size());
       REQUIRE(reorder->as<Sum>().size() == sum->as<Sum>().size());
       // default options == explicit Reorder
-      REQUIRE(*optimize(sum) == *reorder);
+      REQUIRE(*test::optimize_headless(sum) == *reorder);
     }
 
     SECTION("Parallel optimization of summands matches sequential") {
@@ -562,9 +563,9 @@ TEST_CASE("optimize", "[optimize]") {
       } guard{nthreads_save};
 
       set_num_threads(1);
-      auto const seq = optimize(sum);
+      auto const seq = test::optimize_headless(sum);
       set_num_threads(4);
-      auto const par = optimize(sum);
+      auto const par = test::optimize_headless(sum);
 
       REQUIRE(*seq == *par);
     }
@@ -872,7 +873,7 @@ TEST_CASE("optimize", "[optimize]") {
       opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
         return 1;
       };
-      auto optimized = optimize(expr, opts);
+      auto optimized = test::optimize_headless(expr, opts);
       REQUIRE(optimized);
       REQUIRE(count_tensor_leaves(optimized) == 3u);
     }
@@ -889,7 +890,7 @@ TEST_CASE("optimize", "[optimize]") {
       opts.idx_to_extent = [](Index const& ix) -> std::size_t {
         return ix.basis().extent();
       };
-      auto optimized = optimize(expr, opts);
+      auto optimized = test::optimize_headless(expr, opts);
       REQUIRE(optimized);
       // optimized is a binarized product over the same 3 leaves.
       REQUIRE(count_tensor_leaves(optimized) == 3u);
@@ -1587,13 +1588,13 @@ TEST_CASE("optimize", "[optimize]") {
       }
 
       // reachable through OptimizeOptions
-      auto const optimized =
-          optimize(ex<Product>(prod),
-                   OptimizeOptions{
-                       .objective_function = ObjectiveFunction::DenseTimeSpace,
-                       .CSE = {.subnet = true},
-                       .idx_to_extent = idxsz,
-                       .inner_pow = {}});
+      auto const optimized = test::optimize_headless(
+          ex<Product>(prod),
+          OptimizeOptions{
+              .objective_function = ObjectiveFunction::DenseTimeSpace,
+              .CSE = {.subnet = true},
+              .idx_to_extent = idxsz,
+              .inner_pow = {}});
       REQUIRE(optimized->at(0)->is<Product>());
       REQUIRE(optimized->at(1)->is<Product>());
     }
@@ -1616,14 +1617,14 @@ TEST_CASE("optimize", "[optimize]") {
           deserialize(L"X{i1;a1} Y{a1;i2} X{i2;a2} Y{a2;i3}")->as<Product>();
       auto expr = ex<Product>(prod);
 
-      auto res_cse =
-          optimize(expr, OptimizeOptions{.CSE = {.subnet = true},
-                                         .idx_to_extent = idx_to_extent,
-                                         .inner_pow = {}});
-      auto res_no_cse =
-          optimize(expr, OptimizeOptions{.CSE = {.subnet = false},
-                                         .idx_to_extent = idx_to_extent,
-                                         .inner_pow = {}});
+      auto res_cse = test::optimize_headless(
+          expr, OptimizeOptions{.CSE = {.subnet = true},
+                                .idx_to_extent = idx_to_extent,
+                                .inner_pow = {}});
+      auto res_no_cse = test::optimize_headless(
+          expr, OptimizeOptions{.CSE = {.subnet = false},
+                                .idx_to_extent = idx_to_extent,
+                                .inner_pow = {}});
 
       // With CSE: balanced tree -- both children are Products.
       REQUIRE(res_cse->is<Product>());
@@ -1639,7 +1640,7 @@ TEST_CASE("optimize", "[optimize]") {
       REQUIRE(is_unbalanced);
 
       // Default OptimizeOptions => subnet_cse Disable => same as no-CSE shape.
-      auto res_default = optimize(
+      auto res_default = test::optimize_headless(
           expr,
           OptimizeOptions{.idx_to_extent = idx_to_extent, .inner_pow = {}});
       REQUIRE(res_default->is<Product>());
@@ -3283,7 +3284,7 @@ TEST_CASE("an unmet peak budget is an error unless asked otherwise",
       return t.label() == L"t";
     };
     opts.volatile_weight = 20.0;
-    return optimize(expr, opts);
+    return test::optimize_headless(expr, opts);
   };
 
   // the default is on
@@ -3349,7 +3350,7 @@ TEST_CASE("a held operand is homed outside its consumer's loop",
     opts.batch_policy.hold.slow_min_bytes = 0.0;
     opts.volatile_weight = 20.0;
     opts.term_batch_axes = axes_map;
-    auto optimized = optimize(expr, opts);
+    auto optimized = test::optimize_headless(expr, opts);
     REQUIRE(optimized);
     auto it = axes_map->find(optimized.get());
     REQUIRE(it != axes_map->end());
@@ -3524,7 +3525,7 @@ TEST_CASE("binarize stamps per-node batch modes from optimize()",
   opts.batch_policy.infeasible_is_error = false;  // may be over budget
   opts.term_batch_axes = axes_map;
 
-  auto optimized = optimize(expr, opts);
+  auto optimized = test::optimize_headless(expr, opts);
   REQUIRE(optimized);
 
   // optimize() on a bare Product returns opt_pure_product's result directly
@@ -3602,7 +3603,7 @@ TEST_CASE("NoReorder Sum re-keys batch annotations onto the final Sum",
   };
   opts.term_batch_axes = axes_map;
 
-  auto optimized = optimize(expr, opts);
+  auto optimized = test::optimize_headless(expr, opts);
   REQUIRE(optimized->is<Sum>());
   REQUIRE(optimized->as<Sum>().size() == 2);
   // the per-summand entries are folded into one entry under the final Sum
@@ -3993,7 +3994,7 @@ TEST_CASE("outer-product pruning parity (pruned == unpruned)",
   auto run = [&](std::wstring const& term, ObjectiveFunction obj, bool prune) {
     auto optimize_term = [&] {
       auto expr = deserialize(term, {.def_perm_symm = Symmetry::Antisymm});
-      return optimize(expr, opts_for(obj));
+      return test::optimize_headless(expr, opts_for(obj));
     };
     auto out =
         prune ? optimize_term() : without_outer_product_pruning(optimize_term);
@@ -4037,12 +4038,12 @@ TEST_CASE("prune_outer_products option controls pruning (default on)",
     return o;
   };
   // Pruning is loss-free, so both option values give the same factorization.
-  auto with_prune = to_latex(optimize(expr, opts_for(true)));
-  auto no_prune = to_latex(optimize(expr, opts_for(false)));
+  auto with_prune = to_latex(test::optimize_headless(expr, opts_for(true)));
+  auto no_prune = to_latex(test::optimize_headless(expr, opts_for(false)));
   CHECK(with_prune == no_prune);
   // prune_outer_products == false must reproduce the env force-disable path.
   auto env_disabled = to_latex(without_outer_product_pruning(
-      [&] { return optimize(expr, opts_for(true)); }));
+      [&] { return test::optimize_headless(expr, opts_for(true)); }));
   CHECK(no_prune == env_disabled);
 }
 
@@ -4151,7 +4152,7 @@ TEST_CASE("prune-large-connected", "[optimize][pruning]") {
     return ix.nonnull() ? ix.basis().extent() : 1;
   };
   // Pruning ON (default): must complete (the assertion is that it returns).
-  auto out = optimize(expr, o);
+  auto out = test::optimize_headless(expr, o);
   CHECK(out);
 }
 
@@ -4188,9 +4189,9 @@ TEST_CASE("prune-multi-component", "[optimize][pruning]") {
   opt.idx_to_extent = [](Index const& ix) -> std::size_t {
     return ix.nonnull() ? ix.basis().extent() : 1;
   };
-  auto with = to_latex(optimize(prod, opt));
-  auto without = to_latex(
-      without_outer_product_pruning([&] { return optimize(prod, opt); }));
+  auto with = to_latex(test::optimize_headless(prod, opt));
+  auto without = to_latex(without_outer_product_pruning(
+      [&] { return test::optimize_headless(prod, opt); }));
   CHECK(with == without);
 }
 
@@ -4719,7 +4720,7 @@ TEST_CASE("optimize-tensor-power-factors", "[optimize][tensor-power]") {
     OptimizeOptions subnet_opts;
     subnet_opts.CSE.subnet = true;
     for (auto const& opts : {OptimizeOptions{}, batched_opts(), subnet_opts}) {
-      auto const optimized = optimize_result(term, opts).expr;
+      auto const optimized = test::optimize_result_headless(term, opts).expr;
       REQUIRE(optimized->is<Product>());
       REQUIRE(count_powers(optimized) == 1);
       REQUIRE_NOTHROW(
@@ -4730,7 +4731,7 @@ TEST_CASE("optimize-tensor-power-factors", "[optimize][tensor-power]") {
   SECTION("an element-wise product is unchanged up to factor order") {
     auto const term = M * Dinv;
     for (auto const& opts : {OptimizeOptions{}, batched_opts()}) {
-      auto const optimized = optimize(term, opts);
+      auto const optimized = test::optimize_headless(term, opts);
       REQUIRE(optimized->is<Product>());
       REQUIRE(optimized->size() == 2);
       REQUIRE(count_powers(optimized) == 1);
@@ -4946,7 +4947,7 @@ TEST_CASE("external indices of the head", "[optimize][externals]") {
   SECTION("optimize()") {
     const OptimizeOptions opts{.idx_to_extent = extent};
     // without a head the indices that occur once are external
-    REQUIRE(first_pair_is(optimize(rhs, opts), L"A", L"B"));
+    REQUIRE(first_pair_is(test::optimize_headless(rhs, opts), L"A", L"B"));
     REQUIRE(
         first_pair_is(optimize(result.clone(), opts).expression(), L"B", L"C"));
     REQUIRE(first_pair_is(optimize_result(result, opts).expr, L"B", L"C"));

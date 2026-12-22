@@ -38,12 +38,18 @@ struct OptimizeResults {
 ///
 /// \note With OptimizeOptions::global set, only the summands of \p expr are
 ///       optimized jointly; pass several expressions to share between them.
-ExprPtr optimize(ExprPtr const& expr, OptimizeOptions opts = {});
+[[deprecated(
+    "an ExprPtr has no head, so its external indices are inferred; "
+    "use the ResultExpr overload")]] ExprPtr
+optimize(ExprPtr const& expr, OptimizeOptions opts = {});
 
 /// \copydoc optimize(ExprPtr const&, OptimizeOptions)
 ///
 /// \return The optimized expression, wrapped in \ref OptimizeResult.
-OptimizeResult optimize_result(ExprPtr const& expr, OptimizeOptions opts = {});
+[[deprecated(
+    "an ExprPtr has no head, so its external indices are inferred; "
+    "use the ResultExpr overload")]] OptimizeResult
+optimize_result(ExprPtr const& expr, OptimizeOptions opts = {});
 
 /// \copydoc optimize(ExprPtr const&, OptimizeOptions)
 ResultExpr& optimize(ResultExpr& expr, OptimizeOptions opts = {});
