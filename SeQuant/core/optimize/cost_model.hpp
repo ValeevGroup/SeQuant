@@ -16,6 +16,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <type_traits>
@@ -147,6 +148,12 @@ struct AdditiveModel {
   struct Context {
     /// Per-subset open indices (and scratch) from init_results.
     container::vector<OptRes> results;
+    /// The contraction costs between subsets under cost_fn
+    SubsetCosts<CostFn> costs;
+    /// The open indices of subset \c n
+    auto open() const {
+      return [this](size_t n) -> IndexSet const& { return results[n].indices; };
+    }
     /// Canonical-subnet ids per subset (CSE only).
     container::vector<size_t> meta_ids;
     /// Optimal cost per canonical subnet id, populated during the DP (CSE
@@ -185,6 +192,7 @@ struct AdditiveModel {
         ctx.unique_meta_costs.assign(md.unique_meta_costs.size(), Cost(0));
       }
     }
+    ctx.costs.build(cost_fn, network.tensors().size(), ctx.open());
     return ctx;
   }
 
@@ -209,10 +217,7 @@ struct AdditiveModel {
     // Per-intermediate memory-footprint penalty (storage of THIS result),
     // added once and NOT scaled by the replay weight w (peak footprint is a
     // one-time materialization cost). Zero when footprint_weight == 0.
-    Cost result = cost_scaled<Cost>(
-        cost_fn(ctx.results[lp].indices, ctx.results[rp].indices,
-                ctx.results[n].indices),
-        w);
+    Cost result = cost_scaled<Cost>(ctx.costs(cost_fn, ctx.open(), lp, rp), w);
     if (footprint_weight != 0.0)
       result += cost_scaled<Cost>(footprint_fn(ctx.results[n].indices),
                                   footprint_weight);
@@ -565,8 +570,20 @@ struct PeakModel {
     container::vector<Cost> S;
     container::vector<Cost> L;
     container::vector<IndexSet> idx;
-    std::function<Cost(IndexSet const&, IndexSet const&, IndexSet const&)>
-        flops_of;
+    /// The flop counter (optional: not default-constructible) and its
+    /// per-subset tables
+    using Flops = FlopsCounter<Cost, std::decay_t<IdxToSz>,
+                               std::decay_t<decltype(inner_pow)>>;
+    std::optional<Flops> flops;
+    SubsetCosts<Flops> costs;
+    /// The open indices of subset \c n
+    auto open() const {
+      return [this](size_t n) -> IndexSet const& { return idx[n]; };
+    }
+    /// Flop count of the contraction of subsets \c lp and \c rp
+    Cost flops_of(size_t lp, size_t rp) const {
+      return costs(*flops, open(), lp, rp);
+    }
     /// Bitmask of volatile leaf tensors (for the flop tie-break weight).
     std::size_t volatile_mask = 0;
     /// Pool only: interned canonical subnetwork id per subset
@@ -608,11 +625,8 @@ struct PeakModel {
     for (size_t n = 0; n < sz; ++n)
       for (size_t b = 0; b < nt; ++b)
         if (n & (size_t{1} << b)) ctx.L[n] += ctx.S[size_t{1} << b];
-    ctx.flops_of = [c = flops_counter_as<Cost>(idxsz, inner_pow)](
-                       IndexSet const& lhs, IndexSet const& rhs,
-                       IndexSet const& result) -> Cost {
-      return c(lhs, rhs, result);
-    };
+    ctx.flops.emplace(flops_counter_as<Cost>(idxsz, inner_pow));
+    ctx.costs.build(*ctx.flops, network.tensors().size(), ctx.open());
     ctx.volatile_mask = leaf_volatile_mask(network, is_volatile_leaf);
     return ctx;
   }
@@ -644,9 +658,8 @@ struct PeakModel {
     // footprint. With machine_balance==0 this reduces to flops (no change).
     Cost const cflops = cost_scaled<Cost>(
         roofline_op_cost_as<Cost>(
-            ctx.flops_of(ctx.idx[lp], ctx.idx[rp], ctx.idx[n]),
-            ctx.S[lp] + ctx.S[rp] + ctx.S[n], machine_balance, fast_mem_elems,
-            block_tiles, block_prefactor),
+            ctx.flops_of(lp, rp), ctx.S[lp] + ctx.S[rp] + ctx.S[n],
+            machine_balance, fast_mem_elems, block_tiles, block_prefactor),
         w);
     // Cross every (peak,flops) trade-off of the two children.
     for (int li = 0; li < static_cast<int>(lp_st.size()); ++li)
@@ -854,10 +867,10 @@ struct PeakModel {
         FrontPoint const& fp = st[n][idx];
         double const w = (ctx.volatile_mask & n) ? volatile_weight : 1.0;
         cost_t const c = to_cost_t<Cost>(cost_scaled<Cost>(
-            roofline_op_cost_as<Cost>(
-                ctx.flops_of(ctx.idx[fp.lp], ctx.idx[fp.rp], ctx.idx[n]),
-                ctx.S[fp.lp] + ctx.S[fp.rp] + ctx.S[n], machine_balance,
-                fast_mem_elems, block_tiles, block_prefactor),
+            roofline_op_cost_as<Cost>(ctx.flops_of(fp.lp, fp.rp),
+                                      ctx.S[fp.lp] + ctx.S[fp.rp] + ctx.S[n],
+                                      machine_balance, fast_mem_elems,
+                                      block_tiles, block_prefactor),
             w));
         int const me = static_cast<int>(pool->used.size());
         pool->used.push_back({fp.sid, c, parent, ctx.net_ids[n]});
@@ -1153,77 +1166,17 @@ struct PeakBatchedModel {
     /// nbatches[k] times.
     container::vector<double> nbatches;
 
-    // --- fast per-subset flop precompute (relax tie-break hot path) ---
-    // Per subset, sorted (FullLabelCompare-ordered) atom IDs: outer atoms are
-    // the plain indices + the proto-indices of composites; inner atoms are the
-    // composites themselves -- exactly tot_indices()'s outer/inner split. IDs
-    // are assigned in FullLabelCompare order so the union merge multiplies in
-    // the SAME order as inner_aware_volume, giving a bit-identical result.
-    // fast_flops(lp, rp) == flops_of(idx[lp], idx[rp], idx[lp|rp]) by
-    // construction (gated by the [fast-flops-parity] test). use_fast_flops is
-    // false only in that test, to exercise the flops_of reference path.
-    bool use_fast_flops = true;
-    container::vector<container::svector<std::uint32_t>> f_outer;
-    container::vector<container::svector<std::uint32_t>> f_inner;
-    container::vector<double> fo_ext;         // outer atom -> extent
-    container::vector<Index> fi_index;        // inner atom -> composite Index
-    container::vector<std::uint32_t> fi_grp;  // inner atom -> proto-group id
-    bool f_inner_engaged = false;
-    std::function<double(Index const&, std::size_t)> f_inner_pow;
-    mutable container::vector<std::uint32_t> f_grpcount;   // scratch (ngrp)
-    mutable container::svector<std::uint32_t> f_union_in;  // scratch
+    /// Tables of the relax tie-break, the hot path: fast_flops(lp, rp) ==
+    /// flops_of(idx[lp], idx[rp], idx[lp|rp]) (gated by the
+    /// [fast-flops-parity] test). use_fast_flops is false if the network is too
+    /// large to tabulate, and in that test to exercise the reference path.
+    bool use_fast_flops = false;
+    SubsetFlops<double> tables_flops;
 
     /// Flop count of the binary contraction (subset \c lp) x (subset \c rp),
-    /// equivalent to flops_of(idx[lp], idx[rp], idx[n]) with n = lp|rp, but
-    /// reading precomputed atom-ID lists instead of rebuilding index sets per
-    /// call. (idx[n] is a subset of idx[lp] U idx[rp], so it adds nothing.)
+    /// see SubsetFlops
     double fast_flops(std::size_t lp, std::size_t rp) const {
-      double mem = 1.0;
-      {
-        auto const& A = f_outer[lp];
-        auto const& B = f_outer[rp];
-        std::size_t i = 0, j = 0;
-        while (i < A.size() && j < B.size()) {
-          if (A[i] < B[j])
-            mem *= fo_ext[A[i++]];
-          else if (B[j] < A[i])
-            mem *= fo_ext[B[j++]];
-          else {
-            mem *= fo_ext[A[i]];
-            ++i;
-            ++j;
-          }
-        }
-        while (i < A.size()) mem *= fo_ext[A[i++]];
-        while (j < B.size()) mem *= fo_ext[B[j++]];
-      }
-      auto const& AI = f_inner[lp];
-      auto const& BI = f_inner[rp];
-      if (!AI.empty() || !BI.empty()) {
-        f_union_in.clear();
-        std::size_t i = 0, j = 0;
-        while (i < AI.size() && j < BI.size()) {
-          std::uint32_t id;
-          if (AI[i] < BI[j])
-            id = AI[i++];
-          else if (BI[j] < AI[i])
-            id = BI[j++];
-          else {
-            id = AI[i];
-            ++i;
-            ++j;
-          }
-          f_union_in.push_back(id);
-        }
-        while (i < AI.size()) f_union_in.push_back(AI[i++]);
-        while (j < BI.size()) f_union_in.push_back(BI[j++]);
-        // f_inner_engaged whenever a composite exists (enforced at setup).
-        for (auto id : f_union_in) ++f_grpcount[fi_grp[id]];
-        for (auto id : f_union_in)
-          mem *= f_inner_pow(fi_index[id], f_grpcount[fi_grp[id]]);
-        for (auto id : f_union_in) f_grpcount[fi_grp[id]] = 0;
-      }
-      return mem == 1.0 ? 0.0 : mem;
+      return tables_flops(lp, rp);
     }
 
     /// Footprint of subset s under an explicit sliced-set union mask (the
@@ -1514,77 +1467,11 @@ struct PeakBatchedModel {
                        IndexSet const& lhs, IndexSet const& rhs,
                        IndexSet const& result) { return c(lhs, rhs, result); };
 
-    // Fast-flops atom tables (see Context::fast_flops). Atom IDs are assigned
-    // in FullLabelCompare order so the union-merge multiply order matches
-    // inner_aware_volume exactly (bit-identical flops). Disconnected subsets
-    // have empty ctx.idx (pruned) and contribute no atoms; fast_flops is only
-    // ever called for connected bipartitions.
-    {
-      std::set<Index, Index::FullLabelCompare> outer_atoms, inner_atoms;
-      for (std::size_t n = 0; n < sz; ++n)
-        for (auto const& ix : ctx.idx[n]) {
-          if (ix.has_proto_indices()) {
-            inner_atoms.insert(ix);
-            for (auto const& p : ix.proto_indices()) outer_atoms.insert(p);
-          } else {
-            outer_atoms.insert(ix);
-          }
-        }
-      std::map<Index, std::uint32_t, Index::FullLabelCompare> oid, iid;
-      ctx.fo_ext.reserve(outer_atoms.size());
-      for (auto const& a : outer_atoms) {
-        oid.emplace(a, static_cast<std::uint32_t>(ctx.fo_ext.size()));
-        ctx.fo_ext.push_back(
-            static_cast<double>(detail::outer_extent(idxsz, a)));
-      }
-      // A composite (inner atom) is sized by inner_pow alone; there is no
-      // integer-extent fallback for it (sizing a composite by its base-space
-      // extent is the 4-PAO-integral class of bug), so a network with
-      // composites requires an engaged inner_pow -- the same rule
-      // inner_aware_volume enforces for the unbatched objectives.
-      if (!inner_atoms.empty() && !option_engaged(inner_pow))
-        throw Exception(
-            "PeakBatchedModel: composite (CSV/PNO) indices present but no "
-            "inner_pow provided -- sizing composites by base extent is a bug. "
-            "Pass a real inner_pow (e.g. SizeRegime::inner_pow_fn()).");
-      std::map<std::wstring, std::uint32_t> gid;  // proto-signature -> group id
-      for (auto const& c : inner_atoms) {
-        iid.emplace(c, static_cast<std::uint32_t>(ctx.fi_index.size()));
-        ctx.fi_index.push_back(c);
-        std::wstring sig;
-        for (auto const& p : c.proto_indices()) {
-          sig += p.full_label();
-          sig += L',';
-        }
-        auto it = gid.find(sig);
-        ctx.fi_grp.push_back(
-            it != gid.end()
-                ? it->second
-                : gid.emplace(sig, static_cast<std::uint32_t>(gid.size()))
-                      .first->second);
-      }
-      ctx.f_grpcount.assign(gid.size(), 0);
-      ctx.f_outer.resize(sz);
-      ctx.f_inner.resize(sz);
-      for (std::size_t n = 0; n < sz; ++n) {
-        auto& oo = ctx.f_outer[n];
-        auto& ii = ctx.f_inner[n];
-        for (auto const& ix : ctx.idx[n]) {
-          if (ix.has_proto_indices()) {
-            ii.push_back(iid.at(ix));
-            for (auto const& p : ix.proto_indices()) oo.push_back(oid.at(p));
-          } else {
-            oo.push_back(oid.at(ix));
-          }
-        }
-        std::sort(oo.begin(), oo.end());
-        oo.erase(std::unique(oo.begin(), oo.end()), oo.end());
-        std::sort(ii.begin(), ii.end());
-        ii.erase(std::unique(ii.begin(), ii.end()), ii.end());
-      }
-      ctx.f_inner_engaged = option_engaged(inner_pow);
-      ctx.f_inner_pow = inner_pow;
-    }
+    // Disconnected subsets have empty ctx.idx (pruned) and contribute no atoms;
+    // fast_flops is only ever called for connected bipartitions.
+    ctx.use_fast_flops = ctx.tables_flops.build(
+        ctx.nt, [&](std::size_t n) -> IndexSet const& { return ctx.idx[n]; },
+        idxsz, inner_pow);
     return ctx;
   }
 

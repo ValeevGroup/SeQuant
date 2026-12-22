@@ -4119,7 +4119,8 @@ TEST_CASE("fast_flops equals flops_of over all bipartitions (parity)",
               ctx.flops_of(ctx.idx[lp], ctx.idx[rp], ctx.idx[n]);
           CAPTURE(term, (ip == &ip_on), n, lp, rp, fast, slow);
           CHECK(fast == slow);  // bit-identical by construction
-          if (!ctx.f_inner[lp].empty() || !ctx.f_inner[rp].empty())
+          if (ctx.tables_flops.has_composites(lp) ||
+              ctx.tables_flops.has_composites(rp))
             composite_inner_checked = true;
         }
       }
@@ -4128,6 +4129,72 @@ TEST_CASE("fast_flops equals flops_of over all bipartitions (parity)",
   }
   // The composite term must actually exercise the inner (CSV/PNO) atom path.
   REQUIRE(composite_inner_checked);
+}
+
+// The tabulated costs must be identical to what the cost functions compute from
+// the index sets, including the rounding of large products.
+TEST_CASE("tabulated subset costs equal the cost functions",
+          "[optimize][subset-costs]") {
+  using namespace sequant;
+  namespace o = opt::detail;
+  auto reg = std::make_shared<IndexBasisRegistry>(
+      *get_default_context().index_basis_registry());
+  mbpt::add_df_spaces(reg);
+  mbpt::add_ao_basis(reg, mbpt::Spin::any);
+  mbpt::add_pao_basis(reg, mbpt::Spin::any);
+  auto ctx_resetter =
+      set_scoped_default_context(get_default_context_snapshot().set(reg));
+  // large odd extents, so that the products are inexact in double
+  auto idxsz = [](Index const& ix) -> std::size_t {
+    auto const key = ix.space().base_key();
+    return key == L"i" ? 193 : key == L"a" ? 1931 : 58741;
+  };
+  std::function<double(Index const&, std::size_t)> const inner_pow =
+      [](Index const&, std::size_t k) -> double {
+    return 123.456 * static_cast<double>(k);
+  };
+
+  bool composites_checked = false;
+  auto check = [&]<typename Cost>(std::wstring const& term, Cost) {
+    auto prod = deserialize(term)->as<Product>();
+    std::vector<ExprPtr> ts;
+    for (auto&& f : prod.factors())
+      if (f->is<Tensor>()) ts.push_back(f);
+    TensorNetwork net{ts};
+    std::size_t const size = std::size_t{1} << ts.size();
+    container::vector<o::OptRes> results(size);
+    o::init_results(net, container::svector<Index>{}, results);
+    auto const open = [&](std::size_t n) -> IndexSet const& {
+      return results[n].indices;
+    };
+
+    auto const flops = o::flops_counter_as<Cost>(idxsz, inner_pow);
+    auto const memsize = o::memsize_counter_as<Cost>(idxsz, inner_pow);
+    o::SubsetCosts<std::decay_t<decltype(flops)>> flops_table;
+    o::SubsetCosts<std::decay_t<decltype(memsize)>> memsize_table;
+    flops_table.build(flops, ts.size(), open);
+    memsize_table.build(memsize, ts.size(), open);
+    REQUIRE(flops_table.tabulated);
+    for (std::size_t n = 1; n < size; ++n)
+      for (std::size_t lp = (n - 1) & n; lp; lp = (lp - 1) & n) {
+        std::size_t const rp = n ^ lp;
+        CAPTURE(term, n, lp, rp);
+        CHECK(flops_table(flops, open, lp, rp) ==
+              flops(open(lp), open(rp), open(n)));
+        CHECK(memsize_table(memsize, open, lp, rp) ==
+              memsize(open(lp), open(rp), open(n)));
+        if (flops_table.flops.has_composites(lp)) composites_checked = true;
+      }
+  };
+
+  for (std::wstring const& term :
+       {std::wstring(L"g{μ̃1;μ̃2;Κ1} C{a1<i1>;μ̃1} C{μ̃2;a2<i1,i2>} t{a1<i1>;i1}"),
+        std::wstring(L"g{i1,i2;a1,a2} t{a1,a3;i1,i3} t{a2,a4;i2,i4} "
+                     "g{i3,i4;a3,a5} t{a5,a6;i5,i6} g{i5,i6;a4,a6}")}) {
+    check(term, double{});
+    check(term, o::cost_t{});
+  }
+  REQUIRE(composites_checked);
 }
 
 TEST_CASE("prune-large-connected", "[optimize][pruning]") {
