@@ -2338,6 +2338,7 @@ SECTION("rules") {
     // {input, expected}
     const std::vector<std::pair<std::wstring, std::wstring>> rows = {
         {L"t{a1,a2;i1,i2} t{a3;i3}", L"t{a1,a2;i1,i2} t{a3;i3}"},
+        {L"t{a1,a2;i1,i2} g{a3;i3}", L"t{a1,a2;i1,i2} g{a3;i3}"},
         {L"t{a1,a2;i1,i2} g{i1,i2;a1,a2}",
          L"t{a1,a2;i1,i2} B{i1;;x_1} B{;a1;x_1} C{;;x_1,x_2} B{i2;;x_2} "
          L"B{;a2;x_2}"},

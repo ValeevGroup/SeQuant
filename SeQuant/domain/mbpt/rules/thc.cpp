@@ -91,7 +91,8 @@ ExprPtr tensor_hypercontract(ExprPtr const& expr, IndexSpace aux_space,
     result.scale(prod.scalar());
     size_t aux_ix = 0;
     for (auto&& f : prod.factors()) {
-      if (f->is<Tensor>() && f->as<Tensor>().label() == tensor_label) {
+      if (f->is<Tensor>() && f->as<Tensor>().label() == tensor_label &&
+          f->as<Tensor>().bra_rank() == 2 && f->as<Tensor>().ket_rank() == 2) {
         auto const& g = f->as<Tensor>();
         auto index1 = Index(aux_space, ++aux_ix);
         auto index2 = Index(aux_space, ++aux_ix);
