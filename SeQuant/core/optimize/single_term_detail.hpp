@@ -115,6 +115,7 @@ Cost cost_scaled(Cost const& c, double w) {
   if constexpr (std::is_floating_point_v<Cost>) {
     return c * w;
   } else {
+    if (!(w >= 0)) throw Exception("a cost weight must not be negative");
     if (w == 1.0 || !is_representable(c)) return c;
     if (w == std::floor(w)) return c * cost_ceil<Cost>(w);
     return cost_ceil<Cost>(c.template convert_to<double>() * w);

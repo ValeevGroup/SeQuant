@@ -226,7 +226,9 @@ std::optional<container::vector<typename Model::State>> solve_capped(
       }
     }
     if (!is_built[size - 1]) {
-      SEQUANT_ASSERT(cheapest_rejected);
+      // nothing was rejected only if sizes too large to tell apart misled the
+      // outer product rules: leave that to the exhaustive search
+      if (!cheapest_rejected) return std::nullopt;
       cap *= growth;
       if (cap < *cheapest_rejected) cap = *cheapest_rejected;
     }
@@ -1192,6 +1194,7 @@ struct PeakModel {
     auto const& root = st[full];
     Cost minpeak = root.front().peak;
     for (auto const& fp : root) minpeak = std::min(minpeak, fp.peak);
+    require_representable(minpeak);
     // an infinite tolerance puts no limit on the peak (and has no exact Cost)
     bool const any_peak = std::isinf(peak_flops_tolerance);
     Cost const thresh =
@@ -1200,7 +1203,8 @@ struct PeakModel {
             : cost_scaled<Cost>(minpeak, 1.0 + peak_flops_tolerance);
     int best = -1;
     for (int i = 0; i < static_cast<int>(root.size()); ++i)
-      if ((any_peak || root[i].peak <= thresh) &&
+      if (is_representable(root[i].peak) &&
+          (any_peak || root[i].peak <= thresh) &&
           (best < 0 || root[i].flops < root[best].flops ||
            (root[i].flops == root[best].flops &&
             root[i].peak < root[best].peak)))
