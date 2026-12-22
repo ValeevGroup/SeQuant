@@ -1676,6 +1676,12 @@ TEST_CASE("an intermediate has the slot variances of its factors",
     CAPTURE(toUtf8(std::wstring(expr)));
     REQUIRE(root(expr).slot_variances() == SlotVariances{.ket = {X}});
   }
+  for (const auto* expr :
+       {L"t{˅a_1;˄i_1}:N-N-N + u{˄a_1;˄i_1}:N-N-N + v{˅a_1;˄i_1}:N-N-N",
+        L"t{˅a_1;˄i_1}:N-N-N + v{˅a_1;˄i_1}:N-N-N + u{˄a_1;˄i_1}:N-N-N"}) {
+    CAPTURE(toUtf8(std::wstring(expr)));
+    REQUIRE(root(expr).slot_variances() == SlotVariances{.ket = {X}});
+  }
   for (const auto* expr : {L"t{˅a_1;˄i_1}:N-N-N + w{a_1;i_1}:N-N-N",
                            L"w{a_1;i_1}:N-N-N + t{˅a_1;˄i_1}:N-N-N"}) {
     CAPTURE(toUtf8(std::wstring(expr)));

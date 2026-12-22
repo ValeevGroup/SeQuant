@@ -27,7 +27,6 @@
 #include <range/v3/view/transform.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
@@ -710,21 +709,56 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
   // operand (see fold_left_to_node in binary_node.hpp: the accumulator is
   // always `l`), so every chain Sum node accumulates its left operand in
   // place -- see EvalExpr::accumulate_in_place.
+  // an index that two summands hold in slots of different variance; it has no
+  // variance in any Sum of the chain from then on
+  container::set<Index> clashing;
+  // a slot of a Sum has the variance of the summands that give its index one,
+  // and none if they differ
+  auto const variances_of_summands = [&clashing](Tensor const& left,
+                                                 Tensor const& right) {
+    return [&](auto const& b, auto const& k, auto const& a) {
+      SlotVariances result;
+      if (!left.slot_variances().specified() &&
+          !right.slot_variances().specified())
+        return result;
+      const SlotVariances l = left.slot_variances_of(b, k, a);
+      const SlotVariances r = right.slot_variances_of(b, k, a);
+      auto common = [&](SlotVarianceList SlotVariances::*list,
+                        auto const& indices) {
+        std::size_t slot = 0;
+        for (Index const& index : indices) {
+          const SlotVariance lv = (l.*list)[slot];
+          const SlotVariance rv = (r.*list)[slot];
+          constexpr auto unspecified = SlotVariance::Unspecified;
+          if (lv != unspecified && rv != unspecified && lv != rv)
+            clashing.insert(index);
+          const SlotVariance variance = lv != unspecified ? lv : rv;
+          if (variance != unspecified && !clashing.contains(index))
+            (result.*list).set(slot, variance);
+          ++slot;
+        }
+      };
+      common(&SlotVariances::bra, b);
+      common(&SlotVariances::ket, k);
+      common(&SlotVariances::aux, a);
+      return result;
+    };
+  };
+
   auto make_sum = [i = 0,                                        //
                    hs = imed_hashes(hvals) | ranges::to_vector,  //
-                   all_tensors,
-                   &opts](EvalExpr const& left,
-                          EvalExpr const& right) mutable -> EvalExpr {
+                   all_tensors, &opts, &variances_of_summands](
+                      EvalExpr const& left,
+                      EvalExpr const& right) mutable -> EvalExpr {
     auto h = ranges::at(hs, ++i);
     if (all_tensors) {
       auto const& t = left.as_tensor();
-      // laid out as the left summand, with the variances of both
-      const std::array summands{&t, &right.as_tensor()};
+      // laid out as the left summand
       EvalExpr result{EvalOp::Sum,         //
                       ResultType::Tensor,  //
                       detail::make_tensor_wo_symmetries(
                           opts, bra(t.bra()), ket(t.ket()), aux(t.aux()),
-                          detail::variances_of_indices_of(summands)),
+                          variances_of_summands(t, right.as_tensor())),
                       left.canon_indices(),  //
                       1,                     //
                       h,                     //
