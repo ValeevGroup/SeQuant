@@ -27,6 +27,7 @@
 #include <range/v3/view/transform.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
@@ -114,6 +115,42 @@ ExprPtr make_tensor_wo_symmetries(const BinarizationOptions& opts, bra<Bra>&& b,
 auto variances_of_indices_of(Tensor const& t) {
   return [&t](auto const& b, auto const& k, auto const& a) {
     return t.slot_variances_of(b, k, a);
+  };
+}
+
+/// @param tensors a range of pointers to Tensor objects
+/// @return a function that gives an intermediate made of the indices of
+/// @p tensors the variances of its slots: each index brings the variance of
+/// its slot of a tensor, and one that tensors hold in slots of different
+/// variance has none
+template <std::ranges::forward_range Tensors>
+auto variances_of_indices_of(Tensors const& tensors) {
+  return [&tensors](auto const& b, auto const& k, auto const& a) {
+    container::svector<SlotVariances> sources;
+    for (Tensor const* t : tensors)
+      if (t->slot_variances().specified())
+        sources.push_back(t->slot_variances_of(b, k, a));
+    SlotVariances result;
+    auto common = [&](SlotVarianceList SlotVariances::*list, std::size_t size) {
+      for (std::size_t slot = 0; slot != size; ++slot) {
+        SlotVariance variance = SlotVariance::Unspecified;
+        bool differ = false;
+        for (auto const& source : sources) {
+          const SlotVariance other = (source.*list)[slot];
+          if (other == SlotVariance::Unspecified) continue;
+          if (variance == SlotVariance::Unspecified)
+            variance = other;
+          else if (variance != other)
+            differ = true;
+        }
+        if (variance != SlotVariance::Unspecified && !differ)
+          (result.*list).set(slot, variance);
+      }
+    };
+    common(&SlotVariances::bra, std::ranges::size(b));
+    common(&SlotVariances::ket, std::ranges::size(k));
+    common(&SlotVariances::aux, std::ranges::size(a));
+    return result;
   };
 }
 
@@ -675,17 +712,22 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
   // place -- see EvalExpr::accumulate_in_place.
   auto make_sum = [i = 0,                                        //
                    hs = imed_hashes(hvals) | ranges::to_vector,  //
-                   all_tensors, &opts](EvalExpr const& left,
-                                       EvalExpr const&) mutable -> EvalExpr {
+                   all_tensors,
+                   &opts](EvalExpr const& left,
+                          EvalExpr const& right) mutable -> EvalExpr {
     auto h = ranges::at(hs, ++i);
     if (all_tensors) {
       auto const& t = left.as_tensor();
-      EvalExpr result{EvalOp::Sum,                                 //
-                      ResultType::Tensor,                          //
-                      detail::make_tensor_wo_symmetries(t, opts),  //
-                      left.canon_indices(),                        //
-                      1,                                           //
-                      h,                                           //
+      // laid out as the left summand, with the variances of both
+      const std::array summands{&t, &right.as_tensor()};
+      EvalExpr result{EvalOp::Sum,         //
+                      ResultType::Tensor,  //
+                      detail::make_tensor_wo_symmetries(
+                          opts, bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                          detail::variances_of_indices_of(summands)),
+                      left.canon_indices(),  //
+                      1,                     //
+                      h,                     //
                       nullptr};
       result.set_accumulate_in_place(true);
       return result;

@@ -1637,6 +1637,21 @@ TEST_CASE("an intermediate has the slot variances of its factors",
     REQUIRE(!t.slot_variances().specified());
   }
 
+  // so does a slot of a sum whose summands differ in its variance, whatever
+  // their order; a summand without a variance in the slot does not count
+  for (const auto* expr :
+       {L"t{˅a_1;˄i_1}:N-N-N + u{˄a_1;˄i_1}:N-N-N + w{a_1;˄i_1}:N-N-N",
+        L"w{a_1;˄i_1}:N-N-N + u{˄a_1;˄i_1}:N-N-N + t{˅a_1;˄i_1}:N-N-N"}) {
+    CAPTURE(toUtf8(std::wstring(expr)));
+    REQUIRE(root(expr).slot_variances() == SlotVariances{.ket = {X}});
+  }
+  for (const auto* expr : {L"t{˅a_1;˄i_1}:N-N-N + w{a_1;i_1}:N-N-N",
+                           L"w{a_1;i_1}:N-N-N + t{˅a_1;˄i_1}:N-N-N"}) {
+    CAPTURE(toUtf8(std::wstring(expr)));
+    REQUIRE(root(expr).slot_variances() ==
+            SlotVariances{.bra = {C}, .ket = {X}});
+  }
+
   // tensors without variances make intermediates without
   REQUIRE(!root(L"t{a_2;i_1} * g{i_1;a_1}").slot_variances().specified());
 }
