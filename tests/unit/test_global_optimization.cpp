@@ -485,3 +485,26 @@ TEST_CASE("global optimization through optimize()", "[optimize][global]") {
     REQUIRE_FALSE(*ordered == *unordered);
   }
 }
+
+TEST_CASE("sums that differ only in the order of their slots",
+          "[optimize][global]") {
+  using namespace sequant;
+  // The second sum is the first one with the opposite sign; both have the same
+  // placeholder indices up to the order of the slots
+  const ExprPtr original = deserialize(
+      L"C{i1;i2}:N-S-S (A{a1;a2}:N-S-S - A{a2;a1}:N-S-S)"
+      L" (A{a2;a1}:N-S-S - A{a1;a2}:N-S-S)");
+  std::vector<ExprPtr> roots{original->clone()};
+  optimize_jointly(roots);
+
+  const auto contains = [](const auto& self, const ExprPtr& expr,
+                           const ExprPtr& sought) -> bool {
+    if (*expr == *sought) return true;
+    if (expr.is<Product>() || expr.is<Sum>())
+      for (const auto& f : *expr)
+        if (self(self, f, sought)) return true;
+    return false;
+  };
+  for (const auto& sum : original.as<Product>().factors())
+    if (sum.is<Sum>()) REQUIRE(contains(contains, roots.front(), sum));
+}

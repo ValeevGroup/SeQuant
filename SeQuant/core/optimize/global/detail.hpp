@@ -51,6 +51,8 @@ struct Term {
   ExprPtr result;
   /// Labels of the placeholders in result, in the order of Node::children
   std::vector<std::wstring> sub_labels;
+  /// The placeholder tensors in result, parallel to sub_labels
+  std::vector<ExprPtr> sub_placeholders;
   /// Nodes of the current factorization (pre-order) from the cost model
   std::vector<detail::SubnetPool::Entry> nodes;
   /// The nodes this term pays for, i.e. computes (and their costs)

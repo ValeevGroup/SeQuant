@@ -31,6 +31,14 @@ std::wstring tensor_key(const Tensor& t) {
   return key;
 }
 
+/// The label of \p t and its slots in their order
+std::wstring slot_key(const Tensor& t) {
+  std::wstring key(t.label());
+  for (const Index& i : t.braketaux())
+    key += L"," + std::wstring(i.nonnull() ? i.full_label() : L"");
+  return key;
+}
+
 /// A sum of the same tensor in different index orders (with coefficients) in a
 /// form that does not depend on the names of the indices
 struct PermutationSum {
@@ -176,8 +184,9 @@ class Collector {
 
       container::svector<ExprPtr> tensors, scalars;
       std::vector<std::pair<std::wstring, ExprPtr>> subs;
+      container::svector<ExprPtr> placeholders;
       Product::scalar_type prefactor = 1;
-      flatten(expr, tensors, scalars, subs, prefactor);
+      flatten(expr, tensors, scalars, subs, placeholders, prefactor);
 
       container::svector<ExprPtr> factors;
       for (auto& f : tensors) factors.push_back(f);
@@ -189,6 +198,7 @@ class Collector {
         term.sub_labels.push_back(label);
         term.sub_exprs.push_back(sum);
       }
+      term.sub_placeholders.assign(placeholders.begin(), placeholders.end());
       ExprPtr product = ex<Product>(Product{
           prefactor, factors.begin(), factors.end(), Product::Flatten::No});
       term.result = product;
@@ -210,6 +220,7 @@ class Collector {
   void flatten(const ExprPtr& expr, container::svector<ExprPtr>& tensors,
                container::svector<ExprPtr>& scalars,
                std::vector<std::pair<std::wstring, ExprPtr>>& subs,
+               container::svector<ExprPtr>& placeholders,
                Product::scalar_type& prefactor) {
     if (is_tensor_factor(*expr)) {
       tensors.push_back(expr);
@@ -217,7 +228,7 @@ class Collector {
       const Product& prod = expr->as<Product>();
       prefactor *= prod.scalar();
       for (const ExprPtr& f : prod.factors())
-        flatten(f, tensors, scalars, subs, prefactor);
+        flatten(f, tensors, scalars, subs, placeholders, prefactor);
     } else if (expr->is<Sum>()) {
       if (auto perm = as_permutation_sum(expr)) {
         // Equal sums have equal placeholders whatever their indices are called
@@ -226,6 +237,7 @@ class Collector {
         const Tensor& ref = perm->reference;
         tensors.push_back(
             ex<Tensor>(label, bra(ref.bra()), ket(ref.ket()), aux(ref.aux())));
+        placeholders.push_back(tensors.back());
         subs.emplace_back(label, expr);
       } else {
         const std::wstring label =
@@ -234,6 +246,7 @@ class Collector {
         auto idxs = get_unique_indices(expr);
         tensors.push_back(
             ex<Tensor>(label, bra(idxs.bra), ket(idxs.ket), aux(idxs.aux)));
+        placeholders.push_back(tensors.back());
         subs.emplace_back(label, expr);
       }
     } else if (expr->is_scalar()) {
@@ -313,21 +326,17 @@ ExprPtr rebuild(const Structure& s, std::size_t n) {
     case Node::Kind::Term: {
       const Term& term = s.terms[node.term];
       if (term.sub_labels.empty()) return term.result;
-      // Equal sums share the label of their placeholder, so the indices tell
-      // the occurrences apart
+      // Equal sums share the label of their placeholder, so the slots tell the
+      // occurrences apart
       std::unordered_map<std::wstring, ExprPtr> subs;
-      for (std::size_t i = 0; i < term.sub_labels.size(); ++i) {
-        ExprPtr sub = rebuild(s, node.children[i]);
-        const auto idxs = get_unique_indices(term.sub_exprs[i]);
-        const ExprPtr placeholder = ex<Tensor>(
-            term.sub_labels[i], bra(idxs.bra), ket(idxs.ket), aux(idxs.aux));
-        subs.emplace(tensor_key(placeholder->as<Tensor>()), std::move(sub));
-      }
+      for (std::size_t i = 0; i < term.sub_labels.size(); ++i)
+        subs.emplace(slot_key(term.sub_placeholders[i]->as<Tensor>()),
+                     rebuild(s, node.children[i]));
       ExprPtr result = term.result.clone();
       result->visit(
           [&subs](ExprPtr& out) {
             if (!out->is<Tensor>()) return;
-            auto it = subs.find(tensor_key(out->as<Tensor>()));
+            auto it = subs.find(slot_key(out->as<Tensor>()));
             if (it != subs.end()) out = it->second.clone();
           },
           /* atoms_only = */ true);
