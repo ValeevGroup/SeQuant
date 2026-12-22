@@ -290,6 +290,26 @@ TEST_CASE("sums of permuted tensors in one product", "[optimize][global]") {
   }
 }
 
+TEST_CASE("the sum factor of a fusion is sized by inner_pow",
+          "[optimize][global][osv]") {
+  using namespace sequant;
+  // the integer extent hook must never be asked for a composite index
+  OptimizeOptions opts = global_options();
+  opts.idx_to_extent = [](const Index& ix) -> std::size_t {
+    if (ix.has_proto_indices())
+      throw Exception("integer extent asked for a composite");
+    return 10;
+  };
+  opts.inner_pow = [](const Index&, std::size_t) -> double { return 7.0; };
+  opts.global->fuse_permuted_terms = true;
+  opts.global->sum_element_cost = 0;
+  std::vector<ExprPtr> roots{
+      deserialize(L" + 4 A{a3;a2} T1{a2;i2} g{i2,i1;a3,a1<i1,i2>}"
+                  L" - 2 A{a3;a2} T1{a2;i2} g{i1,i2;a3,a1<i1,i2>}")};
+  const auto report = optimize_jointly(roots, opts);
+  REQUIRE(report.n_terms >= 2);
+}
+
 TEST_CASE("fusion without sharing", "[optimize][global]") {
   using namespace sequant;
   const std::size_t method_index =

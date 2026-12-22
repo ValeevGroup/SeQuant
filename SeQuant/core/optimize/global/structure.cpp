@@ -303,9 +303,11 @@ class Collector {
 /// summand and once more per distinct tensor among the summands
 cost_t sum_cost(const ExprPtr& sum, const Tensor& placeholder,
                 const OptimizeOptions& opts, std::size_t sum_element_cost) {
-  cost_t size = 1;
+  container::svector<Index> slots;
   for (const Index& idx : placeholder.braketaux())
-    if (idx.nonnull()) size *= static_cast<cost_t>(opts.idx_to_extent(idx));
+    if (idx.nonnull()) slots.push_back(idx);
+  const cost_t size = inner_aware_volume<cost_t>(
+      tot_indices<IndexSet>(slots), opts.idx_to_extent, opts.inner_pow);
   std::unordered_set<std::wstring> tensors;
   std::size_t summands = 0;
   for (const ExprPtr& term : sum->as<Sum>().summands()) {
