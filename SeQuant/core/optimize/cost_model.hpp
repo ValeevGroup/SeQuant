@@ -137,8 +137,11 @@ class OuterProductRules {
 /// equal those of solve_single_term. If \p Model provides outer_rules(ctx),
 /// those are applied too: the cost is still that of solve_single_term, the tree
 /// may be another one of that cost.
+///
+/// \returns nothing if, with most subsets being built, pairing them up costs
+/// far more than solve_single_term
 template <class Model>
-container::vector<typename Model::State> solve_capped(
+std::optional<container::vector<typename Model::State>> solve_capped(
     Model const& m, TensorNetwork const& network,
     typename Model::Context& ctx) {
   auto const nt = network.tensors().size();
@@ -165,11 +168,19 @@ container::vector<typename Model::State> solve_capped(
   auto cap = m.initial_cap();
   // the splits of the subsets being built, as (subset, lp)
   container::vector<std::pair<size_t, size_t>> splits;
+  // the pairs one pass may look at and the splits it may hold at a time
+  size_t pair_budget = 4;
+  for (size_t t = 0; t < nt; ++t) pair_budget *= 3;
+  constexpr size_t max_splits = size_t{1} << 22;
   while (!is_built[size - 1]) {
     std::optional<decltype(cap)> cheapest_rejected;
+    size_t pairs = 0;
     for (size_t c = 2; c <= nt; ++c) {
       splits.clear();
-      for (size_t d = 1; 2 * d <= c; ++d)
+      for (size_t d = 1; 2 * d <= c; ++d) {
+        pairs += built[d].size() * built[c - d].size();
+        if (pairs > pair_budget || splits.size() > max_splits)
+          return std::nullopt;
         for (size_t a : built[d])
           for (size_t b : built[c - d]) {
             size_t const n = a | b;
@@ -184,6 +195,7 @@ container::vector<typename Model::State> solve_capped(
             else if (!cheapest_rejected || cost < *cheapest_rejected)
               cheapest_rejected = cost;
           }
+      }
       // relax in the order of solve_single_term, which decides ties
       std::sort(splits.begin(), splits.end());
       for (size_t i = 0; i < splits.size();) {
@@ -243,7 +255,8 @@ EvalSequence run_single_term_opt(Model const& m, TensorNetwork const& network,
     auto st = [&] {
       if constexpr (requires { m.capped(); }) {
         if (m.capped() && capping_pays(nt, m.prune_outer_products))
-          return solve_capped(m, network, ctx);
+          if (auto capped = solve_capped(m, network, ctx))
+            return std::move(*capped);
       }
       return solve_single_term(m, network, tidxs, ctx);
     }();
@@ -442,7 +455,8 @@ struct AdditiveModel {
   /// which may be negative
   bool capped() const {
     return !pool && !subnet_cse && volatile_weight >= 0.0 &&
-           footprint_weight >= 0.0 &&
+           std::isfinite(volatile_weight) && footprint_weight >= 0.0 &&
+           std::isfinite(footprint_weight) &&
            requires(SubsetCosts<CostFn> const& c) { c.min_growth(); };
   }
 
@@ -899,7 +913,8 @@ struct PeakModel {
   /// Whether run_single_term_opt may use solve_capped, which finds the
   /// fewest flops: only if they decide first, and every subset is computed
   bool capped() const {
-    return !pool && !SubnetCSE && perf_first && volatile_weight >= 0.0;
+    return !pool && !SubnetCSE && perf_first && volatile_weight >= 0.0 &&
+           std::isfinite(volatile_weight);
   }
 
   Cost initial_cap() const { return Cost(1); }
@@ -915,7 +930,8 @@ struct PeakModel {
     auto const fewest = [](State const& st) {
       return std::ranges::min_element(st, {}, &FrontPoint::flops)->flops;
     };
-    return contraction_cost(ctx, lp, rp) + fewest(lp_st) + fewest(rp_st);
+    // summed in the order of relax, so that the rounding is the same
+    return fewest(lp_st) + fewest(rp_st) + contraction_cost(ctx, lp, rp);
   }
 
   /// The secondary (tie-break) cost of contracting \p lp with \p rp: roofline

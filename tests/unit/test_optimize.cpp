@@ -4256,7 +4256,10 @@ TEST_CASE("capped and exhaustive single-term DP agree", "[optimize][capping]") {
       REQUIRE(model.capped());
       auto ctx = model.build_context(net, targets);
       auto const exhaustive = o::solve_single_term(model, net, targets, ctx);
-      auto const capped = o::solve_capped(model, net, ctx);
+      auto const found = o::solve_capped(model, net, ctx);
+      // no fallback to the exhaustive search for networks this small
+      REQUIRE(found);
+      auto const& capped = *found;
       CAPTURE(sample, nt, prune, footprint_weight);
       CHECK(capped.back().ops == exhaustive.back().ops);
       if (model.outer_rules(ctx))
@@ -4273,7 +4276,10 @@ TEST_CASE("capped and exhaustive single-term DP agree", "[optimize][capping]") {
       REQUIRE(model.capped());
       auto ctx = model.build_context(net, targets);
       auto const exhaustive = o::solve_single_term(model, net, targets, ctx);
-      auto const capped = o::solve_capped(model, net, ctx);
+      auto const found = o::solve_capped(model, net, ctx);
+      // no fallback to the exhaustive search for networks this small
+      REQUIRE(found);
+      auto const& capped = *found;
       CAPTURE(sample, nt, prune);
       CHECK(model.reconstruct(ctx, capped) ==
             model.reconstruct(ctx, exhaustive));
