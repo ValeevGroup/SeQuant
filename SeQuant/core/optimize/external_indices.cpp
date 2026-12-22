@@ -16,6 +16,15 @@ IndexSet used_atoms(Expr const& expr) {
   return get_used_indices<IndexSet>(expr);
 }
 
+IndexSet exposed_atoms(ExprPtr const& expr) {
+  const auto groups = get_unique_indices(expr);
+  IndexSet atoms;
+  carried_atoms(atoms, groups.bra);
+  carried_atoms(atoms, groups.ket);
+  carried_atoms(atoms, groups.aux);
+  return atoms;
+}
+
 ExprPtr placeholder_tensor(std::wstring label, ExprPtr const& factor,
                            IndexSet const& rest, IndexSet const* externals) {
   auto groups = get_unique_indices(factor);

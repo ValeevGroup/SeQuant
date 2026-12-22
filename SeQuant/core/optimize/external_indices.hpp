@@ -16,6 +16,11 @@ IndexSet head_indices(ResultExpr const& result);
 /// \returns the indices and protoindices that \p expr uses
 IndexSet used_atoms(Expr const& expr);
 
+/// \returns the indices and protoindices that \p expr exposes to the other
+///          factors of a product: those it uses once, not those contracted
+///          within it
+IndexSet exposed_atoms(ExprPtr const& expr);
+
 /// \brief A tensor that stands in for \p factor (a non-tensor factor of a
 ///        product, such as a Sum) while the tensor factors of the product are
 ///        ordered.
@@ -27,7 +32,7 @@ IndexSet used_atoms(Expr const& expr);
 ///
 /// \param label     Label of the tensor
 /// \param factor    The factor to be replaced
-/// \param rest      The atoms used by the other factors of the product
+/// \param rest      The atoms exposed by the other factors of the product
 /// \param externals The external indices of the product, if known
 ExprPtr placeholder_tensor(std::wstring label, ExprPtr const& factor,
                            IndexSet const& rest, IndexSet const* externals);

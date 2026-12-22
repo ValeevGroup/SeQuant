@@ -260,8 +260,9 @@ ExprPtr opt_mixed_product(Product const& prod, OptimizeOptions const& opts,
     } else {
       non_tensors[i] = f;
       IndexSet rest;
-      for (std::size_t j = 0; j < prod.size(); ++j)
-        if (j != i) rest.merge(opt::used_atoms(*prod.factor(j)));
+      if (externals)
+        for (std::size_t j = 0; j < prod.size(); ++j)
+          if (j != i) rest.merge(opt::exposed_atoms(prod.factor(j)));
       new_factors.emplace_back(opt::placeholder_tensor(
           std::wstring(placeholder_label_prefix) + std::to_wstring(i), f, rest,
           externals));
@@ -536,7 +537,6 @@ namespace {
 opt::GlobalOptimizationReport optimize_jointly(
     std::vector<ExprPtr>& roots, OptimizeOptions const& opts,
     std::vector<IndexSet> const& externals) {
-  SEQUANT_ASSERT(externals.empty() || externals.size() == roots.size());
   // the output must not share nodes with the input
   for (ExprPtr& root : roots) root = root->clone();
   auto report = opt::detail::global::optimize_jointly(roots, opts, externals);

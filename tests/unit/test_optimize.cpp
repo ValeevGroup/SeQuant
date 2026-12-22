@@ -4958,6 +4958,22 @@ TEST_CASE("external indices of the head", "[optimize][externals]") {
     REQUIRE(first_pair_is(optimized.as<Sum>().summand(0), L"B", L"C"));
   }
 
+  SECTION("a dummy index of a sum factor is not shared with the others") {
+    // both sums contract an index called i_9 within a summand
+    const auto prod = deserialize(
+        L"(A{i1;i9} B{i9;a1} + C{i1;a1}) (D{a1;i9} E{i9;i4} + F{a1;i4})");
+    const IndexSet kept = opt::head_indices(
+        deserialize<ResultExpr>(L"R{i1;i4} = A{i1;i2} B{i2;i4}"));
+    const auto& factors = prod.as<Product>().factors();
+    const auto stand_in = opt::placeholder_tensor(
+        L"P", factors[0], opt::exposed_atoms(factors[1]), &kept);
+    // i_1 and a_1 only
+    std::size_t n = 0;
+    for (const Index& ix : stand_in.as<Tensor>().braketaux())
+      if (ix.nonnull()) ++n;
+    REQUIRE(n == 2);
+  }
+
   SECTION("sum factors keep what the head and the other factors need") {
     // the sum factor uses a_5 twice in a summand, but the head keeps it
     auto mixed = deserialize<ResultExpr>(

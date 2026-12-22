@@ -189,8 +189,7 @@ class Collector {
       std::vector<std::pair<std::size_t, std::size_t>> deferred;
       Product::scalar_type prefactor = 1;
       flatten(expr, tensors, scalars, subs, placeholders, deferred, prefactor);
-      make_placeholders(tensors, scalars, subs, placeholders, deferred,
-                        externals);
+      make_placeholders(tensors, subs, placeholders, deferred, externals);
 
       container::svector<ExprPtr> factors;
       for (auto& f : tensors) factors.push_back(f);
@@ -274,23 +273,22 @@ class Collector {
   /// \p deferred (positions in both) by the stand-ins of the sums
   void make_placeholders(
       container::svector<ExprPtr>& tensors,
-      const container::svector<ExprPtr>& scalars,
       const std::vector<std::pair<std::wstring, ExprPtr>>& subs,
       container::svector<ExprPtr>& placeholders,
       const std::vector<std::pair<std::size_t, std::size_t>>& deferred,
       const IndexSet* externals) {
     for (const auto& [pos, sub] : deferred) {
       IndexSet rest;
-      for (std::size_t k = 0; k < tensors.size(); ++k)
-        if (k != pos) {
-          // a stand-in of another sum is replaced by the sum itself
-          const auto other = std::ranges::find_if(
-              deferred, [k](const auto& d) { return d.first == k; });
-          rest.merge(used_atoms(other == deferred.end()
-                                    ? *tensors[k]
-                                    : *subs[other->second].second));
-        }
-      for (const ExprPtr& f : scalars) rest.merge(used_atoms(*f));
+      if (externals)
+        for (std::size_t k = 0; k < tensors.size(); ++k)
+          if (k != pos) {
+            // a stand-in of another sum is replaced by the sum itself
+            const auto other = std::ranges::find_if(
+                deferred, [k](const auto& d) { return d.first == k; });
+            rest.merge(exposed_atoms(other == deferred.end()
+                                         ? tensors[k]
+                                         : subs[other->second].second));
+          }
       placeholders[sub] = placeholder_tensor(subs[sub].first, subs[sub].second,
                                              rest, externals);
       tensors[pos] = placeholders[sub];
