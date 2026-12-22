@@ -232,6 +232,14 @@ the two bases. ``make_overlap()``, ``make_kronecker()`` and ``make_identity()`` 
 variances, and the overlap otherwise. Without variances the
 metric of an orthonormal basis is the Kronecker delta and that of a basis with a general metric is the overlap.
 
+The Kronecker delta ``δ`` itself always denotes the array with ones on the diagonal, whatever the variances of its slots. It is a form
+of the metric only with one covariant and one contravariant slot within one linearly independent basis, where
+:math:`\mathbf{S}^{-1} \mathbf{S}` is that array; a ``δ`` with slots of one variance, or without variances, over a basis with a
+general metric is not the overlap or its inverse (those are written ``s``), and a product that contains it is not invariant under a
+change of basis. If the basis is linearly dependent, :math:`\mathbf{S}^{-1}` stands for a generalized inverse and the mixed form of
+the metric is the projector on the span of the basis, which acts as the identity on the covariant components of any tensor, and on
+contravariant components only if they are chosen within its range.
+
 .. literalinclude:: /examples/user/tensors.cpp
    :language: cpp
    :start-after: start-snippet-4
