@@ -248,6 +248,38 @@ inline SlotVariance opposite(SlotVariance variance) {
   return SlotVariance::Unspecified;
 }
 
+/// The variance that slots agree on: that of the slots that have one, and
+/// none if they differ or no slot has one.
+class CommonSlotVariance {
+ public:
+  /// accounts for a slot of variance @p variance
+  constexpr void add(SlotVariance variance) {
+    if (variance == SlotVariance::Unspecified) return;
+    if (variance_ == SlotVariance::Unspecified)
+      variance_ = variance;
+    else if (variance_ != variance)
+      differ_ = true;
+  }
+
+  /// @return true if a slot that has a variance was added
+  constexpr bool specified() const {
+    return variance_ != SlotVariance::Unspecified;
+  }
+
+  /// @return true if two of the slots added have different variances
+  constexpr bool differ() const { return differ_; }
+
+  /// @return the variance of the slots added that have one;
+  /// SlotVariance::Unspecified if there are none or they differ()
+  constexpr SlotVariance get() const {
+    return differ_ ? SlotVariance::Unspecified : variance_;
+  }
+
+ private:
+  SlotVariance variance_ = SlotVariance::Unspecified;
+  bool differ_ = false;
+};
+
 /// the variances of the slots of one type (bra, ket or aux) of a tensor, in
 /// slot order; holds up to #max_size slots
 ///

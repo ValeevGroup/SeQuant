@@ -73,31 +73,19 @@ template <typename Slots, typename Bra, typename Ket, typename Aux>
 SlotVariances variances_of_indices(Slots &&slots, const Bra &bra,
                                    const Ket &ket, const Aux &aux) {
   constexpr auto unspecified = SlotVariance::Unspecified;
-  // the one variance of the slots seen so far
-  struct Common {
-    SlotVariance variance = unspecified;
-    bool differ = false;
-    void add(SlotVariance other) {
-      if (variance == unspecified)
-        variance = other;
-      else if (variance != other)
-        differ = true;
-    }
-    SlotVariance get() const { return differ ? unspecified : variance; }
-  };
   SlotVariances result;
   auto follow = [&slots](const auto &indices, SlotVarianceList &variances,
                          SlotType type) {
     std::size_t ordinal = 0;
     for (const Index &index : indices) {
-      Common same_type, any_type;
+      CommonSlotVariance same_type, any_type;
       for (const IndexSlot slot : slots) {
-        if (slot.variance() == unspecified || slot.index() != index) continue;
+        if (slot.index() != index) continue;
         any_type.add(slot.variance());
         if (slot.type() == type) same_type.add(slot.variance());
       }
       const SlotVariance variance =
-          same_type.variance != unspecified ? same_type.get() : any_type.get();
+          same_type.specified() ? same_type.get() : any_type.get();
       if (variance != unspecified) variances.set(ordinal, variance);
       ++ordinal;
     }

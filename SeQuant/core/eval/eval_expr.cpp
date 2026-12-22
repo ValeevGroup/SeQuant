@@ -132,18 +132,10 @@ auto variances_of_indices_of(Tensors const& tensors) {
     SlotVariances result;
     auto common = [&](SlotVarianceList SlotVariances::*list, std::size_t size) {
       for (std::size_t slot = 0; slot != size; ++slot) {
-        SlotVariance variance = SlotVariance::Unspecified;
-        bool differ = false;
-        for (auto const& source : sources) {
-          const SlotVariance other = (source.*list)[slot];
-          if (other == SlotVariance::Unspecified) continue;
-          if (variance == SlotVariance::Unspecified)
-            variance = other;
-          else if (variance != other)
-            differ = true;
-        }
-        if (variance != SlotVariance::Unspecified && !differ)
-          (result.*list).set(slot, variance);
+        CommonSlotVariance common;
+        for (auto const& source : sources) common.add((source.*list)[slot]);
+        if (common.get() != SlotVariance::Unspecified)
+          (result.*list).set(slot, common.get());
       }
     };
     common(&SlotVariances::bra, std::ranges::size(b));
@@ -727,14 +719,12 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
                         auto const& indices) {
         std::size_t slot = 0;
         for (Index const& index : indices) {
-          const SlotVariance lv = (l.*list)[slot];
-          const SlotVariance rv = (r.*list)[slot];
-          constexpr auto unspecified = SlotVariance::Unspecified;
-          if (lv != unspecified && rv != unspecified && lv != rv)
-            clashing.insert(index);
-          const SlotVariance variance = lv != unspecified ? lv : rv;
-          if (variance != unspecified && !clashing.contains(index))
-            (result.*list).set(slot, variance);
+          CommonSlotVariance both;
+          both.add((l.*list)[slot]);
+          both.add((r.*list)[slot]);
+          if (both.differ()) clashing.insert(index);
+          if (both.specified() && !clashing.contains(index))
+            (result.*list).set(slot, both.get());
           ++slot;
         }
       };
