@@ -2339,6 +2339,29 @@ SECTION("rules") {
                    ket{Index(L"a_1"), Index(L"a_2"), Index()});
     REQUIRE(sparse->as<Tensor>().bra_net_rank() == 2);
     REQUIRE(mbpt::density_fit(sparse, aux_space(), L"g", L"B") == sparse);
+
+    // over a real field a factor is bra<->ket symmetric, and the swap moves
+    // the variances with the indices
+    {
+      auto real_reg = sequant::mbpt::make_sr_spaces();
+      std::vector<std::wstring> keys;
+      for (const auto& space : *real_reg) keys.push_back(space.base_key());
+      for (const auto& key : keys)
+        if (!key.empty()) real_reg->field(key, Field::Real);
+      auto ctx = get_default_context();
+      ctx.set(real_reg);
+      const auto resetter = set_scoped_default_context(ctx);
+
+      auto fit = [&](std::wstring_view input) {
+        return mbpt::density_fit(deserialize(input), aux_space(), L"g", L"B");
+      };
+      const auto reference = fit(L"t{˄a1,a2;i1,˅i2} g{i1,˄i2;˅a1,a2}");
+      auto transposed = reference - fit(L"t{˄a1,a2;i1,˅i2} g{˅a1,a2;i1,˄i2}");
+      REQUIRE(simplify(transposed) == ex<Constant>(0));
+      auto variances_left_behind =
+          reference - fit(L"t{˄a1,a2;i1,˅i2} g{a1,˄a2;˅i1,i2}");
+      REQUIRE(simplify(variances_left_behind) != ex<Constant>(0));
+    }
   }
 
   SECTION("tensor-hypercontract") {
