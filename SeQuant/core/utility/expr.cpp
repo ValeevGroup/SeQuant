@@ -1085,9 +1085,7 @@ OpenSlots collect_bases_orthonormal_for_covariance(
       }
   } else if (const auto *tensor =
                  dynamic_cast<const AbstractTensor *>(expr.get())) {
-    const auto label = tensor->_label();
-    if (label == reserved::antisymm_label() || label == reserved::symm_label())
-      return open;
+    if (reserved::is_symmetrizer_label(tensor->_label())) return open;
     const SlotVariances variances = tensor->_slot_variances();
     auto add = [&](auto &&indices, SlotVarianceList list, SlotType type) {
       std::size_t slot = 0;

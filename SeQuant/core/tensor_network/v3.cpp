@@ -1557,8 +1557,7 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
         const Vertex &vertex = current_edge.vertex(v);
         const AbstractTensor &tensor = *tensors_[vertex.getTerminalIndex()];
         const auto label = tensor._label();
-        if (label == reserved::antisymm_label() ||
-            label == reserved::symm_label()) {
+        if (reserved::is_symmetrizer_label(label)) {
           permuted = true;
           continue;
         }
