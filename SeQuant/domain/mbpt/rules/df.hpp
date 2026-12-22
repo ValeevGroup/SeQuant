@@ -14,7 +14,9 @@ namespace sequant::mbpt {
 
 ///
 /// Converts the 4-center (2-electron integral) tensors into a (antisymmetrized)
-/// product of two rank-3 tensors.
+/// product of two rank-3 tensors. Each bra and ket slot of a factor has the
+/// variance (SlotVariance) of the slot of the decomposed tensor that its index
+/// comes from; the slots of the auxiliary index have none.
 ///
 /// \param expr The expression to be density-fit.
 /// \param aux_space The index space representing the auxiliary indices

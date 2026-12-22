@@ -2315,6 +2315,13 @@ SECTION("rules") {
         {L"t{a1,a2;i1,i2} g{i1,i2;a1,a2}:A",
          L"t{a1,a2;i1,i2} (B{i1;a1;x_1}:N-C-S B{i2;a2;x_1}:N-C-S "
          L"- B{i2;a1;x_1}:N-C-S B{i1;a2;x_1}:N-C-S)"},
+        // each slot of a factor has the variance of the slot of g that its
+        // index comes from
+        {L"t{˄a1,a2;i1,˅i2} g{i1,˄i2;˅a1,a2}",
+         L"t{˄a1,a2;i1,˅i2} B{i1;˅a1;x_1}:N-C-S B{˄i2;a2;x_1}:N-C-S"},
+        {L"t{˄a1,a2;i1,˅i2} g{i1,˄i2;˅a1,a2}:A",
+         L"t{˄a1,a2;i1,˅i2} (B{i1;˅a1;x_1}:N-C-S B{˄i2;a2;x_1}:N-C-S "
+         L"- B{˄i2;˅a1;x_1}:N-C-S B{i1;a2;x_1}:N-C-S)"},
     };
 
     for (const auto& [input, expected] : rows) {
@@ -2338,6 +2345,15 @@ SECTION("rules") {
          L"t{a1,a2;i1,i2} (B{i1;;x_1} B{;a1;x_1} C{;;x_1,x_2} B{i2;;x_2} "
          L"B{;a2;x_2}"
          L" - B{i2;;x_1} B{;a1;x_1} C{;;x_1,x_2} B{i1;;x_2} B{;a2;x_2})"},
+        // each slot of a factor has the variance of the slot of g that its
+        // index comes from
+        {L"t{˄a1,a2;i1,˅i2} g{i1,˄i2;˅a1,a2}",
+         L"t{˄a1,a2;i1,˅i2} B{i1;;x_1} B{;˅a1;x_1} C{;;x_1,x_2} "
+         L"B{˄i2;;x_2} B{;a2;x_2}"},
+        {L"t{˄a1,a2;i1,˅i2} g{i1,˄i2;˅a1,a2}:A",
+         L"t{˄a1,a2;i1,˅i2} (B{i1;;x_1} B{;˅a1;x_1} C{;;x_1,x_2} "
+         L"B{˄i2;;x_2} B{;a2;x_2}"
+         L" - B{˄i2;;x_1} B{;˅a1;x_1} C{;;x_1,x_2} B{i1;;x_2} B{;a2;x_2})"},
     };
 
     for (const auto& [input, expected] : rows) {

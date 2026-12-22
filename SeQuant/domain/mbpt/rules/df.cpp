@@ -29,30 +29,25 @@ ExprPtr density_fit_impl(Tensor const& tnsr, Index const& aux_idx,
   // intermediate. The concrete BraKetSymmetry (Symm vs Conjugate) is derived
   // from the bra/ket indices' IndexBasis::field() (see sequant::base_field)
   // when the Tensor is built.
-  auto t1 = ex<Tensor>(factor_label, bra({ranges::front(tnsr.bra())}),
-                       ket({ranges::front(tnsr.ket())}), aux({aux_idx}),
-                       Symmetry::Nonsymm, Hermiticity::Hermitian,
-                       ColumnSymmetry::Symm);
+  //
+  // Each index brings the variance of its slot with it. The fitting index is
+  // new and summed over the two factors only; its slots get no variance.
+  const SlotVariances variances = tnsr.slot_variances();
+  auto factor = [&](std::size_t bra_slot, std::size_t ket_slot) {
+    return ex<Tensor>(
+        factor_label, bra({tnsr.bra()[bra_slot]}), ket({tnsr.ket()[ket_slot]}),
+        aux({aux_idx}),
+        TensorSymmetries{.perm = Symmetry::Nonsymm,
+                         .hermiticity = Hermiticity::Hermitian,
+                         .column = ColumnSymmetry::Symm,
+                         .variance = {.bra = variances.bra[bra_slot],
+                                      .ket = variances.ket[ket_slot]}});
+  };
 
-  auto t2 = ex<Tensor>(factor_label, bra({ranges::back(tnsr.bra())}),
-                       ket({ranges::back(tnsr.ket())}), aux({aux_idx}),
-                       Symmetry::Nonsymm, Hermiticity::Hermitian,
-                       ColumnSymmetry::Symm);
+  if (tnsr.symmetry() == Symmetry::Antisymm)
+    return factor(0, 0) * factor(1, 1) - factor(1, 0) * factor(0, 1);
 
-  if (tnsr.symmetry() == Symmetry::Antisymm) {
-    auto t3 = ex<Tensor>(factor_label, bra({ranges::back(tnsr.bra())}),
-                         ket({ranges::front(tnsr.ket())}), aux({aux_idx}),
-                         Symmetry::Nonsymm, Hermiticity::Hermitian,
-                         ColumnSymmetry::Symm);
-
-    auto t4 = ex<Tensor>(factor_label, bra({ranges::front(tnsr.bra())}),
-                         ket({ranges::back(tnsr.ket())}), aux({aux_idx}),
-                         Symmetry::Nonsymm, Hermiticity::Hermitian,
-                         ColumnSymmetry::Symm);
-    return t1 * t2 - t3 * t4;
-  }
-
-  return t1 * t2;
+  return factor(0, 0) * factor(1, 1);
 }
 
 ExprPtr density_fit(ExprPtr const& expr, IndexSpace aux_space,

@@ -29,22 +29,32 @@ ExprPtr tensor_hypercontract_impl(Tensor const& tnsr, Index const& aux_idx_1,
                  && tnsr.ket_rank() == 2  //
                  && tnsr.aux_rank() == 0);
 
-  auto t1 = ex<Tensor>(factor_label, bra({ranges::front(tnsr.bra())}), ket(),
-                       aux({aux_idx_1}), particle_symmetric);
-  auto t2 = ex<Tensor>(factor_label, bra(), ket({ranges::front(tnsr.ket())}),
-                       aux({aux_idx_1}), particle_symmetric);
-  auto t3 = ex<Tensor>(factor_label, bra({ranges::back(tnsr.bra())}), ket(),
-                       aux({aux_idx_2}), particle_symmetric);
-  auto t4 = ex<Tensor>(factor_label, bra(), ket({ranges::back(tnsr.ket())}),
-                       aux({aux_idx_2}), particle_symmetric);
+  // Each index brings the variance of its slot with it. The two fitting
+  // indices are new and summed over the factors only; their slots get no
+  // variance.
+  const SlotVariances variances = tnsr.slot_variances();
+  auto bra_factor = [&](std::size_t slot, const Index& aux_idx) {
+    return ex<Tensor>(
+        factor_label, bra({tnsr.bra()[slot]}), ket(), aux({aux_idx}),
+        TensorSymmetries{.column = ColumnSymmetry::Symm,
+                         .variance = {.bra = variances.bra[slot]}});
+  };
+  auto ket_factor = [&](std::size_t slot, const Index& aux_idx) {
+    return ex<Tensor>(
+        factor_label, bra(), ket({tnsr.ket()[slot]}), aux({aux_idx}),
+        TensorSymmetries{.column = ColumnSymmetry::Symm,
+                         .variance = {.ket = variances.ket[slot]}});
+  };
+  auto t1 = bra_factor(0, aux_idx_1);
+  auto t2 = ket_factor(0, aux_idx_1);
+  auto t3 = bra_factor(1, aux_idx_2);
+  auto t4 = ket_factor(1, aux_idx_2);
   auto z = ex<Tensor>(aux_label, bra(), ket(), aux({aux_idx_1, aux_idx_2}),
                       particle_symmetric);
 
   if (tnsr.symmetry() == Symmetry::Antisymm) {
-    auto t1a = ex<Tensor>(factor_label, bra({ranges::back(tnsr.bra())}), ket(),
-                          aux({aux_idx_1}), particle_symmetric);
-    auto t3a = ex<Tensor>(factor_label, bra({ranges::front(tnsr.bra())}), ket(),
-                          aux({aux_idx_2}), particle_symmetric);
+    auto t1a = bra_factor(1, aux_idx_1);
+    auto t3a = bra_factor(0, aux_idx_2);
 
     return (t1 * t2 * z * t3 * t4) - (t1a * t2 * z * t3a * t4);
   }
