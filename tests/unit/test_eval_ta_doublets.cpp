@@ -1,7 +1,5 @@
 #include "test_eval_ta_fixtures.hpp"
 
-#include <TiledArray/pmap/user_pmap.h>
-
 #include <tuple>
 
 using namespace sequant::tests::eval_ta;
@@ -243,74 +241,6 @@ bool shares_tiles(ArrayT const& src, TA::TiledRange const& tr,
   src.world().gop.sum(n.data(), n.size());
   return n[0] > 0 && n[1] == 0;
 }
-
-/// The halves of the stored modes \p modes of \p arr exchanged, as a host's
-/// alias function does it for ResultTensorTA::time_reversed: the tile at a
-/// tile index is the partner tile across the middle of each such mode (its
-/// tile count / 2), shared, re-based onto this tile's range, on the rank
-/// that holds the partner. The tiling and the shape's norms carry over.
-template <typename ArrayT>
-ArrayT swap_alias(ArrayT const& arr, svector<std::size_t> const& modes) {
-  using value_type = typename ArrayT::value_type;
-  using shape_type = typename ArrayT::shape_type;
-  using index1_type = typename TA::Range::index1_type;
-  auto& world = arr.world();
-  auto const& tr = arr.trange();
-  TA::Range const tiles = tr.tiles_range();
-  svector<index1_type> half(tr.rank(), 0);
-  for (auto const m : modes) {
-    REQUIRE(tr.dim(m).tile_extent() % 2 == 0);
-    half[m] = static_cast<index1_type>(tr.dim(m).tile_extent() / 2);
-  }
-  auto const partner = [half, modes, tiles](std::size_t ord) {
-    auto idx = tiles.idx(ord);
-    for (auto const m : modes)
-      idx[m] = idx[m] < half[m] ? idx[m] + half[m] : idx[m] - half[m];
-    return static_cast<std::size_t>(tiles.ordinal(idx));
-  };
-  shape_type shape;
-  if constexpr (!shape_type::is_dense()) {
-    auto const& src_norms = arr.shape().data();
-    TA::Tensor<typename shape_type::value_type> norms(tiles, 0);
-    for (std::size_t ord = 0; ord != tiles.volume(); ++ord)
-      norms.data()[ord] = src_norms.data()[partner(ord)];
-    shape = shape_type(norms, tr, /*do_not_scale=*/true);
-  }
-  auto const src_pmap = arr.pmap();
-  auto const owner = [src_pmap, partner](std::size_t ord) {
-    return src_pmap->owner(partner(ord));
-  };
-  std::size_t n_local = 0;
-  for (std::size_t ord = 0; ord != tiles.volume(); ++ord)
-    if (owner(ord) == world.rank()) ++n_local;
-  auto pmap = std::make_shared<TA::detail::UserPmap>(world, tiles.volume(),
-                                                     n_local, owner);
-  ArrayT dst(world, tr, shape, pmap);
-  for (auto it = pmap->begin(); it != pmap->end(); ++it) {
-    auto const ord = *it;
-    if (dst.is_zero(ord)) continue;
-    auto const range = tr.make_tile_range(ord);
-    dst.set(ord, world.taskq.add(
-                     [range](value_type const& src) -> value_type {
-                       value_type out = src;
-                       typename TA::Range::index_type shift(range.rank());
-                       for (std::size_t d = 0; d < range.rank(); ++d)
-                         shift[d] =
-                             static_cast<index1_type>(range.lobound(d)) -
-                             static_cast<index1_type>(out.range().lobound(d));
-                       out.shift_to(shift);
-                       return out;
-                     },
-                     arr.find(partner(ord))));
-  }
-  return dst;
-}
-
-/// the alias function the time reversals of these tests take
-inline auto const swap_halves = [](auto const& arr,
-                                   svector<std::size_t> const& modes) {
-  return swap_alias(arr, modes);
-};
 
 auto annot2(std::string pre, std::string post) {
   return std::array<std::any, 2>{std::move(pre), std::move(post)};
@@ -1099,4 +1029,364 @@ TEST_CASE("ordered_doublet_loop_ta", "[eval][ordered-executor][doublet]") {
   double const rel = TA::norm2(diff) / TA::norm2(ref);
   INFO("relative L2 diff = " << rel);
   CHECK(rel < 1e-10);
+}
+
+// The halves of a doublet block (Result::doublet_half) and the doublet block
+// joined from its two halves (Result::join_doublet): a half is a view of the
+// block's tiles, the up half the plain slice of the up block, the down half
+// the down block's, following the up half in the block's coordinates; the
+// join is laid out as the doublet slice and copies no tile of a held half.
+TEMPLATE_TEST_CASE("ta_doublet_half_and_join", "[eval][ta][doublet]",
+                   TA::TSpArrayD, TA::TArrayD) {
+  using ArrayT = TestType;
+  using ResultT = sequant::ResultTensorTA<ArrayT>;
+  using sequant::eval_result;
+  using sequant::ResultPtr;
+  auto& world = TA::get_default_world();
+  std::string const ann = "p,q,r";
+  ArrayT const A = make_flat<ArrayT>(world, tr_pqr, zero_tiles);
+  ResultPtr const rA = eval_result<ResultT>(A);
+  auto const whole = [](ResultPtr const& r) {
+    return whole_tiles(r->template as<ResultT>().logical_trange());
+  };
+
+  SECTION("the halves of a doublet block, and the block joined again") {
+    for (auto const& [mode, lo, hi, shift, t] :
+         {std::tuple{std::size_t{0}, std::size_t{0}, std::size_t{2},
+                     std::size_t{5}, Tiles4{0, 1, 2, 3}},
+          std::tuple{std::size_t{0}, std::size_t{2}, std::size_t{5},
+                     std::size_t{5}, Tiles4{1, 2, 3, 4}},
+          std::tuple{std::size_t{2}, std::size_t{2}, std::size_t{4},
+                     std::size_t{4}, Tiles4{1, 2, 3, 4}}}) {
+      INFO("mode " << mode << " [" << lo << ", " << hi << ") + " << shift);
+      auto const s = rA->slice_mode_doublet(mode, lo, hi, shift);
+      sequant::reset_ta_copy_counts(world);
+      auto const up = s->doublet_half(mode, 0);
+      auto const dn = s->doublet_half(mode, 1);
+      CHECK(sequant::ta_copy_counts(world).total_count() == 0);
+      CHECK(up->is_buffer_alias());
+      CHECK(dn->is_buffer_alias());
+      // the up half is the plain slice of the up block
+      auto const pu = rA->slice_mode(mode, lo, hi);
+      CHECK(up->template as<ResultT>().logical_trange() ==
+            pu->template as<ResultT>().logical_trange());
+      CHECK(diff_norm(up->template get<ArrayT>(), pu->template get<ArrayT>(),
+                      ann) == 0.0);
+      // the down half is the down block, following the up half
+      auto const pd = rA->slice_mode(mode, lo + shift, hi + shift);
+      CHECK(dn->template as<ResultT>()
+                .logical_trange()
+                .dim(mode)
+                .elements_range()
+                .first == static_cast<long>(hi));
+      {
+        auto const [dlo, dhi] = whole(dn);
+        auto const [plo, phi] = whole(pd);
+        CHECK(block_diff(dn->template get<ArrayT>(), dlo, dhi,
+                         pd->template get<ArrayT>(), plo, phi, ann) == 0.0);
+      }
+      // joined again: the doublet block, as the doublet slice lays it out
+      check_doublet(up->join_doublet(*dn, mode)->template get<ArrayT>(), A,
+                    mode, t, ann);
+      // a down half placed anywhere along the mode: the down block itself,
+      // and held copies of the two halves
+      check_doublet(up->join_doublet(*pd, mode)->template get<ArrayT>(), A,
+                    mode, t, ann);
+      auto const hu = pu->clone(), hd = pd->clone();
+      sequant::reset_ta_copy_counts(world);
+      auto const j = hu->join_doublet(*hd, mode);
+      // held halves: no tile is copied
+      CHECK(sequant::ta_copy_counts(world).total_count() == 0);
+      CHECK_FALSE(j->is_buffer_alias());
+      check_doublet(j->template get<ArrayT>(), A, mode, t, ann);
+    }
+    // within a block along another mode
+    auto const sb = rA->slice_mode(1, 3, 6)->slice_mode_doublet(0, 2, 5, 5);
+    check_doublet(sb->doublet_half(0, 0)
+                      ->join_doublet(*sb->doublet_half(0, 1), 0)
+                      ->template get<ArrayT>(),
+                  A, 0, Tiles4{1, 2, 3, 4}, ann, Bounds{0, 1, 0},
+                  Bounds{4, 2, 4});
+  }
+
+  SECTION("misuse") {
+    auto const s = rA->slice_mode_doublet(0, 0, 2, 5);
+    CHECK_THROWS_AS(s->doublet_half(0, 2), sequant::Exception);
+    CHECK_THROWS_AS(s->doublet_half(3, 0), sequant::Exception);
+    // an odd number of tiles along the mode: [0, 7) is 3 tiles
+    CHECK_THROWS_AS(rA->slice_mode(0, 0, 7)->doublet_half(0, 0),
+                    sequant::Exception);
+    // halves tiled differently: {2, 3} and {3, 2}
+    ArrayT const C =
+        make_flat<ArrayT>(world, TA::TiledRange{{0, 2, 5, 8, 10}, {0, 3}});
+    CHECK_THROWS_AS(eval_result<ResultT>(C)->doublet_half(0, 0),
+                    sequant::Exception);
+    // a down half of another tiling along the mode, or another layout
+    // along another mode
+    auto const up = s->doublet_half(0, 0);
+    CHECK_THROWS_AS(up->join_doublet(*rA->slice_mode(0, 5, 10), 0),
+                    sequant::Exception);
+    CHECK_THROWS_AS(
+        up->join_doublet(*rA->slice_mode(0, 5, 7)->slice_mode(1, 0, 3), 0),
+        sequant::Exception);
+    CHECK_THROWS_AS(up->join_doublet(*s->doublet_half(0, 1), 3),
+                    sequant::Exception);
+  }
+}
+
+// The halves of a pending view of a doublet block are views of the value it
+// stands for (a relabeling, a conjugation, a factor, the half-signs of a
+// time reversal): no tile is copied, and a half-sign on the halved mode
+// becomes a factor of the down half. The half of the image of a doublet
+// block, its halved mode not exchanged, is the image of the half.
+TEST_CASE("ta_doublet_half_of_views", "[eval][ta][doublet]") {
+  using ArrayT = TA::TSpArrayZ;
+  using ResultT = sequant::ResultTensorTA<ArrayT>;
+  using sequant::eval_result;
+  using sequant::HalfExchange;
+  using sequant::ResultPtr;
+  using HX = svector<HalfExchange>;
+  auto& world = TA::get_default_world();
+  ArrayT const A = make_flat<ArrayT>(world, tr_pqr, zero_tiles);
+  ResultPtr const rA = eval_result<ResultT>(A);
+  // the halves of the view and of the value it stands for, held
+  auto const same_halves = [&](ResultPtr const& block, std::size_t mode,
+                               std::string const& ann) {
+    REQUIRE(block->is_buffer_alias());
+    auto const held = block->clone();
+    for (std::size_t h = 0; h != 2; ++h) {
+      sequant::reset_ta_copy_counts(world);
+      auto const got = block->doublet_half(mode, h);
+      CHECK(sequant::ta_copy_counts(world).total_count() == 0);
+      CHECK(got->is_buffer_alias());
+      auto const& g = got->get<ArrayT>();
+      CHECK(diff_norm(g, held->doublet_half(mode, h)->get<ArrayT>(), ann) <
+            1e-12);
+      CHECK(sq_norm(g) > 0);
+    }
+  };
+
+  SECTION("a relabeled, conjugated, scaled view") {
+    auto const v =
+        rA->apply_transform(sequant::CanonTransform{.phase = -1, .conj = true},
+                            annot2("p,q,r", "r,p,q"));
+    same_halves(v->slice_mode_doublet(1, 2, 5, 5), 1, "r,p,q");
+    same_halves(v->slice_mode_doublet(0, 0, 2, 4), 0, "r,p,q");
+    same_halves(v->slice_mode(2, 3, 6)->slice_mode_doublet(1, 0, 2, 5), 1,
+                "r,p,q");
+  }
+
+  SECTION("the image of a doublet block") {
+    // signed on the doublet block's mode p and on r, as a time reversal
+    // leaves them on its view
+    auto const s = rA->slice_mode_doublet(0, 2, 5, 5);
+    auto const img = s->as<ResultT>().time_reversed(
+        HX{HalfExchange::Signed, HalfExchange::None, HalfExchange::Signed},
+        swap_halves);
+    REQUIRE_FALSE(img->as<ResultT>().view().signed_halves.empty());
+    same_halves(img, 0, "p,q,r");
+    // the sign on the halved mode is gone from both halves' views
+    for (std::size_t h = 0; h != 2; ++h) {
+      auto const& sh = img->doublet_half(0, h)->as<ResultT>().view();
+      CHECK(std::ranges::find(sh.signed_halves, std::size_t{0}) ==
+            sh.signed_halves.end());
+    }
+  }
+
+  SECTION("the half of an image is the image of the half") {
+    // a doublet block along p, r exchanged whole (with and without a sign),
+    // p not exchanged
+    auto const s = rA->slice_mode_doublet(0, 0, 2, 5);
+    for (auto const x : {HalfExchange::Signed, HalfExchange::Unsigned}) {
+      HX const exch{HalfExchange::None, HalfExchange::None, x};
+      auto const img = s->as<ResultT>().time_reversed(exch, swap_halves);
+      for (std::size_t h = 0; h != 2; ++h) {
+        auto const a = img->doublet_half(0, h);
+        auto const b = s->doublet_half(0, h)->as<ResultT>().time_reversed(
+            exch, swap_halves);
+        CHECK(diff_norm(a->get<ArrayT>(), b->get<ArrayT>(), "p,q,r") < 1e-12);
+        CHECK(sq_norm(a->get<ArrayT>()) > 0);
+      }
+    }
+  }
+}
+
+TEST_CASE("ta_doublet_half_and_join_nested", "[eval][ta][doublet]") {
+  using ArrayT = TA::DistArray<tot_tile_t<double>, TA::SparsePolicy>;
+  using ResultT = sequant::ResultTensorOfTensorTA<ArrayT>;
+  using sequant::eval_result;
+  using sequant::ResultPtr;
+  auto& world = TA::get_default_world();
+  std::string const ann = "p,q,r;x,y";
+  TA::Range const inner(std::array<std::size_t, 2>{4, 3});
+  ArrayT const A = make_nested<ArrayT>(world, tr_pqr, inner, zero_tiles);
+  ResultPtr const rA = eval_result<ResultT>(A);
+  for (auto const& [mode, lo, hi, shift, t] :
+       {std::tuple{std::size_t{0}, std::size_t{2}, std::size_t{5},
+                   std::size_t{5}, Tiles4{1, 2, 3, 4}},
+        std::tuple{std::size_t{2}, std::size_t{0}, std::size_t{2},
+                   std::size_t{4}, Tiles4{0, 1, 2, 3}}}) {
+    auto const s = rA->slice_mode_doublet(mode, lo, hi, shift);
+    sequant::reset_ta_copy_counts(world);
+    auto const up = s->doublet_half(mode, 0);
+    auto const dn = s->doublet_half(mode, 1);
+    CHECK(sequant::ta_copy_counts(world).total_count() == 0);
+    CHECK(diff_norm(up->get<ArrayT>(),
+                    rA->slice_mode(mode, lo, hi)->get<ArrayT>(), ann) == 0.0);
+    check_doublet(up->join_doublet(*dn, mode)->get<ArrayT>(), A, mode, t, ann);
+    auto const hu = up->clone(), hd = dn->clone();
+    sequant::reset_ta_copy_counts(world);
+    auto const j = hu->join_doublet(*hd, mode);
+    CHECK(sequant::ta_copy_counts(world).total_count() == 0);
+    check_doublet(j->get<ArrayT>(), A, mode, t, ann);
+  }
+  // a relabeled (outer and inner), scaled view
+  ArrayT B;
+  B("q,p,r;y,x") = A("p,q,r;x,y");
+  world.gop.fence();
+  auto const v = eval_result<ResultT>(B)
+                     ->permute(annot2("q,p,r;y,x", "p,q,r;x,y"))
+                     ->mult_by_phase(-1);
+  auto const s = v->slice_mode_doublet(0, 0, 2, 5);
+  ArrayT minusA;
+  minusA(ann) = -1.0 * A(ann);
+  world.gop.fence();
+  check_doublet(s->doublet_half(0, 0)
+                    ->join_doublet(*s->doublet_half(0, 1), 0)
+                    ->get<ArrayT>(),
+                minusA, 0, Tiles4{0, 1, 2, 3}, ann);
+}
+
+// A doublet block read from a value on disk or from a lazy value is held in
+// memory, and so are its halves; a doublet block kept on disk, or lazy, is
+// read before it is halved.
+TEST_CASE("ta_doublet_half_on_disk_and_lazy", "[eval][ta][doublet][disk]") {
+  using sequant::eval_result;
+  using sequant::ResultPtr;
+  auto& world = TA::get_default_world();
+
+  SECTION("flat on disk") {
+    using ArrayT = TA::TSpArrayD;
+    using ResultT = sequant::ResultTensorTA<ArrayT>;
+    std::string const ann = "p,q,r";
+    ArrayT const A = make_flat<ArrayT>(world, tr_pqr, zero_tiles);
+    ResultPtr const rA = eval_result<ResultT>(A);
+    auto const s = rA->on_disk()->slice_mode_doublet(0, 2, 5, 5);
+    REQUIRE_FALSE(s->is_on_disk());
+    check_doublet(s->doublet_half(0, 0)
+                      ->join_doublet(*s->doublet_half(0, 1), 0)
+                      ->get<ArrayT>(),
+                  A, 0, Tiles4{1, 2, 3, 4}, ann);
+    // the doublet block itself kept on disk
+    auto const sd = s->clone()->on_disk();
+    REQUIRE(sd);
+    REQUIRE(sd->is_on_disk());
+    for (std::size_t h = 0; h != 2; ++h) {
+      auto const got = sd->doublet_half(0, h);
+      CHECK_FALSE(got->is_on_disk());
+      CHECK(diff_norm(got->get<ArrayT>(), s->doublet_half(0, h)->get<ArrayT>(),
+                      ann) == 0.0);
+    }
+  }
+
+  SECTION("nested on disk") {
+    using ArrayT = TA::DistArray<tot_tile_t<double>, TA::SparsePolicy>;
+    using ResultT = sequant::ResultTensorOfTensorTA<ArrayT>;
+    std::string const ann = "p,q,r;x,y";
+    TA::Range const inner(std::array<std::size_t, 2>{2, 3});
+    ArrayT const A = make_nested<ArrayT>(world, tr_pqr, inner, zero_tiles);
+    auto const s =
+        eval_result<ResultT>(A)->on_disk()->slice_mode_doublet(2, 2, 4, 4);
+    check_doublet(s->doublet_half(2, 0)
+                      ->join_doublet(*s->doublet_half(2, 1), 2)
+                      ->get<ArrayT>(),
+                  A, 2, Tiles4{1, 2, 3, 4}, ann);
+    auto const sd = s->clone()->on_disk();
+    REQUIRE(sd);
+    CHECK(diff_norm(sd->doublet_half(2, 1)->get<ArrayT>(),
+                    s->doublet_half(2, 1)->get<ArrayT>(), ann) == 0.0);
+  }
+
+  SECTION("lazy") {
+    using ArrayT = TA::TSpArrayZ;
+    using ResultT = sequant::ResultTensorTA<ArrayT>;
+    using LazyArrayT = TA::DiskArray<TA::Tensor<Z>, TA::SparsePolicy>;
+    using Lazy = sequant::ResultLazyTA<ResultT, ArrayT, LazyArrayT>;
+    std::string const ann = "p,q,r";
+    ArrayT const A = make_flat<ArrayT>(world, tr_pqr, zero_tiles);
+    LazyArrayT L;
+    L(ann) = A(ann);
+    world.gop.fence();
+    auto const pending = sequant::CanonTransform{.phase = -1, .conj = true};
+    ResultPtr const l = eval_result<Lazy>(L, ann, pending);
+    auto const s = l->slice_mode_doublet(0, 0, 2, 5);
+    auto const ref = l->in_memory()->slice_mode_doublet(0, 0, 2, 5);
+    for (std::size_t h = 0; h != 2; ++h)
+      CHECK(diff_norm(s->doublet_half(0, h)->get<ArrayT>(),
+                      ref->doublet_half(0, h)->get<ArrayT>(), ann) < 1e-12);
+    // a lazy doublet block
+    LazyArrayT LB;
+    LB(ann) = ref->get<ArrayT>()(ann);
+    world.gop.fence();
+    ResultPtr const lb = eval_result<Lazy>(LB, ann);
+    for (std::size_t h = 0; h != 2; ++h)
+      CHECK(diff_norm(lb->doublet_half(0, h)->get<ArrayT>(),
+                      ref->doublet_half(0, h)->get<ArrayT>(), ann) < 1e-12);
+  }
+}
+
+// Where the tiles of a joined doublet block live: its up half's tiles are
+// the up half's own (shared, on their ranks), its down half's those of the
+// down half, here the image of the up half by the tests' image rule, which
+// places each tile on the rank of the up half's tile it is the image of.
+// Meaningful on two ranks or more.
+TEST_CASE("ta_doublet_join_placement", "[eval][ta][doublet]") {
+  using ArrayT = TA::TSpArrayZ;
+  using ResultT = sequant::ResultTensorTA<ArrayT>;
+  using sequant::eval_result;
+  using sequant::HalfExchange;
+  using sequant::ResultPtr;
+  using HX = svector<HalfExchange>;
+  auto& world = TA::get_default_world();
+  std::string const ann = "p,q,r";
+  ArrayT const A = make_flat<ArrayT>(world, tr_pqr, zero_tiles);
+  ResultPtr const rA = eval_result<ResultT>(A);
+  // the up half of a doublet block of p, held as a build leaves it
+  auto const U =
+      rA->slice_mode_doublet(0, 2, 5, 5)->doublet_half(0, 0)->clone();
+  auto const& u = U->get<ArrayT>();
+  REQUIRE(u.trange().dim(0).tile_extent() == 1);
+  // its image, r exchanged
+  auto const D = U->as<ResultT>().time_reversed(
+      HX{HalfExchange::None, HalfExchange::None, HalfExchange::Signed},
+      swap_halves);
+  auto const J = U->join_doublet(*D, 0);
+  auto const& j = J->get<ArrayT>();
+  auto const& jt = j.trange().tiles_range();
+  auto const& ut = u.trange().tiles_range();
+  std::size_t const r_half = u.trange().dim(2).tile_extent() / 2;
+  std::size_t misplaced = 0;
+  for (std::size_t ord = 0; ord != jt.volume(); ++ord) {
+    auto idx = jt.idx(ord);
+    bool const down = idx[0] != 0;
+    idx[0] = 0;
+    // the tile of the up half it is, or that its image is taken from
+    if (down) idx[2] = idx[2] < r_half ? idx[2] + r_half : idx[2] - r_half;
+    if (j.pmap()->owner(ord) != u.pmap()->owner(ut.ordinal(idx))) ++misplaced;
+  }
+  CHECK(misplaced == 0);
+  // the up half's tiles are shared
+  auto const [tr, tiles] = consumer_tiles(J->as<ResultT>(), ann);
+  std::remove_cvref_t<decltype(tiles)> up_tiles;
+  for (auto const& t : tiles)
+    if (tr.tiles_range().idx(t.first)[0] == 0) up_tiles.push_back(t);
+  CHECK(shares_tiles(u, tr, up_tiles, [](auto idx) { return idx; }));
+  // and the value is U joined with its image
+  CHECK(diff_norm(J->doublet_half(0, 0)->get<ArrayT>(), u, ann) == 0.0);
+  auto const dn = J->doublet_half(0, 1);
+  auto const d = D->clone();
+  auto const [dlo, dhi] = whole_tiles(dn->as<ResultT>().logical_trange());
+  CHECK(block_diff(dn->get<ArrayT>(), dlo, dhi, d->get<ArrayT>(), dlo, dhi,
+                   ann) == 0.0);
+  CHECK(sq_norm(d->get<ArrayT>()) > 0);
 }

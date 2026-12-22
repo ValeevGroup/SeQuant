@@ -202,6 +202,12 @@ struct MeterOptions {
   /// Fill MeterReport::hold_candidates and the steady totals; needs
   /// steady_iteration.
   bool hold_candidates = false;
+  /// If set, the switch and counts of the ordered executor's half builds of
+  /// values that are their own time-reversal image (see
+  /// \c SelfImageHalving), installed on the metered cache: the replay
+  /// prices the half builds the wet run makes. The counts are left in the
+  /// object.
+  SelfImageHalving* self_image_halving = nullptr;
 };
 
 ///
@@ -473,6 +479,8 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
   PeakMonitor mon;
   cache.set_peak_monitor(&mon);
   if (opts.disk) cache.set_disk_spill(opts.disk);
+  if (opts.self_image_halving)
+    cache.set_self_image_halving(opts.self_image_halving);
 
   // Backend array-ops for the dry-run backend: the batched executors build a
   // scatter destination / enumerate axis batches through this seam (the same

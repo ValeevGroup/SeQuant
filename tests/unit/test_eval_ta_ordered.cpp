@@ -2107,3 +2107,514 @@ TEST_CASE("ordered-assembled-reader-later-pass", "[eval][ordered-executor]") {
     CHECK(std::abs(got - ref) < 1e-10 * std::abs(ref));
   }
 }
+
+// ===========================================================================
+// The half relation of a value whose time-reversal image IS its own network
+// (EvalExpr::self_image_identical): V = s F(V), F the time reversal of its
+// mode signature, s its time_reversal_sign. Along a union mode m of V, the
+// doublet block [up | down] of V has down = s σ F'(up), F' the time reversal
+// with m not exchanged and σ = -1 if F exchanges m with a sign; for a union
+// index m V's production contracts, the partial sum over the down block of
+// m is s F(the partial sum over the up block). Checked as the executor
+// would use it: the halves are those of the doublet slice
+// (Result::slice_mode_doublet) and the image is the node's transform through
+// the backend's time reversal (BackendArrayOps::time_reverse, these tests'
+// image rule). Classes: a network without a flavoured index, one whose
+// flavoured indices are Kramers-blind (held by the image), a self-image Sum,
+// with a second union mode exchanged whole or sliced by a doublet block of
+// its own; and, for contrast, a network whose image is only a renaming of
+// it, for which the relation does not hold.
+// ===========================================================================
+TEST_CASE("trs_half_relation_of_identical_self_images",
+          "[eval][ta][doublet][time-reversal]") {
+  using namespace trs;
+  using sequant::BinarizationOptions;
+  using sequant::CanonTransform;
+  using sequant::DoubletBlock;
+  using sequant::HalfExchange;
+  using sequant::Index;
+  using sequant::ResultPtr;
+  using sequant::container::svector;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = sequant::set_scoped_default_context(context(true));
+  BinarizationOptions on{.kramers_fold_intermediates = true};
+  BinarizationOptions blind_on = on;
+  blind_on.kramers_blindness = c_blindness();
+  Leaves leaves;
+  leaves.blind = [](std::wstring_view label, std::size_t slot) {
+    return label == L"C" && slot < 2;
+  };
+  auto const aops = array_ops();
+
+  /// the position of @p label among the modes of @p n
+  auto const pos_of = [](Node const& n, std::wstring_view label) {
+    auto const& ix = n->canon_indices();
+    for (std::size_t k = 0; k != ix.size(); ++k)
+      if (ix[k].label() == label) return k;
+    FAIL("no mode " << sequant::toUtf8(label));
+    return std::size_t{0};
+  };
+  /// the image of @p part, a value of @p n or a partial sum of it, with the
+  /// mode at @p m (if any) not exchanged and its sign folded in, times
+  /// @p extra
+  auto const image =
+      [&](Node const& n, ResultPtr const& part, std::optional<std::size_t> m,
+          svector<std::size_t> const& sliced,
+          svector<DoubletBlock> const& doublets, std::int8_t extra = 1) {
+        auto const& sig = *n->mode_signature();
+        CanonTransform tr{
+            .phase = static_cast<std::int8_t>(n->time_reversal_sign() * extra),
+            .time_reversed = sig};
+        if (m) {
+          (*tr.time_reversed)[*m] = HalfExchange::None;
+          if (sig[*m] == HalfExchange::Signed)
+            tr.phase = static_cast<std::int8_t>(-tr.phase);
+        }
+        return sequant::detail::transform_result(
+            n, part, tr, &aops, {sliced.data(), sliced.size()},
+            {doublets.data(), doublets.size()});
+      };
+  /// |a - b| (re-based), and |b|
+  auto const diff = [](ResultPtr const& a, ResultPtr const& b) {
+    auto const& x = a->get<ArrayZ>();
+    auto const& y = b->get<ArrayZ>();
+    return std::pair{rebased_diff(x, y), TA::norm2(y)};
+  };
+  /// the up blocks of a union space of @p shift doublets, one tile each
+  auto const blocks = [](std::size_t shift) {
+    return shift == 4
+               ? svector<std::pair<std::size_t, std::size_t>>{{0, 2}, {2, 4}}
+               : svector<std::pair<std::size_t, std::size_t>>{{0, 1}, {1, 2}};
+  };
+  /// checks the relation along the carried union mode @p label of @p n,
+  /// the union mode @p other (if any) sliced by a doublet block of its own
+  auto const check_carried = [&](Node const& n, std::wstring_view label,
+                                 std::size_t shift,
+                                 std::optional<std::wstring_view> other = {},
+                                 std::size_t other_shift = 0) {
+    INFO("along " << sequant::toUtf8(label));
+    auto const v = own_value(n, leaves);
+    auto const p = pos_of(n, label);
+    REQUIRE((*n->mode_signature())[p] != HalfExchange::None);
+    for (auto const& [lo, hi] : blocks(shift)) {
+      ResultPtr base = v;
+      svector<std::size_t> sliced{p};
+      svector<DoubletBlock> doublets;
+      if (other) {
+        auto const q = pos_of(n, *other);
+        auto const [olo, ohi] = blocks(other_shift).back();
+        base = base->slice_mode_doublet(q, olo, ohi, other_shift);
+        sliced.push_back(q);
+        doublets.push_back(
+            {.mode = q, .lo = olo, .hi = ohi, .shift = other_shift});
+      }
+      auto const joined = base->slice_mode_doublet(p, lo, hi, shift);
+      auto const up = joined->slice_mode(p, lo, hi);
+      auto const down = joined->slice_mode(p, hi, hi + (hi - lo));
+      auto const [d, norm] = diff(image(n, up, p, sliced, doublets), down);
+      INFO("block [" << lo << ", " << hi << "): |down - s σ F'(up)| = " << d
+                     << ", |down| = " << norm);
+      CHECK(norm > 0.1);
+      CHECK(d < 1e-12 * norm);
+      // the opposite sign does not hold
+      auto const [bad, n2] = diff(image(n, up, p, sliced, doublets, -1), down);
+      CHECK(bad > 0.5 * n2);
+    }
+  };
+  /// checks the relation of the partial sums of @p n over the doublet
+  /// blocks of its contracted union index @p label
+  auto const check_contracted = [&](Node const& n, std::wstring_view label,
+                                    std::size_t shift) {
+    INFO("over " << sequant::toUtf8(label));
+    REQUIRE(n->op_type() == sequant::EvalOp::Product);
+    auto const l = own_value(n.left(), leaves);
+    auto const r = own_value(n.right(), leaves);
+    auto const ql = pos_of(n.left(), label), qr = pos_of(n.right(), label);
+    std::array<std::any, 3> const ann{n.left()->annot(), n.right()->annot(),
+                                      n->annot()};
+    for (auto const& [lo, hi] : blocks(shift)) {
+      auto const lj = l->slice_mode_doublet(ql, lo, hi, shift);
+      auto const rj = r->slice_mode_doublet(qr, lo, hi, shift);
+      auto const n_ = hi - lo;
+      auto const up =
+          lj->slice_mode(ql, lo, hi)
+              ->prod(*rj->slice_mode(qr, lo, hi), ann, sequant::DeNest::False);
+      auto const down = lj->slice_mode(ql, hi, hi + n_)
+                            ->prod(*rj->slice_mode(qr, hi, hi + n_), ann,
+                                   sequant::DeNest::False);
+      auto const [d, norm] = diff(image(n, up, std::nullopt, {}, {}), down);
+      INFO("block [" << lo << ", " << hi << "): |P(down) - s F(P(up))| = " << d
+                     << ", |P(down)| = " << norm);
+      CHECK(norm > 0.1);
+      CHECK(d < 1e-12 * norm);
+    }
+  };
+
+  SECTION("a network without a flavoured index") {
+    auto const U = tree(P({L"g{i_1;i_3;Κ_1}", L"g{i_3;i_2;Κ_1}"}),
+                        indices({L"i_1", L"i_2"}), on);
+    REQUIRE(U->self_image_identical());
+    check_carried(U, L"i_1", 4);
+    check_carried(U, L"i_2", 4);
+    // a second union mode sliced by a doublet block of its own
+    check_carried(U, L"i_1", 4, L"i_2", 4);
+    check_carried(U, L"i_2", 4, L"i_1", 4);
+    check_contracted(U, L"i_3", 4);
+  }
+
+  SECTION("a network whose flavoured indices are Kramers-blind") {
+    auto const W = tree(P({L"g{a_1;a_2}", L"C{i↑_1,i↓_2,a_1;a_3}"}),
+                        indices({L"i↑_1", L"i↓_2", L"a_2", L"a_3"}), blind_on);
+    INFO("W: " << sequant::toUtf8(W->label()));
+    REQUIRE(W->self_image_identical());
+    // it has flavoured modes, which the time reversal reads in place
+    REQUIRE((*W->mode_signature())[pos_of(W, L"i↑_1")] == HalfExchange::None);
+    check_carried(W, L"a_3", 2);
+    check_carried(W, L"a_2", 2);
+    check_carried(W, L"a_3", 2, L"a_2", 2);
+    check_contracted(W, L"a_1", 2);
+  }
+
+  SECTION("a Sum") {
+    auto const X =
+        tree(sequant::ex<sequant::Sum>(sequant::ExprPtrList{
+                 P({L"g{i_1;i_3;Κ_1}", L"g{i_3;i_2;Κ_1}"}), T(L"h{i_1;i_2}")}),
+             indices({L"i_1", L"i_2"}), on);
+    REQUIRE(X->op_type() == sequant::EvalOp::Sum);
+    REQUIRE(X->self_image_identical());
+    check_carried(X, L"i_1", 4);
+    check_carried(X, L"i_1", 4, L"i_2", 4);
+  }
+
+  SECTION("a renaming of itself is no half relation") {
+    // S1's image is S1 with i_1 and i_2 exchanged: along i_1 its down half
+    // is not the image of its up half
+    auto const S1 = tree(P({L"g{i_1;i↓_2;Κ_1}", L"g{i_2;i↑_1;Κ_1}"}),
+                         indices({L"i_1", L"i_2", L"i↑_1", L"i↓_2"}), on);
+    REQUIRE(S1->self_image());
+    REQUIRE_FALSE(S1->self_image_identical());
+    auto const v = own_value(S1, leaves);
+    auto const p = pos_of(S1, L"i_1");
+    auto const joined = v->slice_mode_doublet(p, 0, 2, 4);
+    auto const [d, norm] =
+        diff(image(S1, joined->slice_mode(p, 0, 2), p, {p}, {}),
+             joined->slice_mode(p, 2, 4));
+    CHECK(norm > 0.1);
+    CHECK(d > 0.1 * norm);
+  }
+}
+
+namespace {
+namespace halving {
+
+using namespace sequant::tests::eval_ta::trs;
+using sequant::BatchModeType;
+using sequant::Index;
+using sequant::NodeBatchAnnotation;
+
+/// the batch annotations of the binarization of @p e (open indices @p open,
+/// options @p opts): @p f gives that of every product node, in the left-first
+/// post-order binarize stamps them in
+inline sequant::container::vector<NodeBatchAnnotation> annotate(
+    sequant::ExprPtr const& e, sequant::IndexSet const& open,
+    sequant::BinarizationOptions const& opts,
+    std::function<NodeBatchAnnotation(Node const&)> const& f) {
+  auto const plain = tree(e, open, opts);
+  sequant::container::vector<NodeBatchAnnotation> out;
+  auto walk = [&](auto&& self, Node const& n) -> void {
+    if (n.leaf()) return;
+    self(self, n.left());
+    if (!n->is_unary_op()) self(self, n.right());
+    if (n->is_product()) out.push_back(f(n));
+  };
+  walk(walk, plain);
+  REQUIRE(!out.empty());
+  return out;
+}
+
+/// the ordered run of @p forest laid out as @p layout, with the loops over
+/// the indices @p batchable accepts in blocks of @p target elements, the
+/// spaces labeled @p doublets declared doublet axes, and @p halving (if
+/// given) installed; @p assembles receives the number of assemble steps
+inline sequant::ResultPtr run(
+    sequant::container::svector<Node> const& forest, std::string const& layout,
+    Leaves const& leaves, std::function<bool(Index const&)> const& batchable,
+    std::function<std::size_t(Index const&)> const& target,
+    std::set<std::wstring> const& doublets,
+    sequant::eval::SelfImageHalving* halving,
+    std::size_t* assembles = nullptr) {
+  using namespace sequant;
+  BatchPolicy policy;
+  policy.is_batchable_contracted_index = batchable;
+  policy.is_batchable_external_index = batchable;
+  policy.batch_target_size = target;
+  eval::dryrun::SizeRegime regime;
+  for (auto const& [k, e] : space_extents()) regime.space_extent[k] = e;
+  eval::dryrun::CostModel const cm{regime};
+  auto const rich = eval::compute_dag_boulevard(forest, cm, target);
+  auto const legality = eval::analyze_legality(rich, forest, policy);
+  auto const ordered = eval::build_ordered_schedule(
+      rich, legality, policy, std::initializer_list<std::wstring>{});
+  REQUIRE(eval::well_formed(ordered));
+  auto const aops = array_ops(doublets);
+  auto cache = CacheManager<Node>::empty();
+  cache.set_array_ops(&aops);
+  if (halving) cache.set_self_image_halving(halving);
+  auto got = eval::evaluate_ordered_schedule(forest, ordered, rich, layout,
+                                             leaves, cache, target);
+  if (assembles) *assembles = eval::detail::ordered_op_counts().assembles;
+  return got;
+}
+
+/// |a - b| / |b|
+inline double rel_diff(ArrayZ const& a, ArrayZ const& b,
+                       std::string const& layout) {
+  ArrayZ d;
+  d(layout) = a(layout) - b(layout);
+  return TA::norm2(d) / TA::norm2(b);
+}
+
+}  // namespace halving
+}  // namespace
+
+// ===========================================================================
+// The ordered executor's half builds of values that are their own
+// time-reversal image (eval::SelfImageHalving): inside a loop over a doublet
+// axis, such a value is computed for the up half of the loop's block and its
+// down half (carried) or its down partial sum (contracted) rebuilt by the
+// time reversal (these tests' image rule). Every run is checked against the
+// unbatched evaluation without the time-reversal identity, and its counts of
+// half builds; with the switch off nothing is halved and the numbers are
+// those of a run without the switch, bit for bit. The leaves are random and
+// time-reversal symmetric (trs::Leaves), the projector C's first two slots
+// Kramers-blind.
+// ===========================================================================
+TEST_CASE("ordered_self_image_halving",
+          "[eval][ordered-executor][doublet][time-reversal]") {
+  using namespace halving;
+  using sequant::BinarizationOptions;
+  using sequant::index_position;
+  using sequant::eval::SelfImageHalving;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto scope = sequant::set_scoped_default_context(context(true));
+  Leaves leaves;
+  leaves.blind = [](std::wstring_view label, std::size_t slot) {
+    return label == L"C" && slot < 2;
+  };
+  BinarizationOptions on{.kramers_fold_intermediates = true};
+  on.kramers_blindness = c_blindness();
+  Index const i1(L"i_1"), i2(L"i_2"), i3(L"i_3"), K1(L"Κ_1"), a3(L"a_3"),
+      iu1(L"i↑_1");
+  auto const space_is = [](std::initializer_list<wchar_t const*> labels_) {
+    std::vector<std::wstring> const labels(labels_.begin(), labels_.end());
+    return [labels](Index const& ix) {
+      auto const isr = sequant::get_default_context().index_basis_registry();
+      for (auto const& l : labels)
+        if (ix.space() == isr->retrieve_space(l)) return true;
+      return false;
+    };
+  };
+  // two doublets of i (a tile of each half) or one of a per batch, two
+  // elements of a flavoured or the density-fitting space
+  std::function<std::size_t(Index const&)> const target =
+      [](Index const& ix) -> std::size_t {
+    auto const isr = sequant::get_default_context().index_basis_registry();
+    return ix.space() == isr->retrieve_space(L"i") ? 4 : 2;
+  };
+  /// the annotation of a node: the loops of @p axes that it carries (an
+  /// external one) or contracts (the contracted ones, @p contracted)
+  auto const sliced_on = [](std::initializer_list<Index> axes_,
+                            std::initializer_list<Index> contracted_ = {}) {
+    std::vector<Index> const axes(axes_), contracted(contracted_);
+    return [axes, contracted](Node const& n) {
+      NodeBatchAnnotation a;
+      for (auto const& ix : axes)
+        if (index_position(n, ix))
+          a.axes.push_back({ix, BatchModeType::External});
+      for (auto const& ix : contracted)
+        if (!index_position(n, ix) &&
+            (index_position(n.left(), ix) || index_position(n.right(), ix)))
+          a.axes.push_back({ix, BatchModeType::Contracted});
+      return a;
+    };
+  };
+  /// opens the loops @p loops at the node of the annotations @p anns that
+  /// carries or contracts them: the last one listing them
+  auto const open_at = [](auto& anns, std::size_t node,
+                          std::initializer_list<Index> loops) {
+    for (auto const& ix : loops)
+      for (auto const& [axis, kind] : anns.at(node).axes)
+        if (axis == ix) anns.at(node).opened_here.push_back({axis, kind});
+  };
+
+  /// runs @p e (open indices @p open) with the annotations @p anns, batched
+  /// over @p batchable with the spaces @p doublets declared doublet axes,
+  /// against the unbatched evaluation without the identity; @return the
+  /// counts of the half builds
+  auto const check =
+      [&](sequant::ExprPtr const& e, sequant::IndexSet const& open,
+          sequant::container::vector<NodeBatchAnnotation> const& anns,
+          std::function<bool(Index const&)> const& batchable,
+          std::set<std::wstring> const& doublets,
+          std::function<void(Node const&)> const& inspect = {}) {
+        std::string layout;
+        ArrayZ ref;
+        {
+          auto scope = sequant::set_scoped_default_context(context(false));
+          auto const t = tree(e, open, BinarizationOptions{});
+          layout = t->annot();
+          ref = own_value(t, leaves)->get<ArrayZ>();
+        }
+        REQUIRE(TA::norm2(ref) > 0.1);
+        auto opts = on;
+        opts.node_batch_axes = anns;
+        sequant::container::svector<Node> const forest{tree(e, open, opts)};
+        if (inspect) inspect(forest[0]);
+        SelfImageHalving h{.enabled = true};
+        std::size_t assembles = 0;
+        auto const got = run(forest, layout, leaves, batchable, target,
+                             doublets, &h, &assembles)
+                             ->get<ArrayZ>();
+        CHECK(assembles > 0);
+        auto const rel = rel_diff(got, ref, layout);
+        INFO("halved: carried " << h.carried << " contracted " << h.contracted
+                                << " full " << h.full
+                                << "; |got - ref| / |ref| " << rel);
+        CHECK(rel < 1e-12);
+        // the switch off: no half build, and the numbers of a run without
+        // it -- bit for bit on one thread of one rank (with more threads
+        // TiledArray's sums are not reproducible from run to run)
+        SelfImageHalving h_off;
+        auto const off1 =
+            run(forest, layout, leaves, batchable, target, doublets, &h_off)
+                ->get<ArrayZ>();
+        auto const off0 =
+            run(forest, layout, leaves, batchable, target, doublets, nullptr)
+                ->get<ArrayZ>();
+        CHECK(h_off.carried == 0);
+        CHECK(h_off.contracted == 0);
+        CHECK(h_off.full == 0);
+        ArrayZ d;
+        d(layout) = off1(layout) - off0(layout);
+        auto const d_norm = TA::norm2(d);
+        CHECK(d_norm < 1e-14 * TA::norm2(off0));
+        auto const pool = madness::ThreadPool::size();
+        CAPTURE(pool);
+        if (pool == 0 && TA::get_default_world().size() == 1)
+          CHECK(d_norm == 0.0);
+        CHECK(rel_diff(off0, ref, layout) < 1e-12);
+        return h;
+      };
+  // U = g g, its root R = U y: no flavoured index
+  auto const gg_y = P({L"g{i_1;i_3;Κ_1}", L"g{i_3;i_2;Κ_1}", L"y{i_2;a_4}"});
+  auto const gg_y_open = indices({L"i_1", L"a_4"});
+  // W = g C, the occupied slots of C blind, its root R = W z
+  auto const gc_z = P({L"g{a_1;a_2}", L"C{i↑_1,i↓_2,a_1;a_3}", L"z{a_2;i↑_1}"});
+  auto const gc_z_open = indices({L"i↓_2", L"a_3"});
+  auto const self_images = [](Node const& root) {
+    INFO("U " << sequant::toUtf8(root.left()->label()) << " R "
+              << sequant::toUtf8(root->label()));
+    REQUIRE(root.left()->self_image_identical());
+  };
+
+  SECTION("the loop's mode carried") {
+    // an external loop over i_1, opened at the root: U and R built per
+    // doublet block of i_1, both halved
+    auto anns = annotate(gg_y, gg_y_open, on, sliced_on({i1}));
+    open_at(anns, anns.size() - 1, {i1});
+    auto const h = check(gg_y, gg_y_open, anns, space_is({L"i"}), {L"i"},
+                         [&](Node const& root) {
+                           self_images(root);
+                           REQUIRE(root->self_image_identical());
+                         });
+    CHECK(h.carried == 4);
+    CHECK(h.contracted == 0);
+    CHECK(h.full == 0);
+  }
+
+  SECTION("the loop's mode contracted") {
+    // a contracted loop over i_3 opened at U: U's partial sums over the
+    // doublet blocks of i_3 halved, R built from the assembled U
+    auto anns = annotate(gg_y, gg_y_open, on, sliced_on({}, {i3}));
+    open_at(anns, 0, {i3});
+    auto const h =
+        check(gg_y, gg_y_open, anns, space_is({L"i"}), {L"i"}, self_images);
+    CHECK(h.carried == 0);
+    CHECK(h.contracted == 2);
+    CHECK(h.full == 0);
+  }
+
+  SECTION("nested with a loop over the density-fitting index") {
+    // the doublet loop over i_1 opened at the root, a contracted loop over
+    // Κ_1 opened at U inside it: U halved along i_1 in every block of Κ_1
+    auto anns = annotate(gg_y, gg_y_open, on, sliced_on({i1}, {K1}));
+    open_at(anns, 0, {K1});
+    open_at(anns, anns.size() - 1, {i1});
+    auto const h = check(gg_y, gg_y_open, anns, space_is({L"i", L"Κ"}), {L"i"},
+                         self_images);
+    CHECK(h.carried == 2 * 2 + 2);
+    CHECK(h.contracted == 0);
+    CHECK(h.full == 0);
+  }
+
+  SECTION("Kramers-blind flavoured indices, the union loop outside") {
+    // the doublet loop over a_3 opened at the root, an external loop over
+    // the flavoured i↑_1 opened at W inside it: W halved along a_3
+    auto anns = annotate(gc_z, gc_z_open, on, sliced_on({a3, iu1}));
+    open_at(anns, 0, {iu1});
+    open_at(anns, anns.size() - 1, {a3});
+    auto const h = check(gc_z, gc_z_open, anns, space_is({L"a", L"i↑"}), {L"a"},
+                         self_images);
+    CHECK(h.carried == 2 * 2);
+    CHECK(h.contracted == 0);
+    CHECK(h.full == 0);
+  }
+
+  SECTION("Kramers-blind flavoured indices, the union loop inside") {
+    // a contracted loop over i↑_1 opened at the root, the doublet loop over
+    // a_3 opened at W inside it
+    auto anns = annotate(gc_z, gc_z_open, on, sliced_on({a3, iu1}, {iu1}));
+    anns.back().axes.clear();
+    anns.back().axes.push_back({iu1, BatchModeType::Contracted});
+    open_at(anns, anns.size() - 1, {iu1});
+    open_at(anns, 0, {a3});
+    auto const h = check(gc_z, gc_z_open, anns, space_is({L"a", L"i↑"}), {L"a"},
+                         self_images);
+    CHECK(h.carried == 2 * 2);
+    CHECK(h.contracted == 0);
+    CHECK(h.full == 0);
+  }
+
+  SECTION("nested doublet loops") {
+    // U alone, the root, batched over both of its union modes: halved along
+    // the inner loop, the outer one's block exchanged by the time reversal
+    auto const gg = P({L"g{i_1;i_3;Κ_1}", L"g{i_3;i_2;Κ_1}"});
+    auto const open = indices({L"i_1", L"i_2"});
+    auto anns = annotate(gg, open, on, sliced_on({i1, i2}));
+    open_at(anns, 0, {i1, i2});
+    auto const h =
+        check(gg, open, anns, space_is({L"i"}), {L"i"},
+              [](Node const& root) { REQUIRE(root->self_image_identical()); });
+    CHECK(h.carried == 2 * 2);
+    CHECK(h.contracted == 0);
+    CHECK(h.full == 0);
+  }
+
+  SECTION("a value that is its own image by a renaming is built in full") {
+    // S1 = g{i_1;i↓_2;Κ_1} g{i_2;i↑_1;Κ_1} is its own image with i_1 and
+    // i_2 exchanged; its root R = S1 t is no image of itself
+    auto const e = P({L"g{i_1;i↓_2;Κ_1}", L"g{i_2;i↑_1;Κ_1}", L"t{i↑_1;a_4}"});
+    auto const open = indices({L"i_1", L"i_2", L"i↓_2", L"a_4"});
+    auto anns = annotate(e, open, on, sliced_on({i1}));
+    open_at(anns, anns.size() - 1, {i1});
+    auto const h =
+        check(e, open, anns, space_is({L"i"}), {L"i"}, [](Node const& root) {
+          REQUIRE(root.left()->self_image());
+          REQUIRE_FALSE(root.left()->self_image_identical());
+          REQUIRE_FALSE(root->self_image());
+        });
+    CHECK(h.carried == 0);
+    CHECK(h.contracted == 0);
+    CHECK(h.full == 2);
+  }
+}

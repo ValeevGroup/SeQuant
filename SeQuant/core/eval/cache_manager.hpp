@@ -10,6 +10,7 @@
 #include <SeQuant/core/eval/eval_node_compare.hpp>
 #include <SeQuant/core/eval/fwd.hpp>
 #include <SeQuant/core/eval/lifetime_mask.hpp>
+#include <SeQuant/core/eval/op_counts.hpp>
 #include <SeQuant/core/eval/peak_monitor.hpp>
 #include <SeQuant/core/eval/result.hpp>
 #include <SeQuant/core/eval/value_id.hpp>
@@ -1146,6 +1147,13 @@ class CacheManager {
   /// installation.
   eval::DiskSpill* disk_spill_ = nullptr;
 
+  /// Non-owning: the switch and counts of the ordered executor's half builds
+  /// of values that are their own time-reversal image (see \c
+  /// eval::SelfImageHalving). Looked up along the parent chain like \c
+  /// disk_spill_. Null (default) => every build is a full one. The pointee
+  /// must outlive its installation.
+  eval::SelfImageHalving* self_image_halving_ = nullptr;
+
   /// Non-owning: the store of values held outside this hierarchy's own \c
   /// cache_map_ entries that the peak metering must still count (see \c
   /// eval::ExternalStore) -- the ordered executor's \c CellRegistry. Looked
@@ -1247,6 +1255,22 @@ class CacheManager {
     return disk_spill_ ? disk_spill_
            : parent_   ? parent_->disk_spill()
                        : nullptr;
+  }
+
+  /// Sets the switch and counts of the half builds of values that are their
+  /// own time-reversal image (see \c self_image_halving_). Pass nullptr to
+  /// detach. Non-owning; the pointee must outlive this cache.
+  void set_self_image_halving(eval::SelfImageHalving* h) noexcept {
+    self_image_halving_ = h;
+  }
+
+  /// \return the local self-image halving object if set, else the one
+  ///         inherited from \c parent_; nullptr if none is wired along the
+  ///         chain.
+  [[nodiscard]] eval::SelfImageHalving* self_image_halving() const noexcept {
+    return self_image_halving_ ? self_image_halving_
+           : parent_           ? parent_->self_image_halving()
+                               : nullptr;
   }
 
   /// \return the local peak monitor if set, else the one inherited from

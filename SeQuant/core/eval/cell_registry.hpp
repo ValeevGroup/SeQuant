@@ -527,6 +527,14 @@ class CellReadResolver {
   }
   [[nodiscard]] CellId consumer() const { return consumer_; }
 
+  /// \return the positions in \c CellTable::reads of every \c Read of
+  ///         \p consumer, in table order; empty for a cell nothing reads for
+  [[nodiscard]] container::svector<std::size_t> const& reads_of(
+      CellId consumer) const {
+    static container::svector<std::size_t> const none;
+    return consumer < reads_of_.size() ? reads_of_[consumer] : none;
+  }
+
   /// Tells the resolver which reads are the last use of their source (\c
   /// ReleasePlan::last_read, indexed like \c CellTable::reads): such a read
   /// takes the value over. Unset (the default), no read does. The vector must

@@ -20,6 +20,7 @@
 #include <SeQuant/core/eval/schedule_document.hpp>
 #include <SeQuant/core/eval/value_node_map.hpp>
 #include <SeQuant/core/index.hpp>
+#include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
@@ -381,6 +382,178 @@ void check_reversed_slicing_loops(
   }
 }
 
+/// How a build of a value that is its own time-reversal image is halved
+/// (SelfImageHalving): the loop over a doublet axis it is halved along, and
+/// the position of that loop's mode in the value if the value carries it
+/// (else the value's production contracts it).
+struct HalfBuild {
+  LoopKey key;
+  std::optional<std::size_t> carried;
+};
+
+/// \return how the build of \p node into the cell \p cell is halved (see
+///         SelfImageHalving), or nullopt if it is built in full: always if
+///         \p halving is null or not enabled. A value that is its own
+///         time-reversal image, inside a loop over a doublet axis that
+///         slices or reduces it, is halved along the innermost such loop L
+///         if
+///          - its image IS its network (EvalExpr::self_image_identical), it
+///            is a tensor with a mode signature, and it is a Product or a
+///            Sum whose production tree holds no Broadcast;
+///          - L slices at most one of its modes, one the time reversal
+///            exchanges;
+///          - every other loop that slices one of its modes is over a
+///            doublet axis or slices a mode the time reversal does not
+///            exchange, and every other loop it is a partial sum over is
+///            over a doublet axis or over a space that is no Kramers union
+///            (kramers_union_index): the block of every other loop is mapped
+///            onto itself;
+///          - every operand read the table declares for it is sliced by L at
+///            one position at most and is no partial sum over L, and one is
+///            sliced by L;
+///          - no custom evaluator can intercept a part of its production
+///            (\p custom_evaluator).
+///         Such a value that is not halved is counted in
+///         SelfImageHalving::full.
+template <typename node_t>
+[[nodiscard]] std::optional<HalfBuild> half_build_of(
+    node_t const& node, CellId cell, CellReadResolver const& resolver,
+    eval::BatchContext const& ctx, SelfImageHalving* halving,
+    bool custom_evaluator) {
+  if (!halving || !halving->enabled || !node->self_image()) return std::nullopt;
+  auto const& table = resolver.registry().table();
+  TableCell const& c = table.cells[cell];
+  auto const has_key = [](auto const& keys, LoopKey const& key) {
+    return std::ranges::any_of(keys, [&key](auto const& k) {
+      if constexpr (std::is_same_v<std::remove_cvref_t<decltype(k)>, LoopKey>)
+        return detail::same_key(k, key);
+      else
+        return detail::same_key(k.second, key);
+    });
+  };
+  // the innermost loop over a doublet axis that slices or reduces the value
+  BatchContextEntry const* loop = nullptr;
+  for (auto it = ctx.rbegin(); it != ctx.rend() && !loop; ++it)
+    if (it->doublet_shift != 0 && (has_key(c.sliced, it->level.key()) ||
+                                   has_key(c.partial_over, it->level.key())))
+      loop = &*it;
+  if (!loop) return std::nullopt;
+  auto const full = [halving]() -> std::optional<HalfBuild> {
+    ++halving->full;
+    return std::nullopt;
+  };
+  auto const& sig = node->mode_signature();
+  if (!node->self_image_identical() || !sig || !node->is_tensor() ||
+      sig->size() != node->canon_indices().size() || custom_evaluator ||
+      node.leaf() ||
+      (node->op_type() != EvalOp::Product && node->op_type() != EvalOp::Sum))
+    return full();
+  // the production tree, walked with a stack of its own (a node's visit()
+  // walks a whole tree, from its root)
+  container::svector<node_t const*> stack{&node};
+  while (!stack.empty()) {
+    node_t const& n = *stack.back();
+    stack.pop_back();
+    if (n.leaf()) continue;
+    if (n->op_type() == EvalOp::Broadcast) return full();
+    stack.push_back(&n.left());
+    if (!is_unary(*n->op_type())) stack.push_back(&n.right());
+  }
+  HalfBuild out{.key = loop->level.key(), .carried = std::nullopt};
+  for (auto const& [pos, key] : c.sliced) {
+    if (detail::same_key(key, out.key)) {
+      if (out.carried || (*sig)[pos] == HalfExchange::None) return full();
+      out.carried = pos;
+      continue;
+    }
+    auto const* e = ordered_loop_of(ctx, key);
+    if (!e || (e->doublet_shift == 0 && (*sig)[pos] != HalfExchange::None))
+      return full();
+  }
+  auto const isr = get_default_context().index_basis_registry();
+  for (LoopKey const& key : c.partial_over) {
+    if (detail::same_key(key, out.key)) continue;
+    auto const* e = ordered_loop_of(ctx, key);
+    if (!e ||
+        (e->doublet_shift == 0 && (!isr || kramers_union_index(e->axis, *isr))))
+      return full();
+  }
+  bool read_sliced = false;
+  for (std::size_t r : resolver.reads_of(cell)) {
+    Read const& rd = table.reads[r];
+    TableCell const& src = table.cells[rd.source];
+    if (has_key(src.partial_over, out.key)) return full();
+    std::size_t n = 0;
+    for (auto const& [pos, key] : src.sliced)
+      if (detail::same_key(key, out.key)) ++n;
+    for (auto const& [pos, key] : rd.slice)
+      if (detail::same_key(key, out.key)) ++n;
+    if (n > 1) return full();
+    read_sliced = read_sliced || n == 1;
+  }
+  if (!read_sliced) return full();
+  return out;
+}
+
+/// \return the value \p node's build into the cell \p c makes of
+///         \p part, its production over the up half of the block of the
+///         loop \p half is halved along (see SelfImageHalving): with the
+///         loop's mode carried, \p part joined with its image as the down
+///         half (Result::join_doublet); with it contracted, \p part plus its
+///         image. The image is \p node's time reversal through the backend
+///         (BackendArrayOps::time_reverse), the loop's mode not exchanged
+///         and its sign folded into the node's time_reversal_sign. Counted
+///         in \p halving.
+template <Trace EvalTrace, typename node_t, typename N, bool FHC>
+[[nodiscard]] ResultPtr complete_half_build(node_t const& node,
+                                            HalfBuild const& half,
+                                            ResultPtr part, TableCell const& c,
+                                            eval::BatchContext const& ctx,
+                                            CacheManager<N, FHC>& cache,
+                                            SelfImageHalving& halving) {
+  auto const& sig = *node->mode_signature();
+  CanonTransform image{.phase = node->time_reversal_sign(),
+                       .time_reversed = sig};
+  container::svector<std::size_t> sliced;
+  for (auto const& [pos, key] : c.sliced) sliced.push_back(pos);
+  auto doublets = ordered_doublet_blocks(c.sliced, ctx);
+  if (half.carried) {
+    auto const m = *half.carried;
+    if (sig[m] == HalfExchange::Signed)
+      image.phase = static_cast<std::int8_t>(-image.phase);
+    (*image.time_reversed)[m] = HalfExchange::None;
+    doublets.erase(
+        std::remove_if(doublets.begin(), doublets.end(),
+                       [m](DoubletBlock const& d) { return d.mode == m; }),
+        doublets.end());
+  }
+  ResultPtr down;
+  {
+    eval::detail::TransformStoreScope const read{false};
+    down = ::sequant::detail::transform_result(
+        node, part, image, cache.array_ops(), {sliced.data(), sliced.size()},
+        std::span<DoubletBlock const>{doublets.data(), doublets.size()});
+  }
+  ResultPtr out;
+  if (half.carried) {
+    out = part->join_doublet(*down, *half.carried);
+    ++halving.carried;
+  } else {
+    std::array<std::any, 3> const ann{node->annot(), node->annot(),
+                                      node->annot()};
+    out = part->sum(*down, ann);
+    ++halving.contracted;
+  }
+  // the block as the full build leaves it: what the join or the sum holds
+  // stands for the up half and its image
+  part.reset();
+  down.reset();
+  if constexpr (::sequant::detail::trace(EvalTrace))
+    (void)cache.note_working_set(log::working_set(cache, out),
+                                 node->hash_value());
+  return out;
+}
+
 ///
 /// \brief Compute one cell's value, reading every operand through the cell
 /// table.
@@ -452,6 +625,15 @@ template <Trace EvalTrace, typename node_t, typename F, typename N, bool FHC>
         break;
       }
 
+  // A value that is its own time-reversal image, inside a loop over a
+  // doublet axis, is built over the up half of the loop's block only, the
+  // rest rebuilt from it by the time reversal (SelfImageHalving): every
+  // operand the loop slices is read as the up half of its doublet block.
+  SelfImageHalving* const halving = cache.self_image_halving();
+  std::optional<HalfBuild> const half =
+      half_build_of(node, cell, resolver, ctx, halving,
+                    static_cast<bool>(cache.custom_evaluator()));
+
   // The op, with the in-place accumulation gate: a marked \c Sum whose left
   // operand is an internal node (a leaf's buffer comes from the caller's own
   // evaluator, which may be memoizing) that the table says is drained -- the
@@ -508,11 +690,16 @@ template <Trace EvalTrace, typename node_t, typename F, typename N, bool FHC>
       // time reversal exchanges the halves of
       auto const doublets =
           ordered_doublet_blocks(resolver.last_slicing(), ctx);
-      return holding_source_of(
+      ResultPtr r = holding_source_of(
           apply_canon_transform<EvalTrace>(
               child, std::move(read), cache, false, sliced(),
               std::span<DoubletBlock const>{doublets.data(), doublets.size()}),
           source);
+      // a half build reads the up half of the loop's doublet block
+      if (half)
+        for (auto const& [pos, key] : resolver.last_slicing())
+          if (detail::same_key(key, half->key)) return r->doublet_half(pos, 0);
+      return r;
     };
     if (auto v = resolver.fetch(key, ctx, &taken)) {
       check_reversed_slicing_loops(child, resolver.last_slicing(), ctx);
@@ -574,7 +761,11 @@ template <Trace EvalTrace, typename node_t, typename F, typename N, bool FHC>
                               ? ResultPtr{}
                               : read_operand(read_operand, node.right());
 
-  return apply_op(node, std::move(left), right);
+  ResultPtr part = apply_op(node, std::move(left), right);
+  if (!half) return part;
+  return complete_half_build<EvalTrace>(node, *half, std::move(part),
+                                        resolver.registry().table().cells[cell],
+                                        ctx, cache, *halving);
 }
 
 /// \return the \c IndexBasis::base_key() of the modes in \p modes, comma-joined

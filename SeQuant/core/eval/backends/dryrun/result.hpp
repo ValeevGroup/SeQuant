@@ -717,6 +717,76 @@ struct DryRunOps {
                               std::move(merged_lob));
   }
 
+  /// The half \p half (0: up, 1: down) of mode \p mode, a doublet block of
+  /// even extent (Result::doublet_half): a slice of half the mode's extent,
+  /// the up half at the block's lobound, the down half following it.
+  /// \throw Exception if \p half is not 0 or 1, if there is no mode
+  ///        \p mode, or if its extent is odd
+  [[nodiscard]] static ResultPtr doublet_half(
+      container::svector<Index> const& idx, ExtentOverrides const& ov,
+      std::shared_ptr<CostModel const> const& cm, std::size_t mode,
+      std::size_t half, ExtentOverrides const& lob = {}) {
+    if (mode >= idx.size() || half > 1)
+      throw Exception(
+          std::format("[dryrun] doublet_half: no half {} of mode {} of a "
+                      "value of {} modes",
+                      half, mode, idx.size()));
+    auto const it = ov.find(mode);
+    std::size_t const extent =
+        it != ov.end() ? it->second : cm->regime().extent(idx[mode]);
+    if (extent % 2 != 0)
+      throw Exception(std::format(
+          "[dryrun] doublet_half: mode {} ({}) of extent {} is not a doublet "
+          "block",
+          mode, toUtf8(idx[mode].full_label()), extent));
+    auto const lo_it = lob.find(mode);
+    std::size_t const lo = lo_it != lob.end() ? lo_it->second : 0;
+    std::size_t const n = extent / 2;
+    return slice_mode(idx, ov, cm, mode, lo + half * n, lo + (half + 1) * n,
+                      lob);
+  }
+
+  /// The doublet block of mode \p mode whose up half is the token \p up and
+  /// whose down half is \p down (Result::join_doublet): an array of its own,
+  /// of twice \p up's extent along the mode, at its lobound, with no
+  /// time-reversal state. A half read as a view is copied into it (the
+  /// TiledArray backend applies a pending view into an array of its own),
+  /// which is priced (eval::detail::priced_copies); a half that owns its
+  /// array is not.
+  /// \throw Exception unless the two tokens have as many modes and the same
+  ///        extent along each
+  [[nodiscard]] static ResultPtr join_doublet(
+      Result const& up, Result const& down, std::size_t mode,
+      std::shared_ptr<CostModel const> const& cm) {
+    auto const idx = indices_of(up);
+    auto const ov = overrides_of(up);
+    auto const dov = overrides_of(down);
+    auto const extent = [&](ExtentOverrides const& o, std::size_t m) {
+      auto const it = o.find(m);
+      return it != o.end() ? it->second : cm->regime().extent(idx[m]);
+    };
+    if (mode >= idx.size() || indices_of(down).size() != idx.size())
+      throw Exception(
+          std::format("[dryrun] join_doublet: no mode {} of the two halves "
+                      "({} and {} modes)",
+                      mode, idx.size(), indices_of(down).size()));
+    // a mode neither half overrides has its index's extent in both (and a
+    // composite mode, which no slice overrides, has no integer extent)
+    for (std::size_t m = 0; m != idx.size(); ++m)
+      if ((ov.find(m) != ov.end() || dov.find(m) != dov.end()) &&
+          extent(ov, m) != extent(dov, m))
+        throw Exception(std::format(
+            "[dryrun] join_doublet: the halves' extents {} and {} along mode "
+            "{} ({}) differ",
+            extent(ov, m), extent(dov, m), m, toUtf8(idx[m].full_label())));
+    for (Result const* h : {&up, &down})
+      if (auto const* im = image_of(*h); im && im->view)
+        eval::detail::note_priced_copy(owned_bytes_of(*h));
+    auto merged = ov;
+    merged[mode] = 2 * extent(ov, mode);
+    return make_dryrun_result(idx, cm, std::move(merged), lobounds_of(up));
+  }
+
   /// Scatter \p block into the `[block_lo, block_hi)` element slice of the
   /// destination's mode \p mode -- the inverse of slice_mode(). Zero-data:
   /// updates only the destination's modelled size and assembled-coverage
@@ -1116,6 +1186,31 @@ class ResultDryRun final : public Result {
     return r;
   }
 
+  /// A half of a doublet block (DryRunOps::doublet_half), as slice_mode()
+  /// takes a block; no half map pends on the halved mode (the TiledArray
+  /// backend's half of a block's image is an alias of tiles, its sign a
+  /// factor)
+  [[nodiscard]] ResultPtr doublet_half(std::size_t mode,
+                                       std::size_t half) const override {
+    auto r = detail::DryRunOps::doublet_half(indices_, overrides_, cm_, mode,
+                                             half, lobounds_);
+    ImageState st = image_;
+    if (mode < st.pending.size()) {
+      st.pending[mode] = sequant::detail::HalfMap{};
+      if (!sequant::detail::any_half_map(st.pending)) st.pending.clear();
+    }
+    if (!st.pending.empty() || st.view || st.held)
+      detail::set_image_of(*r, std::move(st));
+    return r;
+  }
+
+  /// The doublet block joined from this token and \p down
+  /// (DryRunOps::join_doublet)
+  [[nodiscard]] ResultPtr join_doublet(Result const& down,
+                                       std::size_t mode) const override {
+    return detail::DryRunOps::join_doublet(*this, down, mode, cm_);
+  }
+
   /// The on-disk form of a token that stands for a pending view of the
   /// TiledArray backend (a stored image): the backend writes the value's
   /// array, its time-reversal half exchanges applied (materialized first,
@@ -1509,6 +1604,31 @@ class ResultDryRunNested final : public Result {
     if (!image_.pending.empty() || image_.view || image_.held)
       detail::set_image_of(*r, image_);
     return r;
+  }
+
+  /// A half of a doublet block (DryRunOps::doublet_half), as slice_mode()
+  /// takes a block; no half map pends on the halved mode (the TiledArray
+  /// backend's half of a block's image is an alias of tiles, its sign a
+  /// factor)
+  [[nodiscard]] ResultPtr doublet_half(std::size_t mode,
+                                       std::size_t half) const override {
+    auto r = detail::DryRunOps::doublet_half(indices_, overrides_, cm_, mode,
+                                             half, lobounds_);
+    ImageState st = image_;
+    if (mode < st.pending.size()) {
+      st.pending[mode] = sequant::detail::HalfMap{};
+      if (!sequant::detail::any_half_map(st.pending)) st.pending.clear();
+    }
+    if (!st.pending.empty() || st.view || st.held)
+      detail::set_image_of(*r, std::move(st));
+    return r;
+  }
+
+  /// The doublet block joined from this token and \p down
+  /// (DryRunOps::join_doublet)
+  [[nodiscard]] ResultPtr join_doublet(Result const& down,
+                                       std::size_t mode) const override {
+    return detail::DryRunOps::join_doublet(*this, down, mode, cm_);
   }
 
   /// The on-disk form of a token that stands for a pending view of the
