@@ -61,8 +61,9 @@ concept has_index_extent = std::is_invocable_r_v<size_t, F, Index const&>;
 namespace detail {
 
 /// \brief Exact (arbitrary precision) integer used for operation counts and
-/// footprints by the cross-term (global) optimization, so that comparing the
-/// cost of two candidates is exact.
+/// footprints by the single-term and the cross-term (global) optimization, so
+/// that comparing the cost of two candidates is exact. The batched objectives
+/// use \c double.
 using cost_t = sequant::intmax_t;
 
 /// \brief Converts a non-negative floating-point cost to \p Cost, rounding up
@@ -464,10 +465,9 @@ class SubsetFlops {
   std::uint64_t legs(std::size_t n) const { return masks_[n].outer; }
 
   /// \returns the product of the extents of the outer atoms \p atoms
-  double dimension(std::uint64_t atoms) const {
-    double v = 1;
-    for (; atoms; atoms &= atoms - 1)
-      v *= static_cast<double>(extents_[std::countr_zero(atoms)]);
+  Cost dimension(std::uint64_t atoms) const {
+    Cost v(1);
+    for (; atoms; atoms &= atoms - 1) v *= extents_[std::countr_zero(atoms)];
     return v;
   }
 

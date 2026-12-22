@@ -75,12 +75,12 @@ template <typename Cost>
 class OuterProductRules {
  public:
   explicit OuterProductRules(SubsetFlops<Cost> const& flops, std::size_t size)
-      : flops_(&flops), outer_(size, 0.0) {}
+      : flops_(&flops), outer_(size, Cost(0)) {}
 
   /// \returns whether contracting subsets \p a and \p b may be needed
   bool admits(std::size_t a, std::size_t b) const {
     bool const is_outer = !(flops_->legs(a) & flops_->legs(b));
-    double const oa = outer_[a], ob = outer_[b];
+    Cost const &oa = outer_[a], &ob = outer_[b];
     if (oa == 0 && ob == 0) return true;
     if (is_outer) {
       // successive outer products in non-decreasing size
@@ -99,25 +99,26 @@ class OuterProductRules {
   /// trees, each as one of its two parts
   template <typename Splits>
   void built(std::size_t n, Splits const& splits) {
-    double smallest = std::numeric_limits<double>::max();
+    Cost smallest(0);
     for (std::size_t a : splits) {
       std::size_t const b = n ^ a;
       // not an outer product if any cheapest tree does not end in one
       if (flops_->legs(a) & flops_->legs(b)) return;
-      smallest = std::min(smallest, std::max(dimension(a), dimension(b)));
+      Cost const larger = std::max(dimension(a), dimension(b));
+      if (smallest == 0 || larger < smallest) smallest = larger;
     }
     outer_[n] = smallest;
   }
 
  private:
-  double dimension(std::size_t n) const {
+  Cost dimension(std::size_t n) const {
     return flops_->dimension(flops_->legs(n));
   }
 
   SubsetFlops<Cost> const* flops_;
   /// of a subset formed by an outer product only: the size of the larger
   /// factor; 0 otherwise
-  container::vector<double> outer_;
+  container::vector<Cost> outer_;
 };
 
 /// \brief The solve_single_term DP with cost capping, after
@@ -161,7 +162,7 @@ std::optional<container::vector<typename Model::State>> solve_capped(
     if constexpr (requires { m.outer_rules(ctx); })
       return m.outer_rules(ctx);
     else
-      return std::optional<OuterProductRules<double>>{};  // none
+      return std::optional<OuterProductRules<cost_t>>{};  // none
   }();
   container::svector<size_t> cheapest;
   auto const growth = m.cap_growth(ctx);
@@ -317,7 +318,7 @@ run_single_term_opt_axes(Model const& m, TensorNetwork const& network,
 /// common-subexpression elimination (CSE) are all handled by the hooks.
 ///
 /// \tparam CostFn A callable <tt>(lhs, rhs, result) -> Cost</tt>, \c Cost being
-/// \c double or an exact integer (\ref cost_t; used with the cross-term pool).
+/// \c double or an exact integer (\ref cost_t, as used by single_term_opt).
 /// \tparam FootprintFn A callable <tt>(result) -> Cost</tt>.
 template <typename CostFn, typename FootprintFn>
 struct AdditiveModel {
@@ -713,8 +714,8 @@ Cost roofline_op_cost_as(Cost const& flops, Cost const& traffic,
 ///
 /// \tparam IdxToSz A callable mapping an Index to its extent.
 /// \tparam Cost The type of the counted flops and footprints: \c double
-/// (default) or an exact integer such as \ref cost_t (used by the cross-term
-/// pool, where candidate costs must compare exactly).
+/// (default) or an exact integer such as \ref cost_t (as used by
+/// single_term_opt, so that candidate costs compare exactly).
 template <typename IdxToSz, typename Cost = double, bool SubnetCSE = false>
 struct PeakModel {
   IdxToSz idxsz;

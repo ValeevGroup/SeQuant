@@ -123,10 +123,9 @@ EvalSequence single_term_opt(
     (void)footprint_weight;  // peak objectives use the roofline tie-break
     // is_volatile_leaf / volatile_weight / roofline feed only the secondary
     // tie-break among equal-peak schedules (peak itself ignores them).
-    // With a cross-term pool, candidate costs must compare exactly: use exact
-    // integer costs there, plain doubles otherwise.
-    auto const run = [&]<typename Cost, bool CSE>() {
-      PeakModel<std::remove_cvref_t<IdxToSz>, Cost, CSE> model{
+    // costs are exact integers, so that candidates compare exactly
+    auto const run = [&]<bool CSE>() {
+      PeakModel<std::remove_cvref_t<IdxToSz>, cost_t, CSE> model{
           idxsz,
           inner_pow,
           is_volatile_leaf,
@@ -145,12 +144,9 @@ EvalSequence single_term_opt(
       return run_single_term_opt(model, network, tidxs);
     };
     if constexpr (Metric == ObjectiveFunction::DenseTimeSpace) {
-      if (subnet_cse)
-        return pool ? run.template operator()<cost_t, true>()
-                    : run.template operator()<double, true>();
+      if (subnet_cse) return run.template operator()<true>();
     }
-    return pool ? run.template operator()<cost_t, false>()
-                : run.template operator()<double, false>();
+    return run.template operator()<false>();
   } else if constexpr (Metric == ObjectiveFunction::DenseSpaceTimeBatched ||
                        Metric == ObjectiveFunction::DenseTimeSpaceBatched) {
     SEQUANT_ASSERT(!subnet_cse &&
@@ -203,19 +199,15 @@ EvalSequence single_term_opt(
     (void)batch_target_size;
     (void)batch_persistent_only;
     (void)peak_flops_tolerance;
-    auto const run = [&]<typename Cost>() {
-      AdditiveModel model{flops_counter_as<Cost>(idxsz, inner_pow),
-                          footprint_counter_as<Cost>(idxsz, inner_pow),
-                          volatile_mask,
-                          nr,
-                          footprint_weight,
-                          subnet_cse};
-      model.prune_outer_products = prune_outer_products;
-      model.pool = pool;
-      return run_single_term_opt(model, network, tidxs);
-    };
-    return pool ? run.template operator()<cost_t>()
-                : run.template operator()<double>();
+    AdditiveModel model{flops_counter_as<cost_t>(idxsz, inner_pow),
+                        footprint_counter_as<cost_t>(idxsz, inner_pow),
+                        volatile_mask,
+                        nr,
+                        footprint_weight,
+                        subnet_cse};
+    model.prune_outer_products = prune_outer_products;
+    model.pool = pool;
+    return run_single_term_opt(model, network, tidxs);
   } else {
     static_assert(Metric == ObjectiveFunction::DenseSize,
                   "Only DenseFLOPs, DenseSize, DenseSpaceTime, "
@@ -227,19 +219,15 @@ EvalSequence single_term_opt(
     (void)batch_target_size;
     (void)batch_persistent_only;
     (void)peak_flops_tolerance;
-    auto const run = [&]<typename Cost>() {
-      AdditiveModel model{memsize_counter_as<Cost>(idxsz, inner_pow),
-                          footprint_counter_as<Cost>(idxsz, inner_pow),
-                          volatile_mask,
-                          nr,
-                          footprint_weight,
-                          subnet_cse};
-      model.prune_outer_products = prune_outer_products;
-      model.pool = pool;
-      return run_single_term_opt(model, network, tidxs);
-    };
-    return pool ? run.template operator()<cost_t>()
-                : run.template operator()<double>();
+    AdditiveModel model{memsize_counter_as<cost_t>(idxsz, inner_pow),
+                        footprint_counter_as<cost_t>(idxsz, inner_pow),
+                        volatile_mask,
+                        nr,
+                        footprint_weight,
+                        subnet_cse};
+    model.prune_outer_products = prune_outer_products;
+    model.pool = pool;
+    return run_single_term_opt(model, network, tidxs);
   }
 }
 
