@@ -1073,10 +1073,7 @@ struct SubnetMetadata {
   /// meta_ids[n] is the canonical-subnet id of subset n, or
   /// numeric_limits<size_t>::max() for subsets with popcount < 2.
   container::vector<size_t> meta_ids;
-  /// Cost of evaluating one representative of each canonical subnet id,
-  /// indexed by id. Populated lazily during the DP.
-  container::vector<double> unique_meta_costs;
-  /// Network-independent key of each canonical subnet id.
+  /// Network-independent key of each canonical subnet id, one per id.
   container::vector<SubnetKey> keys;
 };
 
@@ -1084,10 +1081,7 @@ struct SubnetMetadata {
 /// >= 2 so that structurally equivalent subnetworks share a CSE id.
 ///
 /// Builds a `TensorNetwork` for each subset, canonicalizes it, and assigns a
-/// dense integer id to each distinct canonical form. The returned
-/// `unique_meta_costs` is sized to the number of distinct ids and zero-filled;
-/// it is populated during the DP as each canonical subnet's optimal cost
-/// becomes known.
+/// dense integer id to each distinct canonical form.
 ///
 /// Side effect: `results[n].indices` may be reordered by `canonicalize_slots`.
 inline SubnetMetadata build_subnet_metadata(
@@ -1124,7 +1118,6 @@ inline SubnetMetadata build_subnet_metadata(
 
     out.meta_ids[n] = it->second;
   }
-  out.unique_meta_costs.resize(meta_to_id.size(), 0.0);
   return out;
 }
 

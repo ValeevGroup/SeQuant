@@ -409,7 +409,7 @@ struct AdditiveModel {
       }
       if (subnet_cse) {
         ctx.meta_ids = md.meta_ids;
-        ctx.unique_meta_costs.resize(md.unique_meta_costs.size());
+        ctx.unique_meta_costs.resize(md.keys.size());
       }
     }
     ctx.costs.build(cost_fn, network.tensors().size(), ctx.open());
@@ -942,11 +942,12 @@ struct PeakModel {
   Cost contraction_cost(Context const& ctx, size_t lp, size_t rp) const {
     size_t const n = lp | rp;
     double const w = (ctx.volatile_mask & n) ? volatile_weight : 1.0;
-    return cost_scaled<Cost>(
-        roofline_op_cost_as<Cost>(
-            ctx.flops_of(lp, rp), ctx.S[lp] + ctx.S[rp] + ctx.S[n],
-            machine_balance, fast_mem_elems, block_tiles, block_prefactor),
-        w);
+    Cost cost = ctx.flops_of(lp, rp);
+    if (machine_balance > 0.0)
+      cost = roofline_op_cost_as<Cost>(cost, ctx.S[lp] + ctx.S[rp] + ctx.S[n],
+                                       machine_balance, fast_mem_elems,
+                                       block_tiles, block_prefactor);
+    return w == 1.0 ? cost : cost_scaled<Cost>(cost, w);
   }
 
   void relax(Context& ctx, size_t n, size_t lp, size_t rp, State const& lp_st,
