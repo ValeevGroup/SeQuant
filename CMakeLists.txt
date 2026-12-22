@@ -207,6 +207,9 @@ add_feature_info(TBB ENABLE_TBB "Intel Thread-Building Blocks is an optional pre
 option(SEQUANT_USE_SYSTEM_BOOST_HASH "Use system Boost for hashing? Set to OFF to make hashing independent of Boost, thus value-portable" ON)
 add_feature_info(SEQUANT_USE_SYSTEM_BOOST_HASH SEQUANT_USE_SYSTEM_BOOST_HASH "SeQuant uses system Boost for hashing (thus results depend on the Boost version)")
 
+option(SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS "Count costs in the optimizer in arbitrary precision instead of 128-bit integers; slower, but the costs cannot overflow. Compilers without a 128-bit integer always use arbitrary precision" OFF)
+add_feature_info(SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS "The optimizer counts costs in arbitrary precision")
+
 option(SEQUANT_CONTEXT_MANIPULATION_THREADSAFE "Controls if the default context can be changed from multiple threads; recommended to set to OFF and setting context from main thread" ON)
 add_feature_info(SEQUANT_CONTEXT_MANIPULATION_THREADSAFE SEQUANT_CONTEXT_MANIPULATION_THREADSAFE "The default context can be changed from multiple threads")
 
@@ -575,6 +578,7 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/options.hpp
         SeQuant/core/optimize/permuted_factoring.cpp
         SeQuant/core/optimize/permuted_factoring.hpp
+        SeQuant/core/optimize/saturating_uint128.hpp
         SeQuant/core/optimize/optimize.cpp
         SeQuant/core/optimize/optimize.hpp
         SeQuant/core/optimize/schedule_pin.cpp
@@ -740,6 +744,10 @@ if (NOT SEQUANT_ASSERT_BEHAVIOR STREQUAL "IGNORE")
 endif()
 if (SEQUANT_CONTEXT_MANIPULATION_THREADSAFE)
     target_compile_definitions(SeQuant-symb PRIVATE SEQUANT_CONTEXT_MANIPULATION_THREADSAFE)
+endif()
+if (SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS)
+    # public: the cost type appears in headers
+    target_compile_definitions(SeQuant-symb PUBLIC SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS)
 endif()
 if (SEQUANT_USE_SYSTEM_BOOST_HASH)
     target_compile_definitions(SeQuant-symb PUBLIC SEQUANT_USE_SYSTEM_BOOST_HASH=1)

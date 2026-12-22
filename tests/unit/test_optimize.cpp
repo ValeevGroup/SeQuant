@@ -5159,3 +5159,33 @@ TEST_CASE("external indices of the head", "[optimize][externals]") {
     REQUIRE(optimized.as<Product>().size() == 2);
   }
 }
+
+TEST_CASE("costs beyond 128 bits", "[optimize][cost-overflow]") {
+  using namespace sequant;
+  namespace o = sequant::opt::detail;
+  auto const prod = deserialize(L"g{i1,i2;a1,a2} t{a1,a2;i3,i4} t{i3,i4;a3,a4}")
+                        ->as<Product>();
+  auto const opt = [&](std::size_t extent) {
+    return opt::single_term_opt<ObjectiveFunction::DenseFLOPs>(
+        prod, [extent](Index const&) { return extent; });
+  };
+  // the cheapest order costs 2 extent^6
+  CHECK_NOTHROW(opt(std::size_t{1} << 20));  // 2^121
+#if defined(__SIZEOF_INT128__) && \
+    !defined(SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS)
+  if (assert_behavior() != AssertBehavior::Abort) {
+    CHECK_THROWS_AS(opt(std::size_t{1} << 22), sequant::Exception);  // 2^133
+  }
+  using C = o::cost_t;
+  C const big = C::ceil(1e30);
+  CHECK(!(big * big).is_representable());
+  CHECK(!(big * big + big).is_representable());
+  CHECK(big * big > big);
+  CHECK(!o::cost_scaled(big * big, 0.5).is_representable());
+  CHECK(!C::ceil(std::numeric_limits<double>::infinity()).is_representable());
+  CHECK_THROWS_AS(C::ceil(-1.0), sequant::Exception);
+  CHECK_THROWS_AS(C(1) - C(2), sequant::Exception);
+#else
+  CHECK_NOTHROW(opt(std::size_t{1} << 22));
+#endif
+}

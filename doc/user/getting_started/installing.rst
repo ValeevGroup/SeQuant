@@ -72,6 +72,10 @@ Useful CMake Variables
      - OFF
      - Skip long test cases within unit and integration tests. ``Debug`` configurations always skip them, regardless of
        this option.
+   * - SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS
+     - OFF
+     - Count costs in :code:`optimize()` in arbitrary precision instead of 128-bit integers. Slower, but the costs cannot overflow. Compilers without
+       a 128-bit integer (e.g. MSVC) always use arbitrary precision.
    * - SEQUANT_BTAS
      - OFF
      - SeQuant will look for (or build) `BTAS tensor library <https://github.com/ValeevGroup/BTAS>`_ and enable its use as an evaluation backend.

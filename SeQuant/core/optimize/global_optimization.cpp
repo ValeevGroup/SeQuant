@@ -83,7 +83,7 @@ GlobalOptimizationReport optimize_jointly(
   // Stage 1
   SearchState state(s, opts, options.share_subexpressions, report);
   state.optimize_sequentially();
-  report.cost_standalone = state.total();
+  report.cost_standalone = state.total().convert_to<sequant::intmax_t>();
   state.find_shared_nets();
   state.report_split_nets();
 
@@ -106,7 +106,8 @@ GlobalOptimizationReport optimize_jointly(
   }
   state.restore_best();
   report.cost_global =
-      genetic ? genetic_search(state, *genetic, rng) : state.best_total();
+      (genetic ? genetic_search(state, *genetic, rng) : state.best_total())
+          .convert_to<sequant::intmax_t>();
 
   for (const FusionGroup& group : s.groups)
     if (s.terms[group.fused].active) ++report.n_fused_groups;

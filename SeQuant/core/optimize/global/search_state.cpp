@@ -120,6 +120,7 @@ void SearchState::pay(const Term& t) {
     if (u.count++ == 0) {
       u.cost = t.owned_cost[k];
       total_ += u.cost;
+      require_representable(total_);
       if (share_) pool_.available.insert(t.owned[k]);
     }
   }
@@ -361,8 +362,8 @@ void SearchState::report_split_nets() {
       if (first || c < best) best = c;
       first = false;
     }
-    report_.cost_split_distinct += sum;
-    report_.cost_split_best += best;
+    report_.cost_split_distinct += sum.convert_to<sequant::intmax_t>();
+    report_.cost_split_best += best.convert_to<sequant::intmax_t>();
   }
 }
 

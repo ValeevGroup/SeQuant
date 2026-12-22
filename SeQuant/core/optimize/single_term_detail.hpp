@@ -13,6 +13,7 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/optimize/options.hpp>
+#include <SeQuant/core/optimize/saturating_uint128.hpp>
 #include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/tensor_network.hpp>
@@ -61,20 +62,50 @@ concept has_index_extent = std::is_invocable_r_v<size_t, F, Index const&>;
 
 namespace detail {
 
-/// \brief Exact (arbitrary precision) integer used for operation counts and
-/// footprints by the single-term and the cross-term (global) optimization, so
-/// that comparing the cost of two candidates is exact. The batched objectives
-/// use \c double.
+/// \brief Exact integer used for operation counts and footprints by the
+/// single-term and the cross-term (global) optimization, so that comparing the
+/// cost of two candidates is exact. The batched objectives use \c double.
+///
+/// 128 bits where the compiler has them, unless SeQuant is configured with
+/// \c SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS.
+#if defined(__SIZEOF_INT128__) && \
+    !defined(SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS)
+using cost_t = SaturatingUint128;
+#else
 using cost_t = sequant::intmax_t;
+#endif
 
 /// \brief Converts a non-negative floating-point cost to \p Cost, rounding up
 /// for an exact (integer) \p Cost.
 template <typename Cost>
 Cost cost_ceil(double x) {
-  if constexpr (std::is_floating_point_v<Cost>)
+  if constexpr (std::is_floating_point_v<Cost>) {
     return static_cast<Cost>(x);
-  else
+  } else if constexpr (requires { Cost::ceil(x); }) {
+    return Cost::ceil(x);
+  } else {
+    if (!std::isfinite(x)) throw Exception("a cost must be a finite number");
     return Cost(std::ceil(x));
+  }
+}
+
+/// \brief Whether \p c is an actual cost, not the saturated value of a bounded
+/// \p Cost
+template <typename Cost>
+bool is_representable(Cost const& c) {
+  if constexpr (requires { c.is_representable(); })
+    return c.is_representable();
+  else
+    return true;
+}
+
+/// \throw Exception if \p c, a cost of the result, is not representable
+template <typename Cost>
+void require_representable(Cost const& c) {
+  if (!is_representable(c))
+    throw Exception(
+        "the cost of the optimized expression exceeds 128 bits; configure "
+        "SeQuant with SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS=ON");
 }
 
 /// \brief \p c scaled by the (replay) weight \p w; exact for integral weights,
@@ -84,8 +115,8 @@ Cost cost_scaled(Cost const& c, double w) {
   if constexpr (std::is_floating_point_v<Cost>) {
     return c * w;
   } else {
-    if (w == 1.0) return c;
-    if (w == std::floor(w)) return c * Cost(w);
+    if (w == 1.0 || !is_representable(c)) return c;
+    if (w == std::floor(w)) return c * cost_ceil<Cost>(w);
     return cost_ceil<Cost>(c.template convert_to<double>() * w);
   }
 }
@@ -94,7 +125,7 @@ Cost cost_scaled(Cost const& c, double w) {
 template <typename Cost>
 cost_t to_cost_t(Cost const& c) {
   if constexpr (std::is_floating_point_v<Cost>)
-    return cost_t(std::ceil(c));
+    return cost_ceil<cost_t>(c);
   else
     return c;
 }

@@ -114,7 +114,11 @@ class Freezing {
   std::size_t most_profitable(std::size_t ti,
                               const std::vector<Term>& candidates) {
     std::size_t best = 0;
-    cost_t best_profit = 0;
+    // signed, unlike cost_t
+    sequant::intmax_t best_profit = 0;
+    auto const exact = [](cost_t const& c) {
+      return c.template convert_to<sequant::intmax_t>();
+    };
     if (candidates.size() == 1) return best;
     auto& available = state_.pool().available;
     for (std::size_t ci = 0; ci < candidates.size(); ++ci) {
@@ -123,11 +127,11 @@ class Freezing {
       for (std::size_t i : state_.charged(c))
         if (state_.share() && available.insert(c.nodes[i].sid).second)
           added.push_back(c.nodes[i].sid);
-      cost_t profit = 0;
+      sequant::intmax_t profit = 0;
       for (std::size_t tj : affected(ti, nets_of(c))) {
         Term other = s_.terms[tj];
         state_.optimize_term(other);
-        profit += base_[tj] - state_.marginal(other);
+        profit += exact(base_[tj]) - exact(state_.marginal(other));
       }
       for (const Key& k : added) available.erase(k);
       if (ci == 0 || profit > best_profit) {

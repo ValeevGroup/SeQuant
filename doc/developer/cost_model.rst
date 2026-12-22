@@ -10,6 +10,17 @@ cost objective — and the roofline and connectivity refinements shipped on top 
 </user/guide/optimize>` and the :doc:`batched-evaluation architecture page <batched_evaluation>`, neither of which go into this level of
 detail.
 
+.. _cost-integers:
+
+Exact costs
+----------------
+
+Except for the batched objectives, which use ``double``, costs are exact integers (``cost_t``): equal costs compare equal however they were summed.
+Fractional contributions (weights, the roofline estimate, composite extents) are rounded up. Where the compiler has a 128-bit integer, ``cost_t``
+saturates at its largest value instead of overflowing. Searches cost many candidates that they reject, so a saturated candidate is not an error: it
+ranks behind every representable one. Only a result whose cost is not representable makes the optimizer throw.
+``SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS`` selects an arbitrary precision integer instead.
+
 The ``CostModel`` concept and driver
 ----------------------------------------
 

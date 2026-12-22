@@ -21,7 +21,8 @@ Overview
 ``OptimizeOptions::reorder``.
 
 The objective is the cost of the *distinct* cost-bearing nodes of all active terms; this requires an additive objective function
-(``ObjectiveProperties::additive``, checked first). Costs are exact integers (``cost_t``), so comparisons do not depend on rounding.
+(``ObjectiveProperties::additive``, checked first). Costs are exact integers (``cost_t``, see
+:ref:`cost-integers`), so comparisons do not depend on rounding.
 
 The code is split by responsibility (all but the first file are in ``global/``):
 

@@ -575,6 +575,7 @@ struct AdditiveModel {
     }
     if (st.size() > 2 && !st.back().valid)
       throw Exception("no contraction order keeps the forced blocks intact");
+    if (st.size() > 2) require_representable(st.back().ops);
     // Emit the chosen tree in post-order, the child holding the lowest tensor
     // first. Only subsets on the path are visited, all of which were relaxed.
     EvalSequence seq;
@@ -687,6 +688,9 @@ Cost roofline_op_cost_as(Cost const& flops, Cost const& traffic,
                             block_tiles, block_prefactor);
   } else {
     if (machine_balance <= 0.0) return flops;
+    // an estimate from a saturated operand could come out below the true cost
+    if (!is_representable(flops)) return flops;
+    if (!is_representable(traffic)) return traffic;
     double const est =
         roofline_op_cost(flops.template convert_to<double>(),
                          traffic.template convert_to<double>(), machine_balance,
@@ -1177,6 +1181,8 @@ struct PeakModel {
             (rootf[i].flops == rootf[pbest].flops &&
              rootf[i].peak < rootf[pbest].peak))
           pbest = i;
+      require_representable(rootf[pbest].peak);
+      require_representable(rootf[pbest].flops);
       record(pbest);
       return build(full, pbest);
     }
@@ -1199,6 +1205,8 @@ struct PeakModel {
            (root[i].flops == root[best].flops &&
             root[i].peak < root[best].peak)))
         best = i;
+    require_representable(root[best].peak);
+    require_representable(root[best].flops);
     record(best);
     return build(full, best);
   }
