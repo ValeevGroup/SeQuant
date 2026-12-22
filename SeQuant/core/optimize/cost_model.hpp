@@ -63,6 +63,63 @@ inline bool capping_pays(std::size_t n_tensors, bool prune_outer_products) {
   return n_tensors >= (prune_outer_products ? 10 : 8);
 }
 
+/// \brief The restrictions on outer products of R. N. C. Pfeifer, J. Haegeman
+/// and F. Verstraete, Phys. Rev. E 90, 033315 (2014),
+/// doi:10.1103/PhysRevE.90.033315, Sec. II.B.2: the contractions that are never
+/// needed to reach the fewest flops.
+///
+/// Only the conditions on the contraction at hand are applied; the further ones
+/// on a composite partner would exclude more, at no change of the result. Valid
+/// for the flop count of a SubsetFlops::is_simple_network.
+template <typename Cost>
+class OuterProductRules {
+ public:
+  explicit OuterProductRules(SubsetFlops<Cost> const& flops, std::size_t size)
+      : flops_(&flops), outer_(size, 0.0) {}
+
+  /// \returns whether contracting subsets \p a and \p b may be needed
+  bool admits(std::size_t a, std::size_t b) const {
+    bool const is_outer = !(flops_->legs(a) & flops_->legs(b));
+    double const oa = outer_[a], ob = outer_[b];
+    if (oa == 0 && ob == 0) return true;
+    if (is_outer) {
+      // successive outer products in non-decreasing size
+      return (oa != 0 && dimension(b) >= oa) || (ob != 0 && dimension(a) >= ob);
+    }
+    // two outer products are not contracted with each other
+    if (oa != 0 && ob != 0) return false;
+    auto const y = oa != 0 ? a : b, x = oa != 0 ? b : a;
+    // all legs of the outer product go to its partner, and what the partner
+    // keeps is larger than either factor
+    if (flops_->legs(y) & ~flops_->legs(x)) return false;
+    return flops_->dimension(flops_->legs(x) & ~flops_->legs(y)) > outer_[y];
+  }
+
+  /// Records how subset \p n is formed: \p splits are those of its cheapest
+  /// trees, each as one of its two parts
+  template <typename Splits>
+  void built(std::size_t n, Splits const& splits) {
+    double smallest = std::numeric_limits<double>::max();
+    for (std::size_t a : splits) {
+      std::size_t const b = n ^ a;
+      // not an outer product if any cheapest tree does not end in one
+      if (flops_->legs(a) & flops_->legs(b)) return;
+      smallest = std::min(smallest, std::max(dimension(a), dimension(b)));
+    }
+    outer_[n] = smallest;
+  }
+
+ private:
+  double dimension(std::size_t n) const {
+    return flops_->dimension(flops_->legs(n));
+  }
+
+  SubsetFlops<Cost> const* flops_;
+  /// of a subset formed by an outer product only: the size of the larger
+  /// factor; 0 otherwise
+  container::vector<double> outer_;
+};
+
 /// \brief The solve_single_term DP with cost capping, after
 /// R. N. C. Pfeifer, J. Haegeman and F. Verstraete, "Faster identification of
 /// optimal contraction sequences for tensor networks", Phys. Rev. E 90, 033315
@@ -77,7 +134,9 @@ inline bool capping_pays(std::size_t n_tensors, bool prune_outer_products) {
 /// split_cost(ctx, lp, rp, lp_state, rp_state), the cost of the cheapest tree
 /// that splits a subset into \c lp and \c rp, is at least that of either
 /// part, and cap_growth(ctx) > 1. The states of the subsets on the optimal tree
-/// equal those of solve_single_term.
+/// equal those of solve_single_term. If \p Model provides outer_rules(ctx),
+/// those are applied too: the cost is still that of solve_single_term, the tree
+/// may be another one of that cost.
 template <class Model>
 container::vector<typename Model::State> solve_capped(
     Model const& m, TensorNetwork const& network,
@@ -95,6 +154,13 @@ container::vector<typename Model::State> solve_capped(
     built[1].push_back(n);
     is_built[n] = 1;
   }
+  auto rules = [&] {
+    if constexpr (requires { m.outer_rules(ctx); })
+      return m.outer_rules(ctx);
+    else
+      return std::optional<OuterProductRules<double>>{};  // none
+  }();
+  container::svector<size_t> cheapest;
   auto const growth = m.cap_growth(ctx);
   auto cap = m.initial_cap();
   // the splits of the subsets being built, as (subset, lp)
@@ -108,7 +174,7 @@ container::vector<typename Model::State> solve_capped(
           for (size_t b : built[c - d]) {
             size_t const n = a | b;
             if ((a & b) || (2 * d == c && b < a) || is_built[n] ||
-                !connected[n])
+                !connected[n] || (rules && !rules->admits(a, b)))
               continue;
             // as in bits::bipartitions, rp holds the highest tensor of n
             auto const [lp, rp] = std::minmax(a, b);
@@ -123,12 +189,25 @@ container::vector<typename Model::State> solve_capped(
       for (size_t i = 0; i < splits.size();) {
         size_t const n = splits[i].first;
         auto acc = m.init(ctx, n);
+        size_t const first = i;
         for (; i < splits.size() && splits[i].first == n; ++i) {
           size_t const lp = splits[i].second, rp = n ^ lp;
           m.relax(ctx, n, lp, rp, st[lp], st[rp], acc);
         }
         st[n] = std::move(acc);
         m.finalize(ctx, n, st);
+        if constexpr (requires { st[n].ops; }) {
+          if (rules) {
+            cheapest.clear();
+            for (size_t j = first; j < i; ++j) {
+              size_t const lp = splits[j].second;
+              if (m.split_cost(ctx, lp, n ^ lp, st[lp], st[n ^ lp]) ==
+                  st[n].ops)
+                cheapest.push_back(lp);
+            }
+            rules->built(n, cheapest);
+          }
+        }
         built[c].push_back(n);
         is_built[n] = 1;
       }
@@ -368,6 +447,20 @@ struct AdditiveModel {
   }
 
   Cost initial_cap() const { return Cost(1); }
+
+  /// The rules that solve_capped may apply when outer products are not pruned
+  auto outer_rules(Context const& ctx) const {
+    std::optional<OuterProductRules<Cost>> rules;
+    // they are proven for plain flop counts only
+    if constexpr (requires { ctx.costs.tabulated; }) {
+      if (!prune_outer_products && ctx.costs.tabulated &&
+          footprint_weight == 0.0 &&
+          (volatile_mask == 0 || volatile_weight == 1.0) &&
+          ctx.costs.flops.is_simple_network())
+        rules.emplace(ctx.costs.flops, ctx.results.size());
+    }
+    return rules;
+  }
 
   /// The least factor by which solve_capped raises its cap
   Cost cap_growth(Context const& ctx) const {

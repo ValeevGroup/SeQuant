@@ -460,6 +460,50 @@ class SubsetFlops {
     return std::max<std::size_t>(result, 2);
   }
 
+  /// \returns the outer atoms subset \p n keeps open, one bit each
+  std::uint64_t legs(std::size_t n) const { return masks_[n].outer; }
+
+  /// \returns the product of the extents of the outer atoms \p atoms
+  double dimension(std::uint64_t atoms) const {
+    double v = 1;
+    for (; atoms; atoms &= atoms - 1)
+      v *= static_cast<double>(extents_[std::countr_zero(atoms)]);
+    return v;
+  }
+
+  /// \returns whether the network is connected, without composites, traces,
+  /// hyperindices and extents below 2: each index is on two tensors, or on one
+  /// if it is external
+  bool is_simple_network() const {
+    if (!composites_.empty()) return false;
+    for (auto e : extents_)
+      if (e < 2) return false;
+    std::size_t const full = masks_.size() - 1;
+    auto const external = masks_[full].outer;
+    std::uint64_t once = 0, twice = 0, more = 0;
+    for (auto rest = full; rest; rest &= rest - 1) {
+      auto const atoms = masks_[rest & -rest].outer;
+      more |= twice & atoms;
+      twice |= once & atoms;
+      once |= atoms;
+    }
+    if (more || (once & ~twice) != external) return false;
+    // grow the part reached from the first tensor
+    std::size_t reached = 1;
+    auto atoms = masks_[1].outer;
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (auto rest = full & ~reached; rest; rest &= rest - 1) {
+        auto const t = rest & -rest;
+        if (!(masks_[t].outer & atoms)) continue;
+        reached |= t;
+        atoms |= masks_[t].outer;
+        grew = true;
+      }
+    }
+    return reached == full;
+  }
+
   /// \returns whether subset \p n keeps any composite open
   bool has_composites(std::size_t n) const { return masks_[n].inner != 0; }
 

@@ -4199,14 +4199,16 @@ TEST_CASE("tabulated subset costs equal the cost functions",
   REQUIRE(composites_checked);
 }
 
-// Cost capping must not change which tree is found, ties included
+// Cost capping must not change which tree is found, ties included; with the
+// outer-product rules it may find another tree of the same cost
 TEST_CASE("capped and exhaustive single-term DP agree", "[optimize][capping]") {
   using namespace sequant;
   namespace o = opt::detail;
   std::mt19937 rng(17);
   auto draw = [&](unsigned n) { return static_cast<unsigned>(rng() % n); };
 
-  for (int sample = 0; sample < 200; ++sample) {
+  int with_rules = 0;
+  for (int sample = 0; sample < 2000; ++sample) {
     // a random network: every tensor shares an index with an earlier one
     std::size_t const nt = 2 + draw(7);
     std::vector<std::wstring> bra(nt), ket(nt);
@@ -4239,7 +4241,8 @@ TEST_CASE("capped and exhaustive single-term DP agree", "[optimize][capping]") {
     // small and mixed extents, so that outer products and ties occur
     unsigned const salt = draw(100);
     auto idxsz = [salt](Index const& ix) -> std::size_t {
-      return 2 + (ix.ordinal().value() * 7 + salt) % 4;
+      std::size_t const extents[] = {2, 3, 7, 31};
+      return extents[(ix.ordinal().value() * 7 + salt) % 4];
     };
 
     auto check = [&](auto cost_fn, double footprint_weight, bool prune) {
@@ -4256,8 +4259,11 @@ TEST_CASE("capped and exhaustive single-term DP agree", "[optimize][capping]") {
       auto const capped = o::solve_capped(model, net, ctx);
       CAPTURE(sample, nt, prune, footprint_weight);
       CHECK(capped.back().ops == exhaustive.back().ops);
-      CHECK(model.reconstruct(ctx, capped) ==
-            model.reconstruct(ctx, exhaustive));
+      if (model.outer_rules(ctx))
+        ++with_rules;
+      else
+        CHECK(model.reconstruct(ctx, capped) ==
+              model.reconstruct(ctx, exhaustive));
     };
     // the time-first peak model, whose frontiers hold more than the optimum
     for (bool prune : {true, false}) {
@@ -4278,6 +4284,7 @@ TEST_CASE("capped and exhaustive single-term DP agree", "[optimize][capping]") {
       check(o::memsize_counter(idxsz), 0.0, prune);
     }
   }
+  REQUIRE(with_rules > 1000);
 }
 
 TEST_CASE("prune-large-connected", "[optimize][pruning]") {

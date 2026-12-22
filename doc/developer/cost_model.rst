@@ -193,3 +193,12 @@ would otherwise visit, in particular with outer products allowed. The result is 
 It requires costs that only accumulate, so it is not used where a subset may cost less than its parts, i.e. with subnet
 CSE or a cross-term pool. It applies to ``DenseFLOPs``, ``DenseSize`` and ``DenseTimeSpace`` (where the cap is on the
 performance cost) from the number of tensors at which it is faster, see :func:`sequant::opt::detail::capping_pays`.
+
+With outer products not pruned (``prune_outer_products = false``), the capped search also leaves out contractions that
+the same paper (Sec. II.B.2) shows are never needed for the fewest operations: an outer product is contracted with a
+tensor only if that tensor takes all of its indices and keeps more than either factor of the outer product, successive
+outer products go in non-decreasing size, and two outer products are not contracted with each other. The proofs assume
+plain operation counts on a connected network without hyperindices or composite indices, hence
+:func:`sequant::opt::detail::SubsetFlops::is_simple_network`, ``DenseFLOPs`` only, and no weights or penalties; otherwise
+everything is searched. The cost is that of the exhaustive search, but among trees of equal cost another one may be
+chosen.
