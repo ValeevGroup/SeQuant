@@ -5,6 +5,7 @@
 #include <SeQuant/core/expressions/expr_algorithms.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/serialization/serialization.hpp>
+#include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/options.hpp>
 #include <SeQuant/core/utility/exception.hpp>
@@ -148,8 +149,18 @@ void require_permutation(TreeShape const& tree, std::size_t n,
 
 }  // namespace
 
-ExprPtr canonical_term(ExprPtr const& term) {
-  return canonicalize(flatten(term->clone()));
+ExprPtr canonical_term(ExprPtr const& term, IndexSet const* externals) {
+  auto flat = flatten(term->clone());
+  if (!externals) return canonicalize(flat);
+  // the external indices are those given, not those used once; any of them
+  // that the term does not use is irrelevant
+  auto const used = opt::used_atoms(*flat);
+  container::set<Index> named;
+  for (auto const& ix : *externals)
+    if (used.contains(ix)) named.emplace(ix);
+  return canonicalize(
+      flat, CanonicalizeOptions::default_options().copy_and_set(
+                std::optional<container::set<Index>>{std::move(named)}));
 }
 
 std::string term_key(ExprPtr const& canonical) {

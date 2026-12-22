@@ -748,6 +748,24 @@ TEST_CASE("record-term-inner-annotations", "[schedule-document]") {
     REQUIRE(pinned.nodes[k].axes == annotations[k].axes);
 }
 
+TEST_CASE("canonical-term-declared-externals", "[schedule-document]") {
+  using namespace sequant::opt::schedule;
+  // i_5 occurs on X and Y only: unless the head keeps it, it is a dummy
+  auto term = pin_parse(L"X{;;i_5} * Y{;;i_5} * Z{a_1;i_1}");
+  auto const key_inferred = term_key(canonical_term(term));
+  REQUIRE(key_inferred.find("i_5") == std::string::npos);
+
+  sequant::IndexSet externals;
+  for (auto&& ix : sequant::get_used_indices<sequant::IndexSet>(*term))
+    externals.emplace(ix);
+  auto const key_declared = term_key(canonical_term(term, &externals));
+  REQUIRE(key_declared.find("i_5") != std::string::npos);
+  REQUIRE(key_declared.find("a_1") != std::string::npos);
+  // an index that the term does not use is irrelevant
+  externals.emplace(sequant::Index(L"i_9"));
+  REQUIRE(term_key(canonical_term(term, &externals)) == key_declared);
+}
+
 TEST_CASE("record_term accepts an empty annotation vector",
           "[schedule-document]") {
   using namespace sequant::opt::schedule;

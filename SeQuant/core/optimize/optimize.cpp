@@ -166,7 +166,7 @@ void store_term_axes(OptimizeOptions const& opts, Expr const* optimized,
 /// adds record_term of the result.
 ExprPtr opt_scheduled_term(ExprPtr const& term, OptimizeOptions const& opts,
                            IndexSet const* externals) {
-  auto canon = opt::schedule::canonical_term(term);
+  auto canon = opt::schedule::canonical_term(term, externals);
   auto key = opt::schedule::term_key(canon);
   bool pure = opt::is_tensor_factor(*canon) || canon->is<Constant>();
   if (canon->is<Product>()) {
@@ -246,7 +246,7 @@ ExprPtr opt_mixed_product(Product const& prod, OptimizeOptions const& opts,
   // kept out of the record (it is not a term of the root)
   if (opts.pinned)
     throw_not_pinnable(opt::schedule::term_key(
-        opt::schedule::canonical_term(ex<Product>(prod))));
+        opt::schedule::canonical_term(ex<Product>(prod), externals)));
   OptimizeOptions inner = opts;
   inner.recording = nullptr;
   container::svector<ExprPtr> non_tensors(prod.size());
@@ -293,9 +293,9 @@ ExprPtr opt_mixed_product(Product const& prod, OptimizeOptions const& opts,
 
   result->visit(replacer, /* atoms_only = */ true);
   if (opts.recording)
-    opts.recording->add(result.get(),
-                        opt::schedule::record_unpinnable_term(
-                            opt::schedule::canonical_term(ex<Product>(prod))));
+    opts.recording->add(result.get(), opt::schedule::record_unpinnable_term(
+                                          opt::schedule::canonical_term(
+                                              ex<Product>(prod), externals)));
   return result;
 }
 
