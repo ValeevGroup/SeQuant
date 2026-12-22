@@ -187,14 +187,19 @@ struct StringMaker<sequant::Expr> {
     }
 
     if (include_canonical) {
-      sequant::ExprPtr clone = expr.clone();
-      canonicalize(clone);
-      simplify(clone);
-      std::string canon_str =
-          StringMaker<sequant::Expr>::convert(*clone, false);
+      // not every expression can be canonicalized, and printing must not throw
+      try {
+        sequant::ExprPtr clone = expr.clone();
+        canonicalize(clone);
+        simplify(clone);
+        std::string canon_str =
+            StringMaker<sequant::Expr>::convert(*clone, false);
 
-      if (canon_str != str) {
-        str += " (canonicalized: " + canon_str + ")";
+        if (canon_str != str) {
+          str += " (canonicalized: " + canon_str + ")";
+        }
+      } catch (const std::exception &e) {
+        str += " (canonicalization failed: " + std::string(e.what()) + ")";
       }
     }
 
