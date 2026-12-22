@@ -306,6 +306,29 @@ TEST_CASE("sums that differ by a coefficient are not one sum factor",
           cost_of(L"(C{a1;a2} + D{a1;a2})"));
 }
 
+TEST_CASE("a sum factor is volatile if a tensor in it is",
+          "[optimize][global]") {
+  using namespace sequant;
+  for (const bool fuse : {false, true}) {
+    CAPTURE(fuse);
+    const auto cost_with_volatile = [&](std::wstring_view label) {
+      OptimizeOptions opts = global_options();
+      opts.global->fuse_permuted_terms = fuse;
+      opts.volatile_weight = 10;
+      opts.batch_policy.is_volatile_leaf = [label](const Tensor& t) {
+        return t.label() == label;
+      };
+      std::vector<ExprPtr> roots{
+          deserialize(L"(A{a1;a2} + B{a1;a2}) X{a2;i1} Y{i1;i2}")};
+      return optimize_jointly(roots, opts).cost_global;
+    };
+    // the sum is formed (and contracted) again whenever A changes, and not
+    // when only a tensor outside of it does
+    REQUIRE(cost_with_volatile(L"A") > cost_with_volatile(L"Z"));
+    REQUIRE(cost_with_volatile(L"B") == cost_with_volatile(L"A"));
+  }
+}
+
 TEST_CASE("the sum factor of a fusion is sized by inner_pow",
           "[optimize][global][osv]") {
   using namespace sequant;

@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 
 namespace sequant::opt::detail::global {
 
@@ -299,6 +301,30 @@ class Collector {
   bool fuse_;
 };
 
+/// @returns the predicate of the volatile leaves of \p is_volatile, extended
+/// by the placeholders of the sum factors of \p s: such a placeholder is
+/// volatile if any tensor of its sum is
+std::function<bool(const Tensor&)> volatile_with_sums(
+    const Structure& s, const std::function<bool(const Tensor&)>& is_volatile) {
+  if (!is_volatile) return {};
+  auto sums = std::make_shared<std::unordered_map<std::wstring, bool>>();
+  for (const Term& t : s.terms)
+    for (std::size_t i = 0; i < t.sub_labels.size(); ++i) {
+      bool is_volatile_sum = false;
+      t.sub_exprs[i]->visit(
+          [&](const ExprPtr& atom) {
+            is_volatile_sum |=
+                atom->is<Tensor>() && is_volatile(atom->as<Tensor>());
+          },
+          /* atoms_only = */ true);
+      sums->emplace(t.sub_labels[i], is_volatile_sum);
+    }
+  return [sums, is_volatile](const Tensor& t) {
+    const auto it = sums->find(std::wstring(t.label()));
+    return it != sums->end() ? it->second : is_volatile(t);
+  };
+}
+
 /// Forming a sum factor: every element of the result is touched once per
 /// summand and once more per distinct tensor among the summands
 cost_t sum_cost(const ExprPtr& sum, const Tensor& placeholder,
@@ -337,14 +363,28 @@ std::vector<std::size_t> collect_structure(
   return root_nodes;
 }
 
+CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts) {
+  CostParams cost = cost_params(opts);
+  cost.is_volatile_leaf =
+      volatile_with_sums(s, opts.batch_policy.is_volatile_leaf);
+  return cost;
+}
+
 void price_sum_factors(Structure& s, const OptimizeOptions& opts,
                        std::size_t sum_element_cost) {
+  const auto is_volatile =
+      volatile_with_sums(s, opts.batch_policy.is_volatile_leaf);
   for (Term& t : s.terms)
-    for (std::size_t i = 0; i < t.sub_exprs.size(); ++i)
+    for (std::size_t i = 0; i < t.sub_exprs.size(); ++i) {
+      const Tensor& placeholder = t.sub_placeholders[i]->as<Tensor>();
+      cost_t cost =
+          sum_cost(t.sub_exprs[i], placeholder, opts, sum_element_cost);
+      // a volatile sum is formed again whenever its value changes
+      if (is_volatile && is_volatile(placeholder))
+        cost = cost_scaled(cost, opts.volatile_weight);
       t.sum_costs.emplace_back(
-          std::hash<std::wstring>{}(t.sub_labels[i]) | (Key{1} << 63),
-          sum_cost(t.sub_exprs[i], t.sub_placeholders[i]->as<Tensor>(), opts,
-                   sum_element_cost));
+          std::hash<std::wstring>{}(t.sub_labels[i]) | (Key{1} << 63), cost);
+    }
 }
 
 ExprPtr rebuild(const Structure& s, std::size_t n) {

@@ -11,7 +11,7 @@ SearchState::SearchState(Structure& s, const OptimizeOptions& opts, bool share,
     : s_(s),
       report_(report),
       opts_(opts),
-      cost_(cost_params(opts)),
+      cost_(global_cost_params(s, opts)),
       share_(share) {}
 
 void SearchState::optimize_term(Term& t) {

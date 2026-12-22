@@ -91,6 +91,11 @@ std::vector<std::size_t> collect_structure(
     Structure& s, const std::vector<ExprPtr>& roots,
     const std::vector<IndexSet>& externals, bool fuse);
 
+/// The cost knobs that \p opts implies for the terms of \p s: as
+/// cost_params(), except that the placeholder of a sum factor is a volatile
+/// leaf if the sum contains a volatile one
+CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts);
+
 /// Sets the cost of forming every sum factor of the terms
 void price_sum_factors(Structure& s, const OptimizeOptions& opts,
                        std::size_t sum_element_cost);
