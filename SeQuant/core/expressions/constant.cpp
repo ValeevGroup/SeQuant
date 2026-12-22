@@ -75,6 +75,13 @@ Expr::hash_type Constant::memoizing_hash() const {
   return *hash_value_;
 }
 
+Expr::hash_type Constant::static_equality_hash() const {
+  auto val = hash::value(value_.real());
+  hash::combine(val, std::size_t{0x5eed});
+  hash::combine(val, value_.imag());
+  return val;
+}
+
 bool Constant::static_equal(const Expr &that) const {
   return value() == static_cast<const Constant &>(that).value();
 }

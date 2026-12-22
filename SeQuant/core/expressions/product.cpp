@@ -392,6 +392,13 @@ Expr::hash_type Product::memoizing_hash() const {
   return *hash_value_;
 }
 
+Expr::hash_type Product::static_equality_hash() const {
+  auto val = hash::value(scalar());
+  for (const ExprPtr &factor : factors())
+    hash::combine(val, factor->equality_hash());
+  return val;
+}
+
 bool Product::static_equal(const Expr &that) const {
   const auto &that_cast = static_cast<const Product &>(that);
   if (scalar() == that_cast.scalar() &&

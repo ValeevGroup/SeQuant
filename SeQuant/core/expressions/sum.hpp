@@ -184,6 +184,10 @@ class Sum : public Expr {
   /// identical to the hash of the summand itself.
   hash_type memoizing_hash() const override;
 
+  /// @return the hash of this object that includes the coefficients of the
+  /// summands
+  hash_type static_equality_hash() const override;
+
   /// @param multipass if true, will do a multipass canonicalization, with extra
   /// cleanup pass after the deep canonization pass
   ExprPtr canonicalize_impl(bool multipass, CanonicalizeOptions opt);

@@ -103,6 +103,10 @@ class Constant : public Expr {
 
   hash_type memoizing_hash() const override;
 
+  /// @return a hash of this object that tells the real and the imaginary part
+  /// apart (the hash of Complex is the same for `x + 0 i` and `0 + x i`)
+  hash_type static_equality_hash() const override;
+
   bool static_equal(const Expr &that) const override;
 
   /// orders by value: by real part, then by imaginary part

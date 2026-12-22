@@ -174,6 +174,13 @@ Expr::hash_type Power::memoizing_hash() const {
   return *hash_value_;
 }
 
+Expr::hash_type Power::static_equality_hash() const {
+  auto val = base_->equality_hash();
+  hash::combine(val, hash::value(exponent_));
+  hash::combine(val, conjugated_);
+  return val;
+}
+
 bool Power::static_equal(const Expr& that) const {
   const auto& other = static_cast<const Power&>(that);
   return exponent_ == other.exponent_ && conjugated_ == other.conjugated_ &&
