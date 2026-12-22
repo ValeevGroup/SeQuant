@@ -24,6 +24,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace sequant {
@@ -1010,12 +1011,35 @@ ResultExpr &replace(ResultExpr &expr, const ExprMatcher &target,
 
 namespace {
 
-/// the variances of the slots that hold each index that is not summed over
-using OpenSlots = container::map<Index, container::svector<SlotVariance, 2>>;
+/// a slot that holds an index that is not summed over
+struct OpenSlot {
+  SlotVariance variance;
+  /// the SlotType of the slot; the union of those of the summands of a Sum
+  std::underlying_type_t<SlotType> types;
+};
+
+/// the slots that hold each index that is not summed over
+using OpenSlots = container::map<Index, container::svector<OpenSlot, 2>>;
+
+/// @return true if the sum over an index of @p field in slots @p a and @p b
+/// does not depend on the basis: the slots have opposite variances and,
+/// unless the field is real, one is a bra slot and the other is a ket slot,
+/// so that one of the two transforms as the complex conjugate of the other
+bool invariant_sum(const OpenSlot &a, const OpenSlot &b, Field field) {
+  if (a.variance == SlotVariance::Unspecified ||
+      b.variance != opposite(a.variance))
+    return false;
+  if (field == Field::Real) return true;
+  using types_t = std::underlying_type_t<SlotType>;
+  const auto bra = static_cast<types_t>(SlotType::Bra),
+             ket = static_cast<types_t>(SlotType::Ket);
+  return (a.types == bra && b.types == ket) ||
+         (a.types == ket && b.types == bra);
+}
 
 /// @return the slots of the indices that @p expr does not sum over; the bases
-/// of the indices that it does sum over anything but a covariant and a
-/// contravariant slot are added to @p bases
+/// of the indices that it sums over slots whose sum depends on the basis
+/// (see invariant_sum()) are added to @p bases
 OpenSlots collect_bases_orthonormal_for_covariance(
     const ExprPtr &expr, const container::set<Index> &external_indices,
     container::set<IndexBasis> &bases) {
@@ -1023,7 +1047,8 @@ OpenSlots collect_bases_orthonormal_for_covariance(
   if (!expr) return open;
   if (expr->is<Sum>()) {
     // the summands have the same open indices; a slot whose variance differs
-    // between them counts as one without a variance
+    // between them counts as one without a variance, and one whose type
+    // differs as one of each of the types
     bool first = true;
     for (const ExprPtr &summand : expr->as<Sum>()) {
       auto summand_open = collect_bases_orthonormal_for_covariance(
@@ -1032,19 +1057,28 @@ OpenSlots collect_bases_orthonormal_for_covariance(
         open = std::move(summand_open);
         continue;
       }
-      for (auto &[idx, variances] : summand_open) {
-        auto [it, inserted] = open.try_emplace(idx, variances);
-        if (!inserted && it->second != variances)
-          it->second.assign(std::max(it->second.size(), variances.size()),
-                            SlotVariance::Unspecified);
+      for (auto &[idx, slots] : summand_open) {
+        auto [it, inserted] = open.try_emplace(idx, slots);
+        if (inserted) continue;
+        auto &merged = it->second;
+        if (merged.size() != slots.size()) {
+          merged.assign(std::max(merged.size(), slots.size()),
+                        OpenSlot{SlotVariance::Unspecified, 0});
+          continue;
+        }
+        for (std::size_t s = 0; s != slots.size(); ++s) {
+          if (merged[s].variance != slots[s].variance)
+            merged[s].variance = SlotVariance::Unspecified;
+          merged[s].types |= slots[s].types;
+        }
       }
     }
   } else if (expr->is<Product>()) {
     for (const ExprPtr &factor : expr->as<Product>())
-      for (auto &[idx, variances] : collect_bases_orthonormal_for_covariance(
+      for (auto &[idx, slots] : collect_bases_orthonormal_for_covariance(
                factor, external_indices, bases)) {
         auto &all = open[idx];
-        all.insert(all.end(), variances.begin(), variances.end());
+        all.insert(all.end(), slots.begin(), slots.end());
       }
   } else if (const auto *tensor =
                  dynamic_cast<const AbstractTensor *>(expr.get())) {
@@ -1052,28 +1086,30 @@ OpenSlots collect_bases_orthonormal_for_covariance(
     if (label == reserved::antisymm_label() || label == reserved::symm_label())
       return open;
     const SlotVariances variances = tensor->_slot_variances();
-    auto add = [&](auto &&indices, SlotVarianceList list) {
+    auto add = [&](auto &&indices, SlotVarianceList list, SlotType type) {
       std::size_t slot = 0;
       for (const Index &idx : indices) {
-        if (idx.nonnull()) open[idx].push_back(list[slot]);
+        if (idx.nonnull())
+          open[idx].push_back(
+              {list[slot],
+               static_cast<std::underlying_type_t<SlotType>>(type)});
         ++slot;
       }
     };
-    add(tensor->_bra(), variances.bra);
-    add(tensor->_ket(), variances.ket);
-    add(tensor->_aux(), variances.aux);
+    add(tensor->_bra(), variances.bra, SlotType::Bra);
+    add(tensor->_ket(), variances.ket, SlotType::Ket);
+    add(tensor->_aux(), variances.aux, SlotType::Aux);
   }
   // an index in more than one slot is summed over, unless it is external
   for (auto it = open.begin(); it != open.end();) {
-    const auto &variances = it->second;
-    if (variances.size() < 2 || external_indices.contains(it->first)) {
+    const auto &slots = it->second;
+    if (slots.size() < 2 || external_indices.contains(it->first)) {
       ++it;
       continue;
     }
-    const bool invariant = variances.size() == 2 &&
-                           variances[0] != SlotVariance::Unspecified &&
-                           variances[1] == opposite(variances[0]);
-    if (!invariant) bases.insert(it->first.basis());
+    const IndexBasis basis = it->first.basis();
+    if (slots.size() != 2 || !invariant_sum(slots[0], slots[1], basis.field()))
+      bases.insert(basis);
     it = open.erase(it);
   }
   return open;

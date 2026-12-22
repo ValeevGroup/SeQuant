@@ -1151,6 +1151,36 @@ TEST_CASE("bases-orthonormal-for-covariance", "[basis][utilities]") {
         Bases{generic_a, generic_i});
   // an auxiliary slot counts
   CHECK(bases(L"B{i_1;a_1;i_3} B{a_2;i_2;i_3}") == Bases{generic_i});
+
+  // over a complex basis the slots of opposite variances must be a bra and a
+  // ket ...
+  REQUIRE(general_a.field() == Field::Complex);
+  CHECK(bases(L"f{˅ã_1;i_1} t{˄ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"f{i_1;˅ã_1} t{i_2;˄ã_1}") == Bases{general_a});
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} B{a_2;i_2;˄ã_1}") == Bases{general_a});
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} t{˄ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"f{˅ã_1;i_1} t{i_2;˄ã_1}").empty());
+  // ... in every summand of a factor
+  CHECK(bases(L"(g{i_1;˅ã_1} + f{i_1;˅ã_1}) t{˄ã_1;i_2}").empty());
+  CHECK(bases(L"(g{i_1;˅ã_1} + f{˅ã_1;i_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"(f{˅ã_1;i_1} + g{i_1;˅ã_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  // ... but over a real basis any two will do
+  {
+    auto real_ibr = mbpt::make_min_sr_spaces();
+    real_ibr->add(L"ã", L"a", 1,
+                  {.metric = IndexBasisMetric::General, .field = Field::Real});
+    auto real_ctx = set_scoped_default_context(
+        Context({.index_basis_registry_shared_ptr = std::move(real_ibr),
+                 .vacuum = Vacuum::SingleProduct}));
+    const IndexBasis real_a = Index(L"ã_1").basis();
+    REQUIRE(real_a.field() == Field::Real);
+    CHECK(bases(L"f{˅ã_1;i_1} t{˄ã_1;i_2}").empty());
+    CHECK(bases(L"f{i_1;˅ã_1} t{i_2;˄ã_1}").empty());
+    CHECK(bases(L"B{i_1;a_1;˅ã_1} B{a_2;i_2;˄ã_1}").empty());
+    CHECK(bases(L"(g{i_1;˅ã_1} + f{˅ã_1;i_1}) t{˄ã_1;i_2}").empty());
+    CHECK(bases(L"f{i_1;˅ã_1} t{˅ã_1;i_2}") == Bases{real_a});
+    CHECK(bases(L"f{i_1;ã_1} t{ã_1;i_2}") == Bases{real_a});
+  }
 }
 
 TEST_CASE("index-basis-intern", "[elements][basis]") {
