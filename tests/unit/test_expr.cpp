@@ -1495,6 +1495,20 @@ TEST_CASE("expr", "[elements]") {
     REQUIRE(prod->hash_value() != hash_before);
   }
 
+  SECTION("hash invalidation on canonicalizing nested products") {
+    // a Product with non-tensor factors changes its factors in place
+    auto prod = ex<Product>(
+        1, ExprPtrList{deserialize(L"A{a1;a7} B{a7;a2}"), ex<Variable>(L"x")},
+        Product::Flatten::No);
+    const auto hash_before = prod->hash_value();
+
+    prod->canonicalize(CanonicalizeOptions::default_options());
+
+    // the dummy index of the nested product has been renamed
+    REQUIRE(prod->hash_value() != hash_before);
+    REQUIRE(prod->hash_value() == prod->clone()->hash_value());
+  }
+
   SECTION("commutativity") {
     const auto ex1 = std::make_shared<VecExpr<std::shared_ptr<Constant>>>(
         std::initializer_list<std::shared_ptr<Constant>>{
