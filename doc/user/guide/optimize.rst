@@ -91,7 +91,13 @@ set ``GlobalOptimizationOptions::share_subexpressions`` to false: every summand 
 summand computes the same.
 
 The global optimization does not support ``OptimizeOptions::term_batch_axes``, ``pinned`` and ``recording``;
-:class:`sequant::Exception` is thrown if one of them is set.
+:class:`sequant::Exception` is thrown if one of them is set:
+
+- ``term_batch_axes`` is only filled by the batched objective functions. These are not additive, i.e. the cost of an evaluation is
+  not a sum over its distinct contractions, which is what the global optimization minimizes.
+- ``pinned`` rebuilds every summand from a record instead of searching for its factorization, which leaves nothing to choose
+  jointly.
+- ``recording`` mainly serves to produce the records that ``pinned`` replays, and is therefore not supported either.
 
 Sums nested in products stay sums; their summands take part as summands of their own. Summands of fewer than three tensors are left untouched
 (unless they are fused, see below).
