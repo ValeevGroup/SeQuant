@@ -1186,13 +1186,15 @@ struct PeakModel {
     auto const& root = st[full];
     Cost minpeak = root.front().peak;
     for (auto const& fp : root) minpeak = std::min(minpeak, fp.peak);
+    // an infinite tolerance puts no limit on the peak (and has no exact Cost)
+    bool const any_peak = std::isinf(peak_flops_tolerance);
     Cost const thresh =
-        peak_flops_tolerance == 0.0
+        any_peak || peak_flops_tolerance == 0.0
             ? minpeak
             : cost_scaled<Cost>(minpeak, 1.0 + peak_flops_tolerance);
     int best = -1;
     for (int i = 0; i < static_cast<int>(root.size()); ++i)
-      if (root[i].peak <= thresh &&
+      if ((any_peak || root[i].peak <= thresh) &&
           (best < 0 || root[i].flops < root[best].flops ||
            (root[i].flops == root[best].flops &&
             root[i].peak < root[best].peak)))

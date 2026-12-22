@@ -2503,6 +2503,17 @@ TEST_CASE("PPL: form 4-PNO W vs fold-t (peak-neutral, flop tie-break)",
                          .peak_flops_tolerance = 0.0,
                          .inner_pow = ip}));
   CHECK(peak_w_strict > flops_w);
+  // an infinite tolerance takes the fewest flops at any peak
+  double peak_w_any =
+      rep(L"PeakSize/any:   ",
+          opt::single_term_opt<ObjectiveFunction::DensePeakSize>(
+              prod, idxsz, false,
+              CostParams{.is_volatile_leaf = is_t,
+                         .volatile_weight = 100.0,
+                         .peak_flops_tolerance =
+                             std::numeric_limits<double>::infinity(),
+                         .inner_pow = ip}));
+  CHECK(peak_w_any == flops_w);
   // At volatile_weight=1 (the caching-off regime, where persistent
   // intermediates cannot be amortized across replays) the persistent 4-PNO W is
   // strictly dominated by fold-t on BOTH peak and flops: the batched root
