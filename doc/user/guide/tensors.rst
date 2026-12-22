@@ -236,9 +236,13 @@ The Kronecker delta ``δ`` itself always denotes the array with ones on the diag
 of the metric only with one covariant and one contravariant slot within one linearly independent basis, where
 :math:`\mathbf{S}^{-1} \mathbf{S}` is that array; a ``δ`` with slots of one variance, or without variances, over a basis with a
 general metric is not the overlap or its inverse (those are written ``s``), and a product that contains it is not invariant under a
-change of basis. If the basis is linearly dependent, :math:`\mathbf{S}^{-1}` stands for a generalized inverse and the mixed form of
-the metric is the projector on the span of the basis, which acts as the identity on the covariant components of any tensor, and on
-contravariant components only if they are chosen within its range.
+change of basis. If the basis is linearly dependent, :math:`\mathbf{S}^{-1}` stands for a Hermitian generalized inverse
+:math:`\mathbf{G}` of the overlap, i.e. one with :math:`\mathbf{S} \mathbf{G} \mathbf{S} = \mathbf{S}` and
+:math:`\mathbf{G} \mathbf{S} \mathbf{G} = \mathbf{G}`, such as its pseudoinverse, and the mixed form of the metric is not the
+identity but a projector. It leaves covariant components unchanged, and changes contravariant ones only by a part that every sum
+with a covariant slot removes, so ``δ`` can still take its place in a product whose sums pair a covariant slot with a contravariant
+one, and the value of such a product does not depend on the choice of :math:`\mathbf{G}`; only the contravariant components that a
+result is left with do.
 
 .. literalinclude:: /examples/user/tensors.cpp
    :language: cpp
