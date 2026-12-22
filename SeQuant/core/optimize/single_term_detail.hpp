@@ -41,6 +41,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <type_traits>
 
 namespace sequant::opt {
@@ -357,6 +358,10 @@ class SubsetFlops {
 
     extents_.clear();
     for (auto const& ix : outer) extents_.push_back(outer_extent(ixex, ix));
+    limits_.clear();
+    for (auto const e : extents_)
+      limits_.push_back(std::numeric_limits<std::uint64_t>::max() /
+                        std::max<std::uint64_t>(e, 1));
 
     composites_.assign(inner.begin(), inner.end());
     groups_.assign(composites_.size(), 0);
@@ -432,14 +437,7 @@ class SubsetFlops {
   /// the volume of the union of their open indices (which includes those of
   /// the result), 0 for a scalar contraction
   Cost operator()(std::size_t lp, std::size_t rp) const {
-    Cost v(1);
-    for (auto m = masks_[lp].outer | masks_[rp].outer; m; m &= m - 1) {
-      auto const extent = extents_[std::countr_zero(m)];
-      if constexpr (std::is_floating_point_v<Cost>)
-        v *= static_cast<Cost>(extent);
-      else
-        v *= Cost(extent);
-    }
+    Cost v = dimension(masks_[lp].outer | masks_[rp].outer);
     auto const inner = masks_[lp].inner | masks_[rp].inner;
     for (auto m = inner; m; m &= m - 1) {
       auto const i = std::countr_zero(m);
@@ -466,9 +464,25 @@ class SubsetFlops {
 
   /// \returns the product of the extents of the outer atoms \p atoms
   Cost dimension(std::uint64_t atoms) const {
-    Cost v(1);
-    for (; atoms; atoms &= atoms - 1) v *= extents_[std::countr_zero(atoms)];
-    return v;
+    if constexpr (std::is_floating_point_v<Cost>) {
+      Cost v(1);
+      for (; atoms; atoms &= atoms - 1)
+        v *= static_cast<Cost>(extents_[std::countr_zero(atoms)]);
+      return v;
+    } else {
+      // multiply in the native type for as long as that cannot overflow
+      std::uint64_t native = 1;
+      std::optional<Cost> wide;
+      for (; atoms; atoms &= atoms - 1) {
+        auto const i = std::countr_zero(atoms);
+        if (native > limits_[i]) {
+          wide = wide ? Cost(*wide * native) : Cost(native);
+          native = 1;
+        }
+        native *= extents_[i];
+      }
+      return wide ? Cost(*wide * native) : Cost(native);
+    }
   }
 
   /// \returns whether the network is connected, without composites, traces,
@@ -515,6 +529,8 @@ class SubsetFlops {
   container::vector<Masks> masks_;
   /// outer atom -> extent
   container::vector<std::size_t> extents_;
+  /// outer atom -> the largest product its extent can multiply natively
+  container::vector<std::uint64_t> limits_;
   /// inner atom -> composite Index
   container::vector<Index> composites_;
   /// inner atom -> the inner atoms with the same protoindices
