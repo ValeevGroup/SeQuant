@@ -219,6 +219,15 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
     REQUIRE(report.cost_global < report.cost_standalone);
   }
 
+  SECTION("the fused terms can be reordered") {
+    auto roots = input({t1, t2, L" + B{i1;a2} C{a2;a3} D{a3;a1}"});
+    opts.reorder = ReorderSum::Reorder;
+    opts.global->sum_element_cost = 0;
+    const auto report = optimize_jointly(roots, opts);
+    REQUIRE(report.n_fused_groups == 1);
+    REQUIRE(has_sum_of(roots.front(), L"g"));
+  }
+
   SECTION("nothing is fused without the option") {
     auto roots = input({t1, t2});
     opts.global->fuse_permuted_terms = false;
