@@ -79,7 +79,10 @@ EvalSequence run_single_term_opt(Model const& m, TensorNetwork const& network,
     auto st = solve_single_term(m, network, tidxs, ctx);
     return m.reconstruct(ctx, st);
   };
-  if constexpr (requires(typename Model::Context& c) { m.restart(c); }) {
+  if constexpr (requires(typename Model::Context& c) {
+                  m.restart(c);
+                  m.pool;
+                }) {
     if (pooled && m.pool->context) {
       std::shared_ptr<void>& kept = *m.pool->context;
       if (kept)
@@ -311,7 +314,9 @@ struct AdditiveModel {
   }
 
   void finalize(Context& ctx, size_t n, container::vector<State>& st) const {
-    if (!subnet_cse) return;
+    // a subset that splits a forced block has not been formed, hence has no
+    // cost to record
+    if (!subnet_cse || !st[n].valid) return;
     // a node that is computed elsewhere does not contribute (see relax)
     if (pool && n + 1 != ctx.results.size() &&
         pool->available.contains(st[n].sid))
