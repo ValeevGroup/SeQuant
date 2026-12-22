@@ -301,4 +301,5 @@ variance that remains in a result is therefore a sum over an orthonormal basis, 
 be given in such a basis. SeQuant cannot check that they are, but :func:`sequant::extract_bases_orthonormal_for_covariance` lists
 the bases of the indices that an expression sums over other than in one covariant and one contravariant slot, for the code that
 supplies the tensors to check. Over a complex basis the two slots must also be a bra and a ket, so that one transforms as the complex
-conjugate of the other; over a real basis any two slots of opposite variances will do.
+conjugate of the other; over a real basis any two slots of opposite variances will do, as they do where one of them is an aux
+slot, which does not tell whether it is conjugated.

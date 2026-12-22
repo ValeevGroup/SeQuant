@@ -1157,9 +1157,12 @@ TEST_CASE("bases-orthonormal-for-covariance", "[basis][utilities]") {
   REQUIRE(general_a.field() == Field::Complex);
   CHECK(bases(L"f{˅ã_1;i_1} t{˄ã_1;i_2}") == Bases{general_a});
   CHECK(bases(L"f{i_1;˅ã_1} t{i_2;˄ã_1}") == Bases{general_a});
-  CHECK(bases(L"B{i_1;a_1;˅ã_1} B{a_2;i_2;˄ã_1}") == Bases{general_a});
-  CHECK(bases(L"B{i_1;a_1;˅ã_1} t{˄ã_1;i_2}") == Bases{general_a});
   CHECK(bases(L"f{˅ã_1;i_1} t{i_2;˄ã_1}").empty());
+  // ... unless one is an aux slot, which does not tell whether it is
+  // conjugated and is only held to the variances
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} B{a_2;i_2;˄ã_1}").empty());
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} t{˄ã_1;i_2}").empty());
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} t{˅ã_1;i_2}") == Bases{general_a});
   // ... in every summand of a factor
   CHECK(bases(L"(g{i_1;˅ã_1} + f{i_1;˅ã_1}) t{˄ã_1;i_2}").empty());
   CHECK(bases(L"(g{i_1;˅ã_1} + f{˅ã_1;i_1}) t{˄ã_1;i_2}") == Bases{general_a});

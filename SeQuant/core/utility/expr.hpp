@@ -88,10 +88,12 @@ bool is_valid(const ResultExpr &expr, std::string *msg = nullptr);
 /// pairs a covariant slot with a contravariant slot and, unless the basis is
 /// real (IndexBasis::field()), one of the two is a bra slot and the other is
 /// a ket slot, so that one transforms as the complex conjugate of the other;
-/// over a real basis the types of the slots do not matter. Any other sum,
+/// over a real basis the types of the slots do not matter. An aux slot is
+/// array-like and does not tell whether it is conjugated, so a pair with an
+/// aux slot is only held to the variances. Any other sum,
 /// e.g. over a pair of slots at least one of which has no variance
 /// (SlotVariance::Unspecified), is correct in an orthonormal basis at most:
-/// a sum over 2 bra slots, 2 ket slots or an aux slot of a complex basis is
+/// a sum over 2 bra slots or 2 ket slots of a complex basis is
 /// not invariant to a unitary change of that basis either. The
 /// slots of the (anti)symmetrizers are not summed with their indices and are
 /// skipped.

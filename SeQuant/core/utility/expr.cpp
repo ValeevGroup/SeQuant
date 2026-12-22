@@ -1024,15 +1024,18 @@ using OpenSlots = container::map<Index, container::svector<OpenSlot, 2>>;
 /// @return true if the sum over an index of @p field in slots @p a and @p b
 /// does not depend on the basis: the slots have opposite variances and,
 /// unless the field is real, one is a bra slot and the other is a ket slot,
-/// so that one of the two transforms as the complex conjugate of the other
+/// so that one of the two transforms as the complex conjugate of the other.
+/// An aux slot is array-like and does not tell whether it is conjugated, so
+/// a pair with one is only held to the variances
 bool invariant_sum(const OpenSlot &a, const OpenSlot &b, Field field) {
   if (a.variance == SlotVariance::Unspecified ||
       b.variance != opposite(a.variance))
     return false;
-  if (field == Field::Real) return true;
   using types_t = std::underlying_type_t<SlotType>;
   const auto bra = static_cast<types_t>(SlotType::Bra),
-             ket = static_cast<types_t>(SlotType::Ket);
+             ket = static_cast<types_t>(SlotType::Ket),
+             aux = static_cast<types_t>(SlotType::Aux);
+  if (field == Field::Real || ((a.types | b.types) & aux)) return true;
   return (a.types == bra && b.types == ket) ||
          (a.types == ket && b.types == bra);
 }
