@@ -33,6 +33,13 @@ namespace sequant::mbpt {
                                   std::wstring_view tensor_label,
                                   std::wstring_view factor_label);
 
+namespace detail {
+/// \return true if \p tensor has 2 bra and 2 ket slots, none of them empty,
+/// and no auxiliary slots: the tensors that density_fit() and
+/// tensor_hypercontract() decompose
+bool has_two_particle_slots(const Tensor& tensor);
+}  // namespace detail
+
 }  // namespace sequant::mbpt
 
 #endif  // SEQUANT_DOMAIN_MBPT_RULES_DF_HPP

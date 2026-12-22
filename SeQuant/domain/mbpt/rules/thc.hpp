@@ -26,7 +26,8 @@ namespace sequant::mbpt {
 /// \param expr The expression to be tensor-hyper-contracted.
 /// \param aux_space The index space representing the auxiliary indices (\f$ r_1, r_2 \f$ in the example above)
 /// introduced through the decomposition.
-/// \param tensor_label The label of the tensor that shall be decomposed
+/// \param tensor_label The label of the tensor that shall be decomposed; only a tensor with 2 bra and 2 ket slots,
+/// none of them empty, and no auxiliary slots is decomposed
 /// \param outer_factor_label The label of the outer factor tensors (\f$ B \f$ in the example above).
 /// \param core_tensor_label The label of the core tensor (\f$ C \f$ in the example above).
 // clang-format on

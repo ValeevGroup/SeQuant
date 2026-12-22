@@ -2395,6 +2395,21 @@ SECTION("rules") {
 
       REQUIRE_THAT(actual, EquivalentTo(expected));
     }
+
+    // only a tensor with 2 bra and 2 ket slots, none of them empty, and no
+    // auxiliary slots is decomposed, alone or in a product
+    const auto sparse = ex<Tensor>(L"g", bra{Index(L"i_1"), Index()},
+                                   ket{Index(L"a_1"), Index(L"a_2")});
+    const auto with_aux =
+        ex<Tensor>(L"g", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"}, aux{L"x_3"});
+    for (const auto& g : {sparse, with_aux}) {
+      auto thc = [&](const ExprPtr& expr) {
+        return mbpt::tensor_hypercontract(expr, aux_space(), L"g", L"B", L"C");
+      };
+      REQUIRE(thc(g) == g);
+      const auto product = g * deserialize(L"t{a_1,a_2;i_1,i_2}");
+      REQUIRE(thc(product) == product);
+    }
   }
 }  // SECTION("rules")
 

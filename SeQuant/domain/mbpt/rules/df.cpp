@@ -17,9 +17,7 @@ namespace sequant::mbpt {
 
 ExprPtr density_fit_impl(Tensor const& tnsr, Index const& aux_idx,
                          std::wstring_view factor_label) {
-  SEQUANT_ASSERT(tnsr.bra_rank() == 2     //
-                 && tnsr.ket_rank() == 2  //
-                 && tnsr.aux_rank() == 0);
+  SEQUANT_ASSERT(detail::has_two_particle_slots(tnsr));
 
   // The 3-center DF factor (pq|X) is a matrix element of a (real, symmetric)
   // Coulomb metric and is therefore Hermitian in its p<->q (bra<->ket) pair --
@@ -50,6 +48,12 @@ ExprPtr density_fit_impl(Tensor const& tnsr, Index const& aux_idx,
   return factor(0, 0) * factor(1, 1);
 }
 
+bool detail::has_two_particle_slots(const Tensor& tensor) {
+  return tensor.bra_rank() == 2 && tensor.ket_rank() == 2 &&
+         tensor.bra_net_rank() == 2 && tensor.ket_net_rank() == 2 &&
+         tensor.aux_rank() == 0;
+}
+
 ExprPtr density_fit(ExprPtr const& expr, IndexSpace aux_space,
                     std::wstring_view tensor_label,
                     std::wstring_view factor_label) {
@@ -57,9 +61,8 @@ ExprPtr density_fit(ExprPtr const& expr, IndexSpace aux_space,
 
   auto process_tensor = [&](const Tensor& tensor,
                             std::size_t idx_ordinal) -> ExprPtr {
-    if (tensor.label() == tensor_label && tensor.bra_rank() == 2 &&
-        tensor.ket_rank() == 2 && tensor.bra_net_rank() == 2 &&
-        tensor.ket_net_rank() == 2 && tensor.aux_rank() == 0) {
+    if (tensor.label() == tensor_label &&
+        detail::has_two_particle_slots(tensor)) {
       return density_fit_impl(tensor, Index(aux_space, idx_ordinal),
                               factor_label);
     }
