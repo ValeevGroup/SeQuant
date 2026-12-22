@@ -2526,6 +2526,184 @@ TEST_CASE("assembled-reader-bumped", "[ordered-schedule][per-nest-split]") {
   orderedsched_validated_table(rich, sched);
 }
 
+namespace {
+
+// A value read assembled over its inner loop by a reader in a later pass,
+// which builds the value again. W{o,n} is sliced by the loop over o (slot 0
+// of its space, outermost) and by the loop over n (slot \p inner of its
+// space, inside it). L{o,m} reads W in lockstep on both loops and leaves
+// both scattered (carried); its mode m is sliced by the loop over n. R{o}
+// reads W assembled over the inner loop, from inside the outer one, and
+// reads L complete, which puts R in pass 1. W stays in pass 0 with L, and is
+// built again in pass 1 for R, which reads the form assembled there.
+std::pair<sequant::eval::RichSchedule, sequant::eval::LegalitySchedule>
+orderedsched_later_assembled_reader_fixture(sequant::Index const& o,
+                                            sequant::Index const& n,
+                                            sequant::Index const& m,
+                                            int inner) {
+  using sequant::eval::LoopRole;
+  using sequant::eval::OccurrenceRole;
+  sequant::eval::RichSchedule rich;
+  // W: point 0 read by L (point 10), point 1 read by R (point 20); L read by
+  // R; R a forest root
+  rich.cells.push_back(
+      orderedsched_nest_cell(0, 7300, {o, n}, {0, inner}, {{0, 10}, {1, 20}}));
+  rich.cells.push_back(
+      orderedsched_nest_cell(1, 7301, {o, m}, {0, inner}, {{10, 20}}));
+  rich.cells.push_back(orderedsched_nest_cell(2, 7302, {o}, {0}, {{20, 20}}));
+  for (auto& vc : rich.cells)
+    if (!vc.occurrences.empty()) vc.carried = vc.occurrences.front().carried;
+  rich.loop_kind[{sequant::eval::loop_space_key(o), 0}] =
+      sequant::BatchModeType::External;
+  rich.loop_kind[{sequant::eval::loop_space_key(n), inner}] =
+      sequant::BatchModeType::External;
+
+  sequant::eval::LegalitySchedule legality;
+  {
+    sequant::eval::CellLegality cl;  // W
+    cl.hash = 7300;
+    cl.per_axis.push_back(
+        {o,
+         LoopRole::LoopLocal,
+         {{0, OccurrenceRole::Lockstep}, {1, OccurrenceRole::Lockstep}}});
+    cl.per_axis.push_back(
+        {n,
+         LoopRole::LoopLocal,
+         {{0, OccurrenceRole::Lockstep}, {1, OccurrenceRole::Assembled}}});
+    cl.home_floor = {o, n};
+    legality.cells.push_back(cl);
+  }
+  {
+    sequant::eval::CellLegality cl;  // L
+    cl.hash = 7301;
+    cl.per_axis.push_back(
+        {o, LoopRole::LoopCarried, {{10, OccurrenceRole::Assembled}}});
+    cl.per_axis.push_back(
+        {m, LoopRole::LoopCarried, {{10, OccurrenceRole::Assembled}}});
+    cl.forced_split_axes = {o, m};
+    legality.cells.push_back(cl);
+  }
+  {
+    sequant::eval::CellLegality cl;  // R
+    cl.hash = 7302;
+    cl.per_axis.push_back(
+        {o, LoopRole::LoopCarried, {{20, OccurrenceRole::Assembled}}});
+    cl.forced_split_axes = {o};
+    legality.cells.push_back(cl);
+  }
+  return {std::move(rich), std::move(legality)};
+}
+
+// The schedule of orderedsched_later_assembled_reader_fixture: the outer loop
+// once per pass; W assembled only in pass 1, where R reads it; and a cell
+// table that validates, every assembled form of W read.
+void orderedsched_check_later_assembled_reader(
+    sequant::eval::RichSchedule const& rich, OrderedSchedule const& sched) {
+  using sequant::eval::ProductionKind;
+  REQUIRE(well_formed(sched));
+  auto const roots = orderedsched_root_blocks(sched);
+  REQUIRE(roots.size() == 2);
+  CHECK(roots[0]->latitude_ordinal == 0);
+  CHECK(roots[1]->latitude_ordinal == 1);
+  std::vector<std::pair<std::size_t, std::optional<OutputKind>>> p[2];
+  for (int k = 0; k < 2; ++k) orderedsched_collect_productions(*roots[k], p[k]);
+  auto const has = [](auto const& v, std::size_t id,
+                      std::optional<OutputKind> kind) {
+    return std::any_of(v.begin(), v.end(), [&](auto const& e) {
+      return e.first == id && e.second == kind;
+    });
+  };
+  // pass 0 builds W for L and scatters L; nothing in it reads W assembled
+  CHECK(has(p[0], 0, std::nullopt));
+  CHECK(has(p[0], 1, OutputKind::AccumulateScatter));
+  CHECK_FALSE(has(p[0], 0, OutputKind::AccumulateScatter));
+  // pass 1 builds W again, assembles it over the inner loop for R and
+  // scatters R
+  CHECK(has(p[1], 0, std::nullopt));
+  CHECK(has(p[1], 0, OutputKind::AccumulateScatter));
+  CHECK(has(p[1], 2, OutputKind::AccumulateScatter));
+  CHECK_FALSE(has(p[1], 1, OutputKind::AccumulateScatter));
+
+  // no cell is left unread at a non-root scope (the table's life rule)
+  auto const table = orderedsched_validated_table(rich, sched);
+  std::vector<char> read(table.cells.size(), 0);
+  for (auto const& r : table.reads) read[r.source] = 1;
+  for (auto const& c : table.cells)
+    if (c.production.kind == ProductionKind::Assemble)
+      read[c.production.source] = 1;
+  std::size_t w_assembled = 0;
+  for (std::size_t c = 0; c < table.cells.size(); ++c) {
+    auto const& cell = table.cells[c];
+    if (cell.value_id != 0 || cell.production.kind != ProductionKind::Assemble)
+      continue;
+    ++w_assembled;
+    CHECK(read[c]);
+    REQUIRE_FALSE(cell.scope.path.empty());
+    CHECK(cell.scope.path.front().second == 1);  // the pass of the block
+  }
+  CHECK(w_assembled == 1);
+  // and R reads that form
+  CHECK(std::any_of(table.reads.begin(), table.reads.end(), [&](auto const& r) {
+    return table.cells[r.consumer].value_id == 2 && r.operand_value_id == 0 &&
+           table.cells[r.source].production.kind == ProductionKind::Assemble;
+  }));
+}
+
+}  // namespace
+
+// A value read assembled over its inner loop only by a reader of a later
+// pass, which builds the value again: the pass of the value builds it per
+// batch for its lockstep reader and must not assemble it, since nothing in
+// that pass reads the assembled form (it would be a cell nobody reads, at a
+// scope inside the outer loop). Both loops over one space.
+TEST_CASE("assembled-reader-later-pass", "[ordered-schedule][per-nest-split]") {
+  Index const i1{L"i_1"}, i2{L"i_2"};
+  auto const [rich, legality] =
+      orderedsched_later_assembled_reader_fixture(i1, i2, i2, 1);
+  sequant::BatchPolicy policy;
+  policy.is_batchable_external_index = [](Index const& ix) {
+    return ix.basis().base_key() == L"i";
+  };
+  auto const sched =
+      sequant::eval::build_ordered_schedule(rich, legality, policy, {L"i"});
+  orderedsched_check_later_assembled_reader(rich, sched);
+}
+
+// As assembled-reader-later-pass, with the loop over a Kramers-union space
+// outside one loop over both flavours of it, as the Kramers-blind loop fusion
+// makes them: W is sliced by the union loop and the ↑ flavour of the inner
+// one, L in lockstep with it by the union loop and the ↓ flavour.
+TEST_CASE("assembled-reader-later-pass-doublet",
+          "[ordered-schedule][per-nest-split][doublet]") {
+  auto isr =
+      sequant::mbpt::make_min_sr_spaces(sequant::mbpt::SpinConvention::None);
+  sequant::mbpt::add_fermi_spin(*isr);
+  auto ctx = sequant::get_default_context_snapshot();
+  ctx.set(isr);
+  auto ctx_resetter = sequant::set_scoped_default_context(std::move(ctx));
+  Index const i1{L"i_1"}, up2{L"i↑_2"}, down2{L"i↓_2"};
+  struct ErasureGuard {
+    ~ErasureGuard() { sequant::eval::set_loop_space_erasure(nullptr); }
+  } const erasure_guard;
+  sequant::eval::set_loop_space_erasure(
+      [up = up2.space(), down = down2.space()](sequant::IndexSpace const& sp) {
+        return sp == down ? up : sp;
+      });
+  REQUIRE(sequant::eval::loop_space_key(down2) ==
+          sequant::eval::loop_space_key(up2));
+  REQUIRE(sequant::eval::loop_space_key(i1) !=
+          sequant::eval::loop_space_key(up2));
+
+  auto const [rich, legality] =
+      orderedsched_later_assembled_reader_fixture(i1, up2, down2, 0);
+  sequant::BatchPolicy policy;
+  policy.is_batchable_external_index = [](Index const&) { return true; };
+  auto const sched = sequant::eval::build_ordered_schedule(
+      rich, legality, policy,
+      {sequant::eval::loop_space_key(i1), sequant::eval::loop_space_key(up2)});
+  orderedsched_check_later_assembled_reader(rich, sched);
+}
+
 // X is produced below O in one nest (its reduction closes at chain depth 2),
 // O is built at depth 0 and reads X, and R, built at depth 1, reads O. O can
 // only be built once the sub-chain below it has closed, and R is produced

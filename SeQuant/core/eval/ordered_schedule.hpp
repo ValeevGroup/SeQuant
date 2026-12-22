@@ -1312,7 +1312,7 @@ struct ForkedSubchain {
 /// \p keeps_output, when given, further filters the escape \c outputs of the
 /// predicate-true side: an output is kept only if it also holds for (value,
 /// block). The per-pass builder uses it to leave out of a pass the assembled
-/// form of a value built again there that no reader of that pass takes.
+/// form of a value that nothing reads in that pass.
 ///
 /// The relative order of the surviving steps is preserved. The input list is
 /// already topologically valid (every \c ScopeBlock was built through \c
@@ -2219,8 +2219,10 @@ namespace detail {
   }
   // The escapes that exist only because some occurrence reads the value
   // assembled over a loop it is local on: (value, depth) -> the readers at
-  // those occurrences. A pass in which the value is built again carries that
-  // escape only if one of those readers is in it.
+  // those occurrences. A pass carries that escape only where its form is read
+  // (see output_in_this_pass): the value's own pass, too, leaves it out when
+  // every one of those readers takes the form of a pass that builds the value
+  // again.
   std::map<std::pair<std::size_t, std::size_t>, std::set<std::size_t>>
       assembled_readers;
   auto const occ_points = point_occurrences(rich);
@@ -2858,16 +2860,46 @@ namespace detail {
             next_metas.push_back(std::move(m));
           };
 
+      // v is built in every pass u is built in, so each of them hands u a
+      // form of v of its own
+      auto const built_wherever = [&](std::size_t v, std::size_t u) {
+        if (!in_pass(v, pass_of(u))) return false;
+        if (auto const it = rebuilt_in.find(u); it != rebuilt_in.end())
+          for (int j : it->second)
+            if (!in_pass(v, j)) return false;
+        return true;
+      };
+      auto const escapes_at = [&](std::size_t v, std::size_t depth) {
+        return std::any_of(buckets[depth].outputs.begin(),
+                           buckets[depth].outputs.end(),
+                           [&](auto const& o) { return o.first == v; });
+      };
       for (int k : passes) {
         auto const in_this_pass = [&](std::size_t v) { return in_pass(v, k); };
-        // an escape of bucket \p depth is emitted in this pass
+        // An escape of bucket \p depth is emitted in this pass. One that
+        // exists only for the readers of the assembled form (\c
+        // assembled_readers) is emitted where its form is read: by one of
+        // them built in this pass; in the value's own pass, also by one built
+        // in a pass that does not build the value (that reader takes the form
+        // of the value's own pass); and by the escape of the value further
+        // out in its nest, whose form is assembled from this one. A reader in
+        // a pass that builds the value again reads the form of that pass.
         auto const output_in_this_pass = [&](std::size_t v,
                                              std::size_t depth) -> bool {
-          if (pass_of(v) == k) return true;
-          auto const it = assembled_readers.find({v, depth});
-          if (it == assembled_readers.end()) return true;  // a role's escape
-          return std::any_of(it->second.begin(), it->second.end(),
-                             [&](std::size_t u) { return in_pass(u, k); });
+          auto const emitted = [&](auto const& self, std::size_t at) -> bool {
+            auto const it = assembled_readers.find({v, at});
+            if (it == assembled_readers.end()) return true;  // a role's escape
+            bool const own = pass_of(v) == k;
+            if (own && it->second.empty()) return true;
+            for (std::size_t u : it->second)
+              if (in_pass(u, k) || (own && !built_wherever(v, u))) return true;
+            for (std::size_t outer = 0; outer < at; ++outer)
+              if (type_cluster[outer] == type_cluster[at] &&
+                  escapes_at(v, outer) && self(self, outer))
+                return true;
+            return false;
+          };
+          return emitted(emitted, depth);
         };
         detail::ForkedSubchain forked = detail::fork_subchain(
             pending_steps, in_this_pass,

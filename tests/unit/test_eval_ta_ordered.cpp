@@ -1877,3 +1877,233 @@ TEST_CASE("ordered-root-no-alias", "[eval][ordered]") {
     CHECK(rel < 1e-12);
   }
 }
+
+namespace {
+
+/// A forest in which a value is read assembled over its inner loop only by a
+/// reader of a later pass. W{i_1,a_2} = p{i_1;a_3} q{a_3;a_2} is a term of two
+/// scalars:
+///   Y  = L z, L{i_1,a_2,i_5,a_5} = W s{i_5;a_5}, with a contracted loop over
+///        i_1 opened at Y and an external loop over a_2 opened at L: W is
+///        read by L inside both loops, and L, carried out of the loop over
+///        a_2, is read complete by Y;
+///   R' = R v, R{i_1,i_9} = W Y', Y'{a_2,i_9} = C w, C{i_4,a_2} = g h, with
+///        a contracted loop over i_1 opened at R', an external loop over a_2
+///        opened at W and one over i_4 opened at C: R reads W assembled over
+///        the loop over a_2, inside the loop over i_1, and Y' reads C
+///        complete.
+/// The two loops over i_1 are one, and so are the two over a_2. Y and R land
+/// in a later pass than L, which holds W in the first; W is built again in
+/// the later pass and assembled there for R, and nothing in the first pass
+/// reads W assembled.
+struct LaterPassReaderForest {
+  std::vector<sequant::FullBinaryNode<sequant::EvalExprTA>> forest;
+  /// the node id of W
+  std::size_t w_hash = 0;
+};
+
+/// the forest of LaterPassReaderForest; \p batched stamps its loops
+LaterPassReaderForest later_pass_reader_forest(bool batched) {
+  using node_t = sequant::FullBinaryNode<sequant::EvalExprTA>;
+  using sequant::BatchModeType;
+  using Mask =
+      sequant::container::svector<std::pair<sequant::Index, BatchModeType>>;
+  auto const ibr = sequant::get_default_context().index_basis_registry();
+  auto const occ = ibr->retrieve_space(L"i");
+  auto const virt = ibr->retrieve_space(L"a");
+  LaterPassReaderForest out;
+  for (auto const* t :
+       {L"((p{i_1;a_3} * q{a_3;a_2}) * s{i_5;a_5}) * z{i_1,i_5;a_2,a_5}",
+        L"((p{i_1;a_3} * q{a_3;a_2}) * ((g{i_4;i_6} * h{i_6;a_2}) * "
+        L"w{i_4;i_9})) * v{i_1;i_9}"})
+    out.forest.push_back(eval_node(sequant::deserialize<sequant::ExprPtr>(t)));
+
+  // the label of a leaf
+  auto const label = [](node_t const& n) -> std::wstring {
+    if (!n.leaf() || !n->is_tensor()) return {};
+    return std::wstring(n->expr()->as<sequant::Tensor>().label());
+  };
+  // the product of the leaves labeled l and r
+  auto const leaves_are = [&](node_t const& n, std::wstring const& l,
+                              std::wstring const& r) {
+    if (n.leaf()) return false;
+    auto const a = label(n.left()), b = label(n.right());
+    return (a == l && b == r) || (a == r && b == l);
+  };
+  // the mode of n's result in the space sp
+  auto const mode_in = [](node_t const& n, sequant::IndexSpace const& sp) {
+    for (auto const& ix : n->canon_indices())
+      if (ix.space() == sp) return ix;
+    throw sequant::Exception("later_pass_reader_forest: no such mode");
+  };
+  auto const find = [](node_t const& root, auto const& pred) {
+    node_t const* hit = nullptr;
+    root.visit([&](node_t const& n) {
+      if (pred(n)) hit = &n;
+    });
+    if (!hit) throw sequant::Exception("later_pass_reader_forest: no node");
+    return const_cast<node_t*>(hit);
+  };
+  auto const is_w = [&](node_t const& n) { return leaves_are(n, L"p", L"q"); };
+  out.w_hash = (*find(out.forest[0], is_w))->hash_value();
+  if (!batched) return out;
+
+  auto const stamp = [](node_t* n, Mask const& mask, Mask const& opened) {
+    (*n)->set_node_slice_mask(mask);
+    if (!opened.empty()) (*n)->set_batch_loops_opened_here(opened);
+  };
+  {  // Y
+    node_t* w = find(out.forest[0], is_w);
+    auto const i = mode_in(*w, occ), a = mode_in(*w, virt);
+    node_t* l = find(out.forest[0], [&](node_t const& n) {
+      return !n.leaf() && (label(n.left()) == L"s" || label(n.right()) == L"s");
+    });
+    stamp(w, {{i, BatchModeType::External}, {a, BatchModeType::External}}, {});
+    stamp(l, {{i, BatchModeType::External}, {a, BatchModeType::External}},
+          {{a, BatchModeType::External}});
+    stamp(&out.forest[0], {{i, BatchModeType::Contracted}},
+          {{i, BatchModeType::Contracted}});
+  }
+  {  // R'
+    node_t* w = find(out.forest[1], is_w);
+    auto const i = mode_in(*w, occ), a = mode_in(*w, virt);
+    node_t* c = find(out.forest[1], [&](node_t const& n) {
+      return leaves_are(n, L"g", L"h");
+    });
+    auto const k = mode_in(*c, occ);
+    node_t* r = find(out.forest[1], [&](node_t const& n) {
+      return !n.leaf() && (is_w(n.left()) || is_w(n.right()));
+    });
+    stamp(w, {{i, BatchModeType::External}, {a, BatchModeType::External}},
+          {{a, BatchModeType::External}});
+    stamp(c, {{k, BatchModeType::External}}, {{k, BatchModeType::External}});
+    stamp(r, {{i, BatchModeType::External}}, {});
+    stamp(&out.forest[1], {{i, BatchModeType::Contracted}},
+          {{i, BatchModeType::Contracted}});
+  }
+  return out;
+}
+
+/// the policy of the loops of LaterPassReaderForest: the occupied and the
+/// virtual spaces are batched
+sequant::BatchPolicy later_pass_reader_policy() {
+  auto const ibr = sequant::get_default_context().index_basis_registry();
+  auto const occ = ibr->retrieve_space(L"i");
+  auto const virt = ibr->retrieve_space(L"a");
+  sequant::BatchPolicy policy;
+  policy.is_batchable_contracted_index = [occ, virt](sequant::Index const& ix) {
+    return ix.space() == occ || ix.space() == virt;
+  };
+  policy.is_batchable_external_index = policy.is_batchable_contracted_index;
+  return policy;
+}
+
+}  // namespace
+
+// The plan of LaterPassReaderForest has the shape it is built for: W, one
+// value, is built in two passes of the nest of the loops over i_1 and a_2,
+// and the later pass assembles it over the loop over a_2. Whether the first
+// pass does too is what ordered-assembled-reader-later-pass checks, through
+// the cell table the run validates.
+TEST_CASE("ordered-assembled-reader-later-pass-plan",
+          "[eval][ordered-executor]") {
+  using sequant::eval::analyze_legality;
+  using sequant::eval::build_ordered_schedule;
+  using sequant::eval::compute_dag_boulevard;
+  using sequant::eval::OutputKind;
+  using sequant::eval::ScopeBlock;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto const fx = later_pass_reader_forest(true);
+  auto const policy = later_pass_reader_policy();
+  sequant::eval::dryrun::SizeRegime const regime;
+  sequant::eval::dryrun::CostModel const cm{regime};
+  auto const block_of = [](sequant::Index const&) -> std::size_t { return 4; };
+  auto const rich = compute_dag_boulevard(fx.forest, cm, block_of);
+  auto const legality = analyze_legality(rich, fx.forest, policy);
+  auto const ordered = build_ordered_schedule(rich, legality, policy, {});
+  REQUIRE(sequant::eval::well_formed(ordered));
+  std::vector<std::size_t> w_ids;
+  for (auto const& c : rich.cells)
+    if (c.hash == fx.w_hash) w_ids.push_back(c.value_id);
+  REQUIRE(w_ids.size() == 1);
+  std::size_t const w = w_ids.front();
+  // per pass block: whether it builds W, and whether it assembles it
+  std::map<int, std::pair<bool, bool>> w_in;
+  std::function<void(ScopeBlock const&, int)> visit = [&](ScopeBlock const& b,
+                                                          int pass) {
+    for (auto const& st : b.steps) {
+      if (auto const* bs = std::get_if<sequant::eval::BuildStep>(&st.value)) {
+        if (bs->value_id == w) w_in[pass].first = true;
+      } else {
+        visit(std::get<ScopeBlock>(st.value), pass);
+      }
+    }
+    for (auto const& [vid, kind] : b.outputs)
+      if (vid == w && kind == OutputKind::AccumulateScatter)
+        w_in[pass].second = true;
+  };
+  for (auto const& st : ordered.root.steps)
+    if (auto const* b = std::get_if<ScopeBlock>(&st.value))
+      visit(*b, b->latitude_ordinal);
+  REQUIRE(w_in.size() == 2);
+  REQUIRE(w_in.count(0) == 1);
+  REQUIRE(w_in.count(1) == 1);
+  CHECK(w_in.at(0).first);
+  CHECK(w_in.at(1).first);
+  CHECK(w_in.at(1).second);
+}
+
+// The batched runs of LaterPassReaderForest: the cell table validates (no
+// form of W is assembled where nothing reads it), and the sum of the two
+// scalars equals the unbatched one, with the occupied and virtual loops
+// slicing contiguous blocks and doublet blocks.
+TEST_CASE("ordered-assembled-reader-later-pass", "[eval][ordered-executor]") {
+  using sequant::evaluate;
+  using sequant::eval::analyze_legality;
+  using sequant::eval::build_ordered_schedule;
+  using sequant::eval::compute_dag_boulevard;
+  using sequant::eval::evaluate_ordered_schedule;
+  using node_t = sequant::FullBinaryNode<sequant::EvalExprTA>;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto& world = TA::get_default_world();
+  // occupied and virtual extent 8 in tiles of 2: two batches of 4 per loop,
+  // or of two doublets
+  rand_tensor_yield<double, TA::SparsePolicy> yield_{world, 8, 8, 12};
+  yield_.set_max_tile(2);
+  auto const unbatched = later_pass_reader_forest(false);
+  double const ref =
+      evaluate(unbatched.forest, std::string{}, yield_)->get<double>();
+  REQUIRE(std::abs(ref) > 1e-6);
+
+  auto const fx = later_pass_reader_forest(true);
+  auto const policy = later_pass_reader_policy();
+  sequant::eval::dryrun::SizeRegime const regime;
+  sequant::eval::dryrun::CostModel const cm{regime};
+  std::function<std::size_t(sequant::Index const&)> const target_batch =
+      [](sequant::Index const&) -> std::size_t { return 4; };
+  auto const rich = compute_dag_boulevard(fx.forest, cm, target_batch);
+  auto const legality = analyze_legality(rich, fx.forest, policy);
+  auto const ordered = build_ordered_schedule(rich, legality, policy, {});
+  REQUIRE(sequant::eval::well_formed(ordered));
+  auto const ibr = sequant::get_default_context().index_basis_registry();
+  auto const run = [&](std::set<std::wstring> const& doublets) {
+    auto cache = sequant::CacheManager<node_t>::empty();
+    auto aops = yield_.array_ops(doublets);
+    cache.set_array_ops(&aops);
+    return evaluate_ordered_schedule(fx.forest, ordered, rich, std::string{},
+                                     yield_, cache, target_batch)
+        ->get<double>();
+  };
+  SECTION("contiguous blocks") {
+    double const got = run({});
+    INFO("batched " << got << " unbatched " << ref);
+    CHECK(std::abs(got - ref) < 1e-10 * std::abs(ref));
+  }
+  SECTION("doublet blocks") {
+    double const got =
+        run({std::wstring(ibr->retrieve_space(L"i").base_key()),
+             std::wstring(ibr->retrieve_space(L"a").base_key())});
+    INFO("batched " << got << " unbatched " << ref);
+    CHECK(std::abs(got - ref) < 1e-10 * std::abs(ref));
+  }
+}
