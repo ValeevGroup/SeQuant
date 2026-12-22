@@ -69,9 +69,10 @@ AO basis has none in the occupied space), so its leg :math:`\mu` is instead proj
 projection becomes an overlap, which reduction leaves standing. The middle factor :math:`s` comes from ``WickTheorem::contraction_value``: the overlap between its indices, which is a
 Kronecker delta if both are in one basis instance and either its metric is unit or one operator is covariant and the other contravariant
 (:func:`sequant::make_identity`; the slots of the factor have the variances of the operators, see :doc:`../user/guide/tensors`), except under
-``Vacuum::MultiProduct`` (see :ref:`below <wick-extended>`). An operator without a variance whose index has no basis instance takes the
-variance opposite to its partner's (``WickTheorem::deduced_variance``), unless an (anti)symmetrizer holds its index, so that its
-contraction is an identity. An index without a basis instance may yet be narrowed to one by a delta
+``Vacuum::MultiProduct`` (see :ref:`below <wick-extended>`). An operator without a variance whose index has no basis instance takes, in
+a contraction, the variance opposite to its partner's (``WickTheorem::deduced_variance``), so that the reduction below can treat the
+factor as an identity; not if an (anti)symmetrizer holds its index, and under ``Vacuum::MultiProduct`` only in the part of a
+contraction outside the active space, which the extended theorem handles (see :doc:`../user/guide/tensors`). An index without a basis instance may yet be narrowed to one by a delta
 of the input, so whether its overlap is an identity is left to the reduction below. For fermionic statistics, each contraction
 additionally picks up a sign of :math:`-1` for every operator that sat strictly between ``left`` and ``right`` at the time of
 contraction — the usual anticommutation rule.
