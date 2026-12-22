@@ -547,4 +547,12 @@ TEST_CASE("global optimization takes the external indices from the heads",
     REQUIRE(optimized.is<Product>());
     REQUIRE(optimized.as<Product>().factors().size() == 2);
   }
+
+  SECTION("a sum of permuted tensors that uses an external index twice") {
+    // i1 is open in the head and used twice by every summand
+    auto permuted = deserialize<ResultExpr>(
+        L"R{i1;a1} = (A{i1,i2;i1} + A{i2,i1;i1}) C{a1;i2}");
+    const auto optimized = optimize(permuted.clone(), opts).expression();
+    REQUIRE(count_tensors(optimized) == count_tensors(permuted.expression()));
+  }
 }
