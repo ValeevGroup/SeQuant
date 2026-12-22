@@ -313,9 +313,8 @@ ExprPtr single_term_opt(
       result.pop_back();
       auto lexpr = *result.rbegin();
       result.pop_back();
-      auto p = Product{1, ExprPtrList{lexpr, rexpr}, Product::Flatten::No};
-      result.push_back(ex<Product>(Product{
-          1, p.factors().begin(), p.factors().end(), Product::Flatten::No}));
+      result.push_back(ex<Product>(
+          Product{1, ExprPtrList{lexpr, rexpr}, Product::Flatten::No}));
     } else {
       result.push_back(tensors.at(i));
     }

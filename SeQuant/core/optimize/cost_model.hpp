@@ -5,8 +5,6 @@
 #include <SeQuant/core/optimize/single_term_detail.hpp>  // helpers + EvalSequence + OptRes
 #include <SeQuant/core/utility/exception.hpp>
 
-#include <range/v3/view/concat.hpp>
-
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -298,7 +296,6 @@ struct AdditiveModel {
 
   EvalSequence reconstruct(Context const& ctx,
                            container::vector<State> const& st) const {
-    using ranges::views::concat;
     if (pool && st.size() > 2) {
       pool->used.clear();
       std::function<void(size_t, int)> rec = [&](size_t n, int parent) {
@@ -313,33 +310,25 @@ struct AdditiveModel {
       };
       rec(st.size() - 1, -1);
     }
-    // Rebuild per-subset sequences bottom-up: singletons emit their tensor
-    // index, internal nodes emit the
-    // children ordered by lseq[0] < rseq[0] followed by -1. Subsets are visited
-    // in increasing order, so st[lp]/st[rp] (lp,rp < n) are already built.
-    container::vector<EvalSequence> seq(st.size());
-    for (size_t n = 0; n < st.size(); ++n) {
-      auto const pc = std::popcount(n);
-      if (pc == 1) {
-        seq[n].emplace_back(std::countr_zero(n));
-      } else if (pc >= 2) {
-        // Pruned (outer-product) subsets are never relaxed, so lp/rp stay at
-        // their default 0/0 sentinel (bits::bipartitions guarantees a real
-        // split always assigns both nonzero together); skip them here too --
-        // they are never referenced as a child by a subset actually on the
-        // reconstructed path, since solve_single_term only relaxes into a
-        // parent through children that are themselves connected.
-        if (st[n].lp == 0 && st[n].rp == 0) continue;
-        auto const& lseq = seq[st[n].lp];
-        auto const& rseq = seq[st[n].rp];
-        seq[n] = (lseq[0] < rseq[0] ? concat(lseq, rseq) : concat(rseq, lseq)) |
-                 ranges::to<EvalSequence>;
-        seq[n].push_back(-1);
-      }
-    }
     if (st.size() > 2 && !st.back().valid)
       throw Exception("no contraction order keeps the forced blocks intact");
-    return seq.back();
+    // Emit the chosen tree in post-order, the child holding the lowest tensor
+    // first. Only subsets on the path are visited, all of which were relaxed.
+    EvalSequence seq;
+    auto const emit = [&](auto const& self, size_t n) -> void {
+      if (std::has_single_bit(n)) {
+        seq.emplace_back(std::countr_zero(n));
+        return;
+      }
+      size_t first = st[n].lp, second = st[n].rp;
+      if (std::countr_zero(second) < std::countr_zero(first))
+        std::swap(first, second);
+      self(self, first);
+      self(self, second);
+      seq.push_back(-1);
+    };
+    emit(emit, st.size() - 1);
+    return seq;
   }
 };
 
