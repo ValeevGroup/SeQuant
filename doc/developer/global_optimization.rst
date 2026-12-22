@@ -101,6 +101,10 @@ The cost of forming the sum factors of the term (see below) is appended as extra
 that occurs in several terms is paid for once. For products of two tensors the pool is consulted as well (otherwise their single contraction
 could not be shared); without a pool they are left alone.
 
+A term is optimized many times, so the tables of the DP (the open indices and footprints of the subsets and their canonical subnetworks) are kept in
+``Term::dp_context`` (``pool.context``). They depend on the term only. What depends on the state of the search (the forced blocks, ``seen_nets``
+and the DP itself) is renewed or redone in every run.
+
 Cost accounting
 ---------------
 
@@ -210,7 +214,8 @@ Notation: :math:`T` terms, at most :math:`n` tensors in a term, :math:`G` fusion
 These are upper bounds derived from the algorithm, not measurements; actual runtimes depend on how much repairing a move triggers.
 
 * One run of the single-term DP over :math:`n` tensors enumerates the bipartitions of all subsets, :math:`O(3^n)` cost evaluations (each a pool
-  lookup, expected constant time) and :math:`O(2^n)` memory. Re-optimizing a term costs the same.
+  lookup, expected constant time) and :math:`O(2^n)` memory. Re-optimizing a term costs the same number of cost evaluations but reuses the tables,
+  so that memory is held for every term.
 * Stage 1: :math:`O(T\,3^n)`. A sweep: :math:`T` re-optimizations, :math:`O(T\,3^n)`, plus repairs. A single repair can cascade over all terms
   (worst case :math:`O(T\,3^n)` per accepted change).
 * A block pass re-optimizes, per shared subnetwork, the terms containing it: :math:`O(B\,T\,3^n)` in the worst case. A fusion pass re-optimizes the

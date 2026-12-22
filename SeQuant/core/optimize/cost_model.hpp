@@ -14,6 +14,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -74,9 +75,23 @@ EvalSequence run_single_term_opt(Model const& m, TensorNetwork const& network,
   bool pooled = false;
   if constexpr (requires { m.pool; }) pooled = m.pool != nullptr;
   if (nt == 2 && !pooled) return EvalSequence{0, 1, -1};
+  auto const solve = [&](typename Model::Context& ctx) {
+    auto st = solve_single_term(m, network, tidxs, ctx);
+    return m.reconstruct(ctx, st);
+  };
+  if constexpr (requires(typename Model::Context& c) { m.restart(c); }) {
+    if (pooled && m.pool->context) {
+      std::shared_ptr<void>& kept = *m.pool->context;
+      if (kept)
+        m.restart(*static_cast<typename Model::Context*>(kept.get()));
+      else
+        kept = std::make_shared<typename Model::Context>(
+            m.build_context(network, tidxs));
+      return solve(*static_cast<typename Model::Context*>(kept.get()));
+    }
+  }
   typename Model::Context ctx = m.build_context(network, tidxs);
-  auto st = solve_single_term(m, network, tidxs, ctx);
-  return m.reconstruct(ctx, st);
+  return solve(ctx);
 }
 
 /// \brief Companion to \ref run_single_term_opt that also reports, for each
@@ -190,15 +205,21 @@ struct AdditiveModel {
         for (size_t n = 0; n < ctx.results.size(); ++n)
           if (md.meta_ids[n] != std::numeric_limits<size_t>::max())
             ctx.net_ids[n] = pool->net_id(md.keys[md.meta_ids[n]]);
-        ctx.blocks = pool->block_masks(ctx.net_ids);
       }
       if (subnet_cse) {
         ctx.meta_ids = md.meta_ids;
-        ctx.unique_meta_costs.assign(md.unique_meta_costs.size(), Cost(0));
+        ctx.unique_meta_costs.resize(md.unique_meta_costs.size());
       }
     }
     ctx.costs.build(cost_fn, network.tensors().size(), ctx.open());
+    restart(ctx);
     return ctx;
+  }
+
+  /// Renews what depends on the state of the search rather than on the term
+  void restart(Context& ctx) const {
+    if (pool) ctx.blocks = pool->block_masks(ctx.net_ids);
+    ctx.unique_meta_costs.assign(ctx.unique_meta_costs.size(), Cost(0));
   }
 
   State leaf(Context const& ctx, size_t n) const {
@@ -610,7 +631,6 @@ struct PeakModel {
       for (size_t n = 0; n < sz; ++n)
         if (md.meta_ids[n] != std::numeric_limits<size_t>::max())
           ctx.net_ids[n] = pool->net_id(md.keys[md.meta_ids[n]]);
-      ctx.blocks = pool->block_masks(ctx.net_ids);
     }
     auto fp = footprint_counter_as<Cost>(idxsz, inner_pow);
     ctx.S.assign(sz, Cost(0));
@@ -626,7 +646,13 @@ struct PeakModel {
     ctx.flops.emplace(flops_counter_as<Cost>(idxsz, inner_pow));
     ctx.costs.build(*ctx.flops, network.tensors().size(), ctx.open());
     ctx.volatile_mask = leaf_volatile_mask(network, is_volatile_leaf);
+    restart(ctx);
     return ctx;
+  }
+
+  /// Renews what depends on the state of the search rather than on the term
+  void restart(Context& ctx) const {
+    if (pool) ctx.blocks = pool->block_masks(ctx.net_ids);
   }
 
   State leaf(Context const& ctx, size_t n) const {

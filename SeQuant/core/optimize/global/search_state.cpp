@@ -36,7 +36,14 @@ void SearchState::optimize_term(Term& t) {
     }
   };
   pool_.used.clear();
-  t.result = run_dp(t.flat->as<Product>());
+  {
+    // the DP may throw, and t may not outlive that
+    struct Lend {
+      std::shared_ptr<void>*& slot;
+      ~Lend() { slot = nullptr; }
+    } const lend{pool_.context = &t.dp_context};
+    t.result = run_dp(t.flat->as<Product>());
+  }
   t.nodes = pool_.used;
   // The sum factors have to be formed (each sum once, however often it is
   // used)

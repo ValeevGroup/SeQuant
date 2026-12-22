@@ -40,6 +40,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <type_traits>
 
 namespace sequant::opt {
@@ -801,6 +802,11 @@ struct SubnetPool {
   static constexpr size_t no_child = std::numeric_limits<size_t>::max();
 
   container::unordered_set<size_t> available;
+
+  /// If set, where the DP keeps the context of the term it optimizes, to reuse
+  /// it the next time. All of it depends on the term alone, except what the
+  /// cost model renews in \c restart.
+  std::shared_ptr<void>* context = nullptr;
 
   /// Canonical subnetworks that every network must contract as one block: a
   /// subset that partially overlaps the subset of a forced subnetwork is never

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <map>
+#include <memory>
 #include <optional>
 #include <random>
 #include <string>
@@ -57,6 +58,8 @@ struct Term {
   std::vector<ExprPtr> sub_placeholders;
   /// Nodes of the current factorization (pre-order) from the cost model
   std::vector<detail::SubnetPool::Entry> nodes;
+  /// Cache of the single-term optimizer for flat, see SubnetPool::context
+  std::shared_ptr<void> dp_context;
   /// The nodes this term pays for, i.e. computes (and their costs)
   std::vector<Key> owned;
   std::vector<cost_t> owned_cost;
