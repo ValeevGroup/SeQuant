@@ -112,6 +112,10 @@ T& ExprPtr::as() {
 /// @return \p expr to facilitate chaining
 ExprPtr& canonicalize(ExprPtr& expr);
 
+/// Like canonicalize(ExprPtr&), but with the given options instead of those of
+/// the default context (e.g. to name indices that occur more than once)
+ExprPtr& canonicalize(ExprPtr& expr, const CanonicalizeOptions& opts);
+
 /// Recursively canonicalizes an Expr; like mutating canonicalize() but works
 /// for temporary expressions
 /// @param[in] expr_rv rvalue-ref-to-expression to be canonicalized

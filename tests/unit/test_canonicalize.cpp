@@ -19,6 +19,7 @@
 #include <SeQuant/core/eval/eval_node_compare.hpp>
 #include <SeQuant/core/tensor_network.hpp>
 #include <SeQuant/core/tensor_network/v3.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/tensor.hpp>
 #include <SeQuant/external/bliss/graph.hh>
 
@@ -1543,4 +1544,26 @@ TEST_CASE("tensor_power_canonicalization", "[algorithms]") {
     simplify(s);
     CHECK(s->is_zero());
   }
+}
+
+TEST_CASE("canonicalize with explicit options", "[canonicalize]") {
+  using namespace sequant;
+  // i_5 occurs on X and Y only: a dummy unless it is named
+  const ExprPtr input = deserialize(L"X{;;i_5} Y{;;i_5} Z{a_1;i_1}");
+
+  ExprPtr by_default = input->clone();
+  canonicalize(by_default);
+  REQUIRE(to_latex(*by_default).find(L"{i_5}") == std::wstring::npos);
+
+  ExprPtr named = input->clone();
+  canonicalize(named,
+               CanonicalizeOptions::default_options().copy_and_set(
+                   std::optional<container::set<Index>>{
+                       get_used_indices<container::set<Index>>(*input)}));
+  REQUIRE(to_latex(*named).find(L"{i_5}") != std::wstring::npos);
+
+  // the options of the context are used if none are given
+  ExprPtr again = input->clone();
+  canonicalize(again, CanonicalizeOptions::default_options());
+  REQUIRE(*again == *by_default);
 }
