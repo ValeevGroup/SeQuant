@@ -6,6 +6,7 @@
 
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
+#include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/options.hpp>
 #include <SeQuant/core/optimize/schedule_pin.hpp>
@@ -13,6 +14,7 @@
 #include <SeQuant/core/optimize/sum.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -575,6 +577,17 @@ TEST_CASE("sums that differ only in the order of their slots",
   };
   for (const auto& sum : original.as<Product>().factors())
     if (sum.is<Sum>()) REQUIRE(contains(contains, roots.front(), sum));
+}
+
+TEST_CASE("global optimization needs the external indices of every root",
+          "[optimize][global][externals]") {
+  using namespace sequant;
+  if (assert_behavior() == AssertBehavior::Abort) return;
+
+  std::vector<ExprPtr> roots{deserialize(L"A{a1;i1} B{i1;a2} C{a2;i2}")};
+  REQUIRE_THROWS_AS(opt::detail::global::optimize_jointly(
+                        roots, global_options(), /* externals = */ {}),
+                    Exception);
 }
 
 TEST_CASE("global optimization takes the external indices from the heads",

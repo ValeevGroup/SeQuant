@@ -72,12 +72,12 @@ that was made for each sum factor (equal sums share a label, see below).
 External indices
 ~~~~~~~~~~~~~~~~
 
-If the roots come with heads (``ResultExpr``), the indices of the head (and their protoindices) are the *external* indices of the terms of the
-root: ``Term::externals``, which the single-term optimizer takes as the indices that stay open, in addition to those used once. This matters for an
+The indices of the head of a root (``ResultExpr``) and their protoindices are the *external* indices of the terms of the root:
+``Term::externals``, which the single-term optimizer takes as the indices that stay open, in addition to those used once. This matters for an
 index that several factors use but the head keeps. A sum factor keeps the indices that its placeholder carries: these are the externals of its own
 summands. A placeholder carries the indices that the sum leaves open if the product is evaluated as written, plus those that the sum shares with
-the other factors or the externals even if it uses them more than once (``placeholder_tensor``). Without heads the externals are inferred as
-before, and ``Term::externals`` is unset.
+the other factors or the externals even if it uses them more than once (``placeholder_tensor``). A bare expression has no head: the externals
+that the global optimization is given for it are the indices that it exposes (used once).
 
 For a *permutation sum* (a sum of scalar multiples of one tensor in different index orders) the label is computed from a canonical form that
 does not depend on the names of the indices: tensor label, shape, spaces of the indices, and for each summand its coefficient and the positions

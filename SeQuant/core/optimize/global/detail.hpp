@@ -36,9 +36,8 @@ struct Node {
 
 /// A product of tensors, placeholders and scalars
 struct Term {
-  /// The indices that the term keeps, if declared (see ResultExpr); else those
-  /// used once are
-  std::optional<IndexSet> externals;
+  /// The indices that the term keeps (see ResultExpr)
+  IndexSet externals;
   /// What is (re-)factorized; null if the term is left untouched (or inactive)
   ExprPtr flat;
   /// Whether the term is part of the result. A term that is the fusion of other
@@ -86,7 +85,7 @@ void sort_unique(std::vector<T>& v) {
 }
 
 /// Flattens \p roots into \p s. \p externals are the external indices of the
-/// roots, or empty if they are to be inferred. \returns the node of every root
+/// roots, one set for each. \returns the node of every root
 std::vector<std::size_t> collect_structure(
     Structure& s, const std::vector<ExprPtr>& roots,
     const std::vector<IndexSet>& externals, bool fuse);
@@ -250,9 +249,10 @@ cost_t genetic_search(SearchState& state, const Genetic& method,
 /// replaces each root by its optimized version, which may share nodes with the
 /// input (see GlobalOptimizationOptions). \p opts.global and
 /// \p opts.idx_to_extent must be set. \p externals are the external indices of
-/// the \p roots, or empty if they are to be inferred.
+/// the \p roots, one set for each.
 ///
 /// \throws sequant::Exception if \p opts does not allow a global optimization
+///         or if \p externals does not have one entry per root
 GlobalOptimizationReport optimize_jointly(
     std::vector<ExprPtr>& roots, const OptimizeOptions& opts,
     const std::vector<IndexSet>& externals);

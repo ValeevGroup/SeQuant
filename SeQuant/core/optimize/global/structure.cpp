@@ -138,7 +138,7 @@ class Collector {
  public:
   Collector(Structure& s, bool fuse) : s_(s), fuse_(fuse) {}
 
-  std::size_t collect(const ExprPtr& expr, const IndexSet* externals) {
+  std::size_t collect(const ExprPtr& expr, const IndexSet& externals) {
     const std::size_t me = s_.nodes.size();
     s_.nodes.emplace_back();
     if (expr->is<Sum>()) {
@@ -199,7 +199,7 @@ class Collector {
       for (auto& f : scalars) factors.push_back(f);
 
       Term& term = s_.terms[term_idx];
-      if (externals) term.externals = *externals;
+      term.externals = externals;
       for (const auto& [label, sum] : subs) {
         term.sub_labels.push_back(label);
         term.sub_exprs.push_back(sum);
@@ -214,10 +214,8 @@ class Collector {
       for (std::size_t i = 0; i < subs.size(); ++i) {
         // the sum keeps what the placeholder carries
         IndexSet kept;
-        if (externals)
-          carried_atoms(kept, placeholders[i]->as<Tensor>().braketaux());
-        children.push_back(
-            collect(subs[i].second, externals ? &kept : nullptr));
+        carried_atoms(kept, placeholders[i]->as<Tensor>().braketaux());
+        children.push_back(collect(subs[i].second, kept));
       }
       s_.nodes[me].children = std::move(children);
       if (subs.empty() && n_tensors < (fuse_ ? 2 : 3))
@@ -278,21 +276,20 @@ class Collector {
       const std::vector<std::pair<std::wstring, ExprPtr>>& subs,
       container::svector<ExprPtr>& placeholders,
       const std::vector<std::pair<std::size_t, std::size_t>>& deferred,
-      const IndexSet* externals) {
+      const IndexSet& externals) {
     for (const auto& [pos, sub] : deferred) {
       IndexSet rest;
-      if (externals)
-        for (std::size_t k = 0; k < tensors.size(); ++k)
-          if (k != pos) {
-            // a stand-in of another sum is replaced by the sum itself
-            const auto other = std::ranges::find_if(
-                deferred, [k](const auto& d) { return d.first == k; });
-            rest.merge(exposed_atoms(other == deferred.end()
-                                         ? tensors[k]
-                                         : subs[other->second].second));
-          }
+      for (std::size_t k = 0; k < tensors.size(); ++k)
+        if (k != pos) {
+          // a stand-in of another sum is replaced by the sum itself
+          const auto other = std::ranges::find_if(
+              deferred, [k](const auto& d) { return d.first == k; });
+          rest.merge(exposed_atoms(other == deferred.end()
+                                       ? tensors[k]
+                                       : subs[other->second].second));
+        }
       placeholders[sub] = placeholder_tensor(subs[sub].first, subs[sub].second,
-                                             rest, externals);
+                                             rest, &externals);
       tensors[pos] = placeholders[sub];
     }
   }
@@ -358,8 +355,7 @@ std::vector<std::size_t> collect_structure(
   std::vector<std::size_t> root_nodes;
   Collector collector(s, fuse);
   for (std::size_t i = 0; i < roots.size(); ++i)
-    root_nodes.push_back(collector.collect(
-        roots[i], externals.empty() ? nullptr : &externals[i]));
+    root_nodes.push_back(collector.collect(roots[i], externals[i]));
   return root_nodes;
 }
 

@@ -533,7 +533,7 @@ namespace {
 
 /// Replaces every one of \p roots by its optimized version, all of them
 /// optimized jointly (opts.global must be set). \p externals are those of the
-/// \p roots, or empty if they are to be inferred.
+/// \p roots.
 opt::GlobalOptimizationReport optimize_jointly(
     std::vector<ExprPtr>& roots, OptimizeOptions const& opts,
     std::vector<IndexSet> const& externals) {
@@ -543,9 +543,7 @@ opt::GlobalOptimizationReport optimize_jointly(
   if (opts.reorder == ReorderSum::Reorder)
     for (std::size_t i = 0; i < roots.size(); ++i)
       if (roots[i]->is<Sum>())
-        roots[i] = reorder_summands(roots[i]->as<Sum>(),
-                                    externals.empty() ? nullptr : &externals[i])
-                       .first;
+        roots[i] = reorder_summands(roots[i]->as<Sum>(), &externals[i]).first;
   return report;
 }
 
@@ -555,8 +553,8 @@ OptimizeResult optimize_root(ExprPtr const& expr, OptimizeOptions const& opts,
                              IndexSet const* externals) {
   if (opts.global) {
     std::vector<ExprPtr> roots{expr};
-    std::vector<IndexSet> ext;
-    if (externals) ext.push_back(*externals);
+    std::vector<IndexSet> ext{externals ? *externals
+                                        : opt::exposed_atoms(expr)};
     auto report = optimize_jointly(roots, opts, ext);
     return {std::move(roots.front()), std::move(report)};
   }

@@ -1,6 +1,7 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 
 #include <cstdint>
 #include <random>
@@ -64,7 +65,7 @@ namespace sequant::opt::detail::global {
 GlobalOptimizationReport optimize_jointly(
     std::vector<ExprPtr>& roots, const OptimizeOptions& opts,
     const std::vector<IndexSet>& externals) {
-  SEQUANT_ASSERT(externals.empty() || externals.size() == roots.size());
+  SEQUANT_ENFORCE(externals.size() == roots.size());
   SEQUANT_ASSERT(opts.global && opts.idx_to_extent);
   validate(opts);
   const GlobalOptimizationOptions& options = *opts.global;

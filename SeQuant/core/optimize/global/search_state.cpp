@@ -17,7 +17,7 @@ SearchState::SearchState(Structure& s, const OptimizeOptions& opts, bool share,
 void SearchState::optimize_term(Term& t) {
   const auto run_dp = [&](const Product& prod) -> ExprPtr {
     const bool subnet_cse = opts_.CSE.subnet;
-    const IndexSet* externals = t.externals ? &*t.externals : nullptr;
+    const IndexSet* externals = &t.externals;
     switch (opts_.objective_function) {
       case ObjectiveFunction::DenseFLOPs:
         return opt::single_term_opt<ObjectiveFunction::DenseFLOPs>(
