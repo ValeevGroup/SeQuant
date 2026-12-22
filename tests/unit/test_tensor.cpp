@@ -942,6 +942,26 @@ TEST_CASE("slot variance", "[elements]") {
   const SlotVariances contra{.bra = {X}, .ket = {X}};
   const SlotVariances mixed{.bra = {X}, .ket = {C}};
 
+  SECTION("set_slot_variance") {
+    Tensor t(L"t", bra{L"a_1", L"a_2"}, ket{L"i_1"});
+    const Tensor plain = t;
+    t.set_slot_variance(SlotType::Bra, 1, X);
+    REQUIRE(t.slot_variances() == SlotVariances{.bra = {U, X}});
+    // the variance is part of the tensor's identity
+    REQUIRE(t != plain);
+    REQUIRE(hash::value(t) != hash::value(plain));
+    t.set_slot_variance(SlotType::Bra, 1, U);
+    REQUIRE(t == plain);
+    REQUIRE(hash::value(t) == hash::value(plain));
+    // only a slot that the tensor has can be given a variance
+    if (sequant::assert_behavior() != sequant::AssertBehavior::Abort) {
+      REQUIRE_THROWS_AS(t.set_slot_variance(SlotType::Bra, 2, X), Exception);
+      REQUIRE_THROWS_AS(t.set_slot_variance(SlotType::Aux, 0, X), Exception);
+      REQUIRE_THROWS_AS(t.set_slot_variance(SlotType::Proto, 0, X), Exception);
+      REQUIRE(t == plain);
+    }
+  }
+
   SECTION("SlotVarianceList") {
     const SlotVarianceList none;
     REQUIRE_FALSE(none.specified());

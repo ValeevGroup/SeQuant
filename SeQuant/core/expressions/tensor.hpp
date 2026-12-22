@@ -929,17 +929,20 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   /// SlotType::Aux
   /// @param ordinal the position of the slot among the slots of @p type
   /// @param variance the variance of the slot
+  /// @throw Exception if this tensor has no such slot
   void set_slot_variance(SlotType type, std::size_t ordinal,
                          SlotVariance variance) {
+    SEQUANT_ENFORCE(
+        type == SlotType::Bra || type == SlotType::Ket || type == SlotType::Aux,
+        "Tensor::set_slot_variance: not a bra, ket or aux slot");
+    SEQUANT_ENFORCE(ordinal < (type == SlotType::Bra   ? bra_.size()
+                               : type == SlotType::Ket ? ket_.size()
+                                                       : aux_.size()),
+                    "Tensor::set_slot_variance: no slot with this ordinal");
     SlotVariances variances = slot_variances();
     SlotVarianceList &list = type == SlotType::Bra   ? variances.bra
                              : type == SlotType::Ket ? variances.ket
                                                      : variances.aux;
-    SEQUANT_ASSERT(type == SlotType::Bra || type == SlotType::Ket ||
-                   type == SlotType::Aux);
-    SEQUANT_ASSERT(ordinal < (type == SlotType::Bra   ? bra_.size()
-                              : type == SlotType::Ket ? ket_.size()
-                                                      : aux_.size()));
     list.set(ordinal, variance);
     slot_variances_ = detail::intern(variances);
     drop_variances_of_empty_slots();
