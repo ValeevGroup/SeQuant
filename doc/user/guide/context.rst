@@ -144,8 +144,8 @@ the cluster-specific virtuals of the ground-state and of the perturbed amplitude
 can therefore carry an optional *basis instance*, an opaque integer written after its proto indices, ``a_1<i_1,i_2;1>``
 (``a_1<;1>`` without proto indices), unless the instance is registered under a name, which is then printed in place of
 the space's label (:doc:`../getting_started/index_spaces`); an index without one is in its space's own basis, as before.
-A basis is its space and its instance; the name (:func:`sequant::IndexBasis::name`) is how the registry writes it and
-is not part of its identity. An index holds its basis as the registry knows it, with the name and the metadata, whether
+A basis is its space and its instance; the name (:func:`sequant::IndexBasis::name`) is notation, by which the basis is
+written and read, and is not part of its identity. An index holds its basis as the registry knows it, with the name and the metadata, whether
 it was parsed from the name, minted by SeQuant, or given the instance by number or as a bare :class:`sequant::IndexBasis`.
 :func:`sequant::mbpt::add_ao_basis` registers the OBS AOs this way, as the named instance ``μ`` of the space they
 span with a general metric (the other AO bases of a computation, a VBS, an ABS and their unions, are the layout of the

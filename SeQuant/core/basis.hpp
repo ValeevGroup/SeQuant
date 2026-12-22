@@ -29,14 +29,15 @@ namespace sequant {
 /// spec)); a basis
 /// obtained from the registry carries it, one built from a space and an
 /// instance does not. The identity of a basis is its space and instance: the
-/// name is how the registry writes it, so equality, ordering and hashing
-/// ignore it, and a named basis and the unnamed one of the same space and
-/// instance are one basis. The registry keeps an instance number and a name
-/// one-to-one within a space (see IndexBasisRegistry::resolve()), and an
-/// Index holds its basis as the default registry knows it, so it carries the
-/// name and the metadata however the basis was given to it.
-/// A named basis that the default registry does not know cannot be given
-/// to an Index (it throws).
+/// name is notation, by which the basis is written (in index labels, when
+/// printed and serialized) and read (when parsed and looked up), so equality,
+/// ordering and hashing ignore it, and a named basis and the unnamed one of
+/// the same space and instance are one basis. The registry keeps an instance
+/// number and a name one-to-one within a space (see
+/// IndexBasisRegistry::resolve()), and an Index holds its basis as the default
+/// registry knows it, so it carries the name and the metadata however the basis
+/// was given to it. A named basis that the default registry does not know
+/// cannot be given to an Index (it throws).
 ///
 /// A basis has an extent (the number of functions in it), a metric (whether it
 /// is orthonormal) and a scalar field. Like the name, these describe the
