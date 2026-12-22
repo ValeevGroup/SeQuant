@@ -664,8 +664,8 @@ TEST_CASE("a Sum factor of bra-ket symmetric tensors in a product",
   using namespace sequant;
 
   // g is bra-ket symmetric, so its leaf is stored in either orientation. The
-  // Sum factor must stay oriented as written: i2 pairs its bra slot with the
-  // ket slot of T1
+  // Sum factor must be orientable either way: i2 pairs its bra slot with the
+  // ket slot of T1 in one orientation
   auto const expr = deserialize(
       L"A{a3;a2}:N-N-N T1{a2;i2}:N-N-N"
       L" (4 g{i2,i1;a3,a1}:N-S-S - 2 g{i1,i2;a3,a1}:N-S-S)");

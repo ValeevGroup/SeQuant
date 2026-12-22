@@ -833,14 +833,19 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
     auto left = fold_left_to_node(factors | move, make_prod);
     auto right = binarize(Constant{prod.scalar()});
 
-    // a scalar multiple is as bra-ket symmetric as the tensor
+    // a scalar multiple keeps a bra-ket symmetry, but a complex multiple of a
+    // conjugate-symmetric tensor is not
+    const auto multiple_braket_symm =
+        left->is_tensor() &&
+                left->as_tensor().braket_symmetry() == BraKetSymmetry::Symm
+            ? BraKetSymmetry::Symm
+            : BraKetSymmetry::Nonsymm;
     auto expr = left->is_tensor()
-                    ? detail::make_tensor(opts, bra(left->as_tensor().bra()),
-                                          ket(left->as_tensor().ket()),
-                                          aux(left->as_tensor().aux()),
-                                          Symmetry::Nonsymm,
-                                          left->as_tensor().braket_symmetry(),
-                                          ColumnSymmetry::Nonsymm)
+                    ? detail::make_tensor(
+                          opts, bra(left->as_tensor().bra()),
+                          ket(left->as_tensor().ket()),
+                          aux(left->as_tensor().aux()), Symmetry::Nonsymm,
+                          multiple_braket_symm, ColumnSymmetry::Nonsymm)
                 : left->is_constant() ? (left->expr() * right->expr())
                                       : detail::make_variable();
     auto type = left->is_tensor() ? ResultType::Tensor : ResultType::Scalar;
