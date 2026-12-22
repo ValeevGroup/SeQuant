@@ -190,6 +190,13 @@ struct RecordedRoot {
 RecordedRoot record_root(std::string label, ExprPtr const& root_sum,
                          OptimizeOptions opts);
 
+/// Like the overload for an expression, but the indices of the head of \p root
+/// are the external ones, as when the \p root is optimized: its right-hand side
+/// is then recorded under the same keys as a pin through the ResultExpr
+/// overloads of optimize() expects.
+RecordedRoot record_root(std::string label, ResultExpr const& root,
+                         OptimizeOptions opts);
+
 namespace detail {
 
 /// the non-template part of \ref fingerprint_of: \p representatives has one

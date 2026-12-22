@@ -918,6 +918,26 @@ std::vector<std::string> record_keys(RootRecord const& r) {
 
 }  // namespace
 
+TEST_CASE("a root recorded with its head is pinned through the head",
+          "[schedule-document]") {
+  using namespace sequant::opt::schedule;
+  // a_5 occurs on several tensors and is kept by the head, so it is not a
+  // dummy in the keys
+  auto root = sequant::deserialize<sequant::ResultExpr>(
+      L"R{i1;i4;a5} = A{i1;i2;a5} B{i2;i3;a5} C{i3;i4}"
+      L" + A{i1;i2;a5} D{i2;i3;a5} C{i3;i4}");
+  sequant::OptimizeOptions opts;
+  auto rr = record_root("R", root, opts);
+  REQUIRE(rr.record.terms.size() == 2);
+  for (auto const& term : rr.record.terms)
+    REQUIRE(term.key.find("a_5") != std::string::npos);
+
+  PinSession session(rr.record);
+  opts.pinned = &session;
+  auto pinned = sequant::optimize(root.clone(), opts);
+  REQUIRE(*pinned.expression() == *rr.optimized);
+}
+
 TEST_CASE("record_root then pin reproduces the optimized Sum and annotations",
           "[schedule-document]") {
   using namespace sequant::opt::schedule;
