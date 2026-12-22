@@ -1098,8 +1098,17 @@ struct InlineContext {
       return TensorMatch{.k = k, .swapped = swapped};
     };
     for (std::size_t k : it->second)
-      if (system_[k].produces_tensor() && same_slot_spaces(leaf, heads_[k]))
-        return matched(k, false);
+      if (system_[k].produces_tensor() && same_slot_spaces(leaf, heads_[k])) {
+        Tensor const& head = heads_[k];
+        // with bra and ket in the same spaces only the variances tell a
+        // swapped spelling of a bra-ket symmetric head from the plain one
+        SlotVariances swapped = head.slot_variances();
+        std::swap(swapped.bra, swapped.ket);
+        return matched(k, head.braket_symmetry() == BraKetSymmetry::Symm &&
+                              swapped_slot_spaces(leaf, head) &&
+                              leaf.slot_variances() != head.slot_variances() &&
+                              leaf.slot_variances() == swapped);
+      }
     for (std::size_t k : it->second) {
       if (!system_[k].produces_tensor()) continue;
       Tensor const& head = heads_[k];

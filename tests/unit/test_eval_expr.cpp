@@ -1213,6 +1213,28 @@ TEST_CASE("binarize-system", "[EvalExpr][inline]") {
     REQUIRE_THROWS_WITH(
         binarize(swapped_v_system(xc, xc)),
         ContainsSubstring("declares different symmetries or slot variances"));
+    // with bra and ket in one space the variances alone tell the swapped
+    // spelling
+    auto same_space_system = [](SlotVariances leaf) {
+      auto syms = [](SlotVariances v) {
+        return TensorSymmetries{.perm = Symmetry::Nonsymm,
+                                .braket = BraKetSymmetry::Symm,
+                                .variance = v};
+      };
+      const SlotVariances head{.bra = SlotVariance::Contravariant,
+                               .ket = SlotVariance::Covariant};
+      return System{
+          ResultExpr(Tensor(L"K", bra{L"i_1"}, ket{L"i_2"}, syms(head)),
+                     ex<Tensor>(L"t", bra{L"i_1"}, ket{L"i_2"})),
+          ResultExpr(Tensor(L"R", bra{L"i_1"}, ket{L"i_2"}),
+                     ex<Constant>(2) * ex<Tensor>(L"K", bra{L"i_1"},
+                                                  ket{L"i_2"}, syms(leaf)))};
+    };
+    REQUIRE(binarize(same_space_system(xc)).consumed == Flags{true, false});
+    REQUIRE(binarize(same_space_system(cx)).consumed == Flags{true, false});
+    REQUIRE_THROWS_WITH(
+        binarize(same_space_system(SlotVariances{})),
+        ContainsSubstring("declares different symmetries or slot variances"));
     REQUIRE(find(nonsymm.trees[1], labelled(L"K", true)));
 
     // a head matching as written wins over one matching swapped: with the
