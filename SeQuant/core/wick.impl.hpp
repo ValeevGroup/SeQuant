@@ -606,9 +606,13 @@ compute_index_replacement_rules(
 /// one for which the sum does not depend on the basis. This is how a slot
 /// whose index has no basis yet (e.g. a slot of the integrals of an operator
 /// that is written over a whole space) gets its variance when a contraction
-/// ties it to a basis. The slots of the (anti)symmetrizers, which are not
-/// summed with the indices in them, are left alone, as are those of other
-/// Kronecker deltas and overlaps.
+/// ties it to a basis. A Kronecker delta without variances that is summed so
+/// is an identity all the same: it gets the opposite variance in that slot
+/// and the other one in its other slot, and hence passes the variance on to
+/// the slot that its other index is summed with. The slots of the
+/// (anti)symmetrizers, which are not summed with the indices in them, are
+/// left alone, as are those of overlaps and of Kronecker deltas with a
+/// variance.
 /// @return true if made any changes
 inline bool complete_slot_variances(std::shared_ptr<Product> &product) {
   using sequant::reserved::antisymm_label;
@@ -626,46 +630,64 @@ inline bool complete_slot_variances(std::shared_ptr<Product> &product) {
   auto is_metric = [](const AbstractTensor &t) {
     return t._label() == kronecker_label() || t._label() == overlap_label();
   };
+  auto is_unmarked_delta = [](const AbstractTensor &t) {
+    return t._label() == kronecker_label() && t._bra_rank() == 1 &&
+           t._ket_rank() == 1 && !t._slot_variances().specified();
+  };
   expr_range exrng(product);
-  // nothing to do unless a delta or an overlap has a variance
-  bool have_marked_metric = false;
-  for (auto it = ranges::begin(exrng);
-       it != ranges::end(exrng) && !have_marked_metric; ++it) {
-    if (!(*it)->is<AbstractTensor>()) continue;
-    const auto &t = (*it)->as<AbstractTensor>();
-    have_marked_metric = is_metric(t) && t._slot_variances().specified();
-  }
-  if (!have_marked_metric) return false;
-
-  container::map<Index, container::svector<Use, 2>> uses;
-  for (auto it = ranges::begin(exrng); it != ranges::end(exrng); ++it) {
-    if (!(*it)->is<AbstractTensor>()) continue;
-    auto &t = (*it)->as<AbstractTensor>();
-    const bool of_metric = is_metric(t);
-    const bool can_take_variance = (*it)->is<Tensor>() && !of_metric &&
-                                   t._label() != antisymm_label() &&
-                                   t._label() != symm_label();
-    Tensor *tensor = can_take_variance ? &(*it)->as<Tensor>() : nullptr;
-    for (const IndexSlot slot : t._slots()) {
-      if (!slot.index().nonnull()) continue;
-      uses[slot.index()].push_back(
-          {tensor, slot.type(), slot.ordinal(), slot.variance(), of_metric});
-    }
-  }
 
   bool mutated = false;
-  for (auto &[idx, slots] : uses) {
-    if (slots.size() != 2) continue;
-    for (std::size_t i = 0; i != 2; ++i) {
-      const Use &from = slots[i];
-      const Use &to = slots[1 - i];
-      if (!from.of_metric || from.variance == SlotVariance::Unspecified ||
-          to.variance != SlotVariance::Unspecified || !to.tensor)
-        continue;
-      to.tensor->set_slot_variance(to.type, to.ordinal,
-                                   opposite(from.variance));
-      mutated = true;
+  // a variance travels one delta per pass
+  for (bool pass_mutated = true; pass_mutated;) {
+    pass_mutated = false;
+    // nothing to do unless a delta or an overlap has a variance
+    bool have_marked_metric = false;
+    for (auto it = ranges::begin(exrng);
+         it != ranges::end(exrng) && !have_marked_metric; ++it) {
+      if (!(*it)->is<AbstractTensor>()) continue;
+      const auto &t = (*it)->as<AbstractTensor>();
+      have_marked_metric = is_metric(t) && t._slot_variances().specified();
     }
+    if (!have_marked_metric) return mutated;
+
+    container::map<Index, container::svector<Use, 2>> uses;
+    for (auto it = ranges::begin(exrng); it != ranges::end(exrng); ++it) {
+      if (!(*it)->is<AbstractTensor>()) continue;
+      auto &t = (*it)->as<AbstractTensor>();
+      const bool of_metric = is_metric(t);
+      const bool can_take_variance =
+          (*it)->is<Tensor>() && (of_metric ? is_unmarked_delta(t)
+                                            : t._label() != antisymm_label() &&
+                                                  t._label() != symm_label());
+      Tensor *tensor = can_take_variance ? &(*it)->as<Tensor>() : nullptr;
+      for (const IndexSlot slot : t._slots()) {
+        if (!slot.index().nonnull()) continue;
+        uses[slot.index()].push_back(
+            {tensor, slot.type(), slot.ordinal(), slot.variance(), of_metric});
+      }
+    }
+
+    for (auto &[idx, slots] : uses) {
+      if (slots.size() != 2) continue;
+      for (std::size_t i = 0; i != 2; ++i) {
+        const Use &from = slots[i];
+        const Use &to = slots[1 - i];
+        if (!from.of_metric || from.variance == SlotVariance::Unspecified ||
+            to.variance != SlotVariance::Unspecified || !to.tensor)
+          continue;
+        // a delta may have been given its variances through its other index
+        // earlier in this pass
+        if (to.of_metric && to.tensor->slot_variances().specified()) continue;
+        to.tensor->set_slot_variance(to.type, to.ordinal,
+                                     opposite(from.variance));
+        if (to.of_metric)
+          to.tensor->set_slot_variance(
+              to.type == SlotType::Bra ? SlotType::Ket : SlotType::Bra, 0,
+              from.variance);
+        pass_mutated = true;
+      }
+    }
+    mutated |= pass_mutated;
   }
   return mutated;
 }

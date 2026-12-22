@@ -1182,6 +1182,26 @@ TEST_CASE("a contraction has the variances of its operators", "[wick][basis]") {
           Hermiticity::NonHermitian);
   }
 
+  SECTION("a metric's variance reaches a slot through Kronecker deltas") {
+    // the slot of h is summed with the contravariant slot of the metric,
+    // directly or through deltas without variances, which are identities
+    for (const auto* input :
+         {L"h{i_1;a_2} * s{˄a_2;˅ã_1} * t{˄ã_1;i_2}",
+          L"h{i_1;a_1} * δ{a_1;a_2} * s{˄a_2;˅ã_1} * t{˄ã_1;i_2}",
+          L"h{i_1;a_1} * δ{a_1;a_3} * δ{a_2;a_3} * s{˄a_2;˅ã_1} * t{˄ã_1;i_2}",
+          L"h{i_1;a_1} * δ{a_2;a_1} * δ{˄a_2;˅ã_1} * t{˄ã_1;i_2}"}) {
+      CAPTURE(toUtf8(std::wstring(input)));
+      auto expr = deserialize(input);
+      FWickTheorem(expr).reduce(expr);
+      CHECK(tensors_labelled(expr, reserved::overlap_label()).empty());
+      CHECK(tensors_labelled(expr, reserved::kronecker_label()).empty());
+      const auto h = tensors_labelled(expr, L"h");
+      REQUIRE(h.size() == 1);
+      CHECK(h[0]->_ket()[0].basis().metric() == IndexBasisMetric::General);
+      CHECK(h[0]->_slot_variances() == SlotVariances{.ket = {C}});
+    }
+  }
+
   SECTION("an overlap narrowed to a basis with a general metric stands") {
     // no variances: the overlap of two generic indices, one of which a delta
     // narrows to ã, is the metric of ã and not an identity
