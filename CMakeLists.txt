@@ -568,6 +568,8 @@ set(SeQuant_eval_src
 set(SeQuant_optimize_src
         SeQuant/core/optimize/common_subexpression_elimination.hpp
         SeQuant/core/optimize/cost_model.hpp
+        SeQuant/core/optimize/external_indices.cpp
+        SeQuant/core/optimize/external_indices.hpp
         SeQuant/core/optimize/extract_subtrees.hpp
         SeQuant/core/optimize/fusion.cpp
         SeQuant/core/optimize/fusion.hpp

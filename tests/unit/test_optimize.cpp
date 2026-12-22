@@ -12,6 +12,7 @@
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/optimize/common_subexpression_elimination.hpp>
+#include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/single_term.hpp>
 #include <SeQuant/core/runtime.hpp>
@@ -4907,4 +4908,63 @@ TEST_CASE("pure protoindex is declared external", "[optimize][csv]") {
   cost.inner_pow = inner_pow;
   CHECK(opt::detail::single_term_opt<ObjectiveFunction::DenseSpaceTime>(
             net, idxsz, false, cost) == open);
+}
+
+TEST_CASE("external indices of the head", "[optimize][externals]") {
+  using namespace sequant;
+
+  // a_5 is a hyperindex: it occurs on A and B, and the head keeps it. If it
+  // were summed, A B would not carry it, which makes (A B) C cheap.
+  const auto extent = [](const Index& ix) -> std::size_t {
+    return ix.label() == L"i_2" ? 3 : 30;
+  };
+  const auto result = deserialize<ResultExpr>(
+      L"R{i1;i4;a5} = A{i1;i2;a5} B{i2;i3;a5} C{i3;i4}");
+  const ExprPtr& rhs = result.expression();
+  const auto externals = opt::head_indices(result);
+  // whether the first contraction of the product is of the tensors x and y
+  const auto first_pair_is = [](const ExprPtr& expr, std::wstring_view x,
+                                std::wstring_view y) {
+    for (const ExprPtr& f : expr.as<Product>().factors())
+      if (f.is<Product>()) {
+        const auto& pair = f.as<Product>().factors();
+        return pair.size() == 2 && pair[0].as<Tensor>().label() == x &&
+               pair[1].as<Tensor>().label() == y;
+      }
+    return false;
+  };
+
+  SECTION("single-term optimization") {
+    REQUIRE(first_pair_is(opt::single_term_opt(rhs.as<Product>(), extent), L"A",
+                          L"B"));
+    REQUIRE(
+        first_pair_is(opt::single_term_opt(rhs.as<Product>(), extent, false, {},
+                                           nullptr, nullptr, &externals),
+                      L"B", L"C"));
+  }
+
+  SECTION("optimize()") {
+    const OptimizeOptions opts{.idx_to_extent = extent};
+    // without a head the indices that occur once are external
+    REQUIRE(first_pair_is(optimize(rhs, opts), L"A", L"B"));
+    REQUIRE(
+        first_pair_is(optimize(result.clone(), opts).expression(), L"B", L"C"));
+    REQUIRE(first_pair_is(optimize_result(result, opts).expr, L"B", L"C"));
+    REQUIRE(first_pair_is(optimize({result}, opts).front().expression(), L"B",
+                          L"C"));
+    // also as a summand
+    ResultExpr sum(result.result_as_tensor(), rhs + rhs->clone());
+    const auto optimized = optimize(sum, opts).expression();
+    REQUIRE(first_pair_is(optimized.as<Sum>().summand(0), L"B", L"C"));
+  }
+
+  SECTION("sum factors keep what the head and the other factors need") {
+    // the sum factor uses a_5 twice in a summand, but the head keeps it
+    auto mixed = deserialize<ResultExpr>(
+        L"R{i1;i4;a5} = (A{i1;i2;a5} B{i2;i3;a5} + D{i1;i3;a5}) C{i3;i4}");
+    const OptimizeOptions opts{.idx_to_extent = extent};
+    const auto optimized = optimize(mixed, opts).expression();
+    REQUIRE(optimized.is<Product>());
+    REQUIRE(optimized.as<Product>().size() == 2);
+  }
 }

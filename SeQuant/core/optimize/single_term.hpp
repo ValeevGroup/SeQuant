@@ -52,6 +52,10 @@ namespace detail {
 ///        inner_pow is the optional k-aware CSV/PNO composite extent, and
 ///        batch_persistent_only restricts batching to persistent subnetworks --
 ///        all ObjectiveFunction::DenseSpaceTimeBatched only.
+/// \param externals The indices (and their protoindices) that stay open in
+///        the result, in addition to those that occur once; null: only the
+///        latter. Needed for an index that occurs several times in the network
+///        but is kept, e.g. by the head of the equation.
 /// \param out_axes When non-null and \p Metric ==
 ///        ObjectiveFunction::DenseSpaceTimeBatched, filled with the per-node
 ///        sliced-sets of the returned sequence's contraction (\c -1) nodes, in
@@ -67,11 +71,16 @@ EvalSequence single_term_opt(
     TensorNetwork const& network, IdxToSz&& idxsz, bool subnet_cse,
     CostParams const& cost = {},
     container::vector<NodeBatchAnnotation>* out_axes = nullptr,
-    SubnetPool* pool = nullptr) {
+    SubnetPool* pool = nullptr, IndexSet const* externals = nullptr) {
   if (out_axes) out_axes->clear();
   // the slot counts recover an external slot index on their own, but not an
   // index carried only as a protoindex of the externals, so declare them all
-  auto const& tidxs = network.ext_indices();
+  IndexSet declared;
+  if (externals) {
+    declared = network.ext_indices();
+    declared.insert(externals->begin(), externals->end());
+  }
+  auto const& tidxs = externals ? declared : network.ext_indices();
   // Unpack the cost knobs into the names the recurrence arms below use, so the
   // arms are unchanged. (void)-cast all, since each if-constexpr arm uses only
   // a subset.
@@ -259,6 +268,7 @@ EvalSequence single_term_opt(
 ///        the \c -1-handling arm of the loop below). Left empty if \p prod
 ///        has fewer than 3 factors (no factorization is performed) or if
 ///        \p Metric != DenseSpaceTimeBatched.
+/// \param externals see the detail \ref single_term_opt overload
 ///
 template <ObjectiveFunction Metric = ObjectiveFunction::DenseFLOPs,
           has_index_extent IdxToSz>
@@ -266,7 +276,7 @@ ExprPtr single_term_opt(
     Product const& prod, IdxToSz&& idxsz, bool subnet_cse = false,
     CostParams const& cost = {},
     container::vector<NodeBatchAnnotation>* out_axes = nullptr,
-    detail::SubnetPool* pool = nullptr) {
+    detail::SubnetPool* pool = nullptr, IndexSet const* externals = nullptr) {
   using ranges::views::filter;
   using ranges::views::reverse;
 
@@ -293,9 +303,9 @@ ExprPtr single_term_opt(
   auto const tensors =
       prod | filter([](ExprPtr const& e) { return is_tensor_factor(*e); }) |
       ranges::to_vector;
-  auto seq = detail::single_term_opt<Metric>(TensorNetwork{tensors},
-                                             std::forward<IdxToSz>(idxsz),
-                                             subnet_cse, cost, out_axes, pool);
+  auto seq = detail::single_term_opt<Metric>(
+      TensorNetwork{tensors}, std::forward<IdxToSz>(idxsz), subnet_cse, cost,
+      out_axes, pool, externals);
   auto result = container::svector<ExprPtr>{};
   for (auto i : seq)
     if (i == -1) {
