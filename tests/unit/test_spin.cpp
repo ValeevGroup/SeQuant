@@ -22,10 +22,12 @@
 #include <SeQuant/core/utility/string.hpp>
 #include <SeQuant/domain/mbpt/biorthogonalization.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
+#include <SeQuant/domain/mbpt/models/cc.hpp>
 #include <SeQuant/domain/mbpt/space_qns.hpp>  // mbpt::Spin
 #include <SeQuant/domain/mbpt/spin.hpp>
 
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
@@ -857,7 +859,7 @@ SECTION("Closed-shell spintrace CCD") {
       const auto input =
           deserialize(L"1/4 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}",
                       {.def_perm_symm = Symmetry::Antisymm});
-      auto result = closed_shell_CC_spintrace_v1(input);
+      auto result = closed_shell_CC_singlet_spintrace_v1(input);
       REQUIRE_THAT(result,
                    EquivalentTo(L"- g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_2,i_1} + "
                                 L"2 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
@@ -867,7 +869,7 @@ SECTION("Closed-shell spintrace CCD") {
           ExprPtrList{deserialize(L"1/4 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}",
                                   {.def_perm_symm = Symmetry::Antisymm})});
 
-      auto result = closed_shell_CC_spintrace_v2(input);
+      auto result = closed_shell_CC_singlet_spintrace_v2(input);
       REQUIRE_THAT(result,
                    EquivalentTo(L"- g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_2,i_1} + "
                                 L"2 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
@@ -880,8 +882,8 @@ SECTION("Closed-shell spintrace CCD") {
             deserialize(L"-1/2 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}",
                         {.def_perm_symm = Symmetry::Antisymm})});
 
-        auto result =
-            closed_shell_CC_spintrace_v2(input, {.naive_spintrace = naive});
+        auto result = closed_shell_CC_singlet_spintrace_v2(
+            input, {.naive_spintrace = naive});
         REQUIRE_THAT(result,
                      EquivalentTo(L"- g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_2,i_1} + "
                                   L"2 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
@@ -896,7 +898,7 @@ SECTION("Closed-shell spintrace CCD") {
       const auto pno_ccd_energy_so_as_sum =
           ex<Sum>(ExprPtrList{pno_ccd_energy_so});
       auto pno_ccd_energy_sf =
-          closed_shell_CC_spintrace_v1(pno_ccd_energy_so_as_sum);
+          closed_shell_CC_singlet_spintrace_v1(pno_ccd_energy_so_as_sum);
       REQUIRE_THAT(pno_ccd_energy_sf,
                    EquivalentTo("2 g{a1<i1,i2>,a2<i1,i2>;i1,i2}:N-C "
                                 "t{i1,i2;a1<i1,i2>,a2<i1,i2>}:N-N - "
@@ -912,7 +914,7 @@ SECTION("Closed-shell spintrace CCD") {
       const auto pno_ccd_energy_so_as_sum =
           ex<Sum>(ExprPtrList{pno_ccd_energy_so});
       auto pno_ccd_energy_sf =
-          closed_shell_CC_spintrace_v2(pno_ccd_energy_so_as_sum);
+          closed_shell_CC_singlet_spintrace_v2(pno_ccd_energy_so_as_sum);
       REQUIRE_THAT(pno_ccd_energy_sf,
                    EquivalentTo("2 g{a1<i1,i2>,a2<i1,i2>;i1,i2}:N-C "
                                 "t{i1,i2;a1<i1,i2>,a2<i1,i2>}:N-N - "
@@ -1133,40 +1135,40 @@ SECTION("Closed-shell CC spintrace for variable, constant, product") {
     auto expr1 = sequant::deserialize(L"-ω Â{i1,i2;a1,a2} t{a1,a2;i1,i2}",
                                       {.def_perm_symm = Symmetry::Antisymm});
 
-    auto result_v1 = mbpt::closed_shell_CC_spintrace_v1(expr1);
+    auto result_v1 = mbpt::closed_shell_CC_singlet_spintrace_v1(expr1);
     REQUIRE_THAT(result_v1, EquivalentTo(L"-ω Ŝ{i1,i2;a1,a2} t{a1,a2;i1,i2}"));
 
-    auto result_v2 = mbpt::closed_shell_CC_spintrace_v2(expr1);
+    auto result_v2 = mbpt::closed_shell_CC_singlet_spintrace_v2(expr1);
     REQUIRE_THAT(result_v2, EquivalentTo(L"-ω Ŝ{i1,i2;a1,a2} t{a1,a2;i1,i2}"));
   }
   {  // test a single variable
     auto expr1 = sequant::deserialize(L"ω");
 
-    auto result_v1 = mbpt::closed_shell_CC_spintrace_v1(expr1);
+    auto result_v1 = mbpt::closed_shell_CC_singlet_spintrace_v1(expr1);
     REQUIRE_THAT(result_v1, EquivalentTo(L"ω"));
 
-    auto result_v2 = mbpt::closed_shell_CC_spintrace_v2(expr1);
+    auto result_v2 = mbpt::closed_shell_CC_singlet_spintrace_v2(expr1);
     REQUIRE_THAT(result_v2, EquivalentTo(L"ω"));
   }
   {  // test a single constant
     auto expr1 = sequant::deserialize(L"1/4");
 
-    auto result_v1 = mbpt::closed_shell_CC_spintrace_v1(expr1);
+    auto result_v1 = mbpt::closed_shell_CC_singlet_spintrace_v1(expr1);
     REQUIRE_THAT(result_v1, EquivalentTo(L"1/4"));
 
-    auto result_v2 = mbpt::closed_shell_CC_spintrace_v2(expr1);
+    auto result_v2 = mbpt::closed_shell_CC_singlet_spintrace_v2(expr1);
     REQUIRE_THAT(result_v2, EquivalentTo(L"1/4"));
   }
   {  // test a product of tensors
     const auto input = deserialize(L"1/4 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}",
                                    {.def_perm_symm = Symmetry::Antisymm});
 
-    auto result_v1 = closed_shell_CC_spintrace_v1(input);
+    auto result_v1 = closed_shell_CC_singlet_spintrace_v1(input);
     REQUIRE_THAT(result_v1,
                  EquivalentTo(L"- g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_2,i_1} + "
                               L"2 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
 
-    auto result_v2 = closed_shell_CC_spintrace_v2(input);
+    auto result_v2 = closed_shell_CC_singlet_spintrace_v2(input);
     REQUIRE_THAT(result_v2,
                  EquivalentTo(L"- g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_2,i_1} + "
                               L"2 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
@@ -1244,7 +1246,7 @@ SECTION("Closed-shell spintrace CCSDT terms") {
 
     // the new efficient method, does spintracing with partial expansion, then
     // expanding by S_map (this method is used in
-    // closed_shell_CC_spintrace_v2)
+    // closed_shell_CC_singlet_spintrace_v2)
     auto result_2 = closed_shell_spintrace(
         input,
         IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3", L"a_3"}});
@@ -1282,7 +1284,7 @@ SECTION("Closed-shell spintrace CCSDT terms") {
                     L"g{a_1,a_2;a_4,a_5} * t{a_3,a_4,a_5;i_1,i_2,i_3}",
                     {.def_perm_symm = Symmetry::Antisymm})});
 
-    auto result = closed_shell_CC_spintrace_v2(input);
+    auto result = closed_shell_CC_singlet_spintrace_v2(input);
     REQUIRE_THAT(
         result,
         EquivalentTo(
@@ -1296,7 +1298,7 @@ SECTION("Closed-shell spintrace CCSDT terms") {
                     "t{a_3,a_4,a_5;i_1,i_2,i_3}",
                     {.def_perm_symm = Symmetry::Antisymm})});
 
-    auto result = closed_shell_CC_spintrace_v1(input);
+    auto result = closed_shell_CC_singlet_spintrace_v1(input);
     REQUIRE(result->size() == 4);
     REQUIRE_THAT(
         result,
@@ -1316,15 +1318,15 @@ SECTION("Closed-shell spintrace CCSDT terms") {
         deserialize(L"3/2 Â{i_1,i_2,i_3;a_1,a_2,a_3} * g{a_1,a_2;a_4,a_5} * "
                     "t{a_3,a_4,a_5;i_1,i_2,i_3}",
                     {.def_perm_symm = Symmetry::Antisymm})});
-    const auto v1 = closed_shell_CC_spintrace_v1(input);
-    const auto v2 = closed_shell_CC_spintrace_v2(input);
+    const auto v1 = closed_shell_CC_singlet_spintrace_v1(input);
+    const auto v2 = closed_shell_CC_singlet_spintrace_v2(input);
 
-    // mirror biorthogonal_nns_project: R'(a;i) = sum_p w_p R(a;p(i)), with the
-    // kets permuted and weighted exactly as in the numerical backends
+    // mirror biorthogonal_singlet_nns_project: R'(a;i) = sum_p w_p R(a;p(i)),
+    // with the kets permuted and weighted exactly as in the numerical backends
     const container::svector<Index> kets{Index(L"i_1"), Index(L"i_2"),
                                          Index(L"i_3")};
     const auto& weights =
-        mbpt::detail::nns_projection_weights<double>(kets.size());
+        mbpt::detail::singlet_nns_projection_weights<double>(kets.size());
     REQUIRE(weights.size() == 6);
     Sum projected;
     for (std::size_t p = 0; p < weights.size(); ++p) {
@@ -1529,6 +1531,7 @@ SECTION("Relation in spin P operators") {
   simplify(p7_result);
 
   auto expanded_A = A3 * input;
+  auto expanded_A3 = A3 * input;
   expanded_A = expand_A_op(expanded_A);
   simplify(expanded_A);
   REQUIRE(p6_result == p7_result);
@@ -1822,6 +1825,88 @@ SECTION("Open-shell spin-tracing") {
         IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3", L"a_3"}});
     REQUIRE(result2[1]->size() == 24);
   }
+  SECTION("non-conserving") {
+    {  // non-conserving test: 1h0p, A*R*f (with a 2h1p R)
+      auto input =
+          ex<Tensor>(antisymm_label(), bra{L"i_1"}, ket{}, Symmetry::Antisymm) *
+          ex<Tensor>(L"R", bra{L"a_1"}, ket{L"i_1", L"i_2"},
+                     Symmetry::Antisymm) *
+          ex<Tensor>(L"f", bra{L"i_2"}, ket{L"a_1"});
+
+      auto result = open_shell_spintrace(input, IdxGroupList{{L"i_1"}});
+      REQUIRE(result.size() == 2);
+      REQUIRE_THAT(result[0],
+                   EquivalentTo("f{i↑2;a↑1}:N-N-N R{a↑1;i↑1,i↑2}:A - "
+                                "f{i↓1;a↓1}:N-N-N R{a↓1;i↓1,i↑1}:N-N-S"));
+      REQUIRE_THAT(result[1],
+                   EquivalentTo("f{i↓2;a↓1}:N-N-N R{a↓1;i↓1,i↓2}:A - "
+                                "f{i↑1;a↑1}:N-N-N R{a↑1;i↑1,i↓1}:N-N-S"));
+    }
+
+    {  // non-conserving test: 1h0p, A*R*g (with a 2h1p R)
+      auto input =
+          ex<Constant>(rational{-1, 2}) *
+          ex<Tensor>(antisymm_label(), bra{L"i_1"}, ket{}, Symmetry::Antisymm) *
+          ex<Tensor>(L"R", bra{L"a_1"}, ket{L"i_2", L"i_3"},
+                     Symmetry::Antisymm) *
+          ex<Tensor>(L"g", bra{L"i_2", L"i_3"}, ket{L"i_1", L"a_1"},
+                     Symmetry::Antisymm);
+
+      auto result = open_shell_spintrace(input, IdxGroupList{{L"i_1"}});
+      REQUIRE(result.size() == 2);
+      REQUIRE_THAT(
+          result[0],
+          EquivalentTo("-1/2 g{i↑2,i↑3;i↑1,a↑1}:A R{a↑1;i↑2,i↑3}:A + "
+                       "g{i↑2,i↓1;i↑1,a↓1}:N-N-S R{a↓1;i↓1,i↑2}:N-N-S"));
+      REQUIRE_THAT(
+          result[1],
+          EquivalentTo("-1/2 g{i↓2,i↓3;i↓1,a↓1}:A R{a↓1;i↓2,i↓3}:A + "
+                       "g{i↑1,i↓2;a↑1,i↓1}:N-N-S R{a↑1;i↑1,i↓2}:N-N-S"));
+    }
+
+    {  // non-conserving R (3h2p)
+      auto input = ex<Constant>(rational{1, 4}) *
+                   ex<Tensor>(L"R", bra{L"a_1", L"a_2"},
+                              ket{L"i_1", L"i_2", L"i_3"}, Symmetry::Antisymm);
+
+      auto result = open_shell_spintrace(
+          input, IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3"}});
+      REQUIRE(result.size() == 6);
+
+      REQUIRE_THAT(result[0], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↑3}:A"));
+      REQUIRE_THAT(result[1], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↑3} - "
+                                           "1/4 R{a↑1,a↓2;i↑3,i↓2,i↑1}"));
+      REQUIRE_THAT(result[2], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↑3} - "
+                                           "1/4 R{a↓1,a↓2;i↓2,i↓1,i↑3}"));
+      REQUIRE_THAT(result[3], EquivalentTo("1/4 R{a↑1,a↑2;i↑1,i↑2,i↓3} - "
+                                           "1/4 R{a↑1,a↑2;i↑2,i↑1,i↓3}"));
+      REQUIRE_THAT(result[4], EquivalentTo("1/4 R{a↑1,a↓2;i↑1,i↓2,i↓3} - "
+                                           "1/4 R{a↑1,a↓2;i↑1,i↓3,i↓2}"));
+      REQUIRE_THAT(result[5], EquivalentTo("1/4 R{a↓1,a↓2;i↓1,i↓2,i↓3}:A"));
+    }
+
+    {  // non-conserving test: 2h0p, -2*A*R*f,
+      auto input =
+          ex<Constant>(rational{-2, 1}) *
+          ex<Tensor>(antisymm_label(), bra{L"i_1", L"i_2"}, ket{},
+                     Symmetry::Antisymm) *
+          ex<Tensor>(L"R", bra{}, ket{L"i_1", L"i_3"}, Symmetry::Antisymm) *
+          ex<Tensor>(L"f", bra{L"i_3"}, ket{L"i_2"});
+
+      auto result =
+          open_shell_spintrace(input, IdxGroupList{{L"i_1"}, {L"i_2"}});
+      REQUIRE(result.size() == 3);
+      REQUIRE_THAT(result[0], EquivalentTo("f{i↑3;i↑1}:N-N-N R{;i↑2,i↑3}:A - "
+                                           "f{i↑3;i↑2}:N-N-N R{;i↑1,i↑3}:A"));
+      REQUIRE_THAT(result[1],
+                   EquivalentTo("f{i↓1;i↓2}:N-N-N R{;i↓1,i↑1}:N-N-N - "
+                                "f{i↓1;i↓2}:N-N-N R{;i↑1,i↓1}:N-N-N - "
+                                "f{i↑2;i↑1}:N-N-N R{;i↑2,i↓2}:N-N-N + "
+                                "f{i↑2;i↑1}:N-N-N R{;i↓2,i↑2}:N-N-N"));
+      REQUIRE_THAT(result[2], EquivalentTo("-f{i↓3;i↓2}:N-N-N R{;i↓1,i↓3}:A + "
+                                           "f{i↓3;i↓1}:N-N-N R{;i↓2,i↓3}:A"));
+    }
+  }
 }
 
 SECTION("Open-shell CC spintrace energy") {
@@ -1859,7 +1944,6 @@ SECTION("Open-shell CC spintrace energy") {
                      L"+ g{i↑1,i↓2;a↑1,a↓2} t{a↑1,a↓2;i↑1,i↓2}"));
   }
 }
-
 SECTION("ResultExpr") {
   auto ctx = get_default_context();
   ctx.set(mbpt::make_mr_spaces());
@@ -1969,6 +2053,167 @@ SECTION("ResultExpr") {
         CAPTURE(k);
         REQUIRE_THAT(actual.at(k), EquivalentTo(expected.at(k)));
       }
+    }
+  }
+}
+SECTION("triplet spin-tracing") {
+  SECTION("remove_spin and relabel collisions") {
+    {
+      const auto i1A = Index(L"i↑_1");
+      const auto i2A = Index(L"i↑_2");
+      const auto i1B = Index(L"i↓_1");
+      const auto a1A = Index(L"a↑_1");
+      const auto a2A = Index(L"a↑_2");
+      const auto a1B = Index(L"a↓_1");
+
+      // -R{a↑1,a↑2;i↑2,i↑1} g{i↑2,i↓1;a↑2,a↓1} t{a↓1;i↓1}
+      auto input =
+          ex<Constant>(-1) *
+          ex<Tensor>(L"R", bra{a1A, a2A}, ket{i2A, i1A}, Symmetry::Nonsymm) *
+          ex<Tensor>(L"g", bra{i2A, i1B}, ket{a2A, a1B}, Symmetry::Nonsymm) *
+          ex<Tensor>(L"t", bra{a1B}, ket{i1B}, Symmetry::Nonsymm);
+
+      auto result = remove_spin(input, /*relabel_collisions=*/true);
+      canonicalize(result);
+
+      // a↓1 -> a3, i↓1 -> i3 to avoid clashing with external a↑1->a1, i↑1->i1
+      REQUIRE_THAT(result,
+                   EquivalentTo("-1 R{a1,a2;i2,i1}:N-N-N g{i2,i3;a2,a3}:N-N-N "
+                                "t{a3;i3}:N-N-N"));
+    }
+
+    {  // internal relabeled, external kept
+      const auto i1A = Index(L"i↑_1");
+      const auto a1A = Index(L"a↑_1");
+      const auto i1B = Index(L"i↓_1");
+      const auto i2B = Index(L"i↓_2");
+      const auto i3B = Index(L"i↓_3");
+      const auto a1B = Index(L"a↓_1");
+      const auto a2B = Index(L"a↓_2");
+
+      // -2 R{a↑1;i↑1} g{i↑1,i↓3;a↑1,i↓1} t{a↓2,a↓1;i↓2,i↓3}
+      auto input =
+          ex<Constant>(-2) *
+          ex<Tensor>(L"R", bra{a1A}, ket{i1A}, Symmetry::Nonsymm) *
+          ex<Tensor>(L"g", bra{i1A, i3B}, ket{a1A, i1B}, Symmetry::Nonsymm) *
+          ex<Tensor>(L"t", bra{a2B, a1B}, ket{i2B, i3B}, Symmetry::Nonsymm);
+
+      auto result = remove_spin(input, /*relabel_collisions=*/true);
+      canonicalize(result);
+
+      // a↑1 -> a3, i↑1 -> i4 to avoid clashing with external a↓1->a1, i↓1->i1
+      REQUIRE_THAT(result,
+                   EquivalentTo("-2 R{a3;i4}:N-N-N g{i4,i3;a3,i1}:N-N-N "
+                                "t{a2,a1;i2,i3}:N-N-N"));
+    }
+  }
+
+  SECTION("closed_shell_CC_spintrace") {
+    // 2h2p triplet EOM term
+    auto expr = deserialize(
+        std::wstring(L"Â{i_1,i_2;a_1,a_2} * f{a_1;a_3} * R{a_3,a_2;i_1,i_2}"),
+        {.def_perm_symm = Symmetry::Nonsymm});
+
+    auto require_equal = [](ExprPtr lhs, ExprPtr rhs) {
+      ExprPtr diff = lhs - rhs;
+      canonicalize(diff);
+      simplify(diff);
+      REQUIRE(diff->size() == 0);
+    };
+
+    require_equal(closed_shell_CC_spintrace(expr),
+                  closed_shell_CC_singlet_spintrace_v2(expr));
+    require_equal(closed_shell_CC_spintrace(expr, {.compact = false}),
+                  closed_shell_CC_singlet_spintrace_v1(expr));
+    require_equal(
+        closed_shell_CC_spintrace(expr, {.multiplicity = 3, .compact = false}),
+        closed_shell_CC_triplet_spintrace(expr, {.compact = false}));
+    require_equal(closed_shell_CC_spintrace(expr, {.multiplicity = 3}),
+                  closed_shell_CC_triplet_spintrace(expr));
+
+    REQUIRE_THROWS_AS(closed_shell_CC_spintrace(expr, {.multiplicity = 2}),
+                      Exception);
+  }
+
+  SECTION("triplet EOM 2h2p") {
+    // f contracted with R2
+    const auto expr =
+        deserialize(L"Â{i_1,i_2;a_1,a_2} * f{a_1;a_3} * R{a_3,a_2;i_1,i_2}",
+                    {.def_perm_symm = Symmetry::Antisymm});
+
+    // non-compact expression
+    REQUIRE_THAT(closed_shell_CC_triplet_spintrace(expr, {.compact = false}),
+                 EquivalentTo(L"-1/8 f{a_1;a_3} * R{a_2,a_3;i_1,i_2}:N-N-N "
+                              L"+ 3/8 f{a_2;a_3} * R{a_1,a_3;i_1,i_2}:N-N-N "
+                              L"- 1/8 f{a_1;a_3} * R{a_3,a_2;i_2,i_1}:N-N-N "
+                              L"- 1/8 f{a_2;a_3} * R{a_1,a_3;i_2,i_1}:N-N-N "
+                              L"- 1/8 f{a_2;a_3} * R{a_3,a_1;i_2,i_1}:N-N-N "
+                              L"+ 3/8 f{a_1;a_3} * R{a_3,a_2;i_1,i_2}:N-N-N "
+                              L"- 1/8 f{a_2;a_3} * R{a_3,a_1;i_1,i_2}:N-N-N "
+                              L"- 1/8 f{a_1;a_3} * R{a_2,a_3;i_2,i_1}:N-N-N"));
+    // compact expression
+    REQUIRE_THAT(closed_shell_CC_triplet_spintrace(expr),
+                 EquivalentTo(L"1/2 f{a_2;a_3} * R{a_1,a_3;i_1,i_2}:N-N-N "
+                              L"+ 1/2 f{a_1;a_3} * R{a_3,a_2;i_1,i_2}:N-N-N"));
+  }
+
+  SECTION("triplet EOM 3h3p") {
+    // f * R3 term of the EOM-CCSDT R3 equations, as generated by CC{3}.eom_r
+    const auto expr = deserialize(
+        L"3 Â{i_1,i_2,i_3;a_1,a_2,a_3}:A-N-S * "
+        L"R{a_1,a_2,a_4;i_1,i_2,i_3}:A-N-S * f{a_3;a_4}:A-C-S");
+    REQUIRE_THAT(
+        closed_shell_CC_triplet_spintrace(expr),
+        EquivalentTo(L"f{a_3;a_4}:N-C-S * R{a_1,a_2,a_4;i_1,i_2,i_3}:N-N-N "
+                     L"+ f{a_3;a_4}:N-C-S * R{a_1,a_4,a_2;i_1,i_3,i_2}:N-N-N "
+                     L"+ f{a_1;a_4}:N-C-S * R{a_4,a_3,a_2;i_1,i_3,i_2}:N-N-N"));
+  }
+
+  SECTION("NNS projection of the compact terms rebuilds the full terms") {
+    // {input, rank}
+    const std::vector<std::pair<std::wstring, std::size_t>> rows = {
+        {L"Â{i_1,i_2;a_1,a_2} * f{a_1;a_3} * R{a_3,a_2;i_1,i_2}", 2},
+        {L"1/2 Â{i_1,i_2;a_1,a_2} * g{a_1,a_2;a_3,a_4} * R{a_3,a_4;i_1,i_2}",
+         2},
+        {L"Â{i_1,i_2;a_1,a_2} * g{a_1,a_2;a_3,i_2} * R{a_3;i_1}", 2},
+        {L"Â{i_1,i_2,i_3;a_1,a_2,a_3} * f{a_1;a_4} * "
+         L"R{a_4,a_2,a_3;i_1,i_2,i_3}",
+         3},
+    };
+
+    for (const auto& [input, n] : rows) {
+      CAPTURE(toUtf8(input));
+      const auto expr =
+          deserialize(input, {.def_perm_symm = Symmetry::Antisymm});
+      const auto full =
+          closed_shell_CC_triplet_spintrace(expr, {.compact = false});
+      const auto compact = closed_shell_CC_triplet_spintrace(expr);
+
+      // round-trip of compact and non-compact
+      // applying triplet_nns_project on compact residual produces the
+      // non-compacts.
+      container::svector<Index>
+          slots;  // need both bra and ket indices for permutation
+      for (std::size_t k = 1; k <= n; ++k)
+        slots.emplace_back(L"i_" + std::to_wstring(k));
+      for (std::size_t k = 1; k <= n; ++k)
+        slots.emplace_back(L"a_" + std::to_wstring(k));
+
+      const auto& weights =
+          mbpt::detail::triplet_nns_projection_weights<double>(n);
+      Sum nns_projected;
+      for (std::size_t p = 0; p < weights.size(); ++p) {
+        if (weights[p] == 0) continue;
+        const auto permuted =
+            mbpt::detail::compute_permuted_indices_bra_ket(p, n);
+        container::map<Index, Index> replacements;
+        for (std::size_t k = 0; k < slots.size(); ++k)
+          replacements.emplace(slots[k], slots[permuted[k]]);
+        nns_projected.append(
+            transform_expr(compact, replacements, to_rational(weights[p])));
+      }
+
+      REQUIRE_THAT(ex<Sum>(std::move(nns_projected)), EquivalentTo(full));
     }
   }
 }
