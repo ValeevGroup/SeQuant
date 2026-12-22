@@ -33,6 +33,14 @@ Here, contracting :code:`A` with :code:`B` first (rather than :code:`B` with :co
 occupied and virtual spaces involved, so :func:`sequant::optimize` groups them into an explicit sub-product before multiplying by
 :code:`C` — visible above as the extra parenthesization in the optimized expression's structure.
 
+External indices
+------------------
+
+The optimizer has to know which indices of a product stay open, as they decide the size of the intermediates. Given a
+:doc:`ResultExpr <expressions>`, these are the indices of its head. For a bare expression the optimizer assumes that the indices that
+occur only once stay open, which is wrong for an index that several tensors share but that the result keeps. Pass a ``ResultExpr``
+whenever the right-hand side has such indices.
+
 Tuning
 --------
 
