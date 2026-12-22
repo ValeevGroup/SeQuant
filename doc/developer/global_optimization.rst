@@ -44,7 +44,8 @@ Data structures
   for inactive terms, whose input is kept in ``flat_saved``); ``result`` the current factorization (or the term with placeholders); ``nodes``
   the cost-bearing nodes of that factorization in pre-order (parents before children, root has parent -1) as returned by the cost model;
   ``owned``/``owned_cost`` the nodes this term pays for; ``nets`` the canonical subnetworks of its factors that occur in at least two terms;
-  ``sub_labels``/``sub_exprs``/``sum_costs`` the sum factors (see below); ``active`` whether the term is part of the result.
+  ``sub_labels``/``sub_exprs``/``sub_placeholders``/``sum_costs`` the sum factors (see below); ``active`` whether the term is part of the result;
+  ``externals`` the indices the term keeps, if they are declared (see below).
 
 ``FusionGroup``
   ``members`` (terms that can be replaced) and ``fused`` (the term that replaces them). A group is fused exactly if ``fused`` is active.
@@ -65,7 +66,18 @@ Placeholders for sums
 
 A sum nested in a product cannot take part in the contraction order search, so it is replaced by a placeholder tensor with the indices of the
 sum (``@__global_<hash>``), and its own summands become terms of their own. Terms with placeholders are optimized with the placeholder as a
-tensor, and ``rebuild`` substitutes the (optimized) sum back, matching occurrences by label *and* indices (equal sums share a label, see below).
+tensor, and ``rebuild`` substitutes the (optimized) sum back, matching occurrences by the label and the slots (in order) of the placeholder tensor
+that was made for each sum factor (equal sums share a label, see below).
+
+External indices
+~~~~~~~~~~~~~~~~
+
+If the roots come with heads (``ResultExpr``), the indices of the head (and their protoindices) are the *external* indices of the terms of the
+root: ``Term::externals``, which the single-term optimizer takes as the indices that stay open, in addition to those used once. This matters for an
+index that several factors use but the head keeps. A sum factor keeps the indices that its placeholder carries: these are the externals of its own
+summands. A placeholder carries the indices that the sum leaves open if the product is evaluated as written, plus those that the sum shares with
+the other factors or the externals even if it uses them more than once (``placeholder_tensor``). Without heads the externals are inferred as
+before, and ``Term::externals`` is unset.
 
 For a *permutation sum* (a sum of scalar multiples of one tensor in different index orders) the label is computed from a canonical form that
 does not depend on the names of the indices: tensor label, shape, spaces of the indices, and for each summand its coefficient and the positions

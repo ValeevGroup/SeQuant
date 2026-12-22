@@ -539,7 +539,7 @@ opt::GlobalOptimizationReport optimize_jointly(
   SEQUANT_ASSERT(externals.empty() || externals.size() == roots.size());
   // the output must not share nodes with the input
   for (ExprPtr& root : roots) root = root->clone();
-  auto report = opt::detail::global::optimize_jointly(roots, opts);
+  auto report = opt::detail::global::optimize_jointly(roots, opts, externals);
   if (opts.reorder == ReorderSum::Reorder)
     for (std::size_t i = 0; i < roots.size(); ++i)
       if (roots[i]->is<Sum>())

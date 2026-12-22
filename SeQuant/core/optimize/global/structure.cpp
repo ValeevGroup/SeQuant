@@ -1,5 +1,6 @@
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/hash.hpp>
+#include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/permuted_factoring.hpp>
 #include <SeQuant/core/utility/exception.hpp>
@@ -135,13 +136,13 @@ class Collector {
  public:
   Collector(Structure& s, bool fuse) : s_(s), fuse_(fuse) {}
 
-  std::size_t collect(const ExprPtr& expr) {
+  std::size_t collect(const ExprPtr& expr, const IndexSet* externals) {
     const std::size_t me = s_.nodes.size();
     s_.nodes.emplace_back();
     if (expr->is<Sum>()) {
       s_.nodes[me].kind = Node::Kind::Sum;
       for (const ExprPtr& summand : expr->as<Sum>().summands()) {
-        const std::size_t c = collect(summand);
+        const std::size_t c = collect(summand, externals);
         s_.nodes[me].children.push_back(c);
       }
       if (fuse_) {
@@ -166,7 +167,7 @@ class Collector {
             SEQUANT_ASSERT(member.kind == Node::Kind::Term);
             group.members.push_back(member.term);
           }
-          const std::size_t c = collect(g.fused);
+          const std::size_t c = collect(g.fused, externals);
           s_.nodes[me].children.push_back(c);
           group.fused = s_.nodes[c].term;
           Term& fused = s_.terms[group.fused];
@@ -185,8 +186,11 @@ class Collector {
       container::svector<ExprPtr> tensors, scalars;
       std::vector<std::pair<std::wstring, ExprPtr>> subs;
       container::svector<ExprPtr> placeholders;
+      std::vector<std::pair<std::size_t, std::size_t>> deferred;
       Product::scalar_type prefactor = 1;
-      flatten(expr, tensors, scalars, subs, placeholders, prefactor);
+      flatten(expr, tensors, scalars, subs, placeholders, deferred, prefactor);
+      make_placeholders(tensors, scalars, subs, placeholders, deferred,
+                        externals);
 
       container::svector<ExprPtr> factors;
       for (auto& f : tensors) factors.push_back(f);
@@ -194,6 +198,7 @@ class Collector {
       for (auto& f : scalars) factors.push_back(f);
 
       Term& term = s_.terms[term_idx];
+      if (externals) term.externals = *externals;
       for (const auto& [label, sum] : subs) {
         term.sub_labels.push_back(label);
         term.sub_exprs.push_back(sum);
@@ -205,7 +210,14 @@ class Collector {
       if (n_tensors >= (fuse_ ? 2 : 3)) term.flat = product;
       // The sum factors are collected last: this may grow s_.terms
       std::vector<std::size_t> children;
-      for (const auto& [label, sum] : subs) children.push_back(collect(sum));
+      for (std::size_t i = 0; i < subs.size(); ++i) {
+        // the sum keeps what the placeholder carries
+        IndexSet kept;
+        if (externals)
+          carried_atoms(kept, placeholders[i]->as<Tensor>().braketaux());
+        children.push_back(
+            collect(subs[i].second, externals ? &kept : nullptr));
+      }
       s_.nodes[me].children = std::move(children);
       if (subs.empty() && n_tensors < (fuse_ ? 2 : 3))
         s_.terms[term_idx].result = expr;
@@ -221,6 +233,7 @@ class Collector {
                container::svector<ExprPtr>& scalars,
                std::vector<std::pair<std::wstring, ExprPtr>>& subs,
                container::svector<ExprPtr>& placeholders,
+               std::vector<std::pair<std::size_t, std::size_t>>& deferred,
                Product::scalar_type& prefactor) {
     if (is_tensor_factor(*expr)) {
       tensors.push_back(expr);
@@ -228,7 +241,7 @@ class Collector {
       const Product& prod = expr->as<Product>();
       prefactor *= prod.scalar();
       for (const ExprPtr& f : prod.factors())
-        flatten(f, tensors, scalars, subs, placeholders, prefactor);
+        flatten(f, tensors, scalars, subs, placeholders, deferred, prefactor);
     } else if (expr->is<Sum>()) {
       if (auto perm = as_permutation_sum(expr)) {
         // Equal sums have equal placeholders whatever their indices are called
@@ -243,10 +256,10 @@ class Collector {
         const std::wstring label =
             std::wstring(placeholder_prefix) +
             std::to_wstring(static_cast<std::size_t>(expr->hash_value()));
-        auto idxs = get_unique_indices(expr);
-        tensors.push_back(
-            ex<Tensor>(label, bra(idxs.bra), ket(idxs.ket), aux(idxs.aux)));
-        placeholders.push_back(tensors.back());
+        // the indices depend on the other factors: see make_placeholders
+        deferred.emplace_back(tensors.size(), subs.size());
+        tensors.push_back(nullptr);
+        placeholders.push_back(nullptr);
         subs.emplace_back(label, expr);
       }
     } else if (expr->is_scalar()) {
@@ -257,19 +270,44 @@ class Collector {
     }
   }
 
+  /// Replaces the null entries of \p tensors and \p placeholders given by
+  /// \p deferred (positions in both) by the stand-ins of the sums
+  void make_placeholders(
+      container::svector<ExprPtr>& tensors,
+      const container::svector<ExprPtr>& scalars,
+      const std::vector<std::pair<std::wstring, ExprPtr>>& subs,
+      container::svector<ExprPtr>& placeholders,
+      const std::vector<std::pair<std::size_t, std::size_t>>& deferred,
+      const IndexSet* externals) {
+    for (const auto& [pos, sub] : deferred) {
+      IndexSet rest;
+      for (std::size_t k = 0; k < tensors.size(); ++k)
+        if (k != pos) {
+          // a stand-in of another sum is replaced by the sum itself
+          const auto other = std::ranges::find_if(
+              deferred, [k](const auto& d) { return d.first == k; });
+          rest.merge(used_atoms(other == deferred.end()
+                                    ? *tensors[k]
+                                    : *subs[other->second].second));
+        }
+      for (const ExprPtr& f : scalars) rest.merge(used_atoms(*f));
+      placeholders[sub] = placeholder_tensor(subs[sub].first, subs[sub].second,
+                                             rest, externals);
+      tensors[pos] = placeholders[sub];
+    }
+  }
+
   Structure& s_;
   bool fuse_;
 };
 
 /// Forming a sum factor: every element of the result is touched once per
 /// summand and once more per distinct tensor among the summands
-cost_t sum_cost(const ExprPtr& sum, const OptimizeOptions& opts,
-                std::size_t sum_element_cost) {
-  const auto idxs = get_unique_indices(sum);
+cost_t sum_cost(const ExprPtr& sum, const Tensor& placeholder,
+                const OptimizeOptions& opts, std::size_t sum_element_cost) {
   cost_t size = 1;
-  for (const auto* group : {&idxs.bra, &idxs.ket, &idxs.aux})
-    for (const Index& idx : *group)
-      if (idx.nonnull()) size *= static_cast<cost_t>(opts.idx_to_extent(idx));
+  for (const Index& idx : placeholder.braketaux())
+    if (idx.nonnull()) size *= static_cast<cost_t>(opts.idx_to_extent(idx));
   std::unordered_set<std::wstring> tensors;
   std::size_t summands = 0;
   for (const ExprPtr& term : sum->as<Sum>().summands()) {
@@ -288,13 +326,14 @@ cost_t sum_cost(const ExprPtr& sum, const OptimizeOptions& opts,
 
 }  // namespace
 
-std::vector<std::size_t> collect_structure(Structure& s,
-                                           const std::vector<ExprPtr>& roots,
-                                           bool fuse) {
+std::vector<std::size_t> collect_structure(
+    Structure& s, const std::vector<ExprPtr>& roots,
+    const std::vector<IndexSet>& externals, bool fuse) {
   std::vector<std::size_t> root_nodes;
   Collector collector(s, fuse);
-  for (const ExprPtr& root : roots)
-    root_nodes.push_back(collector.collect(root));
+  for (std::size_t i = 0; i < roots.size(); ++i)
+    root_nodes.push_back(collector.collect(
+        roots[i], externals.empty() ? nullptr : &externals[i]));
   return root_nodes;
 }
 
@@ -304,7 +343,8 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts,
     for (std::size_t i = 0; i < t.sub_exprs.size(); ++i)
       t.sum_costs.emplace_back(
           std::hash<std::wstring>{}(t.sub_labels[i]) | (Key{1} << 63),
-          sum_cost(t.sub_exprs[i], opts, sum_element_cost));
+          sum_cost(t.sub_exprs[i], t.sub_placeholders[i]->as<Tensor>(), opts,
+                   sum_element_cost));
 }
 
 ExprPtr rebuild(const Structure& s, std::size_t n) {

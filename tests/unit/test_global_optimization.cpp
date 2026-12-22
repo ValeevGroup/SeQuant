@@ -508,3 +508,43 @@ TEST_CASE("sums that differ only in the order of their slots",
   for (const auto& sum : original.as<Product>().factors())
     if (sum.is<Sum>()) REQUIRE(contains(contains, roots.front(), sum));
 }
+
+TEST_CASE("global optimization takes the external indices from the heads",
+          "[optimize][global][externals]") {
+  using namespace sequant;
+
+  // a_5 occurs on A and B, and the heads keep it (see test_optimize.cpp)
+  OptimizeOptions opts = global_options();
+  opts.idx_to_extent = [](const Index& ix) -> std::size_t {
+    return ix.label() == L"i_2" ? 3 : 30;
+  };
+  auto result = deserialize<ResultExpr>(
+      L"R{i1;i4;a5} = A{i1;i2;a5} B{i2;i3;a5} C{i3;i4}");
+  const auto first_pair_is = [](const ExprPtr& expr, std::wstring_view x,
+                                std::wstring_view y) {
+    for (const ExprPtr& f : expr.as<Product>().factors())
+      if (f.is<Product>()) {
+        const auto& pair = f.as<Product>().factors();
+        return pair.size() == 2 && pair[0].as<Tensor>().label() == x &&
+               pair[1].as<Tensor>().label() == y;
+      }
+    return false;
+  };
+
+  SECTION("a product") {
+    REQUIRE(first_pair_is(optimize_result(result.expression(), opts).expr, L"A",
+                          L"B"));
+    const auto optimized = optimize_result({result, result}, opts);
+    for (const ResultExpr& r : optimized.results)
+      REQUIRE(first_pair_is(r.expression(), L"B", L"C"));
+  }
+
+  SECTION("a sum factor that uses the index twice in a summand") {
+    auto mixed = deserialize<ResultExpr>(
+        L"R{i1;i4;a5} = (A{i1;i2;a5} B{i2;i3;a5} + D{i1;i3;a5}) C{i3;i4}");
+    const auto optimized = optimize(mixed.clone(), opts).expression();
+    REQUIRE(count_tensors(optimized) == count_tensors(mixed.expression()));
+    REQUIRE(optimized.is<Product>());
+    REQUIRE(optimized.as<Product>().factors().size() == 2);
+  }
+}

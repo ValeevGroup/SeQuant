@@ -61,8 +61,10 @@ std::uint64_t seed_of(const GlobalMethod& method) {
 
 namespace sequant::opt::detail::global {
 
-GlobalOptimizationReport optimize_jointly(std::vector<ExprPtr>& roots,
-                                          const OptimizeOptions& opts) {
+GlobalOptimizationReport optimize_jointly(
+    std::vector<ExprPtr>& roots, const OptimizeOptions& opts,
+    const std::vector<IndexSet>& externals) {
+  SEQUANT_ASSERT(externals.empty() || externals.size() == roots.size());
   SEQUANT_ASSERT(opts.global && opts.idx_to_extent);
   validate(opts);
   const GlobalOptimizationOptions& options = *opts.global;
@@ -70,7 +72,7 @@ GlobalOptimizationReport optimize_jointly(std::vector<ExprPtr>& roots,
 
   Structure s;
   const std::vector<std::size_t> root_nodes =
-      collect_structure(s, roots, options.fuse_permuted_terms);
+      collect_structure(s, roots, externals, options.fuse_permuted_terms);
   report.n_terms = s.terms.size();
   for (const Term& t : s.terms)
     if (t.flat) ++report.n_refactored;

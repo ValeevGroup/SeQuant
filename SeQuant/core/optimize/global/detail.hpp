@@ -36,6 +36,9 @@ struct Node {
 
 /// A product of tensors, placeholders and scalars
 struct Term {
+  /// The indices that the term keeps, if declared (see ResultExpr); else those
+  /// used once are
+  std::optional<IndexSet> externals;
   /// What is (re-)factorized; null if the term is left untouched (or inactive)
   ExprPtr flat;
   /// Whether the term is part of the result. A term that is the fusion of other
@@ -82,10 +85,11 @@ void sort_unique(std::vector<T>& v) {
   v.erase(std::unique(v.begin(), v.end()), v.end());
 }
 
-/// Flattens \p roots into \p s. \returns the node of every root
-std::vector<std::size_t> collect_structure(Structure& s,
-                                           const std::vector<ExprPtr>& roots,
-                                           bool fuse);
+/// Flattens \p roots into \p s. \p externals are the external indices of the
+/// roots, or empty if they are to be inferred. \returns the node of every root
+std::vector<std::size_t> collect_structure(
+    Structure& s, const std::vector<ExprPtr>& roots,
+    const std::vector<IndexSet>& externals, bool fuse);
 
 /// Sets the cost of forming every sum factor of the terms
 void price_sum_factors(Structure& s, const OptimizeOptions& opts,
@@ -240,11 +244,13 @@ cost_t genetic_search(SearchState& state, const Genetic& method,
 /// Jointly optimizes the factorization of the summands of all \p roots and
 /// replaces each root by its optimized version, which may share nodes with the
 /// input (see GlobalOptimizationOptions). \p opts.global and
-/// \p opts.idx_to_extent must be set.
+/// \p opts.idx_to_extent must be set. \p externals are the external indices of
+/// the \p roots, or empty if they are to be inferred.
 ///
 /// \throws sequant::Exception if \p opts does not allow a global optimization
-GlobalOptimizationReport optimize_jointly(std::vector<ExprPtr>& roots,
-                                          const OptimizeOptions& opts);
+GlobalOptimizationReport optimize_jointly(
+    std::vector<ExprPtr>& roots, const OptimizeOptions& opts,
+    const std::vector<IndexSet>& externals);
 
 }  // namespace sequant::opt::detail::global
 

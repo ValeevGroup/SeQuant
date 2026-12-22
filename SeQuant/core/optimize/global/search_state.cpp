@@ -17,16 +17,20 @@ SearchState::SearchState(Structure& s, const OptimizeOptions& opts, bool share,
 void SearchState::optimize_term(Term& t) {
   const auto run_dp = [&](const Product& prod) -> ExprPtr {
     const bool subnet_cse = opts_.CSE.subnet;
+    const IndexSet* externals = t.externals ? &*t.externals : nullptr;
     switch (opts_.objective_function) {
       case ObjectiveFunction::DenseFLOPs:
         return opt::single_term_opt<ObjectiveFunction::DenseFLOPs>(
-            prod, opts_.idx_to_extent, subnet_cse, cost_, nullptr, &pool_);
+            prod, opts_.idx_to_extent, subnet_cse, cost_, nullptr, &pool_,
+            externals);
       case ObjectiveFunction::DenseSize:
         return opt::single_term_opt<ObjectiveFunction::DenseSize>(
-            prod, opts_.idx_to_extent, subnet_cse, cost_, nullptr, &pool_);
+            prod, opts_.idx_to_extent, subnet_cse, cost_, nullptr, &pool_,
+            externals);
       case ObjectiveFunction::DenseTimeSpace:
         return opt::single_term_opt<ObjectiveFunction::DenseTimeSpace>(
-            prod, opts_.idx_to_extent, subnet_cse, cost_, nullptr, &pool_);
+            prod, opts_.idx_to_extent, subnet_cse, cost_, nullptr, &pool_,
+            externals);
       default:
         throw Exception("optimize: unsupported objective function");
     }
