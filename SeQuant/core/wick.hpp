@@ -493,28 +493,20 @@ class WickTheorem {
   // if nonnull, apply wick to the whole expression recursively, else input_ is
   // set this is mutated by compute
   mutable ExprPtr expr_input_;
-  // the indices in the slots of the (anti)symmetrizers of expr_input_; such a
-  // slot is not summed with its index and is given no variance, so the
-  // operator that holds the index is not given one either
+  // detail::pseudotensor_indices() of expr_input_
   mutable container::set<Index> pseudotensor_indices_;
 
   /// @return the variance that @p op is taken to have in its contraction
-  /// with @p partner : its own, unless it has none and its index has no basis
-  /// yet (no basis instance). Such an operator gets its basis from @p partner
-  /// and with it the opposite variance, so that the contraction is the
-  /// identity. Under a MultiProduct vacuum the contraction is a density,
-  /// which is an identity outside the active space only, so the operator
-  /// keeps its own variance here and the extended theorem applies this rule
-  /// to the part that is an identity (see detail::extended_wick()).
+  /// with @p partner (see detail::deduced_variance()). Under a MultiProduct
+  /// vacuum the contraction is a density, which is an identity outside the
+  /// active space only, so the operator keeps its own variance here and the
+  /// extended theorem applies the rule to the part that is an identity (see
+  /// detail::extended_wick()).
   SlotVariance deduced_variance(const Op<S> &op, const Op<S> &partner,
                                 Vacuum vacuum) const {
-    if (vacuum == Vacuum::MultiProduct ||
-        op.variance() != SlotVariance::Unspecified ||
-        partner.variance() == SlotVariance::Unspecified ||
-        op.index().basis().has_basis_instance() ||
-        pseudotensor_indices_.contains(op.index()))
-      return op.variance();
-    return opposite(partner.variance());
+    if (vacuum == Vacuum::MultiProduct) return op.variance();
+    return detail::deduced_variance(op.variance(), partner.variance(),
+                                    op.index(), pseudotensor_indices_);
   }
 
   mutable std::shared_ptr<NormalOperatorSequence<S>> input_;

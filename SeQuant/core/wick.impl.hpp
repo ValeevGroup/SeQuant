@@ -1629,15 +1629,8 @@ ExprPtr WickTheorem<S>::compute_contractions(
       // from the product, since input_ holds the operator sequence that an
       // earlier compute() split off from it
       extract_indices(*expr_input_);
-      pseudotensor_indices_.clear();
-      for (const auto &factor : *expr_input_) {
-        if (!factor->template is<Tensor>()) continue;
-        const auto &tensor = factor->template as<Tensor>();
-        if (tensor.label() == reserved::antisymm_label() ||
-            tensor.label() == reserved::symm_label())
-          for (const Index &idx : tensor.const_braketaux())
-            if (idx.nonnull()) pseudotensor_indices_.insert(idx);
-      }
+      pseudotensor_indices_ =
+          detail::pseudotensor_indices(expr_input_->template as<Product>());
 
       // split off NormalOperators into input_
       auto first_nop_it = ranges::find_if(

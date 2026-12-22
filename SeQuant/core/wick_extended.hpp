@@ -29,6 +29,27 @@ void assert_protoindexed_not_active(const IndexBasisRegistry &ibr,
                                     const IndexSpace &sp, const Index &a,
                                     const Index &b);
 
+/// @param product a product
+/// @return the indices in the slots of the (anti)symmetrizers of @p product .
+/// Such a slot is not summed with its index and has no variance, so the
+/// operator that holds the index is not given one either
+container::set<Index> pseudotensor_indices(const Product &product);
+
+/// @param own the variance of an operator
+/// @param partner the variance of the operator it is contracted with
+/// @param index the index of the operator
+/// @param pseudotensor_indices the indices that are in the slots of
+/// (anti)symmetrizers (see pseudotensor_indices())
+/// @return the variance that the operator is taken to have where its
+/// contraction is an identity: @p own , unless it has none, @p partner has
+/// one, and @p index has no basis yet (no basis instance) and is not among
+/// @p pseudotensor_indices . Such an operator gets its basis from its
+/// partner and with it the opposite variance, so that the contraction is
+/// the identity
+SlotVariance deduced_variance(
+    SlotVariance own, SlotVariance partner, const Index &index,
+    const container::set<Index> &pseudotensor_indices);
+
 /// controls extended_wick() and cumulant_expand(); see the WickTheorem setters
 /// of the same names
 struct ExtendedWickOptions {

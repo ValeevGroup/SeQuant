@@ -32,6 +32,29 @@ void assert_protoindexed_not_active(
                  "protoindexed indices must not reach the active space");
 }
 
+container::set<Index> pseudotensor_indices(const Product &product) {
+  container::set<Index> result;
+  for (const ExprPtr &factor : product.factors()) {
+    if (!factor->is<Tensor>()) continue;
+    const auto &tensor = factor->as<Tensor>();
+    if (reserved::is_symmetrizer_label(tensor.label()))
+      for (const Index &idx : tensor.const_braketaux())
+        if (idx.nonnull()) result.insert(idx);
+  }
+  return result;
+}
+
+SlotVariance deduced_variance(
+    SlotVariance own, SlotVariance partner, const Index &index,
+    const container::set<Index> &pseudotensor_indices) {
+  if (own != SlotVariance::Unspecified ||
+      partner == SlotVariance::Unspecified ||
+      index.basis().has_basis_instance() ||
+      pseudotensor_indices.contains(index))
+    return own;
+  return opposite(partner);
+}
+
 namespace {
 
 using Blocks = container::svector<container::svector<std::size_t>>;
@@ -456,15 +479,8 @@ container::svector<std::shared_ptr<Product>> split_mixed_spaces(
     return t.label() == reserved::kronecker_label() &&
            (t.bra()[0] == idx || t.ket()[0] == idx);
   };
-  // the indices in the slots of the (anti)symmetrizers, whose operators are
-  // not given a variance
-  container::set<Index> pseudotensor_indices;
-  for (const auto &f : factors)
-    if (f->is<Tensor>() &&
-        (f->as<Tensor>().label() == reserved::antisymm_label() ||
-         f->as<Tensor>().label() == reserved::symm_label()))
-      for (const Index &idx : f->as<Tensor>().const_braketaux())
-        if (idx.nonnull()) pseudotensor_indices.insert(idx);
+  const container::set<Index> pseudotensor_indices =
+      detail::pseudotensor_indices(*product);
   struct IdentityVariances {
     SlotVariance bra, ket;
     container::svector<ExprPtr> binding_deltas;
@@ -478,11 +494,9 @@ container::svector<std::shared_ptr<Product>> split_mixed_spaces(
     IdentityVariances identity{variances.bra[0], variances.ket[0], {}};
     auto deduce = [&](const Index &idx, SlotVariance &variance,
                       SlotVariance partner) {
-      if (i < num_input_factors || variance != SlotVariance::Unspecified ||
-          partner == SlotVariance::Unspecified ||
-          idx.basis().has_basis_instance() ||
-          pseudotensor_indices.contains(idx))
-        return;
+      const SlotVariance deduced =
+          deduced_variance(variance, partner, idx, pseudotensor_indices);
+      if (i < num_input_factors || deduced == variance) return;
       container::svector<std::size_t> deltas;
       for (std::size_t j = num_input_factors; j != factors.size(); ++j) {
         if (bound.contains(j) || !is_kronecker_with(j, idx)) continue;
@@ -492,7 +506,7 @@ container::svector<std::shared_ptr<Product>> split_mixed_spaces(
           return;
         deltas.push_back(j);
       }
-      variance = opposite(partner);
+      variance = deduced;
       for (const auto j : deltas) {
         bound.insert(j);
         identity.binding_deltas.push_back(factors[j]);
