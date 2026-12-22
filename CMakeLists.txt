@@ -584,7 +584,7 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/global/search_state.cpp
         SeQuant/core/optimize/global/structure.cpp
         SeQuant/core/optimize/global_optimization.cpp
-        SeQuant/core/optimize/global_optimization.hpp
+        SeQuant/core/optimize/global_options.hpp
         SeQuant/core/optimize/single_term.hpp
         SeQuant/core/optimize/single_term_detail.hpp
         SeQuant/core/optimize/sum.cpp

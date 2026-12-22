@@ -10,7 +10,7 @@ or translate into code (see :doc:`export`).
 
 Each :class:`sequant::Product` is optimized on its own. The search does not consider the peak memory of evaluating
 several expressions together (e.g. all residual equations of a coupled-cluster method). The savings from an
-intermediate that several products could share are only taken into account by :func:`sequant::opt::global_optimize`
+intermediate that several products could share are only taken into account if ``OptimizeOptions::global`` is set
 (see :ref:`optimize-global`).
 
 What it does
@@ -63,16 +63,27 @@ Optimizing the summands together
 ----------------------------------
 
 Choosing the best contraction order for every product on its own can miss that a different (even slightly more expensive) order lets
-several products compute the same intermediate only once. :func:`sequant::opt::global_optimize` takes the summands of a set of expressions
-and chooses their factorizations together. Every root is replaced by its optimized version.
+several products compute the same intermediate only once. With ``OptimizeOptions::global`` set, :func:`sequant::optimize` chooses the
+factorizations of the summands of all expressions passed to one call together. To share between several expressions, pass them as
+:doc:`ResultExpr <expressions>` objects in one vector; their heads are returned unchanged. :func:`sequant::optimize_result` additionally
+returns the report of the optimization.
+
+.. literalinclude:: /examples/user/optimize.cpp
+   :language: cpp
+   :start-after: start-snippet-2
+   :end-before: end-snippet-2
+   :dedent: 4
 
 **Objective.** The cost of a choice of factorizations is the cost of all *distinct* subexpressions: an intermediate that several summands compute
 is counted once. This is the cost that a subsequent common-subexpression elimination
 (:func:`sequant::opt::eliminate_common_subexpressions`) can recover, so the optimization is meant to be followed by it. The objective function in
-``GlobalOptimizationOptions::optimize`` must be additive (``ObjectiveProperties::additive``; e.g. ``DenseFLOPs`` and ``DenseTimeSpace``, but not
+``OptimizeOptions::objective_function`` must be additive (``ObjectiveProperties::additive``; e.g. ``DenseFLOPs`` and ``DenseTimeSpace``, but not
 ``DenseSpaceTime``), otherwise :class:`sequant::Exception` is thrown. If the optimization is not followed by common-subexpression elimination,
 set ``GlobalOptimizationOptions::share_subexpressions`` to false: every summand then pays for everything it computes, whether or not another
 summand computes the same.
+
+The global optimization does not support ``OptimizeOptions::term_batch_axes``, ``pinned`` and ``recording``;
+:class:`sequant::Exception` is thrown if one of them is set.
 
 Sums nested in products stay sums; their summands take part as summands of their own. Summands of fewer than three tensors are left untouched
 (unless they are fused, see below).

@@ -1,14 +1,15 @@
 Global optimization internals
 =============================
 
-This page describes how :func:`sequant::opt::global_optimize` (``SeQuant/core/optimize/global_optimization.cpp`` and ``SeQuant/core/optimize/global/``) is implemented: the data
+This page describes how the global optimization that :func:`sequant::optimize` performs when ``OptimizeOptions::global`` is set
+(``SeQuant/core/optimize/global_optimization.cpp`` and ``SeQuant/core/optimize/global/``) is implemented: the data
 structures, the algorithms and the invariants they rely on. What is optimized, the modes and their options are described in the user guide
 (:ref:`optimize-global`); the single-term optimizer it builds on is described in :doc:`cost_model`.
 
 Overview
 --------
 
-``global_optimize`` proceeds in these steps:
+``detail::global::optimize_jointly`` proceeds in these steps:
 
 1. **Collect** (``Collector``): the summands of all roots are flattened into *terms* and the nesting of sums and products is recorded in a tree of
    *nodes*. With fusion enabled the fusion groups are found and their fused products are added as inactive alternatives.
@@ -16,12 +17,15 @@ Overview
 3. **Stage 2**: the selected method improves the choice (coordinate descent, progressive freezing, genetic algorithm).
 4. **Write back**: the roots are rebuilt from the terms (``rebuild``), skipping inactive terms, and the report is filled.
 
+``optimize()`` hands it clones of the input and afterwards reorders the summands of each root as requested by
+``OptimizeOptions::reorder``.
+
 The objective is the cost of the *distinct* cost-bearing nodes of all active terms; this requires an additive objective function
 (``ObjectiveProperties::additive``, checked first). Costs are exact integers (``cost_t``), so comparisons do not depend on rounding.
 
 The code is split by responsibility (all but the first file are in ``global/``):
 
-- ``global_optimization.cpp``: ``global_optimize`` itself, which validates the options and runs the steps above;
+- ``global_optimization.cpp``: ``optimize_jointly`` itself, which validates the options and runs the steps above;
 - ``structure.cpp``: collection of the input and write back;
 - ``search_state.cpp``: ``SearchState``, the factorizations of the terms together with what they cost (see
   *Cost accounting* below), stage 1 and the fusion moves;

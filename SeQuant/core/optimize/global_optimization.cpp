@@ -1,6 +1,5 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
-#include <SeQuant/core/optimize/global_optimization.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 
 #include <cstdint>
@@ -10,28 +9,33 @@ namespace sequant::opt {
 
 namespace {
 
-void validate(const GlobalOptimizationOptions& options) {
-  if (!properties(options.optimize.objective_function).additive) {
+void validate(const OptimizeOptions& opts) {
+  const GlobalOptimizationOptions& options = *opts.global;
+  if (!properties(opts.objective_function).additive) {
     throw Exception(
-        "global_optimize requires an additive objective function (the chosen "
-        "one is not)");
+        "optimize: global optimization requires an additive objective function "
+        "(the chosen one is not)");
+  }
+  if (opts.term_batch_axes || opts.pinned || opts.recording) {
+    throw Exception(
+        "optimize: global optimization does not support term_batch_axes, "
+        "pinned or recording");
   }
   if (options.method.valueless_by_exception())
-    throw Exception("global_optimize: unknown method");
+    throw Exception("optimize: unknown global optimization method");
   const auto* genetic = std::get_if<Genetic>(&options.method);
   if (genetic && !(genetic->population >= 2 && genetic->generations >= 1 &&
                    genetic->reproduction >= 1 && genetic->mutation >= 0 &&
                    genetic->mutation <= 100 && genetic->exchange >= 0 &&
                    genetic->exchange <= 100)) {
-    throw Exception(
-        "global_optimize: invalid parameters of the genetic method");
+    throw Exception("optimize: invalid parameters of the genetic method");
   }
   const auto* descent = std::get_if<CoordinateDescent>(&options.method);
   if (descent && descent->temperature &&
       !(*descent->temperature > 0 && descent->cooling > 0 &&
         descent->cooling <= 1)) {
     throw Exception(
-        "global_optimize: temperature must be positive and cooling in (0, 1]");
+        "optimize: temperature must be positive and cooling in (0, 1]");
   }
 }
 
@@ -53,28 +57,28 @@ std::uint64_t seed_of(const GlobalMethod& method) {
 
 }  // namespace
 
-GlobalOptimizationReport global_optimize(
-    std::vector<ExprPtr>& roots, const GlobalOptimizationOptions& options) {
-  namespace global = detail::global;
-  validate(options);
+}  // namespace sequant::opt
 
-  OptimizeOptions opts = options.optimize;
-  if (!opts.idx_to_extent) {
-    opts.idx_to_extent = [](const Index& ix) { return ix.basis().extent(); };
-  }
+namespace sequant::opt::detail::global {
+
+GlobalOptimizationReport optimize_jointly(std::vector<ExprPtr>& roots,
+                                          const OptimizeOptions& opts) {
+  SEQUANT_ASSERT(opts.global && opts.idx_to_extent);
+  validate(opts);
+  const GlobalOptimizationOptions& options = *opts.global;
   GlobalOptimizationReport report;
 
-  global::Structure s;
+  Structure s;
   const std::vector<std::size_t> root_nodes =
-      global::collect_structure(s, roots, options.fuse_permuted_terms);
+      collect_structure(s, roots, options.fuse_permuted_terms);
   report.n_terms = s.terms.size();
-  for (const global::Term& t : s.terms)
+  for (const Term& t : s.terms)
     if (t.flat) ++report.n_refactored;
   if (options.fuse_permuted_terms)
-    global::price_sum_factors(s, opts, options.sum_element_cost);
+    price_sum_factors(s, opts, options.sum_element_cost);
 
   // Stage 1
-  global::SearchState state(s, opts, options.share_subexpressions, report);
+  SearchState state(s, opts, options.share_subexpressions, report);
   state.optimize_sequentially();
   report.cost_standalone = state.total();
   state.find_shared_nets();
@@ -88,28 +92,27 @@ GlobalOptimizationReport global_optimize(
   std::mt19937_64 rng(report.seed);
   const auto* genetic = std::get_if<Genetic>(&options.method);
   if (const auto* freeze = std::get_if<ProgressiveFreeze>(&options.method)) {
-    global::progressive_freeze(state, *freeze);
+    progressive_freeze(state, *freeze);
   } else {
     // The genetic algorithm starts from the result of the default coordinate
     // descent
-    global::coordinate_descent(
-        state,
-        genetic ? CoordinateDescent{}
-                : std::get<CoordinateDescent>(options.method),
-        rng);
+    coordinate_descent(state,
+                       genetic ? CoordinateDescent{}
+                               : std::get<CoordinateDescent>(options.method),
+                       rng);
   }
   state.restore_best();
-  report.cost_global = genetic ? global::genetic_search(state, *genetic, rng)
-                               : state.best_total();
+  report.cost_global =
+      genetic ? genetic_search(state, *genetic, rng) : state.best_total();
 
-  for (const global::FusionGroup& group : s.groups)
+  for (const FusionGroup& group : s.groups)
     if (s.terms[group.fused].active) ++report.n_fused_groups;
 
   // Write back
   for (std::size_t r = 0; r < roots.size(); ++r)
-    roots[r] = global::rebuild(s, root_nodes[r]);
+    roots[r] = rebuild(s, root_nodes[r]);
 
   return report;
 }
 
-}  // namespace sequant::opt
+}  // namespace sequant::opt::detail::global

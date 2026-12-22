@@ -7,7 +7,6 @@
 #include "processing_data.hpp"
 #include "processing_step.hpp"
 
-#include <SeQuant/core/optimize/global_optimization.hpp>
 #include <SeQuant/core/optimize/options.hpp>
 
 #include <nlohmann/json_fwd.hpp>
@@ -55,7 +54,7 @@ class OptimizationStep
   std::optional<ReplayOptions> replay_;
 
   /// Global optimization: all summands that end up in one CSE scope are
-  /// optimized jointly (see opt::global_optimize)
+  /// optimized jointly (see OptimizeOptions::global)
   struct GlobalSettings {
     opt::GlobalMethod method = opt::CoordinateDescent{};
     MergeInputs merge;

@@ -2,7 +2,7 @@
 #define SEQUANT_CORE_OPTIMIZE_GLOBAL_DETAIL_HPP
 
 #include <SeQuant/core/expr.hpp>
-#include <SeQuant/core/optimize/global_optimization.hpp>
+#include <SeQuant/core/optimize/options.hpp>
 #include <SeQuant/core/optimize/single_term_detail.hpp>
 
 #include <algorithm>
@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-/// Internals of global_optimize, shared between its translation units
+/// Internals of the global optimization, shared between its translation units
 namespace sequant::opt::detail::global {
 
 using Key = std::size_t;
@@ -234,6 +234,15 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method,
 /// sets to the best state found. \returns the cost of that state
 cost_t genetic_search(SearchState& state, const Genetic& method,
                       std::mt19937_64& rng);
+
+/// Jointly optimizes the factorization of the summands of all \p roots and
+/// replaces each root by its optimized version, which may share nodes with the
+/// input (see GlobalOptimizationOptions). \p opts.global and
+/// \p opts.idx_to_extent must be set.
+///
+/// \throws sequant::Exception if \p opts does not allow a global optimization
+GlobalOptimizationReport optimize_jointly(std::vector<ExprPtr>& roots,
+                                          const OptimizeOptions& opts);
 
 }  // namespace sequant::opt::detail::global
 

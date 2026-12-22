@@ -28,7 +28,7 @@ void SearchState::optimize_term(Term& t) {
         return opt::single_term_opt<ObjectiveFunction::DenseTimeSpace>(
             prod, opts_.idx_to_extent, subnet_cse, cost_, nullptr, &pool_);
       default:
-        throw Exception("global_optimize: unsupported objective function");
+        throw Exception("optimize: unsupported objective function");
     }
   };
   pool_.used.clear();

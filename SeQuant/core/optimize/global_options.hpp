@@ -1,15 +1,13 @@
-#ifndef SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIMIZATION_HPP
-#define SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIMIZATION_HPP
+#ifndef SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIONS_HPP
+#define SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIONS_HPP
 
-#include <SeQuant/core/expr_fwd.hpp>
-#include <SeQuant/core/optimize/options.hpp>
 #include <SeQuant/core/rational.hpp>
+#include <SeQuant/core/utility/aggregate.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <variant>
-#include <vector>
 
 namespace sequant::opt {
 
@@ -113,13 +111,23 @@ struct Genetic {
 using GlobalMethod =
     std::variant<CoordinateDescent, ProgressiveFreeze, Genetic>;
 
+/// \brief Options of the joint optimization of several expressions.
+///
+/// Set OptimizeOptions::global to jointly optimize the factorization of the
+/// summands of all expressions passed to optimize(), such that the total cost
+/// of the distinct subexpressions -- i.e. what remains after common
+/// subexpression elimination across all summands of all expressions -- is
+/// minimal. Sums nested in products stay sums (their summands take part as
+/// terms of their own), nested products are flattened. Terms with fewer than
+/// three factors are left untouched, unless fuse_permuted_terms is set: then
+/// products of two tensors are optimized as well, as they may be shared with
+/// fused terms.
+///
+/// The objective function must be additive (see ObjectiveProperties), and
+/// OptimizeOptions::term_batch_axes, OptimizeOptions::pinned and
+/// OptimizeOptions::recording must be null.
 struct GlobalOptimizationOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
-  /// Options of the underlying single-term optimization. The objective function
-  /// must be additive (see ObjectiveProperties); idx_to_extent defaults to
-  /// IndexBasis::extent().
-  OptimizeOptions optimize = {.objective_function =
-                                  ObjectiveFunction::DenseTimeSpace};
   GlobalMethod method = CoordinateDescent{};
   /// Cost of touching one element of a tensor in a memory-bound operation, in
   /// units of the objective function (for FLOPs: an operation counts as one
@@ -186,22 +194,6 @@ struct GlobalOptimizationReport {
   sequant::intmax_t cost_split_best = 0;
 };
 
-/// Jointly optimizes the factorization of the summands of all \p roots such
-/// that the total cost of the distinct subexpressions -- i.e. what remains
-/// after common subexpression elimination across all summands of all roots --
-/// is minimal. Sums nested in products stay sums (their summands take part as
-/// terms of their own), nested products are flattened. Terms with fewer than
-/// three factors are left untouched, unless
-/// GlobalOptimizationOptions::fuse_permuted_terms is set: then products of two
-/// tensors are optimized as well, as they may be shared with fused terms.
-///
-/// Each root is replaced by its optimized version.
-///
-/// \throws sequant::Exception if the objective function of the options is not
-///         additive
-GlobalOptimizationReport global_optimize(
-    std::vector<ExprPtr>& roots, const GlobalOptimizationOptions& options = {});
-
 }  // namespace sequant::opt
 
-#endif  // SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIMIZATION_HPP
+#endif  // SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIONS_HPP

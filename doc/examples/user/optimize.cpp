@@ -30,5 +30,22 @@ int main() {
 
   SEQUANT_ASSERT(optimized.is<Product>());
 
+  {
+    // start-snippet-2
+    // results whose right-hand sides are optimized jointly; the head of each
+    // is kept as it is
+    std::vector<ResultExpr> results{
+        ResultExpr(ex<Tensor>(L"R", bra{L"a_1"}, ket{L"a_2"})->as<Tensor>(),
+                   optimized->clone())};
+
+    OptimizeResults jointly = optimize_result(
+        std::move(results),
+        {.objective_function = ObjectiveFunction::DenseTimeSpace,
+         .global = opt::GlobalOptimizationOptions{}});
+    // end-snippet-2
+
+    SEQUANT_ASSERT(jointly.global.has_value());
+  }
+
   return 0;
 }

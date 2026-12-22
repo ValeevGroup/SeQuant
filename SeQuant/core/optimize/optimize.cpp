@@ -8,6 +8,7 @@
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/optimize/cost_model.hpp>
+#include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/schedule_pin.hpp>
 #include <SeQuant/core/optimize/single_term.hpp>
@@ -325,6 +326,24 @@ void relocate_records(
   session.relocate(moves);
 }
 
+/// \p sum with its summands reordered to cluster those that share
+/// intermediates, and the clusters (positions in \p sum) in emission order
+std::pair<ExprPtr, container::vector<container::vector<std::size_t>>>
+reorder_summands(Sum const& sum) {
+  // Binarize once per summand and hand the nodes to reorder() so they aren't
+  // re-built inside clusters()
+  container::vector<FullBinaryNode<EvalExpr>> nodes;
+  nodes.reserve(sum.size());
+  // per-summand binarize for ordering only; positional head doesn't escape.
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  for (auto const& s : sum.summands()) nodes.push_back(binarize(s));
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  // Same (sum, nodes) opt::reorder consumes, so the flattened cluster order
+  // equals the final summand order the reordered Sum emits.
+  auto order = opt::clusters(sum, nodes);
+  return {ex<Sum>(opt::reorder(sum, nodes)), std::move(order)};
+}
+
 /// Recursive workhorse. \p parallel_outer controls whether the (single)
 /// outermost Sum's summands are processed in parallel; nested recursive
 /// calls always run sequentially to avoid `sequant::for_each` oversubscription.
@@ -472,19 +491,8 @@ ExprPtr optimize_impl(ExprPtr const& expr, OptimizeOptions const& opts,
       return result;
     }
 
-    // Binarize once per optimized summand and hand the nodes to reorder()
-    // so they aren't re-built inside clusters(). NOTE: this runs sequentially
-    // by design -- see invariant (2) above.
-    container::vector<FullBinaryNode<EvalExpr>> nodes;
-    nodes.reserve(new_sum.size());
-    // per-summand binarize for ordering only; positional head doesn't escape.
-    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
-    for (auto const& s : new_sum.summands()) nodes.push_back(binarize(s));
-    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
-    // Same (new_sum, nodes) opt::reorder consumes, so the flattened cluster
-    // order equals the final summand order the reordered Sum emits.
-    auto const order = opt::clusters(new_sum, nodes);
-    auto result = ex<Sum>(opt::reorder(new_sum, nodes));
+    // NOTE: this runs sequentially by design -- see invariant (2) above.
+    auto const [result, order] = reorder_summands(new_sum);
     if (opts.recording)
       relocate_records(*opts.recording, new_sum, order, result->as<Sum>());
     rekey_onto(result, new_sum, order);
@@ -496,18 +504,71 @@ ExprPtr optimize_impl(ExprPtr const& expr, OptimizeOptions const& opts,
 
 }  // namespace
 
+namespace {
+
+/// Replaces every one of \p roots by its optimized version, all of them
+/// optimized jointly (opts.global must be set)
+opt::GlobalOptimizationReport optimize_jointly(std::vector<ExprPtr>& roots,
+                                               OptimizeOptions const& opts) {
+  // the output must not share nodes with the input
+  for (ExprPtr& root : roots) root = root->clone();
+  auto report = opt::detail::global::optimize_jointly(roots, opts);
+  if (opts.reorder == ReorderSum::Reorder)
+    for (ExprPtr& root : roots)
+      if (root->is<Sum>()) root = reorder_summands(root->as<Sum>()).first;
+  return report;
+}
+
+}  // namespace
+
 ExprPtr optimize(ExprPtr const& expr, OptimizeOptions opts) {
-  if (!opts.idx_to_extent) opts.idx_to_extent = default_idx_to_size();
-  return optimize_impl(expr, opts, opts.reorder == ReorderSum::Reorder,
-                       /*parallel_outer=*/true);
+  return optimize_result(expr, std::move(opts)).expr;
 }
 
 OptimizeResult optimize_result(ExprPtr const& expr, OptimizeOptions opts) {
   if (!opts.idx_to_extent) opts.idx_to_extent = default_idx_to_size();
-  OptimizeResult res;
-  res.expr = optimize_impl(expr, opts, opts.reorder == ReorderSum::Reorder,
-                           /*parallel_outer=*/true);
-  return res;
+  if (opts.global) {
+    std::vector<ExprPtr> roots{expr};
+    auto report = optimize_jointly(roots, opts);
+    return {std::move(roots.front()), std::move(report)};
+  }
+  return {optimize_impl(expr, opts, opts.reorder == ReorderSum::Reorder,
+                        /*parallel_outer=*/true)};
+}
+
+OptimizeResult optimize_result(ResultExpr const& expr, OptimizeOptions opts) {
+  return optimize_result(expr.expression(), std::move(opts));
+}
+
+OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
+                                OptimizeOptions opts) {
+  OptimizeResults result{std::move(exprs)};
+  if (!opts.global) {
+    // every Sum finishes the session, which is single-use
+    if (opts.pinned && result.results.size() > 1 &&
+        ranges::any_of(result.results, [](ResultExpr const& expr) {
+          return expr.expression()->is<Sum>();
+        }))
+      throw Exception(
+          "optimize: a pin session covers one Sum; optimize the expressions "
+          "one at a time, each with its own session");
+    for (ResultExpr& expr : result.results) optimize(expr, opts);
+    return result;
+  }
+  if (!opts.idx_to_extent) opts.idx_to_extent = default_idx_to_size();
+  std::vector<ExprPtr> roots;
+  roots.reserve(result.results.size());
+  for (ResultExpr const& expr : result.results)
+    roots.push_back(expr.expression());
+  result.global = optimize_jointly(roots, opts);
+  for (std::size_t i = 0; i < roots.size(); ++i)
+    result.results[i].expression() = std::move(roots[i]);
+  return result;
+}
+
+std::vector<ResultExpr> optimize(std::vector<ResultExpr> exprs,
+                                 OptimizeOptions opts) {
+  return optimize_result(std::move(exprs), std::move(opts)).results;
 }
 
 ResultExpr& optimize(ResultExpr& expr, OptimizeOptions opts) {

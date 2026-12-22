@@ -5,7 +5,6 @@
 #include <SeQuant/core/export/export.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/optimize/common_subexpression_elimination.hpp>
-#include <SeQuant/core/optimize/global_optimization.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 
 #include <algorithm>
@@ -68,22 +67,23 @@ static void global_optimize_cc_residuals(benchmark::State &state,
                                          opt::GlobalMethod method) {
   const std::size_t cc_rank = state.range(0);
 
-  std::vector<ExprPtr> residuals;
+  std::vector<ResultExpr> residuals;
   for (std::size_t p = 1; p <= cc_rank; ++p) {
-    residuals.push_back(bench::biorthogonal_cc_result(cc_rank, p).expression());
+    residuals.push_back(bench::biorthogonal_cc_result(cc_rank, p));
   }
 
-  opt::GlobalOptimizationOptions options;
-  options.method = method;
+  const OptimizeOptions options{
+      .objective_function = ObjectiveFunction::DenseTimeSpace,
+      .reorder = ReorderSum::NoReorder,
+      .global = opt::GlobalOptimizationOptions{.method = method}};
 
   opt::GlobalOptimizationReport report;
   for (auto _ : state) {
-    std::vector<ExprPtr> roots;
-    for (const ExprPtr &residual : residuals)
-      roots.push_back(residual->clone());
-    report = opt::global_optimize(roots, options);
+    // the input is left alone by the global optimization
+    OptimizeResults optimized = optimize_result(residuals, options);
+    report = optimized.global.value();
 
-    benchmark::DoNotOptimize(roots);
+    benchmark::DoNotOptimize(optimized.results);
   }
   state.counters["cost_standalone"] =
       report.cost_standalone.convert_to<double>();

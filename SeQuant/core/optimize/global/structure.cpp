@@ -239,7 +239,7 @@ class Collector {
     } else if (expr->is_scalar()) {
       scalars.push_back(expr);
     } else {
-      throw Exception("global_optimize: unsupported factor in a product: " +
+      throw Exception("optimize: unsupported factor in a product: " +
                       toUtf8(expr->to_latex()));
     }
   }

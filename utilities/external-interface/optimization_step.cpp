@@ -761,29 +761,31 @@ void OptimizationStep::apply_global(
     if (pool == settings.merge.size()) pool = n_pools++;
   }
 
-  opt::GlobalOptimizationOptions global_options;
-  global_options.optimize = options_;
-  global_options.method = settings.method;
-  global_options.sum_element_cost = settings.sum_element_cost;
-  global_options.share_subexpressions = settings.share_subexpressions;
-  global_options.fuse_permuted_terms = settings.fuse_permuted_terms;
+  OptimizeOptions options = options_;
+  options.global = opt::GlobalOptimizationOptions{
+      .method = settings.method,
+      .sum_element_cost = settings.sum_element_cost,
+      .share_subexpressions = settings.share_subexpressions,
+      .fuse_permuted_terms = settings.fuse_permuted_terms};
+  // the summands have been reordered by the optimization of each expression
+  options.reorder = ReorderSum::NoReorder;
 
   for (std::size_t pool = 0; pool < n_pools; ++pool) {
-    std::vector<ExprPtr> roots;
+    std::vector<ResultExpr> exprs;
     std::vector<ResultExpr *> targets;
     for (std::size_t i = 0; i < datasets.size(); ++i) {
       if (pool_of[i] != pool) continue;
       for (ResultExpr &expr : working[i].data.expressions) {
-        roots.push_back(expr.expression());
+        exprs.push_back(expr);
         targets.push_back(&expr);
       }
     }
-    if (roots.empty()) continue;
+    if (exprs.empty()) continue;
 
-    const opt::GlobalOptimizationReport report =
-        opt::global_optimize(roots, global_options);
-    for (std::size_t k = 0; k < roots.size(); ++k) {
-      targets[k]->expression() = std::move(roots[k]);
+    OptimizeResults optimized = optimize_result(std::move(exprs), options);
+    const opt::GlobalOptimizationReport &report = optimized.global.value();
+    for (std::size_t k = 0; k < targets.size(); ++k) {
+      *targets[k] = std::move(optimized.results[k]);
     }
 
     if (settings.report) {

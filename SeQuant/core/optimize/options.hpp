@@ -4,6 +4,7 @@
 #include <SeQuant/core/batch_policy.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/eval/fwd.hpp>
+#include <SeQuant/core/optimize/global_options.hpp>
 #include <SeQuant/core/utility/aggregate.hpp>
 
 #include <cstddef>
@@ -11,6 +12,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -410,6 +412,10 @@ struct OptimizeOptions {
   /// each summand is optimized on its canonicalized clone and its record is
   /// added to the session, keyed by the optimized summand's pointer. Not owned.
   opt::schedule::RecordSession* recording = nullptr;
+
+  /// If set, all expressions passed to one call of optimize() are optimized
+  /// jointly (see opt::GlobalOptimizationOptions); else each on its own.
+  std::optional<opt::GlobalOptimizationOptions> global = {};
 };
 
 /// The cost knobs (\ref CostParams) that \p opts implies for the single-term
