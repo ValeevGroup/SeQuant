@@ -196,8 +196,13 @@ class Context {
   index_space_registry() const {
     return index_basis_registry();
   }
-  /// \return true if strict bra-ket symmetry is asserted;
-  /// setting this to false (via `Context::set(AssertStrictBraKetSymmetry::No)`)
+  /// \return true if strict bra-ket symmetry is asserted: a tensor network
+  /// that builds its graph then rejects an index of a complex basis
+  /// (IndexBasis::field()) that is summed over two bra slots or two ket slots
+  /// of tensors none of which is BraKetSymmetry::Symm, since a bra slot
+  /// transforms as the complex conjugate of a ket slot. Over a real basis
+  /// any two bra and ket slots can be summed over.
+  /// Setting this to false (via `Context::set(AssertStrictBraKetSymmetry::No)`)
   /// allows arbitrary contractions of bra/ket modes as if they were aux indices.
   /// @note disabling strict bra-ket symmetry assertions is a bad idea if
   /// working with complex-valued tensors, or nonunit metric, or in general

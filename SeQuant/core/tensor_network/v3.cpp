@@ -1486,8 +1486,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
     {
       if (strict_braket_symmetry) {
         // dummy (anonymous) edges to
-        // - involve at most 2 bra and/or ket indices (if BraKetSymmetry::Symm)
-        // or 1 bra and 1 ket index
+        // - involve at most 2 bra and/or ket indices (if BraKetSymmetry::Symm
+        // or the basis of the index is real) or 1 bra and 1 ket index
         // - can involve any number of aux indices
         if (current_edge.vertex_count() > 1) {
           // ignore if named index
@@ -1519,18 +1519,24 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
               }
             }
 
-            // if braket symmetry == BraKetSymmetry::Symm there is no
-            // distinction between bra and ket, but still can have at most 2 of
-            // them total if braket symmetry != BraKetSymmetry::Symm at most 1
+            // a bra slot transforms as the complex conjugate of a ket slot,
+            // so there is no distinction between them if the basis of the
+            // index is real or one of the tensors has BraKetSymmetry::Symm;
+            // there still can be at most 2 of them in total. Else at most 1
             // bra and 1 ket can connect to aux
-            if (symm == BraKetSymmetry::Symm ? (nbra + nket > 2)
-                                             : (nbra > 1 || nket > 1)) {
+            const bool real = current_edge.idx().basis().field() == Field::Real;
+            if (symm == BraKetSymmetry::Symm || real ? (nbra + nket > 2)
+                                                     : (nbra > 1 || nket > 1)) {
               throw Exception(
                   "TensorNetworkV3: index " +
                   toUtf8(current_edge.idx().full_label()) +
-                  " is contracted between two bra slots (or two ket slots) "
-                  "of tensors without bra-ket symmetry; a contraction pairs a "
-                  "bra slot with a ket slot");
+                  (nbra + nket > 2
+                       ? " is contracted between more than two bra and ket "
+                         "slots"
+                       : " of a complex basis is contracted between two bra "
+                         "slots (or two ket slots) of tensors without bra-ket "
+                         "symmetry; a contraction pairs a bra slot with a ket "
+                         "slot"));
             }
           }
         }

@@ -587,6 +587,27 @@ TEST_CASE("tensor_network_v3", "[elements][valgrind_skip]") {
                                Symmetry::Nonsymm, BraKetSymmetry::Symm);
       REQUIRE_NOTHROW(canonicalize(h_symm * op));
 
+      // over a real basis any two bra and ket slots can be paired ...
+      {
+        auto real_ibr = mbpt::make_min_sr_spaces();
+        std::vector<std::wstring> keys;
+        for (const auto& space : *real_ibr) keys.push_back(space.base_key());
+        for (const auto& key : keys)
+          if (!key.empty()) real_ibr->field(key, Field::Real);
+        Context real_ctx = get_default_context();
+        real_ctx.set(std::move(real_ibr));
+        auto scope = set_scoped_default_context(real_ctx);
+        REQUIRE(Index(L"i_2").basis().field() == Field::Real);
+        auto h_real = ex<Tensor>(L"h", bra{L"i_2"}, ket{L"i_3"});
+        auto op_real = ex<FNOperator>(cre({L"i_1"}), ann({L"i_2"}), V);
+        REQUIRE_NOTHROW(canonicalize(h_real * op_real));
+        auto t_real = ex<Tensor>(L"t", bra{L"i_4"}, ket{L"i_3"});
+        REQUIRE_NOTHROW(canonicalize(h_real * t_real));
+        // ... but no more than two
+        auto u_real = ex<Tensor>(L"u", bra{L"i_5"}, ket{L"i_3"});
+        REQUIRE_THROWS_AS(canonicalize(h_real * t_real * u_real), Exception);
+      }
+
       // summands are canonicalized in parallel; the exception still reaches
       // the caller
       ExprPtr sum = h_ok * op + h * op;
