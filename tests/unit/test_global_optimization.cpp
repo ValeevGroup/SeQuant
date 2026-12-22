@@ -290,6 +290,22 @@ TEST_CASE("sums of permuted tensors in one product", "[optimize][global]") {
   }
 }
 
+TEST_CASE("sums that differ by a coefficient are not one sum factor",
+          "[optimize][global]") {
+  using namespace sequant;
+  OptimizeOptions opts = global_options();
+  opts.global->fuse_permuted_terms = true;
+  const auto cost_of = [&](const wchar_t* second_sum) {
+    std::vector<ExprPtr> roots{
+        deserialize(L"(A{a1;a2} + B{a1;a2}) X{a2;i1} Y{i1;i2}"),
+        deserialize(std::wstring(second_sum) + L" X{a2;i1} Y{i1;i2}")};
+    return optimize_jointly(roots, opts).cost_global;
+  };
+  // A - B is as different from A + B as C + D is
+  REQUIRE(cost_of(L"(A{a1;a2} - B{a1;a2})") ==
+          cost_of(L"(C{a1;a2} + D{a1;a2})"));
+}
+
 TEST_CASE("the sum factor of a fusion is sized by inner_pow",
           "[optimize][global][osv]") {
   using namespace sequant;

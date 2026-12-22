@@ -17,7 +17,7 @@ namespace {
 
 /// Label prefix of the placeholder tensors that stand in for the sum factors
 /// of a product during the optimization of its tensor factors. The label
-/// carries the content hash of the sum, so equal sums have equal (and
+/// carries the equality hash of the sum, so equal sums have equal (and
 /// different sums different) placeholders.
 inline constexpr std::wstring_view placeholder_prefix = L"@__global_";
 
@@ -254,7 +254,7 @@ class Collector {
       } else {
         const std::wstring label =
             std::wstring(placeholder_prefix) +
-            std::to_wstring(static_cast<std::size_t>(expr->hash_value()));
+            std::to_wstring(static_cast<std::size_t>(expr->equality_hash()));
         // the indices depend on the other factors: see make_placeholders
         deferred.emplace_back(tensors.size(), subs.size());
         tensors.push_back(nullptr);
