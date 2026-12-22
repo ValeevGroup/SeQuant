@@ -86,11 +86,11 @@ std::vector<std::size_t> MergeInputs::assign(
 
       const std::size_t group = it - groups.begin();
       if (group_of[i] != none && group_of[i] != group) {
-        throw Exception(
-            "Input '" + std::string(datasets[i].associated_ids.front()) +
-            "' matches multiple merge_inputs groups of " + std::string(step) +
-            ": '" + describe_group(groups[group_of[i]]) + "' and '" +
-            describe_group(groups[group]) + "'");
+        throw Exception("Input '" + std::string(datasets[i].display_id()) +
+                        "' matches multiple merge_inputs groups of " +
+                        std::string(step) + ": '" +
+                        describe_group(groups[group_of[i]]) + "' and '" +
+                        describe_group(groups[group]) + "'");
       }
       group_of[i] = group;
     }

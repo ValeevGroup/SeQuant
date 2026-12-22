@@ -227,11 +227,7 @@ class OneByOneProcessingStep
   {
     // Data that is only part of a group (e.g. passed on by a step that merges
     // its inputs but found nothing to merge) has no individual ID
-    SEQUANT_ASSERT(!input.associated_ids.empty() ||
-                   !input.associated_group_ids.empty());
-    const std::string_view display_id = input.associated_ids.empty()
-                                            ? input.associated_group_ids.front()
-                                            : input.associated_ids.front();
+    const std::string_view display_id = input.display_id();
 
     auto guarded = [&](auto &&process) -> std::size_t {
       try {

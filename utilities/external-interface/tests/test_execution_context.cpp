@@ -259,3 +259,19 @@ TEST_CASE("ExecutionContext working copies", "[extint]") {
     REQUIRE_NOTHROW(ctx.get_data("input.0"));
   }
 }
+
+TEST_CASE("ExecutionContext::Data::display_id", "[extint]") {
+  ProcessingData data = expr_data();
+  ExecutionContext::Data<ProcessingData> entry{.data = data};
+
+  SECTION("individual IDs take precedence") {
+    entry.associated_ids = {"input.0"};
+    entry.associated_group_ids = {"both"};
+    REQUIRE(entry.display_id() == "input.0");
+  }
+
+  SECTION("data that is only part of a group is named by the group") {
+    entry.associated_group_ids = {"both"};
+    REQUIRE(entry.display_id() == "both");
+  }
+}

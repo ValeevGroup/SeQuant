@@ -616,8 +616,6 @@ std::size_t OptimizationStep::run(std::string_view step_id,
   for (std::string_view input : inputs) {
     for (const ExecutionContext::Data<ProcessingData> &current :
          ctx.get_data(input)) {
-      SEQUANT_ASSERT(!current.associated_ids.empty());
-
       try {
         working.push_back(ctx.working_copy<ExpressionData>(current));
 
@@ -626,8 +624,7 @@ std::size_t OptimizationStep::run(std::string_view step_id,
         }
       } catch (const std::exception &e) {
         throw Exception("Error in " + kind() + " on input " +
-                        std::string(current.associated_ids.front()) + ": " +
-                        e.what());
+                        std::string(current.display_id()) + ": " + e.what());
       }
 
       input_data.push_back(current);
@@ -834,8 +831,7 @@ std::size_t OptimizationStep::run_global(
       }
     } catch (const std::exception &e) {
       throw Exception("Error in " + kind() + " on input " +
-                      std::string(datasets[i].associated_ids.front()) + ": " +
-                      e.what());
+                      std::string(datasets[i].display_id()) + ": " + e.what());
     }
   }
 
