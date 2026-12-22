@@ -407,8 +407,6 @@ set(SeQuant_symb_src
         SeQuant/core/op.hpp
         SeQuant/core/options.cpp
         SeQuant/core/options.hpp
-        SeQuant/core/permuted_factoring.cpp
-        SeQuant/core/permuted_factoring.hpp
         SeQuant/core/io/serialization/serialization.cpp
         SeQuant/core/io/serialization/serialization.hpp
         SeQuant/core/io/serialization/v1/ast.cpp
@@ -575,6 +573,8 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/fusion.hpp
         SeQuant/core/optimize/name_recycling.hpp
         SeQuant/core/optimize/options.hpp
+        SeQuant/core/optimize/permuted_factoring.cpp
+        SeQuant/core/optimize/permuted_factoring.hpp
         SeQuant/core/optimize/optimize.cpp
         SeQuant/core/optimize/optimize.hpp
         SeQuant/core/optimize/schedule_pin.cpp

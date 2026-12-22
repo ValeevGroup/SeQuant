@@ -136,7 +136,7 @@ annealing, is no longer hot) or after ``max_iterations``. The state with the low
 Fusion
 ------
 
-*Finding groups* (``find_permuted_term_groups``, ``permuted_factoring.hpp``): for every sum, the summands that are flat products of tensors are
+*Finding groups* (``find_permuted_term_groups``, ``optimize/permuted_factoring.hpp``): for every sum, the summands that are flat products of tensors are
 examined (a summand that was factorized already enters in its flat form). Every tensor of such a product is a candidate: the product of the remaining
 factors is canonicalized as a tensor network (``TensorNetworkV3``) and hashed together with a key built from the candidate's label and the external indices; candidates whose
 remainders are isomorphic (checked, not only hashed) form a group. A tensor with bra-ket symmetry may enter with bra and ket exchanged. The

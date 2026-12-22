@@ -4,7 +4,7 @@
 
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
-#include <SeQuant/core/permuted_factoring.hpp>
+#include <SeQuant/core/optimize/permuted_factoring.hpp>
 
 #include <algorithm>
 

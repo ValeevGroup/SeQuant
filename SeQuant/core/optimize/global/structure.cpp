@@ -2,7 +2,7 @@
 #include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
-#include <SeQuant/core/permuted_factoring.hpp>
+#include <SeQuant/core/optimize/permuted_factoring.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 

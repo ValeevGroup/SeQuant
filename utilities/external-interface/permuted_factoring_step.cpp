@@ -5,7 +5,7 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/serialization/serialization.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
-#include <SeQuant/core/permuted_factoring.hpp>
+#include <SeQuant/core/optimize/permuted_factoring.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/string.hpp>
 

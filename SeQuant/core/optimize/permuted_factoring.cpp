@@ -1,4 +1,4 @@
-#include <SeQuant/core/permuted_factoring.hpp>
+#include <SeQuant/core/optimize/permuted_factoring.hpp>
 
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/context.hpp>
