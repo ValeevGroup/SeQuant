@@ -1044,10 +1044,13 @@ struct InlineContext {
     if (it == by_label_.end()) return std::nullopt;
     auto const matched = [&](std::size_t k, bool swapped) {
       Tensor const& head = heads_[k];
+      // the variances of the head's slots as the leaf spells them
+      SlotVariances head_variances = head.slot_variances();
+      if (swapped) std::swap(head_variances.bra, head_variances.ket);
       if (leaf.symmetry() != head.symmetry() ||
           leaf.braket_symmetry() != head.braket_symmetry() ||
           leaf.column_symmetry() != head.column_symmetry() ||
-          leaf.slot_variances() != head.slot_variances())
+          leaf.slot_variances() != head_variances)
         throw Exception(
             "inline: leaf " + toUtf8(io::serialization::to_string(leaf)) +
             " names head " + toUtf8(io::serialization::to_string(head)) +
