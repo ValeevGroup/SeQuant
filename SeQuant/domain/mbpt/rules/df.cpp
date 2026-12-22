@@ -57,7 +57,8 @@ ExprPtr density_fit(ExprPtr const& expr, IndexSpace aux_space,
 
   auto process_tensor = [&](const Tensor& tensor,
                             std::size_t idx_ordinal) -> ExprPtr {
-    if (tensor.label() == tensor_label && tensor.bra_net_rank() == 2 &&
+    if (tensor.label() == tensor_label && tensor.bra_rank() == 2 &&
+        tensor.ket_rank() == 2 && tensor.bra_net_rank() == 2 &&
         tensor.ket_net_rank() == 2 && tensor.aux_rank() == 0) {
       return density_fit_impl(tensor, Index(aux_space, idx_ordinal),
                               factor_label);

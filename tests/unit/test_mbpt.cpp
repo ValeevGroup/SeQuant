@@ -2332,6 +2332,13 @@ SECTION("rules") {
 
       REQUIRE_THAT(actual, EquivalentTo(expected));
     }
+
+    // only a tensor with 2 bra and 2 ket slots, none of them empty, is fit
+    const auto sparse =
+        ex<Tensor>(L"g", bra{Index(L"i_1"), Index(), Index(L"i_2")},
+                   ket{Index(L"a_1"), Index(L"a_2"), Index()});
+    REQUIRE(sparse->as<Tensor>().bra_net_rank() == 2);
+    REQUIRE(mbpt::density_fit(sparse, aux_space(), L"g", L"B") == sparse);
   }
 
   SECTION("tensor-hypercontract") {

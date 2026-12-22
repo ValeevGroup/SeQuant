@@ -21,7 +21,9 @@ namespace sequant::mbpt {
 /// \param expr The expression to be density-fit.
 /// \param aux_space The index space representing the auxiliary indices
 /// introduced through the decomposition.
-/// \param tensor_label The label off the tensor that shall be decomposed
+/// \param tensor_label The label of the tensor that shall be decomposed; only
+/// a tensor with 2 bra and 2 ket slots, none of them empty, and no auxiliary
+/// slots is decomposed
 /// \param factor_label The label of the rank-3 tensors used in the
 /// decomposition.
 /// \return The density-fitted expression (potentially unchanged,
