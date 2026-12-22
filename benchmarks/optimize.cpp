@@ -28,14 +28,17 @@ namespace {
 
 /// Extents of a molecular calculation: the default registry gives every space
 /// the same one, which makes the costs of most contraction orders tie
+/// @note Kept trivial as the optimizer calls it in its inner loop
 std::size_t extent(const Index &index) {
-  const IndexSpace &space = index.space();
-  if (space.base_key() == L"Κ" || space.base_key() == L"L") {
-    return 600;
+  switch (index.space().base_key().front()) {
+    case L'i':
+      return 20;
+    case L'Κ':
+    case L'L':
+      return 600;
+    default:
+      return 200;
   }
-  return get_default_context().index_basis_registry()->is_pure_occupied(space)
-             ? 20
-             : 200;
 }
 
 /// Makes the auxiliary spaces of the factorizations known while in scope
