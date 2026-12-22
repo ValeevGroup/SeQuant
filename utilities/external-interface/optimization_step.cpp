@@ -219,10 +219,31 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
             throw Exception("Option 'max_iterations' of method '" +
                             method_name + "' for " + name +
                             " must be an unsigned integer");
+          } else if (k == "block_moves" && v.is_object()) {
+            // the options of the block moves, which are enabled by them
+            method.block_moves = true;
+            for (const auto &[bk, bv] : v.items()) {
+              if (bk != "subnetworks" || !bv.is_string() ||
+                  (bv.get<std::string>() != "already_computed" &&
+                   bv.get<std::string>() != "all_shared")) {
+                throw Exception(
+                    "Option 'block_moves' of method '" + method_name +
+                    "' for " + name +
+                    " must be a boolean or an object with the key "
+                    "'subnetworks' set to 'already_computed' or 'all_shared'");
+              }
+              method.block_move_options.subnetworks =
+                  bv.get<std::string>() == "all_shared"
+                      ? opt::BlockMoveOptions::Subnetworks::AllShared
+                      : opt::BlockMoveOptions::Subnetworks::AlreadyComputed;
+            }
           } else if (k == "block_moves" || k == "monotone") {
             if (!v.is_boolean()) {
               throw Exception("Option '" + k + "' of method '" + method_name +
-                              "' for " + name + " must be a boolean");
+                              "' for " + name +
+                              (k == "block_moves"
+                                   ? " must be a boolean or an object"
+                                   : " must be a boolean"));
             }
             (k == "block_moves" ? method.block_moves : method.monotone) =
                 v.get<bool>();

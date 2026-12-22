@@ -3,6 +3,7 @@
 
 #include "canonicalize_step.hpp"
 #include "dependency_step.hpp"
+#include "optimization_step.hpp"
 #include "read_input_step.hpp"
 #include "simplify_step.hpp"
 #include "to_export_tree_step.hpp"
@@ -193,4 +194,23 @@ TEST_CASE("dependencies step", "[extint]") {
     REQUIRE(std::ranges::find(data.entries[1].dependencies, producer_id) !=
             data.entries[1].dependencies.end());
   }
+}
+
+TEST_CASE("optimize step: options of the block moves", "[extint]") {
+  const auto set = [](const json &block_moves) {
+    OptimizationStep step;
+    step.set_options(json{
+        {"objective", "DenseFLOPs"},
+        {"global",
+         {{"method",
+           {{"name", "coordinate_descent"}, {"block_moves", block_moves}}}}}});
+  };
+
+  REQUIRE_NOTHROW(set(true));
+  REQUIRE_NOTHROW(set(false));
+  REQUIRE_NOTHROW(set(json{{"subnetworks", "already_computed"}}));
+  REQUIRE_NOTHROW(set(json{{"subnetworks", "all_shared"}}));
+  REQUIRE_THROWS_AS(set(json{{"subnetworks", "all"}}), Exception);
+  REQUIRE_THROWS_AS(set(json{{"nets", "all_shared"}}), Exception);
+  REQUIRE_THROWS_AS(set("all_shared"), Exception);
 }

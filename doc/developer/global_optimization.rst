@@ -133,6 +133,13 @@ id: the terms that contain the net as a candidate block but do not compute it ar
 total dropped. If fusion is enabled, every group gets a *fusion move* (below). The sweep loop ends when a sweep changes nothing (and, with
 annealing, is no longer hot) or after ``max_iterations``. The state with the lowest total at the end of a sweep (stage 1 included) is restored and returned.
 
+By default (``BlockMoveOptions::Subnetworks::AlreadyComputed``) a block move is only tried for a net that at least one term computes already. A saving
+that needs several terms to switch together while none computes the net, and none gains by switching alone, is therefore missed. Take ``A B C`` and
+``D B C``, which alone are cheapest as ``(A B) C`` and ``(D B) C`` at 1600 operations each, while ``B C`` computed once (1000) and used by both
+(800 each) costs 2600 in total: no single term switches, because the first to do so pays for ``B C`` alone, and no term computes ``B C`` to begin with.
+``BlockMoveOptions::Subnetworks::AllShared`` tries a move for every shared net, which finds such savings. It is not the default because it re-optimizes
+all the terms that have a net for each of them, which is expensive for large expressions.
+
 Fusion
 ------
 

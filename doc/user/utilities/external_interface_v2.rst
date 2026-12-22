@@ -923,7 +923,9 @@ labels given in :code:`index_spaces`:
    * - :code:`method`
      - Name of the method, or an object with the method's options and its name as :code:`name`. :code:`coordinate_descent`: repeatedly
        re-factorizes one summand given what all others compute (options: :code:`max_iterations` (10), :code:`block_moves` (true: also try to contract
-       a subnetwork shared by several summands as a block in all of them), :code:`monotone` (false: only keep changes that lower the total cost),
+       a subnetwork shared by several summands, and computed by at least one of them, as a block in all of them; an object
+       :code:`{"subnetworks": "already_computed" | "all_shared"}` enables the moves as well and with :code:`all_shared` also tries subnetworks that
+       no summand computes yet, which finds more but is more expensive), :code:`monotone` (false: only keep changes that lower the total cost),
        :code:`temperature` (enables simulated annealing, in percent), :code:`cooling` (0.7, in (0, 1]) and :code:`seed`).
        :code:`progressive_freeze`: fixes the summands one after the other, most expensive first (Hartono et al., ICCS 2006,
        `doi:10.1007/11758501_39 <https://doi.org/10.1007/11758501_39>`_; option :code:`max_candidates`). :code:`genetic`: genetic algorithm

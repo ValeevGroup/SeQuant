@@ -414,6 +414,37 @@ TEST_CASE("progressive freezing", "[optimize][global]") {
   }
 }
 
+TEST_CASE("block moves of subnetworks that no term computes",
+          "[optimize][global]") {
+  using namespace sequant;
+
+  // Alone, each term is cheapest as (A B) C and (D B) C, respectively
+  // (1600 against 1800 operations). Sharing B C costs 1000 + 800 + 800
+  // operations in total, less than the 3200 of the two terms on their own, but
+  // no single term gains by switching, and none computes B C to begin with.
+  const auto run = [](opt::BlockMoveOptions::Subnetworks subnetworks) {
+    std::vector<ExprPtr> roots{deserialize(L"A{i1;a1} B{a1;a2} C{a2;i2}"),
+                               deserialize(L"D{i3;a1} B{a1;a2} C{a2;i2}")};
+    OptimizeOptions opts = global_options();
+    opts.objective_function = ObjectiveFunction::DenseFLOPs;
+    opts.idx_to_extent = [](const Index& ix) -> std::size_t {
+      const auto label = ix.label();
+      return label == L"i1" || label == L"i3" ? 8 : 10;
+    };
+    opt::CoordinateDescent method;
+    method.block_move_options.subnetworks = subnetworks;
+    opts.global->method = method;
+    optimize_jointly(roots, opts);
+    return std::pair{has_block(roots[0], L"B", L"C"),
+                     has_block(roots[1], L"B", L"C")};
+  };
+
+  REQUIRE(run(opt::BlockMoveOptions::Subnetworks::AlreadyComputed) ==
+          std::pair{false, false});
+  REQUIRE(run(opt::BlockMoveOptions::Subnetworks::AllShared) ==
+          std::pair{true, true});
+}
+
 TEST_CASE("simulated annealing", "[optimize][global]") {
   using namespace sequant;
 

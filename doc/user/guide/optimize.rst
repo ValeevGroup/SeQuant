@@ -106,9 +106,12 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
   Every summand starts from its own optimum, given what the summands before it compute. Then the summands are re-optimized one after the other
   against what *all* the others compute (which is free for them), until a sweep changes nothing or ``max_iterations`` sweeps were done. Options:
 
-  - ``block_moves`` (true): after each sweep, a subnetwork that several summands contain but do not all compute is made a block in all of them
-    at once, which is kept only if the total cost drops. This finds improvements that no summand finds on its own, because each prefers its own
-    contraction order.
+  - ``block_moves`` (true): after each sweep, a subnetwork that several summands contain, at least one of them computes already, and not all
+    compute is made a block in all of them at once, which is kept only if the total cost drops. This finds improvements that no summand finds on its
+    own, because each prefers its own contraction order. ``block_move_options`` (:class:`sequant::opt::BlockMoveOptions`) selects which
+    subnetworks the moves are tried for: with ``Subnetworks::AllShared`` also those that no summand computes yet (a saving that needs several
+    summands to switch at once and that none of them gains from alone is found then), at the price of one move, which re-optimizes all the summands
+    concerned, per shared subnetwork. Off by default for that reason.
   - ``monotone`` (false): a new factorization of a summand is kept only if the *total* cost drops (by default it is kept if it is cheaper for the
     summand given what the others compute, which can make other summands more expensive). Guarantees termination.
   - ``temperature``, ``cooling``, ``seed``: simulated annealing (Metropolis acceptance, N. Metropolis et al., J. Chem. Phys. 21, 1087 (1953),

@@ -11,6 +11,26 @@
 
 namespace sequant::opt {
 
+/// \brief Options of the block moves of CoordinateDescent
+struct BlockMoveOptions {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// The subnetworks (contractions of some of the factors of a summand) that a
+  /// block move is tried for. Only subnetworks that several summands can
+  /// contain are shared at all.
+  enum class Subnetworks {
+    /// Those that at least one summand computes already. A summand that does
+    /// not is then made to compute it too, if that lowers the total cost.
+    AlreadyComputed,
+    /// Every shared subnetwork, including those that no summand computes yet.
+    /// This finds savings that need several summands to switch at once while
+    /// none of them gains by switching alone, but tries a move (that
+    /// re-optimizes all the summands it concerns) for each shared subnetwork,
+    /// which can be expensive for large expressions.
+    AllShared
+  };
+  Subnetworks subnetworks = Subnetworks::AlreadyComputed;
+};
+
 /// \brief Global optimization method: coordinate descent over the summands.
 ///
 /// Every summand starts from its own optimum. Then the summands are
@@ -28,6 +48,8 @@ struct CoordinateDescent {
   /// make a subnetwork shared by several summands a block in all of them at
   /// once (accepted only if the total cost decreases)
   bool block_moves = true;
+  /// What the block moves (if enabled) are tried for
+  BlockMoveOptions block_move_options = {};
   /// Whether a re-factorization of a single term is only kept if the total
   /// cost decreases (rather than only the cost of this term given what the
   /// others compute). Guarantees termination.

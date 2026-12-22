@@ -9,9 +9,12 @@ namespace {
 
 /// Block move: contracts the subnetwork \p net as one block in every term that
 /// has it among its factors but does not compute it, and keeps that only if the
-/// total cost decreases. \returns whether the move was kept
+/// total cost decreases. Unless \p options allow all shared subnetworks, the
+/// move requires that at least one term computes \p net already. \returns
+/// whether the move was kept
 bool block_move(SearchState& state, std::size_t net,
-                const std::vector<std::size_t>& candidates) {
+                const std::vector<std::size_t>& candidates,
+                const BlockMoveOptions& options) {
   Structure& s = state.structure();
   std::vector<std::size_t> targets;
   for (std::size_t ti : candidates) {
@@ -22,7 +25,10 @@ bool block_move(SearchState& state, std::size_t net,
                     [net](const SubnetPool::Entry& e) { return e.net == net; });
     if (!has) targets.push_back(ti);
   }
-  if (targets.empty() || targets.size() == candidates.size()) return false;
+  if (targets.empty()) return false;
+  if (options.subnetworks == BlockMoveOptions::Subnetworks::AlreadyComputed &&
+      targets.size() == candidates.size())
+    return false;
 
   const cost_t old_total = state.total();
   state.start_journal();
@@ -61,7 +67,7 @@ bool block_move(SearchState& state, std::size_t net,
 
 /// Tries the block moves of all shared subnetworks, the most widely shared
 /// first. \returns the number of moves that were kept
-std::size_t block_moves(SearchState& state) {
+std::size_t block_moves(SearchState& state, const BlockMoveOptions& options) {
   std::vector<std::pair<std::size_t, const std::vector<std::size_t>*>> order;
   for (const auto& [net, terms] : state.net_terms())
     order.emplace_back(net, &terms);
@@ -72,7 +78,7 @@ std::size_t block_moves(SearchState& state) {
   });
   std::size_t kept = 0;
   for (const auto& [net, terms] : order)
-    if (block_move(state, net, *terms)) ++kept;
+    if (block_move(state, net, *terms, options)) ++kept;
   return kept;
 }
 
@@ -175,7 +181,7 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method,
       }
     }
     if (method.block_moves) {
-      const std::size_t kept = block_moves(state);
+      const std::size_t kept = block_moves(state, method.block_move_options);
       changed += kept;
       report.n_block_moves += kept;
     }
