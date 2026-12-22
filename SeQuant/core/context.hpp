@@ -395,6 +395,9 @@ class Context {
   };
 
   friend bool operator==(const Context& ctx1, const Context& ctx2);
+  friend IndexBasis default_registry_resolved(const IndexBasis& basis);
+  friend bool default_registry_is_projection_on_own_basis(const IndexBasis& b1,
+                                                          const IndexBasis& b2);
 
   /// replaces the canonicalization configuration by a copy owned by this
   /// @return the copy, for the caller to modify
@@ -547,6 +550,11 @@ get_default_index_space_registry(Statistics s = Statistics::Arbitrary) {
 /// which carries a named basis instance's name, extent, metric and field;
 /// @p basis if there is no such registry
 IndexBasis default_registry_resolved(const IndexBasis& basis);
+
+/// @return IndexBasisRegistry::is_projection_on_own_basis() of the registry
+/// of get_default_index_basis_registry(); false if there is no such registry
+bool default_registry_is_projection_on_own_basis(const IndexBasis& b1,
+                                                 const IndexBasis& b2);
 
 /// @brief sets default Context for the given Statistics
 /// @param ctx Context object

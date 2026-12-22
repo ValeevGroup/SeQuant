@@ -86,7 +86,9 @@ void add_fermi_spin(IndexBasisRegistry& ibr) {
 namespace {
 
 /// @throw Exception, naming @p caller, if a label of @p bases is registered
-/// in @p ibr or @p instance of its space is named there
+/// in @p ibr, or @p instance is named there over its space, a space that
+/// includes it or one it includes: the new basis and that one would then be
+/// a basis and its part
 void require_unregistered(
     const IndexBasisRegistry& ibr, const char* caller,
     const container::svector<std::pair<std::wstring, IndexSpace>>& bases,
@@ -95,11 +97,23 @@ void require_unregistered(
     if (ibr.contains(label))
       throw Exception(std::string(caller) + ": the label '" + toUtf8(label) +
                       "' is already registered");
-    if (auto taken = ibr.basis_label(IndexBasis{space, instance}))
-      throw Exception(std::string(caller) + ": instance " +
-                      std::to_string(instance) + " of space " +
-                      toUtf8(space.base_key()) + " is already named '" +
-                      toUtf8(*taken) + "'");
+    for (const auto& [taken, basis] : ibr.bases()) {
+      if (basis.basis_instance() != instance) continue;
+      if (basis.space() == space)
+        throw Exception(std::string(caller) + ": instance " +
+                        std::to_string(instance) + " of space " +
+                        toUtf8(space.base_key()) + " is already named '" +
+                        toUtf8(taken) + "'");
+      const bool part = includes(basis.space(), space);
+      if (part || includes(space, basis.space()))
+        throw Exception(std::string(caller) + ": instance " +
+                        std::to_string(instance) + " is already named '" +
+                        toUtf8(taken) + "' over the space " +
+                        toUtf8(basis.space().base_key()) + ", which " +
+                        (part ? "includes" : "is included in") + " the space " +
+                        toUtf8(space.base_key()) + " of '" + toUtf8(label) +
+                        "': one would be a part of the other");
+    }
   }
 }
 
@@ -169,9 +183,20 @@ void add_ao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
     if (vbs)  // VABS+ = VBS+ + ABS
       bases.emplace_back(L"Ρ", union_space(L"Ρ", vbs_plus, abs_space));
   }
-  require_unregistered(*ibr, "add_ao_basis", bases, instance);
-  for (const auto& [label, space] : bases)
-    ibr->add(label, space, instance, {.metric = IndexBasisMetric::General});
+  // each basis is an instance of its own: with one instance an AO basis
+  // would be the part of the union bases in its space, i.e. the other AOs of
+  // a union would have no overlap with that space
+  using instance_type = IndexBasis::instance_type;
+  const auto last = static_cast<instance_type>(bases.size() - 1);
+  if (instance < std::numeric_limits<instance_type>::min() + last)
+    throw Exception("add_ao_basis: instance " + std::to_string(instance) +
+                    " leaves no room below it for the instances of the " +
+                    std::to_string(bases.size()) + " AO bases");
+  for (instance_type i = 0; i <= last; ++i)
+    require_unregistered(*ibr, "add_ao_basis", {bases[i]}, instance - i);
+  for (instance_type i = 0; i <= last; ++i)
+    ibr->add(bases[i].first, bases[i].second, instance - i,
+             {.metric = IndexBasisMetric::General});
 }
 
 void add_ao_spaces(std::shared_ptr<IndexBasisRegistry>& ibr,
@@ -198,7 +223,15 @@ void add_pao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
   if (label == followed)
     throw Exception("add_pao_basis: '" + toUtf8(label) +
                     "' is the label of the AO basis the PAO bases follow");
-  const auto uocc_type = ibr->particle_space(/* nulltype_ok = */ false);
+  // the PAOs have the orbitals that the reference occupies projected out, so
+  // they span the particle space less any part of it that the reference
+  // occupies (the active orbitals of a multireference convention)
+  const auto particle_type = ibr->particle_space(/* nulltype_ok = */ false);
+  const auto uocc_type = particle_type.xOr(particle_type.intersection(
+      ibr->reference_occupied_space(/* nulltype_ok = */ true)));
+  if (!uocc_type)
+    throw Exception(
+        "add_pao_basis: the reference occupies all of the particle space");
   container::svector<std::pair<std::wstring, IndexSpace>> bases;
   bases.emplace_back(label, ibr->retrieve_space(uocc_type, spin_any));
   for (const auto spin : {Spin::alpha, Spin::beta})
@@ -210,6 +243,11 @@ void add_pao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
     if (followed != L"μ")
       throw Exception("add_pao_basis: the AO basis '" + toUtf8(followed) +
                       "' the PAO bases follow is not registered");
+    // else the PAOs would be the part of the AO basis in the particle space
+    if (spec.instance == default_ao_basis_instance)
+      throw Exception("add_pao_basis: instance " +
+                      std::to_string(spec.instance) +
+                      " is that of the AO basis 'μ' the PAO bases follow");
     add_ao_basis(ibr, spin_any);
     registered_ao = true;
   } else if (!ibr->retrieve(followed).has_basis_instance())

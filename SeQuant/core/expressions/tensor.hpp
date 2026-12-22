@@ -1292,17 +1292,24 @@ inline ExprPtr make_kronecker(const Index &bra_index, const Index &ket_index) {
 /// @return true if an overlap between @p bra and @p ket is a Kronecker delta:
 /// the indices are in one orthonormal basis, i.e. have the same protoindices
 /// (compared in order, as by Index::operator==; symmetric ones are kept
-/// sorted), are not in two different basis instances, and neither basis has
-/// a general metric (IndexBasis::metric())
+/// sorted), are not in two different basis instances, neither basis has
+/// a general metric (IndexBasis::metric()), and neither is the own basis of
+/// a space in which the other, a named basis instance, has no registered
+/// part (IndexBasisRegistry::is_projection_on_own_basis())
+/// @note the last condition is a relation between spaces, which only a
+/// registry records: it is read from the registry of the default Context, so
+/// the result holds for that Context only
 inline bool is_kronecker_equivalent(const Index &bra, const Index &ket) {
   return bra.proto_indices() == ket.proto_indices() &&
          !different_instances(bra.basis(), ket.basis()) &&
          bra.basis().metric() == IndexBasisMetric::Unit &&
-         ket.basis().metric() == IndexBasisMetric::Unit;
+         ket.basis().metric() == IndexBasisMetric::Unit &&
+         !default_registry_is_projection_on_own_basis(bra.basis(), ket.basis());
 }
 
 /// @return the identity between @p bra and @p ket: their Kronecker delta if
-/// is_kronecker_equivalent(bra, ket), else their overlap
+/// is_kronecker_equivalent(bra, ket), else their overlap; like that
+/// function, it reads the registry of the default Context
 inline ExprPtr make_identity(const Index &bra, const Index &ket) {
   return is_kronecker_equivalent(bra, ket) ? make_kronecker(bra, ket)
                                            : make_overlap(bra, ket);

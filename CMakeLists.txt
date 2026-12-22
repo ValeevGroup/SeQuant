@@ -391,6 +391,8 @@ set(SeQuant_symb_src
         SeQuant/core/basis.hpp
         SeQuant/core/index_basis_registry.cpp
         SeQuant/core/index_basis_registry.hpp
+        SeQuant/core/index_projection.cpp
+        SeQuant/core/index_projection.hpp
         SeQuant/core/index_space_registry.hpp
         SeQuant/core/interval.hpp
         SeQuant/core/io/concepts.hpp

@@ -12,6 +12,7 @@
 #include <SeQuant/core/op.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/utility/expr.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/string.hpp>
 #include <SeQuant/core/utility/timer.hpp>
 #include <SeQuant/core/wick.hpp>
@@ -378,6 +379,48 @@ TEST_CASE("mbpt multireference regressions", "[mbpt]") {
           tensor::ref_av(deserialize(L"x{;;I_2} * ã{I_1;I_2}")),
           EquivalentTo(L"x{;;I_2} * γ{u_1;u_2} * δ{I_1;u_1} * δ{u_2;I_2}"));
     }
+  }
+
+  SECTION("an RDM index restricted to the active space keeps its basis") {
+    // instance 1 of I, and I_5 with a proto index: their parts in the active
+    // space are the same instance, with the same proto index
+    const auto& ibr = *get_default_context().index_basis_registry();
+    const IndexBasis I1{ibr.retrieve_space(L"I"), 1};
+    const Index i4(I1, 4), i5(I1, 5, {Index(L"I_9")}), i6(I1, 6);
+    const auto r = tensor::ref_av(ex<Tensor>(L"f", bra{i4}, ket{i5}) *
+                                  ex<FNOperator>(cre{i6}, ann{i5}));
+    INFO(toUtf8(serialize(r)));
+    std::size_t protoindexed = 0;
+    for (const auto& idx : get_used_indices(r)) {
+      if (idx == Index(L"I_9")) continue;
+      CHECK(idx.basis().basis_instance() == 1);
+      if (idx.has_proto_indices()) {
+        ++protoindexed;
+        CHECK(idx.proto_indices() == i5.proto_indices());
+        CHECK(idx.space() == ibr.retrieve_space(L"u"));
+      }
+    }
+    CHECK(protoindexed == 1);
+  }
+
+  SECTION("an RDM index in a basis with no part in the active space") {
+    // the AO basis μ is named over p only: an AO index is projected on the
+    // own basis of the active space, and keeps its label outside the RDM
+    auto ibr = make_mr_spaces();
+    add_ao_basis(ibr, Spin::any);
+    auto ao_ctx = get_default_context();
+    ao_ctx.set(std::move(ibr));
+    auto ao_resetter = set_scoped_default_context(ao_ctx);
+    const Index m1(L"μ_1"), m2(L"μ_2");
+    ExprPtr r;
+    REQUIRE_NOTHROW(r = tensor::ref_av(ex<Tensor>(L"f", bra{m1}, ket{m2}) *
+                                       ex<FNOperator>(cre{m1}, ann{m2})));
+    CHECK(serialize(r) ==
+          L"γ{u_1;u_2}:N-C-S * f{μ_2;μ_1}:N-N-N * "
+          L"s{μ_1;u_1}:N-C-S * s{u_2;μ_2}:N-C-S");
+    // an index in the bra and the ket of the RDM cannot be projected once
+    CHECK_THROWS_AS(tensor::ref_av(ex<FNOperator>(cre{m1}, ann{m1})),
+                    Exception);
   }
 
   SECTION("named indices must include every external bra/ket index") {

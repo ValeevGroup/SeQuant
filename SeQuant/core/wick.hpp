@@ -8,6 +8,7 @@
 #include <SeQuant/core/algorithm.hpp>
 #include <SeQuant/core/density.hpp>
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/index_projection.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/logger.hpp>
 #include <SeQuant/core/math.hpp>
@@ -1794,9 +1795,11 @@ class WickTheorem {
     // intersection with the hole/particle spaces (l = L ∩ H, r = R ∩ P)
     // before adding the contraction result, i.e. overlap:
     // - both pure (L ⊆ H and R ⊆ P): result = s(L,R)
-    // - neither pure: result = δ(L,l) s(s,r) δ(R,r)
+    // - neither pure: result = δ(L,l) s(l,r) δ(R,r)
     // - only L ⊆ H: result = s(L,r) δ(R,r)
-    // - only R ⊆ P: result = δ(L,l) s(s,R)
+    // - only R ⊆ P: result = δ(L,l) s(l,R)
+    // where δ(L,l) is the overlap s(L,l) if the basis of L has no part in
+    // the subspace (see detail::projected_on())
     // N.B. This is a simplified version of the reality, since qp character
     // depends on the Op's action, so the H/P depend on whether left/right is
     // a creator/annihilator
@@ -1821,13 +1824,8 @@ class WickTheorem {
       }
     }
 
-    // the projection of an index onto the quasiparticle space is in the
-    // index's own basis instance: a subset of a basis is still that basis
     auto project = [&](const Index &idx) {
-      return Index::make_tmp_index(
-          ibr->resolve(
-              IndexBasis(qpspace_common, idx.basis().basis_instance())),
-          idx.proto_indices(), idx.symmetric_proto_indices());
+      return detail::tmp_projected_on(*ibr, qpspace_common, idx);
     };
 
     std::optional<Index> left_qp_idx;
@@ -1856,9 +1854,11 @@ class WickTheorem {
                                           ket_qp_idx_opt.value_or(ket_idx),
                                           left_is_ann, vacuum));
       if (!bra_is_pure)
-        result->append(1, make_kronecker(bra_idx, *bra_qp_idx_opt));
+        result->append(
+            1, detail::projection_relation(*ibr, bra_idx, *bra_qp_idx_opt));
       if (!ket_is_pure)
-        result->append(1, make_kronecker(*ket_qp_idx_opt, ket_idx));
+        result->append(
+            1, detail::projection_relation(*ibr, *ket_qp_idx_opt, ket_idx));
       return result;
     }
   }

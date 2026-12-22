@@ -33,33 +33,36 @@ The main difference of the last example with the original example is that the :c
 
 Notice that the set-theoretic operations are only partially automated. It is the user's responsibility to define any and all unions and intersections of base spaces that they may encounter in their context. For this reason :class:`sequant::IndexBasisRegistry` has its own :code:`add_unIon()` and :code:`add_intersection()` methods that perform error checking to ensure that only registered spaces are defined.
 
-Named basis instances
-~~~~~~~~~~~~~~~~~~~~~~
+Basis instances
+~~~~~~~~~~~~~~~~~
 
 An :class:`sequant::Index` can run over a specific *basis instance* of its space (see :doc:`../guide/context`). A
 basis instance can be registered under a label of its own with :func:`sequant::IndexBasisRegistry::add`; the entry
-carries its own extent (the number of functions in the basis), metric (whether it is orthonormal) and field, read
-off an index by :func:`sequant::IndexBasis::extent`, :func:`sequant::IndexBasis::metric` and
+carries its own extent (the number of functions in the basis), metric (whether it is orthonormal) and field, read off
+an index by :func:`sequant::IndexBasis::extent`, :func:`sequant::IndexBasis::metric` and
 :func:`sequant::IndexBasis::field`. That label, like a space's, must be one that an index can be parsed with
 (:func:`sequant::io::serialization::v1::is_base_key`); registration throws otherwise. The space views
-(:func:`sequant::IndexBasisRegistry::spaces`) see spaces only, and :func:`sequant::IndexBasisRegistry::retrieve_space` throws
-on such a label, use :func:`sequant::IndexBasisRegistry::retrieve`. The set algebra and the occupancy queries take
-the label of a named basis as that of its space; the setters that designate a space's role
+(:func:`sequant::IndexBasisRegistry::spaces`) see spaces only, and :func:`sequant::IndexBasisRegistry::retrieve_space`
+throws on such a label, use :func:`sequant::IndexBasisRegistry::retrieve`. The set algebra and the occupancy queries
+take the label of a named basis as that of its space; the setters that designate a space's role
 (:func:`sequant::IndexBasisRegistry::vacuum_occupied_space` and its kin) set a type, so they reject it as
-:func:`sequant::IndexBasisRegistry::retrieve_space` does. Indices in a named basis are printed, serialized and deserialized
-by that label, and constructed from it; the name is part of the basis's identity, and code that keys an axis by
-label tells them apart from the space's own basis by :func:`sequant::IndexBasis::base_key`. An unnamed basis instance has no entry and no metadata of its own: it
-is the space's own basis up to an orthonormal rotation, so its extent is the dimension of the space, its metric is
-unit and its field is the space's, and its basis key is its space's, so evaluation sizes, tiles and slices it as the
-space. That is right for a rotation of the space, such as a localized basis; a basis of a different extent, such as a
-truncated or an overcomplete set, or a non-orthonormal one must be registered under a name. This holds for each subspace
-of a basis instance on its own: a subspace of instance 1 of a space is in instance 1 of the subspace, but it does not
-inherit the metric of the instance, since a non-orthonormal basis can have an orthonormal part (the occupied orbitals of a
-basis of occupied orbitals and PAOs). A non-orthonormal subspace of a named basis instance must therefore be registered
-too; unregistered, it is taken to be orthonormal. A named basis can also be
-made to follow another named basis (:func:`sequant::IndexBasisRegistry::follow`): its extent, metric and field are then
-those of the basis it follows, set through that one's label, as the PAO bases follow the AO basis they are projected
-from.
+:func:`sequant::IndexBasisRegistry::retrieve_space` does. Indices in a named basis are printed, serialized and
+deserialized by that label, and constructed from it. The name is not part of the basis's identity, which is its space
+and instance: an index given the instance by number holds the registered basis, name and metadata included. Code that
+keys an axis by label tells a named basis apart from the space's own basis by :func:`sequant::IndexBasis::base_key`.
+
+A basis instance that no entry describes has no metadata of its own: it is the space's own basis up to an orthonormal
+rotation, so its extent is the dimension of the space, its metric is unit and its field is the space's, and its basis
+key is its space's, so evaluation sizes, tiles and slices it as the space. That is right for a rotation of the space,
+such as a localized basis; a basis of a different extent, such as a truncated or an overcomplete set, or a
+non-orthonormal one must be registered under a name.
+
+The part of a named basis in a subspace is the same instance of the subspace, and must be registered itself to be
+used: a named basis need not decompose into the subspaces of its space (the AOs have no part in the virtual space), so
+an index in an unregistered part is an error. Wick's theorem projects an index in such a basis on the own basis of the
+subspace instead, leaving their overlap in the result. A named basis can also be made to follow another named basis
+(:func:`sequant::IndexBasisRegistry::follow`): its extent, metric and field are then those of the basis it follows,
+set through that one's label, as the PAO bases follow the AO basis they are projected from.
 
 .. literalinclude:: /examples/user/getting_started/index_basis_registry.cpp
    :language: cpp
