@@ -494,7 +494,7 @@ class WickTheorem {
   // set this is mutated by compute
   mutable ExprPtr expr_input_;
   // the indices in the slots of the (anti)symmetrizers of expr_input_; such a
-  // slot is not summed with its index and cannot record a variance, so the
+  // slot is not summed with its index and is given no variance, so the
   // operator that holds the index is not given one either
   mutable container::set<Index> pseudotensor_indices_;
 
@@ -1795,10 +1795,10 @@ class WickTheorem {
   /// index) and @p ket (the creator's index), both already projected onto
   /// the common quasiparticle space: their overlap, which is a Kronecker
   /// delta if both are in one basis instance and either its metric is unit or
-  /// the two operators differ in variance, unless the vacuum is a
-  /// multiproduct; this is where a spin-free variant would substitute its own
-  /// tensors. An index without a basis instance may yet be narrowed to one by
-  /// a delta of the input, so its overlap is left to reduce().
+  /// one operator is covariant and the other contravariant, unless the vacuum
+  /// is a multiproduct; this is where a spin-free variant would substitute its
+  /// own tensors. An index without a basis instance may yet be narrowed to one
+  /// by a delta of the input, so its overlap is left to reduce().
   /// @param bra_variance,ket_variance the variances of the annihilator and of
   /// the creator, which become those of the bra and ket slots of the value
   static ExprPtr contraction_value(const Index &bra, const Index &ket,

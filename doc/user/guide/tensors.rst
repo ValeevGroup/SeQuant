@@ -82,8 +82,8 @@ Whether a slot is a bra or a ket slot, and which column it is in, does not say w
 space or over the *dual* (biorthogonal) of that basis. The indices of a matrix element like the example run over the basis, and
 those of an amplitude, which holds the coefficients of an expansion in the basis, over its dual. The two differ unless the basis is
 orthonormal. A tensor over a basis that is not, i.e. one with a general metric (see :doc:`context`), states which it is as the
-*variance* of each of its bra and ket slots (:enum:`sequant::SlotVariance`, the ``variance`` member of
-:class:`sequant::TensorSymmetries`). An aux slot needs no variance, but can record one, since a mode that refers to a vector space
+*variance* of each of its slots (:enum:`sequant::SlotVariance`, the ``variance`` member of
+:class:`sequant::TensorSymmetries`). That includes an aux slot, since a mode that refers to a vector space
 is at present sometimes kept in an aux slot, when the symmetries of the tensor cannot be stated with it in the bra or the ket.
 
 - *covariant*: the index in the slot runs over the basis;
@@ -153,9 +153,11 @@ variances of its slots call for from the form that it has (see `Identity`_).
 
 A sum over an index is invariant under a change of basis if it pairs a ket slot with a bra slot and a covariant slot with a
 contravariant one: the matrices that act on the two are then inverse to one another. Variances are optional
-unless the context asks for them: with ``Context::set(AssertStrictSlotVariance::Yes)`` a tensor network rejects a slot without a
-variance that holds an index of a basis with a general metric, and a sum over such an index that does not pair a covariant slot with a
-contravariant one.
+unless the context asks for them: with ``Context::set(AssertStrictSlotVariance::Yes)`` a tensor network that builds its graph
+rejects a bra, ket or aux slot without a variance that holds an index of a basis with a general metric, a sum of such an index over
+two slots that does not pair a covariant slot with a contravariant one, and a Kronecker delta of such an index whose two slots have
+the same variance. An expression that never builds the graph (a single tensor, a sum of tensors, a product canonicalized by a method
+that does not use the graph) is not checked.
 
 Symmetries
 ----------
@@ -181,17 +183,17 @@ Identity
 --------
 
 Two tensors are equal if they have the same label, the same indices in the same slots, the same symmetries and the same variances; a
-specified variance is part of the hash, of the ordering, and of the color of the tensor's vertex in a tensor network. Tensors that
+specified variance is part of the hash, of the ordering, and of the color of the slot's vertex in a tensor network. Tensors that
 differ only in the variance of a slot, like ``g{˅p_1,˅p_2;˅p_3,˅p_4}`` and ``g{˄p_1,˅p_2;˅p_3,˅p_4}``, are therefore different
 tensors, with different data, and are treated as such:
 
 - a tensor built from the indices of others, such as an intermediate of evaluation, gives each index the variance of the slot it
-  comes from;
+  comes from, or none if it comes from slots that differ in variance;
 - evaluation asks a leaf evaluator for a tensor with variances only if the evaluator declares that it reads them, by being wrapped
-  with :func:`sequant::variance_aware`; otherwise it throws (see :doc:`evaluation`);
+  with :func:`sequant::variance_aware`; otherwise it throws;
 - tensors with one label and indices of the same spaces are stored separately if their variances differ, and in generated code the
   name of a tensor with a variance ends in ``_`` and one letter per index: ``u`` for a contravariant slot, ``d`` for a covariant one
-  and ``n`` for one without a variance (see :doc:`export`).
+  and ``n`` for one without a variance.
 
 The metric tensor
 -----------------
@@ -226,7 +228,8 @@ two slots:
 In each form the tensor is the overlap of the basis elements that the indices in its slots refer to, where the index in a
 contravariant slot refers to an element of the dual of its basis; :math:`\mathbf{S}_A` and :math:`\mathbf{S}_B` are the metrics of
 the two bases. ``make_overlap()``, ``make_kronecker()`` and ``make_identity()`` take the variances of the two slots;
-``make_identity()`` returns the Kronecker delta where the table says identity and the overlap otherwise. Without variances the
+``make_identity()`` returns the Kronecker delta where the table says identity, and within one orthonormal basis whatever the
+variances, and the overlap otherwise. Without variances the
 metric of an orthonormal basis is the Kronecker delta and that of a basis with a general metric is the overlap.
 
 .. literalinclude:: /examples/user/tensors.cpp
@@ -239,7 +242,7 @@ Tensors without components
 --------------------------
 
 The antisymmetrizer ``Â`` and the symmetrizer ``Ŝ`` are written as tensors but have no components: their slots say which indices of
-the rest of the product to permute, and are not summed with them. They take no variances, and the strict check (see `Variance`_)
+the rest of the product to permute, and are not summed with them. The library gives them no variances, and the strict check (see `Variance`_)
 leaves them out.
 
 Normal operators
@@ -263,9 +266,11 @@ one-body density of the vacuum state: ``γ`` if the creator is on the left, the 
 is the metric tensor minus ``γ`` and all three have the same variances. Outside the active space a density is the metric tensor or
 zero.
 
-Over a basis with a general metric the operators of :doc:`the mbpt module <operator>` mark the slots of a tensor of matrix elements
-covariant and those of a tensor of amplitudes contravariant, and give each creator and annihilator the variance opposite to that of
-the tensor slot it is summed with, so that each sum pairs a covariant slot with a contravariant one. A contraction of the
+Over a basis with a general metric the operators of :doc:`the mbpt module <operator>` mark the bra and ket slots of the tensor of a
+general operator, which holds matrix elements, covariant and those of an excitation or deexcitation operator, which holds amplitudes,
+contravariant, and give each creator and annihilator the variance opposite to that of
+the tensor slot it is summed with, so that each sum pairs a covariant slot with a contravariant one; the operators that hold the indices of
+``Â`` or ``Ŝ`` are covariant. A contraction of the
 Hamiltonian with an amplitude operator is then a metric tensor with one slot of each variance, which is the identity if the two
 indices are in one basis, as in an orthonormal basis; contractions within one of the two kinds leave the metric tensor with both
 slots covariant or both contravariant behind.
@@ -275,10 +280,12 @@ over, so it has no basis and no variances until a contraction ties one of its in
 metric tensor, the operator takes the variance opposite to that of the operator it is contracted with, which makes the contraction
 an identity, and the slot of its tensor that is summed with it takes the variance of that operator; these are the variances of
 matrix elements when the other operator is that of an amplitude. The operators that hold the indices of ``Â`` or ``Ŝ`` are left out,
-since the slots of those cannot record a variance. With a multi-reference vacuum this applies to the part of a contraction outside
-the active space, where the density is the metric tensor. Within the active space no choice of a basis turns the density into an
+since the slots of those are given no variance. With a multi-reference vacuum only the extended theorem
+(:ref:`wick-extended`) does this, and only for the part of a contraction outside the active space, where the density is the metric
+tensor. Within the active space no choice of a basis turns the density into an
 identity, so the index of such an operator stays in the orthonormal basis of the active space: the slot of the density that holds it
 and the slot of the tensor get no variance, as with an operator that ends up in a cumulant (``κ``). A sum over an index without a
 variance that remains in a result is therefore a sum over an orthonormal basis, and the tensors supplied to evaluate the result must
 be given in such a basis. SeQuant cannot check that they are, but :func:`sequant::extract_bases_orthonormal_for_covariance` lists
-the bases that an expression sums over in this way, for the code that supplies the tensors to check.
+the bases of the indices that an expression sums over other than in one covariant and one contravariant slot, for the code that
+supplies the tensors to check.

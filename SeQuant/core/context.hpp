@@ -109,8 +109,8 @@ class Context {
       /// the flag that controls the strictness of bra-ket checks in
       /// tensor network construction
       bool assert_strict_braket_symmetry = Defaults::assert_strict_braket_symmetry;
-      /// the flag that controls whether tensor network construction checks
-      /// the variances of the slots of indices of bases with a general metric
+      /// the flag that controls whether a tensor network that builds its
+      /// graph checks the variances of the slots of indices of bases with a general metric
       bool assert_strict_slot_variance = Defaults::assert_strict_slot_variance;
       /// the SPBasis object
       SPBasis spbasis = Defaults::spbasis;
@@ -205,8 +205,8 @@ class Context {
   /// the strict bra-ket contraction checks are turned off even if
   /// this returns true
   bool assert_strict_braket_symmetry() const;
-  /// \return true if tensor network construction checks the variances
-  /// (SlotVariance) of the slots that hold an index of a basis with a general
+  /// \return true if a tensor network that builds its graph checks the
+  /// variances (SlotVariance) of the bra, ket and aux slots that hold an index of a basis with a general
   /// metric (IndexBasisMetric::General): every such slot must have a
   /// variance, an index summed over a pair of them must sit in one
   /// covariant and one contravariant slot, and the two slots of a Kronecker
@@ -220,10 +220,10 @@ class Context {
   /// an expression that never does (a single tensor, a sum of tensors, a
   /// product canonicalized by a method that does not use the graph) is not
   /// checked. Not everything the library makes over a basis with a general
-  /// metric has variances yet, hence passes the checks: the overlaps and
-  /// coefficients of the CSV and PNO
-  /// transformations, and the operators and densities rebuilt by the
-  /// antisymmetrizer and cumulant decompositions of the mbpt module do not.
+  /// metric has variances, hence passes the checks: the slots of the
+  /// fitting indices of mbpt::density_fit() and mbpt::tensor_hypercontract()
+  /// have none, nor do the slots of an operator over a whole space whose
+  /// variance is not deduced from a contraction (see WickTheorem).
   bool assert_strict_slot_variance() const;
   /// \return SPBasis of this context
   SPBasis spbasis() const;

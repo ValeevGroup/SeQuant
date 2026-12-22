@@ -226,9 +226,9 @@ static constexpr const SlotTypes AnySlotType =
 /// Converting one into the other takes the metric of the basis or its
 /// inverse. #Unspecified, the default, covers two cases: the basis is
 /// orthonormal, where the two coincide, or the variance follows from the
-/// context (see WickTheorem). An operation whose result depends on the
-/// variance of a slot must reject #Unspecified for a slot whose basis has a
-/// general metric, unless it deduces the variance.
+/// context (see WickTheorem). A slot of #Unspecified variance whose basis has
+/// a general metric is rejected only by the strict checks (see
+/// Context::assert_strict_slot_variance()).
 enum class SlotVariance : std::uint8_t {
   Unspecified,
   Covariant,
