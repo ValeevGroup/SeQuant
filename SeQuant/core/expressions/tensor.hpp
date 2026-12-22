@@ -96,6 +96,10 @@ struct TensorSymmetries {
   /// change of basis; unspecified by default, which is all that tensors over
   /// orthonormal bases need. A symmetry of the tensor permutes slots with
   /// their variances and the indices in them. An empty slot has no variance.
+  /// A single SlotVariance is the variance of every slot of a bundle and a
+  /// braced list gives one per slot, also if it has one entry: `.bra = {v}`
+  /// leaves every bra slot but the first without a variance (see
+  /// SlotVarianceList).
   SlotVariances variance = {};
 };
 
@@ -793,6 +797,11 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   }
   /// @return the bra slot range (empty slots are occupied by null indices)
   const auto &bra() const { return bra_; }
+  /// replaces the indices in the bra slots, whose number can change
+  /// @param indices the new indices, one per slot
+  /// @note if every bra slot had the same variance, every new one has it,
+  /// however many there are; else slot `i` keeps its variance and a slot that
+  /// is added has none
   void set_bra(index_container_type indices) {
     if (slot_variances_) {
       SlotVariances variances = *slot_variances_;
@@ -806,6 +815,11 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   }
   /// @return the ket slot range (empty slots are occupied by null indices)
   const auto &ket() const { return ket_; }
+  /// replaces the indices in the ket slots, whose number can change
+  /// @param indices the new indices, one per slot
+  /// @note if every ket slot had the same variance, every new one has it,
+  /// however many there are; else slot `i` keeps its variance and a slot that
+  /// is added has none
   void set_ket(index_container_type indices) {
     if (slot_variances_) {
       SlotVariances variances = *slot_variances_;
@@ -819,6 +833,11 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   }
   /// @return the aux slot range (empty slots are occupied by null indices)
   const auto &aux() const { return aux_; }
+  /// replaces the indices in the aux slots, whose number can change
+  /// @param indices the new indices, one per slot
+  /// @note if every aux slot had the same variance, every new one has it,
+  /// however many there are; else slot `i` keeps its variance and a slot that
+  /// is added has none
   void set_aux(aux_container_type indices) {
     if (slot_variances_) {
       SlotVariances variances = *slot_variances_;

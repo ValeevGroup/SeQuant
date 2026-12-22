@@ -285,6 +285,9 @@ class CommonSlotVariance {
 ///
 /// Converts from a single #SlotVariance, meaning every slot, and from a list,
 /// one entry per slot; slots past the end of the list are unspecified.
+/// @warning A braced list of one variance is a list: `SlotVarianceList{v}`
+/// and `.bra = {v}` give `v` to slot 0 only, whereas `SlotVarianceList(v)`
+/// and `.bra = v` give it to every slot.
 class SlotVarianceList {
  public:
   /// the largest number of slots whose variances can be given
