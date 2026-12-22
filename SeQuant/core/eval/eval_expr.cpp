@@ -852,16 +852,13 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
 
       // an index of the result brings the variance of its slot in a factor;
       // one that factors hold in slots of different variance has none
-      auto const variances_of_factors = [&subfacs](auto const& b, auto const& k,
-                                                   auto const& a) {
-        container::svector<IndexSlot> slots;
-        for (auto const& factor : subfacs)
-          if (auto const& t = factor.expr->as<Tensor>();
-              t.slot_variances().specified())
-            for (const IndexSlot slot : t.slots()) slots.push_back(slot);
-        return slots.empty() ? SlotVariances{}
-                             : variances_of_indices(slots, b, k, a);
-      };
+      auto const factor_tensors =
+          subfacs | transform([](auto const& factor) -> Tensor const* {
+            return &factor.expr->template as<Tensor>();
+          }) |
+          ranges::to<container::svector<Tensor const*>>;
+      auto const variances_of_factors =
+          detail::variances_of_indices_of(factor_tensors);
 
       auto tn = TensorNetwork(ts);
       auto named_indices = tn.ext_indices();

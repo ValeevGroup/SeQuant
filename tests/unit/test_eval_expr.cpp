@@ -1637,6 +1637,15 @@ TEST_CASE("an intermediate has the slot variances of its factors",
     REQUIRE(!t.slot_variances().specified());
   }
 
+  // also if one of those slots is of the type of the intermediate's slot
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  t = binarize(deserialize(L"t{i_1;;˄a_1}:N-N-N * g{i_2;˅a_1}:N-N-N"),
+               IndexSet{Index{L"a_1"}})
+          ->as_tensor();
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  REQUIRE(labels(t.aux()) == L"a_1");
+  REQUIRE(!t.slot_variances().specified());
+
   // so does a slot of a sum whose summands differ in its variance, whatever
   // their order; a summand without a variance in the slot does not count
   for (const auto* expr :
