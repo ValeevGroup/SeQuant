@@ -32,6 +32,7 @@
 #include <initializer_list>
 #include <iomanip>
 #include <optional>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -315,15 +316,33 @@ inline std::size_t& ordered_last_block_skips_slot() {
   return true;
 }
 
-/// The current batch range of loop instance \p key, read off \p ctx (the
-/// enclosing realized loops plus, inside a block's batch loop, that block's
-/// own entry). Nullopt when the loop is not open here -- which every caller
-/// turns into a throw naming what it was trying to bind.
-[[nodiscard]] inline std::optional<std::pair<std::size_t, std::size_t>>
-ordered_range_of(eval::BatchContext const& ctx, LoopKey const& key) {
+/// The entry of loop instance \p key in \p ctx (the enclosing realized loops
+/// plus, inside a block's batch loop, that block's own entry): its current
+/// batch, and whether it is a loop over a doublet axis. Null when the loop is
+/// not open here -- which every caller turns into a throw naming what it was
+/// trying to bind.
+[[nodiscard]] inline BatchContextEntry const* ordered_loop_of(
+    eval::BatchContext const& ctx, LoopKey const& key) {
   for (auto const& e : ctx)
-    if (detail::same_key(e.level.key(), key)) return e.range;
-  return std::nullopt;
+    if (detail::same_key(e.level.key(), key)) return &e;
+  return nullptr;
+}
+
+/// \return the doublet blocks (DoubletBlock) of a value sliced at the
+///         positions \p slicing by the loop instances of \p ctx: one per
+///         position sliced by a loop over a doublet axis
+///         (BatchContextEntry::doublet_shift), with that loop's current block
+[[nodiscard]] inline container::svector<DoubletBlock> ordered_doublet_blocks(
+    container::svector<std::pair<std::size_t, LoopKey>> const& slicing,
+    eval::BatchContext const& ctx) {
+  container::svector<DoubletBlock> out;
+  for (auto const& [pos, key] : slicing)
+    if (auto const* e = ordered_loop_of(ctx, key); e && e->doublet_shift != 0)
+      out.push_back({.mode = pos,
+                     .lo = e->range.first,
+                     .hi = e->range.second,
+                     .shift = e->doublet_shift});
+  return out;
 }
 
 /// \throw SlicedTimeReversalImage if \p nd is read or stored as a
@@ -428,8 +447,8 @@ template <Trace EvalTrace, typename node_t, typename F, typename N, bool FHC>
     for (auto const& e : ctx)
       if (detail::same_key(e.level.key(), key)) {
         SEQUANT_ASSERT(pos < node->canon_indices().size());
-        broadcast_ctx.push_back(
-            {node->canon_indices()[pos], e.level, e.range, std::nullopt});
+        broadcast_ctx.push_back({node->canon_indices()[pos], e.level, e.range,
+                                 std::nullopt, e.doublet_shift});
         break;
       }
 
@@ -485,9 +504,14 @@ template <Trace EvalTrace, typename node_t, typename F, typename N, bool FHC>
     // counts it once, and not when it is resident (log::working_set_given)
     auto const served = [&](ResultPtr read) {
       ResultPtr const source = taken ? taken : read;
+      // a slice by a loop over a doublet axis is a doublet block, which a
+      // time reversal exchanges the halves of
+      auto const doublets =
+          ordered_doublet_blocks(resolver.last_slicing(), ctx);
       return holding_source_of(
-          apply_canon_transform<EvalTrace>(child, std::move(read), cache, false,
-                                           sliced()),
+          apply_canon_transform<EvalTrace>(
+              child, std::move(read), cache, false, sliced(),
+              std::span<DoubletBlock const>{doublets.data(), doublets.size()}),
           source);
     };
     if (auto v = resolver.fetch(key, ctx, &taken)) {
@@ -890,7 +914,8 @@ void run_ordered_contracted_block(
   // node converted by its phase alone would be read back conjugated.
   // A production inside the block is a slice along the positions its cell
   // declares (a time reversal must not exchange the halves of one of them,
-  // nor read a flavoured one through another flavour's loop).
+  // unless a loop over a doublet axis slices it, nor read a flavoured one
+  // through another flavour's loop).
   auto const canonical = [aops, &registry](
                              node_t const& nd, ResultPtr r, CellId cell,
                              eval::BatchContext const& loops) -> ResultPtr {
@@ -898,8 +923,10 @@ void run_ordered_contracted_block(
     check_reversed_slicing_loops(nd, sliced, loops);
     container::svector<std::size_t> at;
     for (auto const& [pos, key] : sliced) at.push_back(pos);
-    return convert_canon_orientation(nd, std::move(r), aops,
-                                     {at.data(), at.size()});
+    auto const doublets = ordered_doublet_blocks(sliced, loops);
+    return convert_canon_orientation(
+        nd, std::move(r), aops, {at.data(), at.size()},
+        std::span<DoubletBlock const>{doublets.data(), doublets.size()});
   };
 
   CellScope const parent_scope = current_scope(ectx);
@@ -1010,13 +1037,16 @@ void run_ordered_contracted_block(
   bs_cache.set_parent(&parent_cache);
 
   // Batch chunks over the loop axis, sourced per basis key by the backend (no
-  // carrier array is consulted).
+  // carrier array is consulted). Over a doublet axis they are blocks of the up
+  // half of its space, and the loop slices every mode it slices as such a
+  // block joined with its down partner block.
   container::svector<std::pair<std::size_t, std::size_t>> const batches =
       aops->axis_batches(block.axis, target(block.axis));
+  std::size_t const doublet_shift = aops->doublet_shift(block.axis);
 
   if (log::printing()) {
     BatchContext s = ectx;
-    s.push_back({block.axis, block.level, {0, 0}, std::nullopt});
+    s.push_back({block.axis, block.level, {0, 0}, std::nullopt, doublet_shift});
     log::log("BatchGroup", "Begin",
              std::format("{} steps over {} batches of {} {}",
                          block.steps.size(), batches.size(),
@@ -1051,7 +1081,8 @@ void run_ordered_contracted_block(
     // cell is never read as this batch's.
     registry.clear_bound_to(block.level.key());
     BatchContext ctx = ectx;
-    ctx.push_back({block.axis, block.level, {e_lo, e_hi}, std::nullopt});
+    ctx.push_back(
+        {block.axis, block.level, {e_lo, e_hi}, std::nullopt, doublet_shift});
     bs_cache.set_batch_context(ctx);
 
     // ---- Assemble step: fold this batch's partial into output k. Run at
@@ -1137,14 +1168,14 @@ void run_ordered_contracted_block(
           } else
             dest[k] = aops->make_zeros(resolve(vid)->canon_indices());
           for (auto const& [pos, key] : a.sliced) {
-            auto const range = ordered_range_of(ctx, key);
-            if (!range)
+            auto const* loop = ordered_loop_of(ctx, key);
+            if (!loop)
               throw Exception("evaluate_ordered_schedule: Assemble cell#" +
                               std::to_string(out_cells[k]) + " (value " +
                               std::to_string(vid) + ") slices position " +
                               std::to_string(pos) +
                               " on a loop instance not in the batch context");
-            dest[k] = dest[k]->slice_mode(pos, range->first, range->second);
+            dest[k] = slice_by_loop(*dest[k], pos, *loop);
           }
         }
         if (a.production.scatter_map.empty())
@@ -1170,14 +1201,14 @@ void run_ordered_contracted_block(
               " positions; more than one would need a joint sub-block write "
               "(unsupported)");
         for (auto const& [pos, key] : a.production.scatter_map) {
-          auto const range = ordered_range_of(ctx, key);
-          if (!range)
+          auto const* loop = ordered_loop_of(ctx, key);
+          if (!loop)
             throw Exception("evaluate_ordered_schedule: Assemble cell#" +
                             std::to_string(out_cells[k]) + " (value " +
                             std::to_string(vid) + ") scatters position " +
                             std::to_string(pos) +
                             " from a loop instance not in the batch context");
-          dest[k]->write_into_slice(*part, pos, range->first, range->second);
+          write_by_loop(*dest[k], *part, pos, *loop);
         }
       }
       // The Assemble's working set: the cells and the running results

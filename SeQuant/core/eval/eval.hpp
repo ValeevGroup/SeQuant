@@ -693,14 +693,22 @@ template <typename Node>
 // stack machine.
 
 namespace detail {
+/// \return the enclosing batch loop of \p bctx over \p ix, the mode a batch
+///         loop slices wherever a node carries it; null if no enclosing loop
+///         is over \p ix
+[[nodiscard]] inline BatchContextEntry const* batch_loop_of(
+    container::svector<BatchContextEntry> const& bctx, Index const& ix) {
+  for (auto const& e : bctx)
+    if (e.axis == ix) return &e;
+  return nullptr;
+}
+
 /// \return the element range of the enclosing batch loop of \p bctx over
-///         \p ix, the mode a batch loop slices wherever a node carries it;
-///         nullopt if no enclosing loop is over \p ix
+///         \p ix (batch_loop_of); nullopt if no enclosing loop is over \p ix
 [[nodiscard]] inline std::optional<std::pair<std::size_t, std::size_t>>
 batch_range_of(container::svector<BatchContextEntry> const& bctx,
                Index const& ix) {
-  for (auto const& e : bctx)
-    if (e.axis == ix) return e.range;
+  if (auto const* e = batch_loop_of(bctx, ix)) return e->range;
   return std::nullopt;
 }
 }  // namespace detail
@@ -771,8 +779,8 @@ template <meta::can_evaluate Node>
       if (std::ranges::find(operand_indices, ix) != operand_indices.end())
         continue;
       ResultPtr range = aops->make_zeros({ix});
-      if (auto const blk = detail::batch_range_of(bctx, ix))
-        range = range->slice_mode(0, blk->first, blk->second);
+      if (auto const* loop = detail::batch_loop_of(bctx, ix))
+        range = slice_by_loop(*range, 0, *loop);
       new_mode_ranges.push_back(std::move(range));
     }
     std::array<std::any, 2> const ann{node.left()->annot(), node->annot()};
@@ -834,18 +842,24 @@ template <meta::can_evaluate Node>
 /// \throw SlicedTimeReversalImage if \p tr exchanges the halves (an entry
 ///        of its time reversal that is not HalfExchange::None) of a mode of
 ///        \p nd at one of the positions \p sliced, along which the value is
-///        a slice: the halves exchanged inside a block are not the time
-///        reversal
+///        a slice, unless \p doublets declares that mode a doublet block
+///        (DoubletBlock: the slice of a batch loop over a doublet axis, an up
+///        block joined with its down partner block): the halves exchanged
+///        inside a contiguous block are not the time reversal, those of a
+///        doublet block are
 template <meta::can_evaluate Node>
 void check_unsliced_exchange(Node const& nd, CanonTransform const& tr,
-                             std::span<std::size_t const> sliced) {
+                             std::span<std::size_t const> sliced,
+                             std::span<DoubletBlock const> doublets = {}) {
   if (!tr.time_reversed) return;
   for (auto const k : sliced) {
     if (k >= tr.time_reversed->size())
       throw Exception(
           "check_unsliced_exchange: a sliced position beyond the modes of the "
           "node");
-    if ((*tr.time_reversed)[k] != HalfExchange::None)
+    if ((*tr.time_reversed)[k] != HalfExchange::None &&
+        std::ranges::none_of(
+            doublets, [k](DoubletBlock const& d) { return d.mode == k; }))
       throw SlicedTimeReversalImage(
           "a value read or stored as a time-reversal image (" + nd->label() +
               ") is sliced along a Kramers-union mode the time reversal "
@@ -890,13 +904,17 @@ void check_unsliced_subtree(
 ///         \p tr is trivial or \p res is null
 /// \param sliced the positions of the modes of \p nd along which \p res is,
 ///        or the result is to be, a slice (see check_unsliced_exchange)
+/// \param doublets the doublet blocks among them (see
+///        check_unsliced_exchange), declared to the backend's time reversal
 /// \throw std::runtime_error if \p tr is a time reversal that exchanges the
 ///        halves of a mode and \p aops has no time_reverse
-/// \throw Exception if a mode \p tr exchanges is sliced
+/// \throw Exception if a mode \p tr exchanges is sliced and is no doublet
+///        block
 template <meta::can_evaluate Node>
 [[nodiscard]] ResultPtr transform_result(
     Node const& nd, ResultPtr res, CanonTransform tr,
-    BackendArrayOps const* aops, std::span<std::size_t const> sliced = {}) {
+    BackendArrayOps const* aops, std::span<std::size_t const> sliced = {},
+    std::span<DoubletBlock const> doublets = {}) {
   if (!res || tr.trivial()) return res;
   // a time reversal that exchanges no halves is the conjugation alone
   if (tr.time_reversed &&
@@ -908,13 +926,15 @@ template <meta::can_evaluate Node>
     if (tr.trivial()) return res;
   }
   if (tr.time_reversed) {
-    check_unsliced_exchange(nd, tr, sliced);
+    check_unsliced_exchange(nd, tr, sliced, doublets);
     if (!aops || !aops->time_reverse)
       throw std::runtime_error(
           "a node read as a time-reversal image: no "
           "BackendArrayOps::time_reverse installed on the eval cache "
           "(CacheManager::set_array_ops)");
-    res = aops->time_reverse(*res, nd->canon_indices(), *tr.time_reversed);
+    res = aops->time_reverse(
+        *res, nd->canon_indices(), *tr.time_reversed,
+        container::svector<DoubletBlock>(doublets.begin(), doublets.end()));
     tr.time_reversed.reset();
     if (tr.trivial()) return res;
   }
@@ -944,13 +964,16 @@ template <meta::can_evaluate Node>
 ///        time-reversal image
 /// \param sliced the positions of the modes of \p nd along which the value is
 ///        a slice (see detail::check_unsliced_exchange)
+/// \param doublets the doublet blocks among them (DoubletBlock)
 template <meta::can_evaluate Node>
 [[nodiscard]] ResultPtr convert_canon_orientation(
     Node const& nd, ResultPtr res, BackendArrayOps const* aops = nullptr,
-    std::span<std::size_t const> sliced = {}) {
+    std::span<std::size_t const> sliced = {},
+    std::span<DoubletBlock const> doublets = {}) {
   eval::detail::TransformStoreScope const store{true};
   return detail::transform_result(nd, std::move(res),
-                                  inverse(nd->canon_transform()), aops, sliced);
+                                  inverse(nd->canon_transform()), aops, sliced,
+                                  doublets);
 }
 
 /// \brief The array \p res stored for a node read as the node's value: its
@@ -960,10 +983,11 @@ template <meta::can_evaluate Node>
 template <meta::can_evaluate Node>
 [[nodiscard]] ResultPtr read_canon_orientation(
     Node const& nd, ResultPtr res, BackendArrayOps const* aops = nullptr,
-    std::span<std::size_t const> sliced = {}) {
+    std::span<std::size_t const> sliced = {},
+    std::span<DoubletBlock const> doublets = {}) {
   eval::detail::TransformStoreScope const read{false};
   return detail::transform_result(nd, std::move(res), nd->canon_transform(),
-                                  aops, sliced);
+                                  aops, sliced, doublets);
 }
 
 /// \brief Apply a result's node CanonTransform, with the trace event and peak
@@ -986,6 +1010,8 @@ template <meta::can_evaluate Node>
 ///        or is to be, a slice (see detail::check_unsliced_exchange); if
 ///        nullopt, those the forest-descent loops of \p cache slice
 ///        (detail::exact_sliced_positions)
+/// \param doublets the doublet blocks among \p sliced (DoubletBlock): the
+///        slices of the ordered executor's loops over doublet axes
 /// \return \p r, an operand served from \p source (the value itself, a
 ///         slice or a time-reversal view of it), or what stands for it while
 ///         it keeps \p source alive (Result::holding_source): \p source is
@@ -1015,7 +1041,8 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
 [[nodiscard]] ResultPtr apply_canon_transform(
     Node const& nd, ResultPtr res, CacheManager<N, FHC>& cache,
     bool store = false,
-    std::optional<std::span<std::size_t const>> sliced = std::nullopt) {
+    std::optional<std::span<std::size_t const>> sliced = std::nullopt,
+    std::span<DoubletBlock const> doublets = {}) {
   auto const tr =
       store ? inverse(nd->canon_transform()) : nd->canon_transform();
   if (tr.trivial()) return res;
@@ -1031,7 +1058,8 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
   eval::detail::TransformStoreScope const direction{store};
   auto time = detail::timed_eval_inplace([&]() {
     if (sliced) {
-      post = detail::transform_result(nd, res, tr, cache.array_ops(), *sliced);
+      post = detail::transform_result(nd, res, tr, cache.array_ops(), *sliced,
+                                      doublets);
     } else {
       auto const at = detail::exact_sliced_positions(nd, cache.batch_context());
       post = detail::transform_result(nd, res, tr, cache.array_ops(),
@@ -2706,6 +2734,16 @@ template <Trace EvalTrace = Trace::Default, typename F,
         SEQUANT_ASSERT(aops &&
                        "batched forest eval requires backend array-ops "
                        "(CacheManager::set_array_ops)");
+        // Refusal: the batches of a doublet axis are blocks of the up half
+        // of its space, each to be joined with its down partner block; the
+        // forest slices a value by index equality, one contiguous block per
+        // batch, so its batches would cover half the space.
+        if (aops->doublet_shift(ix) != 0)
+          throw Exception(
+              "batched forest evaluation: the loop axis " +
+              toUtf8(ix.full_label()) +
+              " is a doublet axis (BackendArrayOps::axis_doublet_shift), "
+              "whose batches only the ordered executor slices");
         auto b = aops->axis_batches(ix, target_batch_size(ix));
         if (b.size() > 1) return std::make_pair(ix, std::move(b));
       }

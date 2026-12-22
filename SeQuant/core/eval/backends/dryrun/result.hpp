@@ -694,19 +694,50 @@ struct DryRunOps {
                               std::move(merged_lob));
   }
 
+  /// The doublet block `[elem_lo, elem_hi)` + `[elem_lo + shift,
+  /// elem_hi + shift)` of mode \p mode (Result::slice_mode_doublet): extent
+  /// `2 (elem_hi - elem_lo)`, lobound \p elem_lo, the up block's.
+  /// \throw Exception if the two blocks overlap
+  [[nodiscard]] static ResultPtr slice_mode_doublet(
+      container::svector<Index> const& idx, ExtentOverrides const& ov,
+      std::shared_ptr<CostModel const> const& cm, std::size_t mode,
+      std::size_t elem_lo, std::size_t elem_hi, std::size_t shift,
+      ExtentOverrides const& lob = {}) {
+    SEQUANT_ASSERT(mode < idx.size());
+    if (elem_lo > elem_hi || elem_hi - elem_lo > shift)
+      throw Exception(std::format(
+          "[dryrun] slice_mode_doublet: [{},{}) and its partner {} elements "
+          "on overlap on mode {} ({})",
+          elem_lo, elem_hi, shift, mode, toUtf8(idx[mode].full_label())));
+    auto merged = ov;
+    merged[mode] = 2 * (elem_hi - elem_lo);
+    auto merged_lob = lob;
+    merged_lob[mode] = elem_lo;
+    return make_dryrun_result(idx, cm, std::move(merged),
+                              std::move(merged_lob));
+  }
+
   /// Scatter \p block into the `[block_lo, block_hi)` element slice of the
   /// destination's mode \p mode -- the inverse of slice_mode(). Zero-data:
   /// updates only the destination's modelled size and assembled-coverage
   /// bookkeeping. \p ov and \p cov are the destination's (mutated in place),
-  /// \p lob its lobounds.
+  /// \p lob its lobounds. A non-zero \p shift scatters the doublet block
+  /// `[block_lo, block_hi)` + `[block_lo + shift, block_hi + shift)` instead
+  /// (slice_mode_doublet()), of extent `2 (block_hi - block_lo)`: the
+  /// coverage of the mode is then that of the up blocks, and the assembled
+  /// extent twice its width.
   static void write_into_slice(container::svector<Index> const& idx,
                                ExtentOverrides& ov, AssembledCoverage& cov,
                                std::shared_ptr<CostModel const> const& cm,
                                Result const& block, std::size_t mode,
                                std::size_t block_lo, std::size_t block_hi,
-                               ExtentOverrides const& lob) {
+                               ExtentOverrides const& lob,
+                               std::size_t shift = 0) {
     SEQUANT_ASSERT(mode < idx.size());
     SEQUANT_ASSERT(block_lo < block_hi);
+    // the elements of the block along the mode per element of its range
+    std::size_t const per = shift != 0 ? 2 : 1;
+    std::size_t const width = per * (block_hi - block_lo);
     Index const& mix = idx[mode];
     // The block is a per-batch form of this same value, so its modes are this
     // result's modes position for position (as the TA backend requires). Its
@@ -722,25 +753,26 @@ struct DryRunOps {
       if (auto ov_it = bov.find(mode); ov_it != bov.end()) return ov_it->second;
       return cm->regime().extent(mix);
     }();
-    if (block_extent != block_hi - block_lo) {
+    if (block_extent != width) {
       std::cerr << "[scatter-mismatch] result idx=[";
       for (auto const& x : idx) std::cerr << toUtf8(x.full_label()) << " ";
       std::cerr << "] slice mode=" << mode << " (" << toUtf8(mix.full_label())
                 << ") block idx=[";
       for (auto const& x : bidx) std::cerr << toUtf8(x.full_label()) << " ";
       std::cerr << "] block_extent=" << block_extent << " expected slice=["
-                << block_lo << "," << block_hi << ")=" << (block_hi - block_lo)
+                << block_lo << "," << block_hi << ")=" << width
                 << " regime_extent(mix)=" << cm->regime().extent(mix)
                 << " block_ov={";
       for (auto const& [bp, ex] : bov) std::cerr << bp << ":" << ex << " ";
       std::cerr << "}" << std::endl;
     }
-    SEQUANT_ASSERT(block_extent == block_hi - block_lo);
-    if (block_extent != block_hi - block_lo)
+    SEQUANT_ASSERT(block_extent == width);
+    if (block_extent != width)
       throw Exception(std::format(
           "[dryrun] write_into_slice: block extent {} on mode {} ({}) != "
-          "destination slice [{},{})",
-          block_extent, mode, toUtf8(mix.full_label()), block_lo, block_hi));
+          "destination slice [{},{}){}",
+          block_extent, mode, toUtf8(mix.full_label()), block_lo, block_hi,
+          shift != 0 ? " joined with its partner" : ""));
     // The block's absolute position on this mode (if it is a slice) must be
     // the destination slice it is written into.
     auto const blob = lobounds_of(block);
@@ -799,11 +831,11 @@ struct DryRunOps {
       else
         lohi.first = block_lo;
     }
-    // Reflect the assembled element width (hi - lo, lobound preserved) as the
-    // realized extent of the batch mode so size_in_bytes() tracks the
-    // reconstructed footprint.
+    // Reflect the assembled element width (hi - lo, lobound preserved; twice
+    // that for doublet blocks) as the realized extent of the batch mode so
+    // size_in_bytes() tracks the reconstructed footprint.
     auto const& lohi = cov.at(mode);
-    ov[mode] = lohi.second - lohi.first;  // positional: dest mode `mode`
+    ov[mode] = per * (lohi.second - lohi.first);  // positional: dest mode
   }
 
   [[nodiscard]] static container::svector<std::pair<std::size_t, std::size_t>>
@@ -855,6 +887,38 @@ struct DryRunOps {
     // Fallback: uniform target_batch_size blocks (no partition recorded).
     for (std::size_t lo = 0; lo < extent; lo += target_batch_size)
       out.push_back({lo, std::min(extent, lo + target_batch_size)});
+    return out;
+  }
+
+  /// The batches of a loop over the doublet axis \p axis, of doublet shift
+  /// \p shift (SizeRegime::doublet_shift): blocks of the up half `[0, shift)`
+  /// of its space. The space's recorded partition
+  /// (SizeRegime::space_slice_extents), if any, gives the extents of the
+  /// realized doublet blocks, each twice its up block; else
+  /// `target_batch_size / 2` doublets each (at least one), as the target
+  /// counts elements of the whole space.
+  [[nodiscard]] static container::svector<std::pair<std::size_t, std::size_t>>
+  doublet_batches(Index const& axis, std::shared_ptr<CostModel const> const& cm,
+                  std::size_t shift, std::size_t target_batch_size) {
+    container::svector<std::pair<std::size_t, std::size_t>> out;
+    if (target_batch_size == 0) {
+      out.push_back({0, shift});
+      return out;
+    }
+    auto const& slices = cm->regime().slice_extents(axis);
+    if (!slices.empty()) {
+      std::size_t lo = 0;
+      for (std::size_t const s : slices) {
+        if (s % 2 != 0 || lo >= shift) break;
+        out.push_back({lo, lo + s / 2});
+        lo += s / 2;
+      }
+      if (lo == shift) return out;
+      out.clear();  // no partition into doublet blocks -> uniform blocks
+    }
+    std::size_t const step = std::max<std::size_t>(target_batch_size / 2, 1);
+    for (std::size_t lo = 0; lo < shift; lo += step)
+      out.push_back({lo, std::min(shift, lo + step)});
     return out;
   }
 };
@@ -1039,6 +1103,19 @@ class ResultDryRun final : public Result {
     return r;
   }
 
+  /// A doublet block (DryRunOps::slice_mode_doublet), as slice_mode() takes
+  /// a block
+  [[nodiscard]] ResultPtr slice_mode_doublet(std::size_t mode,
+                                             std::size_t elem_lo,
+                                             std::size_t elem_hi,
+                                             std::size_t shift) const override {
+    auto r = detail::DryRunOps::slice_mode_doublet(
+        indices_, overrides_, cm_, mode, elem_lo, elem_hi, shift, lobounds_);
+    if (!image_.pending.empty() || image_.view || image_.held)
+      detail::set_image_of(*r, image_);
+    return r;
+  }
+
   /// The on-disk form of a token that stands for a pending view of the
   /// TiledArray backend (a stored image): the backend writes the value's
   /// array, its time-reversal half exchanges applied (materialized first,
@@ -1057,6 +1134,19 @@ class ResultDryRun final : public Result {
 
   void write_into_slice(Result const& block, std::size_t mode,
                         std::size_t block_lo, std::size_t block_hi) override {
+    write_block(block, mode, block_lo, block_hi, 0);
+  }
+
+  void write_into_slice_doublet(Result const& block, std::size_t mode,
+                                std::size_t block_lo, std::size_t block_hi,
+                                std::size_t shift) override {
+    write_block(block, mode, block_lo, block_hi, shift);
+  }
+
+  /// write_into_slice(), or write_into_slice_doublet() for a non-zero
+  /// \p shift (see DryRunOps::write_into_slice)
+  void write_block(Result const& block, std::size_t mode, std::size_t block_lo,
+                   std::size_t block_hi, std::size_t shift) {
     // the TiledArray backend writes into an array of the destination's own
     // and copies a block that carries a half-sign or a half map
     materialize_in_place();
@@ -1066,7 +1156,8 @@ class ResultDryRun final : public Result {
                                            detail::owned_bytes_of(block));
     overrides_.modify([&](ExtentOverrides& ov) {
       detail::DryRunOps::write_into_slice(indices_, ov, assembled_, cm_, block,
-                                          mode, block_lo, block_hi, lobounds_);
+                                          mode, block_lo, block_hi, lobounds_,
+                                          shift);
     });
   }
 
@@ -1407,6 +1498,19 @@ class ResultDryRunNested final : public Result {
     return r;
   }
 
+  /// A doublet block (DryRunOps::slice_mode_doublet), as slice_mode() takes
+  /// a block
+  [[nodiscard]] ResultPtr slice_mode_doublet(std::size_t mode,
+                                             std::size_t elem_lo,
+                                             std::size_t elem_hi,
+                                             std::size_t shift) const override {
+    auto r = detail::DryRunOps::slice_mode_doublet(
+        indices_, overrides_, cm_, mode, elem_lo, elem_hi, shift, lobounds_);
+    if (!image_.pending.empty() || image_.view || image_.held)
+      detail::set_image_of(*r, image_);
+    return r;
+  }
+
   /// The on-disk form of a token that stands for a pending view of the
   /// TiledArray backend (a stored image): the backend writes the value's
   /// array, its time-reversal half exchanges applied (materialized first,
@@ -1425,6 +1529,19 @@ class ResultDryRunNested final : public Result {
 
   void write_into_slice(Result const& block, std::size_t mode,
                         std::size_t block_lo, std::size_t block_hi) override {
+    write_block(block, mode, block_lo, block_hi, 0);
+  }
+
+  void write_into_slice_doublet(Result const& block, std::size_t mode,
+                                std::size_t block_lo, std::size_t block_hi,
+                                std::size_t shift) override {
+    write_block(block, mode, block_lo, block_hi, shift);
+  }
+
+  /// write_into_slice(), or write_into_slice_doublet() for a non-zero
+  /// \p shift (see DryRunOps::write_into_slice)
+  void write_block(Result const& block, std::size_t mode, std::size_t block_lo,
+                   std::size_t block_hi, std::size_t shift) {
     // the TiledArray backend writes into an array of the destination's own
     // and copies a block that carries a half-sign or a half map
     materialize_in_place();
@@ -1434,7 +1551,8 @@ class ResultDryRunNested final : public Result {
                                            detail::owned_bytes_of(block));
     overrides_.modify([&](ExtentOverrides& ov) {
       detail::DryRunOps::write_into_slice(indices_, ov, assembled_, cm_, block,
-                                          mode, block_lo, block_hi, lobounds_);
+                                          mode, block_lo, block_hi, lobounds_,
+                                          shift);
     });
   }
 
@@ -1661,9 +1779,17 @@ inline ResultPtr copy_token(Result const& r) {
     std::shared_ptr<CostModel const> cm, bool zeros_on_disk = false) {
   BackendArrayOps aops;
   aops.axis_batches = [cm](Index const& axis, std::size_t target_batch_size) {
+    if (auto const shift = cm->regime().doublet_shift(axis))
+      return detail::DryRunOps::doublet_batches(axis, cm, shift,
+                                                target_batch_size);
     return detail::DryRunOps::mode_batches(container::svector<Index>{axis}, {},
                                            cm, /*mode=*/0, target_batch_size);
   };
+  // the doublet spaces the regime declares (SizeRegime::doublet_spaces)
+  if (!cm->regime().doublet_spaces.empty())
+    aops.axis_doublet_shift = [cm](Index const& axis) {
+      return cm->regime().doublet_shift(axis);
+    };
   aops.make_zeros =
       [cm](container::vector<Index> const& descriptor) -> ResultPtr {
     return make_dryrun_result(
@@ -1671,10 +1797,12 @@ inline ResultPtr copy_token(Result const& r) {
   };
   // a same-shape token with no flops, carrying the half exchanges composed
   // with those it had: read, a view of the value read (no bytes of its own,
-  // as the TiledArray backend's alias view); stored, an array of its own
+  // as the TiledArray backend's alias view); stored, an array of its own. A
+  // doublet block's half exchanges are a whole mode's: the same token.
   aops.time_reverse =
       [](Result const& operand, Index::index_vector const& /*indices*/,
-         container::svector<HalfExchange> const& exchange) -> ResultPtr {
+         container::svector<HalfExchange> const& exchange,
+         container::svector<DoubletBlock> const& /*doublets*/) -> ResultPtr {
     auto r = detail::copy_token(operand);
     auto const* had = detail::image_of(operand);
     SEQUANT_ASSERT(had && "dryrun time_reverse: no dry-run tensor token");

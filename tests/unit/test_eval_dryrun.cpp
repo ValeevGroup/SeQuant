@@ -1548,7 +1548,8 @@ TEST_CASE("dryrun prices a time-reversal image as a view and its copies",
   };
   auto const image = [&](ResultPtr const& t, container::svector<HX> x) {
     auto const& ix = t->as<ResultDryRun>().indices();
-    return aops.time_reverse(*t, Index::index_vector(ix.begin(), ix.end()), x);
+    return aops.time_reverse(*t, Index::index_vector(ix.begin(), ix.end()), x,
+                             {});
   };
   auto const bytes = [&](container::svector<Index> ix) {
     return cm->memsize(ix);

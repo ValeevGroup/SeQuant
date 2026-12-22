@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -76,6 +77,17 @@ struct SizeRegime {
   /// eval internals. For a tile-based wet backend, \c batch_slice_extents_from_
   /// tiles is the ready-made converter. The extents must sum to space_extent.
   std::map<std::wstring, container::svector<std::size_t>> space_slice_extents;
+
+  /// Optional: the IndexBasis::base_key() of every Kramers-union space whose
+  /// batch loops iterate doublet blocks (BackendArrayOps::axis_doublet_shift,
+  /// as a host declares them to its numeric backend): such a loop's batches
+  /// are blocks of the up half, each joined with its congruent block of the
+  /// down half, the shift half the space's extent (doublet_shift()), so a
+  /// slice along it has twice the extent of its block. A batch partition of
+  /// such a space (space_slice_extents) lists the extents of the joined
+  /// blocks; else a target of n elements makes blocks of n / 2 doublets.
+  /// Empty (default) => every space is batched by contiguous blocks.
+  std::set<std::wstring> doublet_spaces;
 
   // csv_pno_moment[k] / csv_osv_moment[k] hold the k-th power mean
   // M_k = (mean_over_pairs d^k)^(1/k) of the per-pair PNO / per-orbital OSV
@@ -170,6 +182,22 @@ struct SizeRegime {
           toUtf8(ix.full_label()) +
           " -- composites are sized by inner_pow, not by base-space extent");
     return space_extent.at(std::wstring{ix.basis().base_key()});
+  }
+
+  /// \return the doublet shift of the axis \p ix (BackendArrayOps::
+  ///         axis_doublet_shift): half the extent of its space if
+  ///         doublet_spaces lists it, else 0
+  /// \throw Exception if a listed space has an odd extent
+  [[nodiscard]] std::size_t doublet_shift(Index const& ix) const {
+    if (doublet_spaces.empty() ||
+        !doublet_spaces.contains(std::wstring{ix.basis().base_key()}))
+      return 0;
+    auto const n = extent(ix);
+    if (n % 2 != 0)
+      throw Exception("SizeRegime::doublet_shift: the doublet space of " +
+                      toUtf8(ix.full_label()) + " has the odd extent " +
+                      std::to_string(n));
+    return n / 2;
   }
 
   /// \return \p ix's \c IndexBasis::base_key() batch-slice-extent sequence, or

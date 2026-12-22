@@ -69,6 +69,7 @@
 #include <complex>
 #include <cstdlib>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -410,8 +411,11 @@ class rand_tensor_yield {
     return TA::TiledRange1(b.begin(), b.end());
   }
 
+  /// \param doublet_bases the base keys of the spaces whose batch loops
+  ///        iterate doublet blocks (see make_ta_array_ops)
   template <typename ToTArray = array_type>
-  sequant::BackendArrayOps array_ops() const {
+  sequant::BackendArrayOps array_ops(
+      std::set<std::wstring> doublet_bases = {}) const {
     auto ibr = sequant::get_default_context().index_basis_registry();
     std::map<std::wstring, TA::TiledRange1> m;
     auto const bk = [&](wchar_t const* l) {
@@ -421,8 +425,8 @@ class rand_tensor_yield {
     m[bk(L"a")] = tr1_for(bk(L"a"), nvirt_);
     m[bk(L"x")] = tr1_for(bk(L"x"), naux_);
     m[bk(L"m")] = tr1_for(bk(L"m"), nvirt_);
-    return sequant::make_ta_array_ops<array_type, ToTArray>(std::move(m),
-                                                            world);
+    return sequant::make_ta_array_ops<array_type, ToTArray>(
+        std::move(m), world, std::move(doublet_bases));
   }
 
   sequant::ResultPtr operator()(sequant::Variable const& var) const {

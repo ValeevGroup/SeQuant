@@ -354,6 +354,36 @@ void for_each_in_mode_slice(container::svector<std::size_t> const& ext,
   }
 }
 
+/// calls @p f(whole, s) for every element of the doublet block of mode
+/// @p mode of a (row-major) tensor of extents @p ext: the elements
+/// [lo, hi) of the mode joined with [lo + shift, hi + shift), up part
+/// first; whole is the ordinal of the element in the tensor and s its
+/// ordinal in the joined block, whose extent along the mode is 2 (hi - lo)
+template <typename F>
+void for_each_in_mode_doublet(container::svector<std::size_t> const& ext,
+                              std::size_t mode, std::size_t lo, std::size_t hi,
+                              std::size_t shift, F&& f) {
+  std::size_t const n = hi - lo;
+  auto sext = ext;
+  sext[mode] = 2 * n;
+  std::size_t total = 1;
+  for (auto e : sext) total *= e;
+  container::svector<std::size_t> x(ext.size(), 0);
+  for (std::size_t s = 0; s != total; ++s) {
+    std::size_t whole = 0;
+    for (std::size_t m = 0; m != ext.size(); ++m) {
+      std::size_t c = x[m];
+      if (m == mode) c = c < n ? lo + c : lo + shift + (c - n);
+      whole = whole * ext[m] + c;
+    }
+    f(whole, s);
+    for (std::size_t m = ext.size(); m-- != 0;) {
+      if (++x[m] != sext[m]) break;
+      x[m] = 0;
+    }
+  }
+}
+
 /// the extents of @p t
 template <typename T>
 container::svector<std::size_t> btas_extents(T const& t) {
@@ -581,6 +611,59 @@ class ResultTensorBTAS final : public Result {
     auto* dst = t.data();
     detail::for_each_in_mode_slice(
         ext, mode, block_lo, block_hi,
+        [src, dst](std::size_t whole, std::size_t s) { dst[whole] = src[s]; });
+  }
+
+  /// \throw Exception if `[elem_lo, elem_hi)` and its partner
+  ///        `[elem_lo + shift, elem_hi + shift)` are not two disjoint blocks
+  ///        of mode \p mode
+  [[nodiscard]] ResultPtr slice_mode_doublet(std::size_t mode,
+                                             std::size_t elem_lo,
+                                             std::size_t elem_hi,
+                                             std::size_t shift) const override {
+    auto const& t = get<T>();
+    auto const ext = detail::btas_extents(t);
+    if (mode >= ext.size() || elem_lo > elem_hi || elem_hi - elem_lo > shift ||
+        elem_hi + shift > ext[mode])
+      throw Exception("ResultTensorBTAS::slice_mode_doublet: [" +
+                      std::to_string(elem_lo) + ", " + std::to_string(elem_hi) +
+                      ") and its partner " + std::to_string(shift) +
+                      " elements on are not two blocks of mode " +
+                      std::to_string(mode));
+    auto sext = ext;
+    sext[mode] = 2 * (elem_hi - elem_lo);
+    T out{btas::Range{std::vector<std::size_t>(sext.begin(), sext.end())}};
+    auto const* src = t.data();
+    auto* dst = out.data();
+    detail::for_each_in_mode_doublet(
+        ext, mode, elem_lo, elem_hi, shift,
+        [src, dst](std::size_t whole, std::size_t s) { dst[s] = src[whole]; });
+    return eval_result<ResultTensorBTAS<T>>(std::move(out));
+  }
+
+  /// \throw Exception if \p block is not this tensor's doublet block
+  ///        `[block_lo, block_hi)` + `[block_lo + shift, block_hi + shift)`
+  ///        of mode \p mode in shape
+  void write_into_slice_doublet(Result const& block, std::size_t mode,
+                                std::size_t block_lo, std::size_t block_hi,
+                                std::size_t shift) override {
+    auto& t = get<T>();
+    auto const& b = block.get<T>();
+    auto const ext = detail::btas_extents(t);
+    auto sext = ext;
+    if (mode < ext.size()) sext[mode] = 2 * (block_hi - block_lo);
+    if (mode >= ext.size() || block_lo > block_hi ||
+        block_hi - block_lo > shift || block_hi + shift > ext[mode] ||
+        detail::btas_extents(b) != sext)
+      throw Exception(
+          "ResultTensorBTAS::write_into_slice_doublet: the block is not the "
+          "doublet block [" +
+          std::to_string(block_lo) + ", " + std::to_string(block_hi) + ") + " +
+          std::to_string(shift) + " of mode " + std::to_string(mode));
+    auto const* src = b.data();
+    auto* dst = t.data();
+    detail::for_each_in_mode_doublet(
+        ext, mode, block_lo, block_hi, shift,
         [src, dst](std::size_t whole, std::size_t s) { dst[whole] = src[s]; });
   }
 

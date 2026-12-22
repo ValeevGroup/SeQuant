@@ -8147,3 +8147,273 @@ TEST_CASE("run record records a seeded persistent leaf as a leaf",
   // the product is volatile: built again, not seeded
   CHECK(second.builds.size() == 1);
 }
+
+// ===========================================================================
+// A doublet loop over a Kramers-union index, in the dry run: the regime
+// declares the union occupied space i a doublet space
+// (SizeRegime::doublet_spaces), so the dry-run ops declare it a doublet axis
+// (BackendArrayOps::axis_doublet_shift). A batch is a block [lo, hi) of the
+// up half, i↑, and a slice along it joins that block with its partner block
+// of the down half: extent 2 (hi - lo), lobound lo; a value assembled over
+// the loop is covered by the blocks of the up half. The two roots
+// R{i_2;a_7} = p{i_2;i↑_1} q{i↑_1;a↑_5} r{a↑_5;a_7} and its time-reversal
+// family member over i↓/a↓ are batched over i_2 (an external loop opened
+// at the roots), in blocks of 4 elements of i, 2 doublets: 2 batches of the
+// half 4.
+// ===========================================================================
+TEST_CASE("ordered executor: a doublet loop over a Kramers-union index",
+          "[ordered-executor][kramers-flip][doublet]") {
+  auto lax_braket = sequant::tests::scoped_lax_braket_pairing();
+  using sequant::Index;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  using sequant::eval::dryrun::ResultDryRun;
+  using Node = EvalNodeDryRun;
+
+  // both Kramers flavours of the occupied and of the virtual space, their
+  // unions i and a; the leaves oriented as the intermediates are (@p fold)
+  // or not
+  auto isr =
+      sequant::mbpt::make_min_sr_spaces(sequant::mbpt::SpinConvention::None);
+  sequant::mbpt::add_fermi_spin(*isr);
+  sequant::mbpt::add_df_spaces(isr);
+  auto const context_of = [isr](bool fold) {
+    auto ctx = sequant::get_default_context_snapshot();
+    ctx.set_first_dummy_index_ordinal(1000000);
+    ctx.set(isr);
+    ctx.set(sequant::CanonicalizeOptions{
+        .fold_kramers_eval_leaves =
+            fold ? sequant::CanonicalizeOptions::FoldKramersEvalLeaves::Yes
+                 : sequant::CanonicalizeOptions::FoldKramersEvalLeaves::No});
+    return ctx;
+  };
+  auto ctx_resetter = sequant::set_scoped_default_context(context_of(true));
+
+  sequant::eval::dryrun::SizeRegime plain;
+  plain.space_extent = {{L"i\x2191", 4u}, {L"i\x2193", 4u}, {L"i", 8u},
+                        {L"a\x2191", 3u}, {L"a\x2193", 3u}, {L"a", 6u},
+                        {L"\x39a", 5u}};
+  auto declared = plain;
+  declared.doublet_spaces = {L"i"};
+  auto const cm_plain =
+      std::make_shared<sequant::eval::dryrun::CostModel const>(plain);
+  auto const cm =
+      std::make_shared<sequant::eval::dryrun::CostModel const>(declared);
+  auto const aops_plain =
+      sequant::eval::dryrun::make_dryrun_array_ops(cm_plain);
+  auto const aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+  Index const i2(L"i_2"), a7(L"a_7");
+  using batches_t =
+      sequant::container::svector<std::pair<std::size_t, std::size_t>>;
+
+  SECTION("the doublet axis and its batches") {
+    CHECK(aops.doublet_shift(i2) == 4);
+    CHECK(aops.doublet_shift(a7) == 0);
+    CHECK(aops.doublet_shift(Index(L"i\x2191_2")) == 0);
+    CHECK(aops_plain.doublet_shift(i2) == 0);
+    // blocks of the up half, target / 2 doublets each: half / (target / 2)
+    // batches
+    CHECK(aops.axis_batches(i2, 4) == batches_t{{0, 2}, {2, 4}});
+    CHECK(aops.axis_batches(i2, 8) == batches_t{{0, 4}});
+    CHECK(aops.axis_batches(i2, 6) == batches_t{{0, 3}, {3, 4}});
+    CHECK(aops.axis_batches(i2, 1) ==
+          batches_t{{0, 1}, {1, 2}, {2, 3}, {3, 4}});
+    CHECK(aops_plain.axis_batches(i2, 4) == batches_t{{0, 4}, {4, 8}});
+    // a recorded partition of the space is one of whole doublet blocks
+    auto partitioned = declared;
+    partitioned.space_slice_extents[L"i"] = {6, 2};
+    auto const cm_part =
+        std::make_shared<sequant::eval::dryrun::CostModel const>(partitioned);
+    CHECK(sequant::eval::dryrun::make_dryrun_array_ops(cm_part).axis_batches(
+              i2, 4) == batches_t{{0, 3}, {3, 4}});
+  }
+
+  SECTION("a doublet slice and its write-back") {
+    auto const whole = sequant::eval::dryrun::make_dryrun_result({i2, a7}, cm);
+    auto const s = whole->slice_mode_doublet(0, 1, 3, 4);
+    auto const& t = s->as<ResultDryRun>();
+    CHECK(t.overrides().at(0) == 4);
+    CHECK(t.lobounds().at(0) == 1);
+    CHECK(s->size_in_bytes() * 2 == whole->size_in_bytes());
+    // assembled from the doublet blocks of the batches: covered by the up
+    // half, the whole extent
+    auto dest = sequant::eval::dryrun::make_dryrun_result({i2, a7}, cm);
+    for (auto const& [lo, hi] : aops.axis_batches(i2, 4))
+      dest->write_into_slice_doublet(*whole->slice_mode_doublet(0, lo, hi, 4),
+                                     0, lo, hi, 4);
+    auto const& d = dest->as<ResultDryRun>();
+    CHECK(d.assembled_range(0) == std::pair<std::size_t, std::size_t>{0, 4});
+    CHECK(d.overrides().at(0) == 8);
+    CHECK(dest->size_in_bytes() == whole->size_in_bytes());
+    // a block of another extent, and a gap, are refused
+    auto gapped = sequant::eval::dryrun::make_dryrun_result({i2, a7}, cm);
+    CHECK_THROWS(gapped->write_into_slice_doublet(
+        *whole->slice_mode_doublet(0, 0, 1, 4), 0, 0, 2, 4));
+    gapped->write_into_slice_doublet(*whole->slice_mode_doublet(0, 0, 1, 4), 0,
+                                     0, 1, 4);
+    CHECK_THROWS(gapped->write_into_slice_doublet(
+        *whole->slice_mode_doublet(0, 2, 3, 4), 0, 2, 3, 4));
+  }
+
+  SECTION("an ordered run") {
+    // every leaf time-reversal symmetric
+    auto mk = [](std::wstring const& lbl, Index const& b, Index const& k) {
+      return sequant::ex<sequant::Tensor>(
+          lbl, sequant::bra{b}, sequant::ket{k}, sequant::Symmetry::Nonsymm,
+          sequant::BraKetSymmetry::Nonsymm, sequant::ColumnSymmetry::Nonsymm,
+          sequant::KramersSymmetry::TimeReversal);
+    };
+    auto const root = [&](std::wstring const& f, std::wstring const& r) {
+      Index const i1(L"i" + f + L"_1"), a5(L"a" + f + L"_5");
+      auto const keep = sequant::Product::Flatten::No;
+      auto const V = sequant::ex<sequant::Product>(
+          sequant::ExprPtrList{mk(L"p", i2, i1), mk(L"q", i1, a5)}, keep);
+      return sequant::ResultExpr{
+          sequant::Tensor(L"R", sequant::bra{i2}, sequant::ket{a7}),
+          sequant::ex<sequant::Product>(sequant::ExprPtrList{V, mk(r, a5, a7)},
+                                        keep)};
+    };
+    // the roots, every product carrying i_2 sliced on it, the roots opening
+    // the loop
+    auto const forest_of = [&](bool fold) {
+      auto scope = sequant::set_scoped_default_context(context_of(fold));
+      std::vector<Node> forest;
+      for (auto const& [f, r] :
+           {std::pair{L"\x2191", L"r"}, std::pair{L"\x2193", L"s"}}) {
+        auto const res = root(f, r);
+        sequant::BinarizationOptions opts{.kramers_fold_intermediates = fold};
+        sequant::container::vector<sequant::NodeBatchAnnotation> axes;
+        auto walk = [&](auto&& self, Node const& n) -> void {
+          if (n.leaf()) return;
+          self(self, n.left());
+          self(self, n.right());
+          sequant::NodeBatchAnnotation a;
+          if (sequant::index_position(n, i2))
+            a.axes.push_back({i2, sequant::BatchModeType::External});
+          axes.push_back(std::move(a));
+        };
+        walk(walk, sequant::binarize<EvalExprDryRun>(res, opts));
+        REQUIRE(axes.size() == 2);
+        axes.back().opened_here = axes.back().axes;
+        opts.node_batch_axes = axes;
+        forest.push_back(sequant::binarize<EvalExprDryRun>(res, opts));
+      }
+      return forest;
+    };
+    sequant::BatchPolicy policy;
+    policy.is_batchable_contracted_index = [](Index const&) { return false; };
+    policy.is_batchable_external_index = [](Index const& ix) {
+      return ix.space().base_key() == L"i";
+    };
+    policy.batch_target_size = [](Index const&) -> std::size_t { return 4; };
+    std::function<std::size_t(Index const&)> const target =
+        [](Index const&) -> std::size_t { return 4; };
+
+    struct Run {
+      std::size_t peak = 0;
+      std::size_t n_batches = 0;
+      /// the live entries of the samples in which the first root's value is
+      /// alive as a per-batch partial, a slice along i_2 of half its extent
+      /// (4 of 8 elements: 2 doublets) or of a quarter (an up block alone)
+      std::size_t r_half = 0, r_quarter = 0;
+      sequant::ResultPtr result;
+    };
+    // the ordered run of @p forest with the ops of @p cost
+    auto const run =
+        [&](std::vector<Node> const& forest,
+            std::shared_ptr<sequant::eval::dryrun::CostModel const> const&
+                cost) {
+          auto const rich =
+              sequant::eval::compute_dag_boulevard(forest, *cost, target);
+          auto const legality =
+              sequant::eval::analyze_legality(rich, forest, policy);
+          auto const ordered = sequant::eval::build_ordered_schedule(
+              rich, legality, policy, std::initializer_list<std::wstring>{});
+          REQUIRE(sequant::eval::well_formed(ordered));
+          auto const ops = sequant::eval::dryrun::make_dryrun_array_ops(cost);
+          Run out;
+          // the loop over i
+          sequant::eval::ScopeBlock const* loop = nullptr;
+          for (auto const& s : ordered.root.steps)
+            if (auto const* b =
+                    std::get_if<sequant::eval::ScopeBlock>(&s.value))
+              if (b->axis.space().base_key() == L"i") loop = b;
+          REQUIRE(loop);
+          out.n_batches = sequant::eval::detail::ordered_n_batches_by_loop(
+              ordered, target, &ops)(loop->level.key());
+          auto const& R = forest[0];
+          REQUIRE(sequant::index_position(R, i2));
+          auto const& r_ix = R->canon_indices();
+          std::size_t const r_bytes =
+              sequant::eval::dryrun::make_dryrun_result(
+                  sequant::container::svector<Index>(r_ix.begin(), r_ix.end()),
+                  cost)
+                  ->size_in_bytes();
+          sequant::eval::PeakMonitor mon;
+          mon.on_sample =
+              [&](std::size_t, std::size_t,
+                  std::vector<sequant::eval::PeakLiveEntry> const& live) {
+                for (auto const& e : live)
+                  if (e.hash == R->hash_value()) {
+                    if (2 * e.bytes == r_bytes) ++out.r_half;
+                    if (4 * e.bytes == r_bytes) ++out.r_quarter;
+                  }
+              };
+          auto cache = sequant::cache_manager(forest);
+          cache.set_array_ops(&ops);
+          cache.set_peak_monitor(&mon);
+          auto& logger = sequant::Logger::instance();
+          auto const prev_level = logger.eval.level;
+          auto* const prev_stream = logger.eval.stream;
+          std::ostringstream trace_os;
+          logger.eval.level = 1;  // arms the per-op working-set samples
+          logger.eval.stream = &trace_os;
+          try {
+            out.result =
+                sequant::eval::evaluate_ordered_schedule<sequant::Trace::On>(
+                    forest, ordered, rich, forest[0]->annot(),
+                    sequant::eval::dryrun::DryRunLeafEvaluator{cost}, cache,
+                    target);
+          } catch (...) {
+            logger.eval.level = prev_level;
+            logger.eval.stream = prev_stream;
+            throw;
+          }
+          logger.eval.level = prev_level;
+          logger.eval.stream = prev_stream;
+          out.peak = mon.hwmark_bytes;
+          return out;
+        };
+
+    // without the time-reversal identity, the doublet blocks and the
+    // contiguous blocks of 4 elements are the same sizes: the same batch
+    // count, the same metered peak
+    auto const off = forest_of(false);
+    auto const doublet = run(off, cm);
+    auto const contiguous = run(off, cm_plain);
+    CHECK(doublet.n_batches == 2);
+    CHECK(contiguous.n_batches == 2);
+    CHECK(doublet.r_half > 0);
+    CHECK(doublet.r_quarter == 0);
+    CHECK(doublet.peak > 0);
+    CHECK(doublet.peak == contiguous.peak);
+    // the result is assembled whole
+    REQUIRE(doublet.result);
+    CHECK(doublet.result->size_in_bytes() ==
+          contiguous.result->size_in_bytes());
+
+    // with the identity, the member reads the family's value as its image
+    // inside the loop: a doublet block is the image of a block, a contiguous
+    // block is refused
+    auto const on = forest_of(true);
+    REQUIRE(on[0].left()->hash_value() == on[1].left()->hash_value());
+    REQUIRE(on[0].left()->canon_transform().time_reversed.has_value() !=
+            on[1].left()->canon_transform().time_reversed.has_value());
+    auto const folded = run(on, cm);
+    CHECK(folded.n_batches == 2);
+    CHECK(folded.r_half > 0);
+    CHECK(folded.r_quarter == 0);
+    CHECK(folded.peak > 0);
+    CHECK_THROWS_AS(run(on, cm_plain), sequant::SlicedTimeReversalImage);
+  }
+}
