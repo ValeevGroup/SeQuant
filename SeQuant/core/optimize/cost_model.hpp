@@ -189,11 +189,25 @@ struct AdditiveModel {
   Context build_context(TensorNetwork const& network,
                         TIdxs const& tidxs) const {
     Context ctx;
-    ctx.results.resize(size_t{1} << network.tensors().size());
+    auto const nt = network.tensors().size();
+    ctx.results.resize(size_t{1} << nt);
     // Outer-product pruning: skip building index sets for disconnected subsets
     // the DP will never form (solve_single_term also skips them).
     auto const& connected = ctx.connected =
         outer_product_connectivity(network, tidxs, prune_outer_products);
+    // Tabulated flop counts need the open indices of the leaves and of the
+    // network only, unless something else asks for those of every subset
+    if constexpr (requires { ctx.costs.tabulated; }) {
+      if (!subnet_cse && !pool && footprint_weight == 0.0) {
+        container::vector<char> ends(ctx.results.size(), 0);
+        for (size_t t = 0; t < nt; ++t) ends[size_t{1} << t] = 1;
+        ends.back() = 1;
+        init_results(network, tidxs, ctx.results, &ends);
+        ctx.costs.build(cost_fn, nt, ctx.open());
+        if (ctx.costs.tabulated) return ctx;
+        ctx.results.assign(ctx.results.size(), OptRes{});
+      }
+    }
     init_results(network, tidxs, ctx.results, &connected);
     if (subnet_cse || pool) {
       auto md =
