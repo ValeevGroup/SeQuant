@@ -332,8 +332,9 @@ class SubsetFlops {
   static constexpr std::size_t max_atoms = 64;
 
   /// \param n_tensors The number of tensors of the network
-  /// \param open Maps a subset (a bitmask of tensors) to its open indices, in
-  /// FullLabelCompare order; a singleton subset must keep all of its slots
+  /// \param open Maps a subset (a bitmask of tensors) to its open indices; only
+  /// the singletons, which must keep all of their slots, and the full network
+  /// are asked for
   /// \param ixex Invocable mapping a proto-free Index to its extent
   /// \param inner_pow See \ref inner_aware_volume; required with composites
   /// \return false, leaving this unusable, if there are too many atoms
@@ -375,17 +376,52 @@ class SubsetFlops {
       SEQUANT_ASSERT(it != atoms.end());
       return std::uint64_t{1} << (it - atoms.begin());
     };
-    masks_.assign(std::size_t{1} << n_tensors, {});
-    for (std::size_t n = 1; n < masks_.size(); ++n) {
-      auto& m = masks_[n];
-      for (auto const& ix : open(n)) {
+    // the atoms a tensor carries (see carried_atoms)
+    container::vector<Masks> leaves(n_tensors);
+    for (std::size_t t = 0; t < n_tensors; ++t)
+      for (auto const& ix : open(std::size_t{1} << t)) {
         if (ix.has_proto_indices()) {
-          m.inner |= bit(inner, ix);
-          for (auto const& p : ix.proto_indices()) m.outer |= bit(outer, p);
+          leaves[t].inner |= bit(inner, ix);
+          for (auto const& p : ix.proto_indices())
+            leaves[t].outer |= bit(outer, p);
         } else {
-          m.outer |= bit(outer, ix);
+          leaves[t].outer |= bit(outer, ix);
         }
       }
+    // the protoindices of every composite
+    container::vector<std::uint64_t> protos(composites_.size(), 0);
+    for (std::size_t i = 0; i < composites_.size(); ++i)
+      for (auto const& p : composites_[i].proto_indices())
+        protos[i] |= bit(outer, p);
+    // the external atoms are those the full network keeps open
+    std::size_t const full = (std::size_t{1} << n_tensors) - 1;
+    Masks external;
+    for (auto const& ix : open(full)) {
+      if (ix.has_proto_indices())
+        external.inner |= bit(inner, ix);
+      else
+        external.outer |= bit(outer, ix);
+    }
+
+    container::vector<Masks> carried(full + 1);
+    for (std::size_t n = 1; n <= full; ++n) {
+      auto const& rest = carried[n & (n - 1)];
+      auto const& low = leaves[std::countr_zero(n)];
+      carried[n] = {rest.outer | low.outer, rest.inner | low.inner};
+    }
+    // the open_atoms rule; the protoindices of an open composite are open too
+    masks_.assign(full + 1, {});
+    for (std::size_t n = 1; n <= full; ++n) {
+      auto const& part = carried[n];
+      auto const& rest = carried[full ^ n];
+      auto& m = masks_[n];
+      if (std::has_single_bit(n))
+        m = part;
+      else
+        m = {part.outer & (rest.outer | external.outer),
+             part.inner & (rest.inner | external.inner)};
+      for (auto in = m.inner; in; in &= in - 1)
+        m.outer |= protos[std::countr_zero(in)];
     }
     return true;
   }
@@ -836,7 +872,6 @@ template <typename TIdxs>
 void init_results(TensorNetwork const& network, TIdxs const& tidxs,
                   container::vector<OptRes>& results,
                   container::vector<char> const* connected = nullptr) {
-  using IndexContainer = decltype(OptRes::indices);
   auto tensor_indices = network.tensors()          //
                         | ranges::views::indirect  //
                         | ranges::views::transform(slots);
@@ -850,8 +885,7 @@ void init_results(TensorNetwork const& network, TIdxs const& tidxs,
       results[i].ops = std::numeric_limits<decltype(OptRes::ops)>::max();
       continue;
     }
-    results[i].indices =
-        imed_indices[i] | ranges::views::move | ranges::to<IndexContainer>;
+    results[i].indices = std::move(imed_indices[i]);
     results[i].ops = std::popcount(i) > 1
                          ? std::numeric_limits<decltype(OptRes::ops)>::max()
                          : 0;

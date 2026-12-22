@@ -35,8 +35,13 @@ container::vector<typename Model::State> solve_single_term(
     typename Model::Context& ctx) {
   auto const nt = network.tensors().size();
   container::vector<typename Model::State> st(size_t{1} << nt);
-  auto const connected =
-      outer_product_connectivity(network, tidxs, m.prune_outer_products);
+  // the built-in models keep the mask their build_context computed
+  auto const connected = [&]() -> container::vector<char> {
+    if constexpr (requires { ctx.connected; })
+      return ctx.connected;
+    else
+      return outer_product_connectivity(network, tidxs, m.prune_outer_products);
+  }();
   for (size_t n = 1; n < st.size(); ++n) {
     if (std::popcount(n) == 1) {
       st[n] = m.leaf(ctx, n);
@@ -148,6 +153,8 @@ struct AdditiveModel {
   struct Context {
     /// Per-subset open indices (and scratch) from init_results.
     container::vector<OptRes> results;
+    /// See outer_product_connectivity
+    container::vector<char> connected;
     /// The contraction costs between subsets under cost_fn
     SubsetCosts<CostFn> costs;
     /// The open indices of subset \c n
@@ -172,7 +179,7 @@ struct AdditiveModel {
     ctx.results.resize(size_t{1} << network.tensors().size());
     // Outer-product pruning: skip building index sets for disconnected subsets
     // the DP will never form (solve_single_term also skips them).
-    auto const connected =
+    auto const& connected = ctx.connected =
         outer_product_connectivity(network, tidxs, prune_outer_products);
     init_results(network, tidxs, ctx.results, &connected);
     if (subnet_cse || pool) {
@@ -567,6 +574,8 @@ struct PeakModel {
   /// open (result) indices (for the per-contraction flop tie-break), and
   /// flops_of(lhs, rhs, result) the flop count of one binary contraction.
   struct Context {
+    /// See outer_product_connectivity
+    container::vector<char> connected;
     container::vector<Cost> S;
     container::vector<Cost> L;
     container::vector<IndexSet> idx;
@@ -602,7 +611,7 @@ struct PeakModel {
     container::vector<OptRes> results(sz);
     // Outer-product pruning: skip building tables for disconnected subsets the
     // DP will never form (solve_single_term also skips them).
-    auto const connected =
+    auto const& connected = ctx.connected =
         outer_product_connectivity(network, tidxs, prune_outer_products);
     init_results(network, tidxs, results, &connected);
     if (pool) {
@@ -1137,6 +1146,8 @@ struct PeakBatchedModel {
   /// Precomputed tables and per-(subset, sliced-set) lookup parameters built
   /// once by build_context.
   struct Context {
+    /// See outer_product_connectivity
+    container::vector<char> connected;
     /// Ordered, deduplicated batchable indices (bit \c k maps to \c
     /// batchable_modes[k]).
     container::vector<Index> batchable_modes;
@@ -1447,7 +1458,7 @@ struct PeakBatchedModel {
     // DP will never form (solve_single_term also skips them). connected[n]==1
     // for singletons/empty and for connected subsets; the (~2x connected)
     // needed-mask is derived internally where a complement lookup requires it.
-    auto const connected =
+    auto const& connected = ctx.connected =
         outer_product_connectivity(network, tidxs, prune_outer_products);
     ctx.tables =
         sliced_footprints(network, tidxs, idxsz, is_batchable_contracted_index,
