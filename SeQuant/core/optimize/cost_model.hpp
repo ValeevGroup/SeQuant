@@ -768,7 +768,9 @@ struct PeakBatchedModel {
   /// while the consumer runs it counts its idle residency (its whole size times
   /// the weight of its space) plus the slice being read. A scatter destination
   /// assembled at the root scope is weighted by its space in the same way.
-  /// Off (default) leaves the search exactly as it was.
+  /// HoldPolicy::amplitude_dependent, a switch of its own, admits a volatile
+  /// child in the same way, but only of a node at the root cell; its residency
+  /// always counts in full. With both off (default) nothing is held.
   HoldPolicy hold = {};
 
   /// Perf-first selection for a term none of whose schedules fits \ref
@@ -1478,7 +1480,9 @@ struct PeakBatchedModel {
           // from its own root cell instead of from cell C. A value too small
           // for the slow space is held in memory, and then only by a node at
           // the root cell: a value held in memory across loops enclosing this
-          // node would co-reside with subtrees this node cannot see.
+          // node would co-reside with subtrees this node cannot see. A
+          // volatile child (hold.amplitude_dependent) is held in memory
+          // whatever its size, so by a node at the root cell only.
           struct Held {
             bool ok = false;
             double idle = 0.0;     // residency while this node runs
@@ -1486,20 +1490,22 @@ struct PeakBatchedModel {
           };
           auto const held_of = [&](std::size_t x) {
             Held h;
-            if (!hold.enabled || C == 0 || std::popcount(x) == 1 ||
-                (ctx.volatile_mask & x) ||
+            bool const vol = (ctx.volatile_mask & x) != 0;
+            if (!(vol ? hold.amplitude_dependent : hold.enabled) || C == 0 ||
+                std::popcount(x) == 1 ||
                 (ctx.open_modes[x] & ctx.cell_union(C)) == 0)
               return h;
             double const whole = ctx.sz(x, 0);
             bool const slow = in_slow_space(whole, ctx.field.elem_mult);
-            if (!slow && B != 0) return h;
+            if ((vol || !slow) && B != 0) return h;
             h.ok = true;
-            h.idle = (slow ? hold.slow.residency_weight : 1.0) * whole;
+            h.idle = (slow && !vol ? hold.slow.residency_weight : 1.0) * whole;
             // each element is read once per pass of the loops the value does
-            // not carry, on every replay of this node
+            // not carry, on every replay of this node; a volatile value is
+            // also written on every replay (w is then volatile_weight)
             if (slow)
               h.traffic =
-                  (hold.slow.write_cost +
+                  ((vol ? w : 1.0) * hold.slow.write_cost +
                    w * ctx.recompute_factor(C, x) * hold.slow.read_cost) *
                   whole;
             return h;

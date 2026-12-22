@@ -36,6 +36,8 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -3501,6 +3503,203 @@ TEST_CASE("a held operand is homed outside its consumer's loop",
   on.front().visit_internal([](auto const& x) {
     CHECK(x->held_rebuild_count() == (x->root_scope() ? 1u : 0u));
   });
+}
+
+// HoldPolicy::amplitude_dependent: W(F,b,c) = sum_K g(F,K,b) y(K,c),
+// y(K,c) = h(K,a) t(a,c), read by R = sum_F W v. The budget forces both loops:
+// v is too large to be read whole (F), h too large to be read whole (K). With
+// W built inside the loop over F, y, which does not carry F, is built again
+// in every batch of F; W taken from its own root cell opens the loop over K
+// itself and builds y once per batch of K.
+TEST_CASE("the DP holds an amplitude-dependent operand of a root-cell node",
+          "[optimize][batch][hold]") {
+  using namespace sequant;
+  namespace o = sequant::opt::detail;
+  auto ctx_copy = get_default_context_snapshot();
+  {
+    IndexBasisRegistry reg = *ctx_copy.index_basis_registry();
+    reg.add(L"F", IndexSpace::Type{0b10000}, {.dimension = 10});
+    reg.add(L"K", IndexSpace::Type{0b100000}, {.dimension = 1000});
+    reg.add(L"G", IndexSpace::Type{0b1000000}, {.dimension = 10});
+    reg.extent(L"a", 3ul);
+    reg.extent(L"i", 243ul);
+    // one real number per element, one flop per multiply-add
+    for (auto const* s : {L"F", L"K", L"G", L"a", L"i"})
+      reg.field(s, Field::Real);
+    ctx_copy.set(std::move(reg));
+  }
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx_copy));
+  auto idxsz = [](Index const& ix) { return ix.basis().extent(); };
+  auto batched = [](Index const& ix) {
+    auto const k = ix.basis().base_key();
+    return k == L"F" || k == L"K" || k == L"G";
+  };
+  auto batch_fn = [](Index const&) -> std::size_t { return 1; };
+  // small, so that contracting g with h, which would be built once, is dearer
+  double const vw = 1.25;
+  using Model = o::PeakBatchedModel<decltype(idxsz)>;
+
+  auto network = [](std::initializer_list<wchar_t const*> factors) {
+    std::vector<ExprPtr> ts;
+    for (auto const* s : factors)
+      ts.push_back(deserialize(s, {.def_perm_symm = Symmetry::Nonsymm}));
+    return TensorNetwork{ts};
+  };
+  auto model_of = [&](HoldPolicy const& hold) {
+    Model model{idxsz, batch_fn, {}};
+    model.is_batchable_contracted_index = batched;
+    model.charge_batch_recompute = true;
+    model.perf_first = true;
+    model.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
+    model.volatile_weight = vw;
+    model.peak_threshold = 64000.0;  // 8000 elements
+    model.hold = hold;
+    return model;
+  };
+  container::svector<Index> targets;
+
+  // the elements of W, and the cost of one build of y and of W and of R
+  double const W = 10 * 9 * 3, y_cost = 1000 * 9 * 3, W_cost = 10 * 1000 * 27,
+               R_cost = 10 * 27 * 243;
+
+  struct Outcome {
+    double peak_bytes = 0, cost = 0;
+    std::size_t n_root_scope = 0;
+    /// the base keys of the loops opened at the held nodes
+    std::vector<std::wstring> held_opens;
+    std::size_t rebuild_of_held = 0;
+  };
+  auto const run = [&](HoldPolicy const& hold) {
+    auto const net = network({L"g{F1;K1,a8,a9}", L"h{K1;a1,a2}", L"t{a1,a2;a4}",
+                              L"v{a4,a8,a9;F1,i1}"});
+    auto model = model_of(hold);
+    auto ctx = model.build_context(net, targets);
+    REQUIRE(ctx.m == 2);
+    auto st = o::solve_single_term(model, net, targets, ctx);
+    Outcome out;
+    auto emitted = model.reconstruct_batched_modes(ctx, st, &out.peak_bytes);
+    for (auto const& ann : emitted.second) {
+      if (!ann.root_scope) continue;
+      ++out.n_root_scope;
+      out.rebuild_of_held = ann.held_rebuild_count;
+      for (auto const& [ix, kind] : ann.opened_here)
+        out.held_opens.emplace_back(ix.basis().base_key());
+    }
+    out.cost =
+        st[(std::size_t{1} << ctx.nt) - 1][0][model.select_root(ctx, st)].flops;
+    return out;
+  };
+
+  auto const off = run({});
+  auto const on = run({.amplitude_dependent = true});
+
+  SECTION("W is held and opens the loop over K") {
+    CHECK_FALSE(HoldPolicy{}.amplitude_dependent);
+    CHECK(off.n_root_scope == 0u);
+    // y built once per batch of F
+    CHECK(off.cost == Catch::Approx(vw * (10 * y_cost + W_cost + R_cost)));
+    // W is the only held node (g, h, t, v are leaves, y would be held by W
+    // had W an enclosing loop)
+    CHECK(on.n_root_scope == 1u);
+    CHECK(on.held_opens == std::vector<std::wstring>{L"K"});
+    CHECK(on.rebuild_of_held == 1u);  // W carries F
+    CHECK(on.cost == Catch::Approx(vw * (y_cost + W_cost + R_cost)));
+    CHECK(on.cost < off.cost);
+    // while the loop over F runs: a slice of v (27 * 243) and one of W (27),
+    // R and W whole
+    CHECK(on.peak_bytes == Catch::Approx(8 * (27 * 243 + 27 + 243 + W)));
+    CHECK(on.peak_bytes <= 64000.0);
+  }
+
+  SECTION("the switch for the amplitude-independent operands is another") {
+    auto const persistent_only = run({.enabled = true, .slow_min_bytes = 0.0});
+    CHECK(persistent_only.n_root_scope == 0u);
+    CHECK(persistent_only.cost == off.cost);
+    CHECK(persistent_only.peak_bytes == off.peak_bytes);
+  }
+
+  SECTION("a value of the slow space's size still counts in memory") {
+    // W qualifies for a slow space whose residency is free
+    auto const slow = run({.enabled = true,
+                           .slow_min_bytes = 0.0,
+                           .slow = {.residency_weight = 0.0},
+                           .amplitude_dependent = true});
+    CHECK(slow.n_root_scope == 1u);
+    CHECK(slow.cost == Catch::Approx(on.cost));
+    CHECK(slow.peak_bytes == Catch::Approx(on.peak_bytes));
+  }
+
+  SECTION("its transfers are charged once per evaluation") {
+    auto const priced = [&](double read, double write, double min_bytes) {
+      return run({.enabled = true,
+                  .slow_min_bytes = min_bytes,
+                  .slow = {.residency_weight = 0.0,
+                           .read_cost = read,
+                           .write_cost = write},
+                  .amplitude_dependent = true});
+    };
+    auto const wr = priced(0.0, 100.0, 0.0);
+    CHECK(wr.n_root_scope == 1u);
+    CHECK(wr.cost == Catch::Approx(on.cost + vw * 100 * W));
+    // W carries F: each element is read once
+    auto const rd = priced(100.0, 0.0, 0.0);
+    CHECK(rd.n_root_scope == 1u);
+    CHECK(rd.cost == Catch::Approx(on.cost + vw * 100 * W));
+    // below the slow space's size there is no transfer
+    auto const mem = priced(100.0, 100.0, 8 * W + 1);
+    CHECK(mem.n_root_scope == 1u);
+    CHECK(mem.cost == Catch::Approx(on.cost));
+  }
+
+  SECTION("not by a node read inside a loop") {
+    // v carries G too, contracted with u: X(G) = sum_F W v is read inside the
+    // loop over G by the root
+    auto const net = network({L"g{F1;K1,a8,a9}", L"h{K1;a1,a2}", L"t{a1,a2;a4}",
+                              L"v{a4,a8,a9;F1,G1}", L"u{G1;i1}"});
+    auto const solve = [&](HoldPolicy const& hold, auto const& visit) {
+      auto model = model_of(hold);
+      auto ctx = model.build_context(net, targets);
+      REQUIRE(ctx.m == 3);
+      auto st = o::solve_single_term(model, net, targets, ctx);
+      for (std::size_t n = 1; n < st.size(); ++n)
+        for (std::size_t B = 0; B < st[n].size(); ++B)
+          for (auto const& pt : st[n][B]) visit(n, B, pt);
+    };
+    std::size_t const volatile_leaf = std::size_t{1} << 2;
+    using Point = std::tuple<std::size_t, std::size_t, double, double>;
+    // slow: every value is of the slow space's size, so an operand that does
+    // not depend on the amplitudes is held inside loops too
+    for (bool const slow : {false, true}) {
+      CAPTURE(slow);
+      std::vector<Point> inside_off, inside_on;
+      std::size_t held_at_root = 0, held_inside = 0, others_inside = 0;
+      HoldPolicy hold;
+      if (slow) hold = {.enabled = true, .slow_min_bytes = 0.0};
+      solve(hold, [&](std::size_t n, std::size_t B, auto const& pt) {
+        CHECK_FALSE((pt.lp_held && (pt.lp & volatile_leaf)));
+        CHECK_FALSE((pt.rp_held && (pt.rp & volatile_leaf)));
+        if (B != 0) inside_off.emplace_back(n, B, pt.peak, pt.flops);
+      });
+      hold.amplitude_dependent = true;
+      solve(hold, [&](std::size_t n, std::size_t B, auto const& pt) {
+        for (auto const& [held, x] :
+             {std::pair{pt.lp_held, pt.lp}, std::pair{pt.rp_held, pt.rp}}) {
+          if (!held) continue;
+          if (x & volatile_leaf)
+            ++(B == 0 ? held_at_root : held_inside);
+          else if (B != 0)
+            ++others_inside;
+        }
+        if (B != 0) inside_on.emplace_back(n, B, pt.peak, pt.flops);
+      });
+      CHECK(held_at_root > 0);
+      CHECK(held_inside == 0);
+      CHECK((others_inside > 0) == slow);
+      // the frontiers of every cell but the root cell are those without the
+      // switch
+      CHECK(inside_on == inside_off);
+    }
+  }
 }
 
 // peak_threshold must GATE contracted (aux) batching under perf-first: a

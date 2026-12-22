@@ -4885,6 +4885,122 @@ TEST_CASE("meter: hold candidates add up to the meter's totals",
   CHECK(rep.flops_steady < rep.flops_persistent + rep.flops_volatile);
 }
 
+// HoldPolicy::amplitude_dependent: W = sum_K g y, y = h t, read by the root
+// R = sum_F W v. Not held, W and y are built in every pair of batches of F and
+// K; held, W is built once per evaluation in a loop over K of its own and is
+// in memory, whole, while the loop over F reads slices of it -- in the first
+// evaluation and in every later one, since it depends on the amplitudes and
+// is not kept.
+TEST_CASE("meter: a held amplitude-dependent value is built per evaluation",
+          "[meter][hold]") {
+  using namespace sequant;
+  auto ctx_copy = get_default_context_snapshot();
+  {
+    IndexBasisRegistry reg = *ctx_copy.index_basis_registry();
+    reg.add(L"F", IndexSpace::Type{0b10000}, {.dimension = 10});
+    reg.add(L"K", IndexSpace::Type{0b100000}, {.dimension = 1000});
+    reg.add(L"G", IndexSpace::Type{0b1000000}, {.dimension = 4});
+    reg.extent(L"a", 3ul);
+    reg.extent(L"i", 180ul);
+    for (auto const* s : {L"F", L"K", L"G", L"a", L"i"})
+      reg.field(s, Field::Real);
+    ctx_copy.set(std::move(reg));
+  }
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx_copy));
+  auto const batched = [](Index const& ix) {
+    auto const k = ix.basis().base_key();
+    return k == L"F" || k == L"K";
+  };
+  auto const expr =
+      deserialize(L"g{F1;K1,a8,G1} h{K1;a1,a2} t{a1,a2;a4} v{a4,a8,G1;F1,i1}",
+                  {.def_perm_symm = Symmetry::Nonsymm});
+
+  struct Run {
+    eval::dryrun::MeterReport report;
+    std::size_t root_scope = 0;
+    double w_bytes = 0;
+  };
+  auto const run = [&](bool hold) {
+    auto axes_map = std::make_shared<std::unordered_map<
+        Expr const*, container::vector<NodeBatchAnnotation>>>();
+    OptimizeOptions opts;
+    opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+    opts.idx_to_extent = [](Index const& ix) -> std::size_t {
+      return ix.nonnull() ? ix.basis().extent() : std::size_t{1};
+    };
+    opts.batch_policy.is_batchable_contracted_index = batched;
+    opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
+      return 1;
+    };
+    opts.batch_policy.peak_threshold = 64000.0;
+    opts.batch_policy.is_volatile_leaf = [](Tensor const& t) {
+      return t.label() == L"t";
+    };
+    opts.batch_policy.hold.amplitude_dependent = hold;
+    opts.volatile_weight = 1.25;
+    opts.term_batch_axes = axes_map;
+    auto const optimized = optimize(expr, opts);
+    auto const it = axes_map->find(optimized.get());
+    REQUIRE(it != axes_map->end());
+    BinarizationOptions bopts;
+    bopts.node_batch_axes = it->second;
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    std::vector<eval::dryrun::EvalNodeDryRun> const forest{
+        binarize<eval::dryrun::EvalExprDryRun>(optimized, {}, bopts)};
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    eval::dryrun::SizeRegime regime;
+    regime.space_extent = {
+        {L"F", 10}, {L"K", 1000}, {L"G", 4}, {L"a", 3}, {L"i", 180}};
+    eval::dryrun::CostModel const cm{regime};
+    Run out;
+    // W is the amplitude-dependent child of the root
+    forest.front().visit_internal([&](auto const& n) {
+      if (n->root_scope()) ++out.root_scope;
+    });
+    auto const& root = forest.front();
+    auto const& w = root.left().leaf() ? root.right() : root.left();
+    REQUIRE_FALSE(w.leaf());
+    out.w_bytes = static_cast<double>(cm.memsize(container::svector<Index>(
+        w->canon_indices().begin(), w->canon_indices().end())));
+    eval::dryrun::CacheConfig cfg;
+    cfg.is_volatile = [](eval::dryrun::EvalNodeDryRun const& n) {
+      return n.leaf() && n->is_tensor() && n->as_tensor().label() == L"t";
+    };
+    BatchPolicy policy = opts.batch_policy;
+    policy.scheduler = BatchScheduler::ordered;
+    eval::dryrun::MeterOptions mo;
+    mo.steady_iteration = true;
+    mo.hold_candidates = true;
+    out.report = eval::dryrun::meter(forest, policy, regime, cfg, nullptr, mo);
+    REQUIRE(out.report.hold_candidates.has_value());
+    REQUIRE(out.report.peak_bytes_steady.has_value());
+    return out;
+  };
+  auto const off = run(false);
+  auto const on = run(true);
+  REQUIRE(off.root_scope == 0u);
+  REQUIRE(on.root_scope == 1u);
+  REQUIRE(on.w_bytes == 8.0 * 10 * 36);
+  // every product depends on t: none is a candidate row, and the builds of a
+  // later evaluation are those of the first
+  auto const& off_hc = *off.report.hold_candidates;
+  auto const& on_hc = *on.report.hold_candidates;
+  CHECK(off_hc.rows.empty());
+  CHECK(on_hc.rows.empty());
+  // y and W per batch of F and K, R per batch of F
+  CHECK(off_hc.unowned_steady.builds == 2u * 10 * 1000 + 10);
+  // y and W per batch of K, R per batch of F
+  CHECK(on_hc.unowned_steady.builds == 2u * 1000 + 10);
+  CHECK(on_hc.unowned_first.builds == on_hc.unowned_steady.builds);
+  CHECK(on.report.flops_steady < off.report.flops_steady);
+  // the peaks are at the root's build, in the loop over F: held, W is in
+  // memory whole, and t, read by the builds of y alone, is not any more
+  double const t_bytes = 8.0 * 27;
+  CHECK(on.report.peak_bytes == off.report.peak_bytes + on.w_bytes - t_bytes);
+  CHECK(*on.report.peak_bytes_steady ==
+        *off.report.peak_bytes_steady + on.w_bytes - t_bytes);
+}
+
 // An amplitude-independent subtree of two contractions under the
 // amplitude-dependent root that contracts it with t: ((g h) w) t, the root
 // opening a loop over F. Its interior node g*h is read by the value above it

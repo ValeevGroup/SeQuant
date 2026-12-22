@@ -1,5 +1,7 @@
 #include "test_eval_ta_fixtures.hpp"
 
+#include <SeQuant/core/optimize/cost_model.hpp>
+
 using namespace sequant::tests::eval_ta;
 
 // Ordered executor (see ordered_schedule.hpp's own doc comments for the
@@ -2106,6 +2108,154 @@ TEST_CASE("ordered-assembled-reader-later-pass", "[eval][ordered-executor]") {
     INFO("batched " << got << " unbatched " << ref);
     CHECK(std::abs(got - ref) < 1e-10 * std::abs(ref));
   }
+}
+
+// HoldPolicy::amplitude_dependent, executed: W = sum_x g y, y = h t, is held
+// by the root R = sum_i W v outside the root's loop over i_1, although it
+// depends on the amplitude t. It is built in a loop over x_1 of its own, once
+// per batch of x_1 and evaluation, read in slices by the loop over i_1, and
+// built again in the next evaluation, whose t is another.
+TEST_CASE("ordered-held-amplitude-dependent-value",
+          "[eval][ordered-executor][hold]") {
+  using namespace sequant;
+  using sequant::eval::analyze_legality;
+  using sequant::eval::build_ordered_schedule;
+  using sequant::eval::compute_dag_boulevard;
+  using sequant::eval::evaluate_ordered_schedule;
+  using TArrayD = TA::TSpArrayD;
+  using node_t = FullBinaryNode<EvalExprTA>;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto& world = TA::get_default_world();
+  // i_1: 8 in tiles of 4, two batches; x_1: 12, three batches
+  rand_tensor_yield<double, TA::SparsePolicy> yield_{world, 8, 4, 12};
+  yield_.set_max_tile(4);
+  auto const ibr = get_default_context().index_basis_registry();
+  auto const occ = ibr->retrieve_space(L"i");
+  auto const aux = ibr->retrieve_space(L"x");
+  auto const virt = ibr->retrieve_space(L"a");
+  auto const batched = [occ, aux](Index const& ix) {
+    return ix.space() == occ || ix.space() == aux;
+  };
+  auto const is_t = [](Tensor const& t) { return t.label() == L"t"; };
+  std::function<bool(node_t const&)> const is_vol = [is_t](node_t const& n) {
+    return n.leaf() && n->is_tensor() && is_t(n->as_tensor());
+  };
+
+  auto const expr = deserialize<ExprPtr>(
+      L"g{i_1;a_8,a_9;x_1} * h{a_1;a_2;x_1} * t{a_2,a_4;a_1} * "
+      L"v{a_8,a_9;i_1,a_4,m_1}");
+  // the extents the optimizer sees: v is too large to be read whole over i_1,
+  // h over x_1
+  auto axes_map = std::make_shared<std::unordered_map<
+      Expr const*, container::vector<NodeBatchAnnotation>>>();
+  OptimizeOptions opts;
+  opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+  opts.reorder = ReorderSum::NoReorder;
+  opts.idx_to_extent = [=](Index const& ix) -> std::size_t {
+    if (!ix.nonnull()) return 1;
+    return ix.space() == occ    ? 10
+           : ix.space() == aux  ? 1000
+           : ix.space() == virt ? 3
+                                : 243;
+  };
+  opts.inner_pow = [](Index const&, std::size_t) -> double { return 1.0; };
+  opts.batch_policy.is_batchable_contracted_index = batched;
+  opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
+    return 1;
+  };
+  // 8000 elements
+  opts.batch_policy.peak_threshold =
+      8000.0 * sizeof(double) *
+      opt::detail::field_cost_factors(
+          opt::detail::tensors_field(expr->as<Product>().factors()))
+          .elem_mult;
+  opts.batch_policy.is_volatile_leaf = is_t;
+  opts.batch_policy.hold.amplitude_dependent = true;
+  opts.volatile_weight = 1.25;
+  opts.term_batch_axes = axes_map;
+  auto const optimized = optimize(expr, opts);
+  auto const it = axes_map->find(optimized.get());
+  REQUIRE(it != axes_map->end());
+  auto const tree = [&](bool stamped) {
+    BinarizationOptions bopts;
+    if (stamped) bopts.node_batch_axes = it->second;
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return std::vector<node_t>{binarize<EvalExprTA>(optimized, {}, bopts)};
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  auto const forest = tree(true), unbatched = tree(false);
+
+  // W is the root's internal child, held and opening the loop over x_1; the
+  // root opens the one over i_1
+  auto const& root = forest.front();
+  auto const& w = root.left().leaf() ? root.right() : root.left();
+  REQUIRE_FALSE(w.leaf());
+  REQUIRE(subtree_any(w, is_vol));
+  REQUIRE(root->batch_loops_opened_here().size() == 1);
+  REQUIRE(root->batch_loops_opened_here().front().first.space() == occ);
+  REQUIRE(w->root_scope());
+  REQUIRE(w->batch_loops_opened_here().size() == 1);
+  REQUIRE(w->batch_loops_opened_here().front().first.space() == aux);
+  auto const& y = w.left().leaf() ? w.right() : w.left();
+  REQUIRE_FALSE(y.leaf());
+
+  std::function<std::size_t(Index const&)> const target_batch =
+      [](Index const&) -> std::size_t { return 4; };
+  sequant::eval::dryrun::SizeRegime const regime;
+  sequant::eval::dryrun::CostModel const cm{regime};
+  auto const rich = compute_dag_boulevard(forest, cm, target_batch);
+  auto const legality = analyze_legality(rich, forest, opts.batch_policy);
+  auto const ordered =
+      build_ordered_schedule(rich, legality, opts.batch_policy, {});
+  REQUIRE(sequant::eval::well_formed(ordered));
+  auto const value_id = [&](node_t const& n) {
+    std::vector<std::size_t> ids;
+    for (auto const& c : rich.cells)
+      if (c.hash == n->hash_value()) ids.push_back(c.value_id);
+    REQUIRE(ids.size() == 1);
+    return std::to_string(ids.front());
+  };
+
+  auto cache = sequant::cache_manager(forest, is_vol, std::size_t{1});
+  auto aops = yield_.array_ops();
+  cache.set_array_ops(&aops);
+  std::string const layout = root->annot();
+  auto const distance = [&layout](TArrayD const& a, TArrayD const& b) {
+    TArrayD d;
+    d(layout) = a(layout) - b(layout);
+    return TA::norm2(d) / TA::norm2(b);
+  };
+  std::vector<TArrayD> refs;
+  for (int evaluation = 0; evaluation != 2; ++evaluation) {
+    INFO("evaluation " << evaluation);
+    if (evaluation != 0) {
+      cache.reset();
+      // the next amplitudes
+      root.visit([&](node_t const& n) {
+        if (is_vol(n)) yield_.reset_label(tensor_to_key(n->as_tensor()));
+      });
+    }
+    refs.push_back(
+        TA::clone(evaluate(unbatched, layout, yield_)->get<TArrayD>()));
+    sequant::eval::schedule::RunRecord run;
+    auto const got =
+        evaluate_ordered_schedule(forest, ordered, rich, layout, yield_, cache,
+                                  target_batch, {}, is_vol, &run)
+            ->get<TArrayD>();
+    CHECK(distance(got, refs.back()) < 1e-12);
+    // y and W once per batch of x_1, not again in every batch of i_1; the
+    // root once per batch of i_1
+    CHECK(run.builds.at(value_id(y)) == 3);
+    CHECK(run.builds.at(value_id(w)) == 3);
+    CHECK(run.builds.at(value_id(root)) == 2);
+    // W is not kept for the next evaluation, nor is anything made of t
+    auto const& kept = cache.persistent_values();
+    CHECK_FALSE(kept.holds(w->hash_value()));
+    CHECK_FALSE(kept.holds(y->hash_value()));
+    CHECK_FALSE(kept.holds(root->hash_value()));
+  }
+  // the two evaluations had different amplitudes
+  CHECK(distance(refs[1], refs[0]) > 1e-3);
 }
 
 // ===========================================================================

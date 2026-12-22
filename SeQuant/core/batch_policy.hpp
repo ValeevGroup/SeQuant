@@ -47,8 +47,11 @@ struct MemorySpace {
 /// slices of it. Without this an operand that carries a mode its consumer
 /// slices is produced inside the consumer's loop, block by block, cannot
 /// persist across evaluations, and is rebuilt on every one.
+///
+/// An operand that does depend on the amplitudes can be held too, for the
+/// duration of one evaluation: see \ref amplitude_dependent.
 struct HoldPolicy {
-  /// Off (default): the search is exactly what it was.
+  /// Hold the amplitude-independent operands? Off by default.
   bool enabled = false;
   /// A value held outside its consumer's loop, or scatter-assembled at the
   /// root scope, lives in \c slow if its bytes (complex counted as two reals
@@ -58,6 +61,13 @@ struct HoldPolicy {
   double slow_min_bytes = std::numeric_limits<double>::infinity();
   /// The space of the large held values. Default: free to hold, free to move.
   MemorySpace slow = {.residency_weight = 0.0};
+  /// Let the search take a child that depends on the amplitudes from its own
+  /// root cell when its consumer is read at the root cell. The child is then
+  /// built once per evaluation, whole, and kept in memory while the consumer's
+  /// loop runs: it counts its whole size against the budget, whatever its
+  /// size. Independent of \c enabled, which is about the operands that do not
+  /// depend on the amplitudes. Off (default): such a child is never held.
+  bool amplitude_dependent = false;
 };
 
 /// One batchability policy shared by the single-term optimizer and the runtime
