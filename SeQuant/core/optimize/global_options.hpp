@@ -114,6 +114,37 @@ struct ProgressiveFreeze {
 /// the side that is not selected do not contribute to its cost.
 struct Genetic {
   SEQUANT_DESIGNATED_INIT_ONLY;
+  /// The factorizations of a term that the states pick from. All spaces
+  /// contain the result of the coordinate descent and the optimum of the term
+  /// on its own, and are subsets of the contraction trees that the single-term
+  /// optimizer considers. A subexpression is shared if at least two places of
+  /// the expressions can compute it.
+  enum class Candidates {
+    /// The cheapest tree for every set of at most max_blocks separate shared
+    /// subtrees
+    Blocks,
+    /// Trees are built from subtrees of which only the beam_width best are
+    /// kept for every set of tensors, ranked by their cost with that of every
+    /// shared subexpression split among the places that can compute it
+    Beam,
+    /// Every tree except those that cannot be part of an optimum
+    Dominant,
+    /// Every tree
+    All
+  };
+  Candidates candidates = Candidates::Dominant;
+  /// Separate shared subtrees per tree (Candidates::Blocks)
+  std::size_t max_blocks = 2;
+  /// Subtrees kept per set of tensors (Candidates::Beam)
+  std::size_t beam_width = 16;
+  /// Maximum number of factorizations of a set of tensors of one term (0: no
+  /// limit). Candidates::Dominant and Candidates::All throw if there are more,
+  /// the others keep the best. The default admits all trees of 9 tensors that
+  /// all share indices with each other.
+  std::size_t max_candidates_per_term = 2'100'000;
+  /// Maximum number of candidates of all terms together (0: no limit); the
+  /// optimization throws if there are more
+  std::size_t max_candidates_total = 20'000'000;
   /// Number of states in the population
   std::size_t population = 20;
   /// Number of generations
@@ -126,7 +157,7 @@ struct Genetic {
   double exchange = 20;
   /// Seed of the random number generator. Random if not set; the seed that was
   /// used is part of the report, so that a run can be reproduced.
-  std::optional<std::uint64_t> seed;
+  std::optional<std::uint64_t> seed = {};
 };
 
 /// The available global optimization methods
@@ -194,6 +225,8 @@ struct GlobalOptimizationReport {
   std::size_t iterations = 0;
   /// Number of term re-factorizations that changed the chosen tree
   std::size_t n_changed = 0;
+  /// Number of candidate factorizations of the genetic algorithm
+  std::size_t n_candidates = 0;
   /// Number of accepted block moves (included in n_changed)
   std::size_t n_block_moves = 0;
   /// Number of groups of terms that are fused in the result (see

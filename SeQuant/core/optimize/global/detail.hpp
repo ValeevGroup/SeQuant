@@ -127,6 +127,8 @@ class SearchState {
 
   /// Optimizes \p t against what is available, without claiming anything
   void optimize_term(Term& t);
+  /// The contraction trees of \p t and their costs
+  TermLattice lattice(Term& t);
   /// optimize_term with the subnetwork \p net forced to be a block.
   /// \returns false if that is not possible
   bool optimize_term_with_block(Term& t, std::size_t net);

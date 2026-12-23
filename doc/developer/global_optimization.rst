@@ -185,9 +185,24 @@ With fusion enabled, the fusion moves run afterwards until none is accepted. The
 Genetic algorithm
 -----------------
 
-*Candidates* per term: the descent's factorization (for terms that are active), the term's optimum on its own, and the optimum with each of its shared nets
-forced (for a term that is not active after the descent, the nets come from its own optimization, filtered by ``net_terms``, and are kept local so that no block move of
-the descent ever sees them). A candidate stores its result, its nodes, and a signature, the sorted distinct (key, cost) pairs of its nodes; candidates with equal signatures are identified.
+*Candidates* (``candidates.cpp``). The single-term DP gives out the *lattice* of a term (``SubnetPool::lattice``): for every set of its
+tensors the splits a tree may form it from and their costs. A subnetwork is *shared* if at least two places (subsets of the tensors of a term) of
+all lattices have it, as are all its parts, so that nothing above a subnetwork that is not shared is shared. A candidate is the pair of its
+*private* cost (of the nodes that are not shared) and the set of its shared nodes (by ``sid``, numbered densely in ``SharedTable``). A dynamic
+program over the lattice builds them, keeping per set of tensors (``Genetic::Candidates``):
+
+- ``All``: every tree;
+- ``Dominant``: for every set of shared nodes the tree with the least private cost; of the trees of a set that is not shared, ``T2`` is dropped if
+  ``private(T1) + cost(S1 \ S2) <= private(T2)`` for another ``T1`` (``S``: the shared nodes), and every tree whose private cost exceeds the
+  optimum of the term on its own. Neither can lose an optimum: exchanging ``T2`` for ``T1`` in any state does not raise its cost, as whatever
+  is above the two trees is not shared;
+- ``Blocks``: as ``Dominant``, but only trees with at most ``max_blocks`` maximal shared subtrees, and only the cheapest tree of a shared set of
+  tensors;
+- ``Beam``: as ``Dominant``, but only the ``beam_width`` best, ranked by private cost plus the cost of every shared node divided by the number of
+  places that have its subnetwork.
+
+The descent's factorization and the optimum of the term on its own are always candidates. A candidate of the enumeration keeps its tree as an
+evaluation sequence; ``materialize`` turns that of the winner into the result and nodes of the term.
 *State*: one candidate per term plus one flag per fusion group; its cost sums the costs of the distinct keys over the terms that are in the selected
 state of their group. The population starts with the descent result, the "every term on its own" state and random states. Per generation each member
 gets ``reproduction`` children by uniform crossover of two random members; with probability ``rate`` (``mutation`` percent, decreasing linearly to zero over the

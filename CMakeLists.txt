@@ -583,6 +583,8 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/optimize.hpp
         SeQuant/core/optimize/schedule_pin.cpp
         SeQuant/core/optimize/schedule_pin.hpp
+        SeQuant/core/optimize/global/candidates.cpp
+        SeQuant/core/optimize/global/candidates.hpp
         SeQuant/core/optimize/global/coordinate_descent.cpp
         SeQuant/core/optimize/global/detail.hpp
         SeQuant/core/optimize/global/genetic.cpp

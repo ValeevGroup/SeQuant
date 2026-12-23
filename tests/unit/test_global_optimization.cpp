@@ -20,7 +20,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <limits>
+#include <map>
 #include <optional>
+#include <random>
+#include <string>
 #include <vector>
 
 namespace {
@@ -669,5 +674,157 @@ TEST_CASE("global optimization takes the external indices from the heads",
         L"R{i1;a1} = (A{i1,i2;i1} + A{i2,i1;i1}) C{a1;i2}");
     const auto optimized = optimize(permuted.clone(), opts).expression();
     REQUIRE(count_tensors(optimized) == count_tensors(permuted.expression()));
+  }
+}
+
+namespace {
+
+/// A tree of a chain X0 X1 ... of matrices: what it computes, and the cost of
+/// its contractions by that
+struct ChainTree {
+  std::wstring id;
+  std::map<std::wstring, std::size_t> nodes;
+};
+
+/// All trees over the consecutive matrices [\p begin, \p end) of a chain
+/// without outer products. \p labels are those of the matrices, matrix k
+/// connects the dimensions \p dims[k] and \p dims[k+1]
+std::vector<ChainTree> chain_trees(const std::wstring& labels,
+                                   const std::vector<std::size_t>& dims,
+                                   std::size_t begin, std::size_t end) {
+  if (end - begin == 1) return {{labels.substr(begin, 1), {}}};
+  std::vector<ChainTree> result;
+  for (std::size_t mid = begin + 1; mid < end; ++mid)
+    for (const ChainTree& l : chain_trees(labels, dims, begin, mid))
+      for (const ChainTree& r : chain_trees(labels, dims, mid, end)) {
+        ChainTree tree{L"(" + l.id + r.id + L")", l.nodes};
+        tree.nodes.insert(r.nodes.begin(), r.nodes.end());
+        tree.nodes[tree.id] = dims[begin] * dims[mid] * dims[end];
+        result.push_back(std::move(tree));
+      }
+  return result;
+}
+
+/// The least cost of the distinct contractions of the chains \p terms
+std::size_t brute_force(const std::vector<std::wstring>& terms,
+                        const std::vector<std::size_t>& dims) {
+  std::vector<std::vector<ChainTree>> trees;
+  for (const auto& t : terms)
+    trees.push_back(chain_trees(t, dims, 0, t.size()));
+  std::size_t best = std::numeric_limits<std::size_t>::max();
+  std::map<std::wstring, std::size_t> nodes;
+  const std::function<void(std::size_t)> visit = [&](std::size_t k) {
+    if (k == trees.size()) {
+      std::size_t sum = 0;
+      for (const auto& [id, cost] : nodes) sum += cost;
+      best = std::min(best, sum);
+      return;
+    }
+    const auto saved = nodes;
+    for (const ChainTree& tree : trees[k]) {
+      nodes.insert(tree.nodes.begin(), tree.nodes.end());
+      visit(k + 1);
+      nodes = saved;
+    }
+  };
+  visit(0);
+  return best;
+}
+
+}  // namespace
+
+TEST_CASE("candidate spaces of the genetic algorithm", "[optimize][global]") {
+  using namespace sequant;
+  using Candidates = opt::Genetic::Candidates;
+
+  SECTION("All holds every tree") {
+    const std::vector<std::pair<std::wstring, std::size_t>> cases{
+        {L"A{a1;a2} B{a2;a3} C{a3;i1}", 3},
+        {L"A{a1;a2} B{a2;a3} C{a3;a4} D{a4;i1}", 15},
+        {L"A{a1;a2} B{a2;a3} C{a3;a4} D{a4;a5} E{a5;i1}", 105}};
+    for (const auto& [input, n_trees] : cases) {
+      std::vector<ExprPtr> roots{deserialize(input)};
+      OptimizeOptions opts = global_options();
+      opts.prune_outer_products = false;
+      opts.global->method = opt::Genetic{
+          .candidates = Candidates::All, .generations = 1, .seed = 1};
+      REQUIRE(optimize_jointly(roots, opts).n_candidates == n_trees);
+    }
+  }
+
+  SECTION("too many candidates") {
+    std::vector<ExprPtr> roots{
+        deserialize(L"A{a1;a2} B{a2;a3} C{a3;a4} D{a4;i1}")};
+    OptimizeOptions opts = global_options();
+    opts.global->method = opt::Genetic{.candidates = Candidates::All,
+                                       .max_candidates_per_term = 2};
+    REQUIRE_THROWS_AS(optimize_jointly(roots, opts), sequant::Exception);
+    opts.global->method = opt::Genetic{.candidates = Candidates::Beam,
+                                       .max_candidates_per_term = 2};
+    REQUIRE_NOTHROW(optimize_jointly(roots, opts));
+    // a candidate of each of two terms is one too many
+    roots.push_back(deserialize(L"A{a1;a2} B{a2;a3} E{a3;i1}"));
+    opts.global->method = opt::Genetic{.max_candidates_total = 1};
+    REQUIRE_THROWS_AS(optimize_jointly(roots, opts), sequant::Exception);
+  }
+
+  SECTION("the optimum of random matrix chains is found") {
+    // X{k} of chain position k is one of two tensors
+    const std::vector<std::wstring> positions{L"AE", L"BF", L"CG", L"DH"};
+    const std::vector<std::wstring> indices{L"a1", L"i2", L"a3", L"i4", L"a5"};
+    std::mt19937 rng(7);
+    const std::vector<std::size_t> sizes{2, 3, 5, 11, 17, 41};
+    // trials in which the coordinate descent does not find the optimum
+    int descent_missed = 0;
+    for (int trial = 0; trial < 20; ++trial) {
+      // distinct extents, so that contraction orders differ in cost
+      std::vector<std::size_t> dims;
+      for (std::size_t k = 0; k < indices.size(); ++k)
+        dims.push_back(sizes[rng() % sizes.size()]);
+      const auto extent = [&](const Index& i) -> std::size_t {
+        for (std::size_t k = 0; k < indices.size(); ++k)
+          if (Index(indices[k]) == i) return dims[k];
+        return 1;
+      };
+      std::vector<std::wstring> terms;
+      std::vector<std::wstring> inputs;
+      for (int t = 0; t < 5; ++t) {
+        std::wstring term, input;
+        for (std::size_t k = 0; k < positions.size(); ++k) {
+          term += positions[k][rng() % 2];
+          input += std::wstring(1, term.back()) + L"{" + indices[k] + L";" +
+                   indices[k + 1] + L"} ";
+        }
+        terms.push_back(term);
+        inputs.push_back(input);
+      }
+      CAPTURE(trial, inputs);
+      const std::size_t best = brute_force(terms, dims);
+      {
+        std::vector<ExprPtr> roots;
+        for (const auto& input : inputs) roots.push_back(deserialize(input));
+        OptimizeOptions opts = global_options();
+        opts.idx_to_extent = extent;
+        const auto report = optimize_jointly(roots, opts);
+        if (report.cost_global.convert_to<std::size_t>() > best)
+          ++descent_missed;
+      }
+      for (const Candidates space : {Candidates::Dominant, Candidates::All,
+                                     Candidates::Blocks, Candidates::Beam}) {
+        CAPTURE(static_cast<int>(space));
+        std::vector<ExprPtr> roots;
+        for (const auto& input : inputs) roots.push_back(deserialize(input));
+        OptimizeOptions opts = global_options();
+        opts.idx_to_extent = extent;
+        opts.global->method = opt::Genetic{.candidates = space, .seed = 1};
+        const auto report = optimize_jointly(roots, opts);
+        const auto cost = report.cost_global.convert_to<std::size_t>();
+        if (space == Candidates::Dominant || space == Candidates::All)
+          REQUIRE(cost == best);
+        else
+          REQUIRE(cost >= best);
+      }
+    }
+    REQUIRE(descent_missed > 0);
   }
 }

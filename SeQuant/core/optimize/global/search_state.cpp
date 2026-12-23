@@ -14,41 +14,69 @@ SearchState::SearchState(Structure& s, const OptimizeOptions& opts, bool share,
       cost_(global_cost_params(s, opts)),
       share_(share) {}
 
+namespace {
+
+/// Calls \p f with the objective function \p metric as a constant
+template <typename F>
+auto with_objective(ObjectiveFunction metric, F&& f) {
+  using enum ObjectiveFunction;
+  switch (metric) {
+    case DenseFLOPs:
+      return f(std::integral_constant<ObjectiveFunction, DenseFLOPs>{});
+    case DenseSize:
+      return f(std::integral_constant<ObjectiveFunction, DenseSize>{});
+    case DenseTimeSpace:
+      return f(std::integral_constant<ObjectiveFunction, DenseTimeSpace>{});
+    default:
+      throw Exception("optimize: unsupported objective function");
+  }
+}
+
+/// Lets the single-term optimizer use the context of \p t while in scope (it
+/// may throw, and t may not outlive that)
+struct Lend {
+  std::shared_ptr<void>*& slot;
+  Lend(SubnetPool& pool, Term& t) : slot(pool.context) { slot = &t.dp_context; }
+  ~Lend() { slot = nullptr; }
+};
+
+}  // namespace
+
 void SearchState::optimize_term(Term& t) {
-  const auto run_dp = [&](const Product& prod) -> ExprPtr {
-    const bool subnet_cse = opts_.CSE.subnet;
-    const IndexSet* externals = &t.externals;
-    switch (opts_.objective_function) {
-      case ObjectiveFunction::DenseFLOPs:
-        return opt::single_term_opt<ObjectiveFunction::DenseFLOPs>(
-            prod, opts_.idx_to_extent, subnet_cse, cost_, nullptr, &pool_,
-            externals);
-      case ObjectiveFunction::DenseSize:
-        return opt::single_term_opt<ObjectiveFunction::DenseSize>(
-            prod, opts_.idx_to_extent, subnet_cse, cost_, nullptr, &pool_,
-            externals);
-      case ObjectiveFunction::DenseTimeSpace:
-        return opt::single_term_opt<ObjectiveFunction::DenseTimeSpace>(
-            prod, opts_.idx_to_extent, subnet_cse, cost_, nullptr, &pool_,
-            externals);
-      default:
-        throw Exception("optimize: unsupported objective function");
-    }
-  };
   pool_.used.clear();
   {
-    // the DP may throw, and t may not outlive that
-    struct Lend {
-      std::shared_ptr<void>*& slot;
-      ~Lend() { slot = nullptr; }
-    } const lend{pool_.context = &t.dp_context};
-    t.result = run_dp(t.flat->as<Product>());
+    Lend const lend{pool_, t};
+    t.result = with_objective(opts_.objective_function, [&](auto metric) {
+      return opt::single_term_opt<decltype(metric)::value>(
+          t.flat->as<Product>(), opts_.idx_to_extent, opts_.CSE.subnet, cost_,
+          nullptr, &pool_, &t.externals);
+    });
   }
   t.nodes = pool_.used;
   // The sum factors have to be formed (each sum once, however often it is
   // used)
   for (const auto& [key, cost_of_sum] : t.sum_costs)
     t.nodes.push_back({key, cost_of_sum, -1, key});
+}
+
+TermLattice SearchState::lattice(Term& t) {
+  container::svector<ExprPtr> tensors;
+  for (const ExprPtr& f : t.flat->as<Product>().factors())
+    if (is_tensor_factor(*f)) tensors.push_back(f);
+  TermLattice result;
+  {
+    Lend const lend{pool_, t};
+    struct Request {
+      TermLattice*& slot;
+      ~Request() { slot = nullptr; }
+    } const request{pool_.lattice = &result};
+    with_objective(opts_.objective_function, [&](auto metric) {
+      return opt::detail::single_term_opt<decltype(metric)::value>(
+          TensorNetwork{tensors}, opts_.idx_to_extent, opts_.CSE.subnet, cost_,
+          nullptr, &pool_, &t.externals);
+    });
+  }
+  return result;
 }
 
 bool SearchState::optimize_term_with_block(Term& t, std::size_t net) {

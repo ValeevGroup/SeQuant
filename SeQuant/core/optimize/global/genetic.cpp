@@ -1,18 +1,11 @@
-#include <SeQuant/core/optimize/global/detail.hpp>
+#include <SeQuant/core/optimize/global/candidates.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 
 #include <limits>
 
 namespace sequant::opt::detail::global {
 
 namespace {
-
-/// A candidate factorization of a term
-struct Candidate {
-  ExprPtr result;
-  std::vector<SubnetPool::Entry> nodes;
-  /// distinct (id, cost) of the nodes, sorted by id
-  std::vector<std::pair<Key, cost_t>> sig;
-};
 
 /// One candidate per term, followed by one flag per fusion group (1: fused)
 using Genome = std::vector<std::size_t>;
@@ -46,7 +39,8 @@ class Evolution {
     assign_groups();
     cands_.resize(s_.terms.size());
     own_.assign(s_.terms.size(), 0);
-    for (std::size_t ti : terms_) add_initial_candidates(ti);
+    descent_.assign(s_.terms.size(), 0);
+    add_initial_candidates();
   }
 
   /// Evolves the population. \returns the best state
@@ -77,8 +71,13 @@ class Evolution {
           t.active = true;
         }
         const Candidate& c = cands_[terms_[k]][genes[k]];
-        t.result = c.result;
-        t.nodes = c.nodes;
+        if (c.result) {
+          t.result = c.result;
+          t.nodes = c.nodes;
+        } else {
+          const TermLattice lattice = state_.lattice(t);
+          materialize(t, c.sequence, lattice, state_.pool());
+        }
       } else if (t.active) {
         t.flat_saved = std::move(t.flat);
         t.flat = nullptr;
@@ -108,59 +107,59 @@ class Evolution {
       }
   }
 
-  /// Adds the factorization of \p t to the candidates of term \p ti unless it
-  /// is there already. \returns its position
+  /// Adds the factorization of \p t to the candidates of term \p ti unless an
+  /// interchangeable one is there already. \returns its position
   std::size_t add_candidate(std::size_t ti, const Term& t) {
-    Candidate c;
+    Candidate c = candidate_of(t.nodes, nets_, state_.share(), table_);
     c.result = t.result;
     c.nodes = t.nodes;
-    for (const auto& n : t.nodes) c.sig.emplace_back(n.sid, n.cost);
-    std::sort(c.sig.begin(), c.sig.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
-    c.sig.erase(std::unique(c.sig.begin(), c.sig.end(),
-                            [](const auto& a, const auto& b) {
-                              return a.first == b.first;
-                            }),
-                c.sig.end());
     auto& v = cands_[ti];
-    for (std::size_t i = 0; i < v.size(); ++i) {
-      if (v[i].sig.size() != c.sig.size()) continue;
-      bool same = true;
-      for (std::size_t j = 0; j < c.sig.size() && same; ++j)
-        same = v[i].sig[j].first == c.sig[j].first;
-      if (same) return i;
-    }
+    for (std::size_t i = 0; i < v.size(); ++i)
+      if (v[i].priv == c.priv && v[i].shared == c.shared) return i;
     v.push_back(std::move(c));
     return v.size() - 1;
   }
 
-  /// Candidates: the stage-1 factorization, the optimum of the term on its
-  /// own and the optimum with each shared subnetwork as a block. A term that
-  /// is not active has no factorization yet: its own optimum comes first.
-  void add_initial_candidates(std::size_t ti) {
-    Term base = s_.terms[ti];
-    std::vector<std::size_t> nets = base.nets;
-    if (base.flat) {
-      add_candidate(ti, base);
-    } else {
-      base.flat = base.flat_saved;
+  /// Candidates: those of the chosen space, the descent's factorization (of the
+  /// terms that are active) and the optimum of the term on its own
+  void add_initial_candidates() {
+    std::vector<TermLattice> lattices;
+    lattices.reserve(terms_.size());
+    std::vector<Term> bases;
+    bases.reserve(terms_.size());
+    for (std::size_t ti : terms_) {
+      Term base = s_.terms[ti];
+      if (!base.flat) base.flat = base.flat_saved;
+      lattices.push_back(state_.lattice(base));
+      s_.terms[ti].dp_context = base.dp_context;
+      bases.push_back(std::move(base));
     }
-    {
-      Term c = base;
-      state_.optimize_term(c);
-      if (!s_.terms[ti].flat) {
-        nets = state_.pool().seen_nets;
-        sort_unique(nets);
-        std::erase_if(nets, [&](std::size_t net) {
-          return !state_.net_terms().contains(net);
-        });
-      }
-      own_[ti] = add_candidate(ti, c);
+    if (state_.share()) {
+      std::vector<const TermLattice*> all;
+      for (const TermLattice& l : lattices) all.push_back(&l);
+      nets_ = find_shared_places(all);
     }
-    for (std::size_t net : nets) {
-      Term c = base;
-      if (state_.optimize_term_with_block(c, net)) add_candidate(ti, c);
+    std::size_t total = 0;
+    for (std::size_t k = 0; k < terms_.size(); ++k) {
+      const std::size_t ti = terms_[k];
+      Term& base = bases[k];
+      cands_[ti] =
+          enumerate_candidates(lattices[k], base.sum_costs, nets_,
+                               state_.share(), state_.pool(), table_, method_);
+      lattices[k] = {};
+      if (s_.terms[ti].flat) descent_[ti] = add_candidate(ti, s_.terms[ti]);
+      state_.optimize_term(base);
+      own_[ti] = add_candidate(ti, base);
+      if (!s_.terms[ti].flat) descent_[ti] = own_[ti];
+      total += cands_[ti].size();
+      if (method_.max_candidates_total && total > method_.max_candidates_total)
+        throw Exception(
+            "optimize: more than max_candidates_total = " +
+            std::to_string(method_.max_candidates_total) +
+            " factorizations of all terms; choose a smaller candidate space "
+            "(Beam or Blocks) or raise the limit");
     }
+    state_.report().n_candidates = total;
   }
 
   bool in_state(const Genome& g, std::size_t k) const {
@@ -172,13 +171,19 @@ class Evolution {
     // states that differ only in the genes of unselected terms are the same
     for (std::size_t k = 0; k < n_; ++k)
       if (!in_state(g, k)) g[k] = 0;
-    std::unordered_set<Key> seen;
+    used_.resize(table_.size(), 0);
+    ++epoch_;
     cost_t sum = 0;
-    for (std::size_t k = 0; k < n_; ++k)
-      if (in_state(g, k))
-        for (const auto& [sid, c] : cands_[terms_[k]][g[k]].sig)
-          if (seen.insert(state_.own_key(s_.terms[terms_[k]], sid)).second)
-            sum += c;
+    for (std::size_t k = 0; k < n_; ++k) {
+      if (!in_state(g, k)) continue;
+      const Candidate& c = cands_[terms_[k]][g[k]];
+      sum += c.priv;
+      for (const std::uint32_t id : c.shared)
+        if (used_[id] != epoch_) {
+          used_[id] = epoch_;
+          sum += table_.cost(id);
+        }
+    }
     return {std::move(g), std::move(sum)};
   }
 
@@ -196,8 +201,8 @@ class Evolution {
     available.clear();
     for (std::size_t j = 0; j < n_ && state_.share(); ++j)
       if (j != k && in_state(g, j))
-        for (const auto& e : cands_[terms_[j]][g[j]].sig)
-          available.insert(e.first);
+        for (const std::uint32_t id : cands_[terms_[j]][g[j]].shared)
+          available.insert(table_.key(id));
     Term c = s_.terms[terms_[k]];
     if (!c.flat) c.flat = c.flat_saved;
     state_.optimize_term(c);
@@ -216,6 +221,7 @@ class Evolution {
   std::vector<Individual> initial_population() {
     // The groups as the descent left them
     Genome descent_state(n_ + n_groups_, 0);
+    for (std::size_t k = 0; k < n_; ++k) descent_state[k] = descent_[terms_[k]];
     for (std::size_t gi = 0; gi < n_groups_; ++gi)
       descent_state[n_ + gi] = s_.terms[s_.groups[gi].fused].active ? 1 : 0;
 
@@ -305,8 +311,15 @@ class Evolution {
   std::vector<bool> is_fused_side_;
   /// term -> its candidates
   std::vector<std::vector<Candidate>> cands_;
-  /// term -> the position of its optimum on its own in cands_
+  /// term -> the position of the descent's factorization and of its optimum on
+  /// its own in cands_
+  std::vector<std::size_t> descent_;
   std::vector<std::size_t> own_;
+  SharedTable table_;
+  SharedNets nets_;
+  /// marks of the shared subexpressions of the state that is being counted
+  std::vector<std::uint64_t> used_;
+  std::uint64_t epoch_ = 0;
 };
 
 }  // namespace

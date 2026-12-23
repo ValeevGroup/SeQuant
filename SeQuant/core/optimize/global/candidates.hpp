@@ -1,0 +1,71 @@
+#ifndef SEQUANT_CORE_OPTIMIZE_GLOBAL_CANDIDATES_HPP
+#define SEQUANT_CORE_OPTIMIZE_GLOBAL_CANDIDATES_HPP
+
+#include <SeQuant/core/optimize/global/detail.hpp>
+
+#include <cstdint>
+
+/// The factorizations of single terms that the genetic algorithm picks from
+namespace sequant::opt::detail::global {
+
+/// The subexpressions that several terms can compute, numbered densely
+class SharedTable {
+ public:
+  /// \returns the number of the subexpression \p key that costs \p cost and
+  /// that \p users places of the expressions can compute
+  std::uint32_t intern(Key key, const cost_t& cost, std::size_t users);
+
+  std::size_t size() const { return cost_.size(); }
+  const cost_t& cost(std::uint32_t id) const { return cost_[id]; }
+  Key key(std::uint32_t id) const { return key_[id]; }
+  std::size_t users(std::uint32_t id) const { return users_[id]; }
+
+ private:
+  std::unordered_map<Key, std::uint32_t> ids_;
+  std::vector<cost_t> cost_;
+  std::vector<Key> key_;
+  std::vector<std::size_t> users_;
+};
+
+/// A factorization of a term
+struct Candidate {
+  /// cost of the contractions that no other place can compute
+  cost_t priv = 0;
+  /// the others (sorted numbers in the SharedTable)
+  std::vector<std::uint32_t> shared;
+  /// enumerated candidates: the tree, see materialize
+  EvalSequence sequence;
+  /// candidates of the single-term optimizer: its result
+  ExprPtr result;
+  std::vector<SubnetPool::Entry> nodes;
+};
+
+/// Subnetwork -> the number of places (subsets of the tensors of a term) that
+/// have it, for the subnetworks that are shared: those with at least two
+/// places, and all parts of those
+using SharedNets = std::unordered_map<std::size_t, std::size_t>;
+
+SharedNets find_shared_places(const std::vector<const TermLattice*>& lattices);
+
+/// The candidate of the factorization with the nodes \p nodes. Without \p share
+/// nothing is shared (\p nets is empty then)
+Candidate candidate_of(const std::vector<SubnetPool::Entry>& nodes,
+                       const SharedNets& nets, bool share, SharedTable& table);
+
+/// The candidates of the space \p method.candidates for a term with the
+/// lattice \p lattice and the sum factors \p sum_costs
+/// \throws sequant::Exception if there are more than allowed and the space
+/// must not be truncated
+std::vector<Candidate> enumerate_candidates(
+    const TermLattice& lattice,
+    const std::vector<std::pair<Key, cost_t>>& sum_costs,
+    const SharedNets& nets, bool share, SubnetPool& pool, SharedTable& table,
+    const Genetic& method);
+
+/// Sets the factorization (result and nodes) of \p t to the tree \p sequence
+void materialize(Term& t, const EvalSequence& sequence,
+                 const TermLattice& lattice, SubnetPool& pool);
+
+}  // namespace sequant::opt::detail::global
+
+#endif  // SEQUANT_CORE_OPTIMIZE_GLOBAL_CANDIDATES_HPP

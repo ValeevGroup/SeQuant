@@ -140,7 +140,10 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
   summand. It starts from the result of ``CoordinateDescent`` (with default options); every generation, ``reproduction`` new states per member of
   the ``population`` are made by crossover and mutated (probability ``mutation`` percent, decreasing to zero), and the best states survive except
   for a share of ``exchange`` percent drawn from the rest to keep the variability. ``generations`` is the number of generations; the seed works as
-  for annealing.
+  for annealing. Which factorizations of a summand there are is selected by ``candidates``: every contraction tree (``All``, meant for testing),
+  every tree that can be part of an optimum (``Dominant``, the default), the trees with at most ``max_blocks`` separate shared subtrees
+  (``Blocks``) or the most promising ones, built from at most ``beam_width`` subtrees per set of tensors (``Beam``).
+  ``max_candidates_per_term`` and ``max_candidates_total`` limit the memory this takes.
 
 .. _optimize-global-fusion:
 
