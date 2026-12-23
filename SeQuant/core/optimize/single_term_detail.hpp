@@ -874,6 +874,21 @@ struct SubnetKeyEqual {
   }
 };
 
+/// The contraction trees of one network: for every subset of its tensors the
+/// splits that a tree may form it from, and what each of these contractions
+/// costs. See \ref SubnetPool::lattice.
+struct TermLattice {
+  struct Split {
+    std::uint32_t lp, rp;
+    cost_t cost;
+  };
+  std::size_t n_tensors = 0;
+  /// Canonical subnetwork id per subset (singletons included)
+  container::vector<size_t> net_ids;
+  /// Per subset; empty for singletons and for subsets that are never formed
+  container::vector<container::vector<Split>> splits;
+};
+
 /// Cross-term common-subexpression context for the DenseTimeSpace single-term
 /// DP.
 ///
@@ -911,6 +926,10 @@ struct SubnetPool {
   /// it the next time. All of it depends on the term alone, except what the
   /// cost model renews in \c restart.
   std::shared_ptr<void>* context = nullptr;
+
+  /// If set, the DP is not run: the lattice of the network is written here and
+  /// the returned sequence is empty
+  TermLattice* lattice = nullptr;
 
   /// Canonical subnetworks that every network must contract as one block: a
   /// subset that partially overlaps the subset of a forced subnetwork is never

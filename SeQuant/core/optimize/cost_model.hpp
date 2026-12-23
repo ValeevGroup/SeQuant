@@ -57,6 +57,25 @@ container::vector<typename Model::State> solve_single_term(
   return st;
 }
 
+/// Writes the lattice of a network of \p nt tensors (see SubnetPool::lattice):
+/// the splits are those that solve_single_term considers
+template <class Model>
+void fill_lattice(Model const& m, typename Model::Context const& ctx,
+                  std::size_t nt, TermLattice& lattice) {
+  std::size_t const size = std::size_t{1} << nt;
+  lattice.n_tensors = nt;
+  lattice.net_ids = ctx.net_ids;
+  lattice.splits.assign(size, {});
+  for (std::size_t n = 1; n < size; ++n) {
+    if (std::popcount(n) == 1 || !ctx.connected[n]) continue;
+    for (auto&& [lp, rp] : bits::bipartitions(n))
+      if (lp != 0 && rp != 0 && ctx.connected[lp] && ctx.connected[rp])
+        lattice.splits[n].push_back(
+            {static_cast<std::uint32_t>(lp), static_cast<std::uint32_t>(rp),
+             to_cost_t(m.contraction_cost(ctx, lp, rp))});
+  }
+}
+
 /// The smallest number of tensors for which solve_capped is faster than
 /// solve_single_term, by whether outer products are pruned
 inline bool capping_pays(std::size_t n_tensors, bool prune_outer_products) {
@@ -254,7 +273,13 @@ EvalSequence run_single_term_opt(Model const& m, TensorNetwork const& network,
   bool pooled = false;
   if constexpr (requires { m.pool; }) pooled = m.pool != nullptr;
   if (nt == 2 && !pooled) return EvalSequence{0, 1, -1};
-  auto const solve = [&](typename Model::Context& ctx) {
+  auto const solve = [&](typename Model::Context& ctx) -> EvalSequence {
+    if constexpr (requires { m.contraction_cost(ctx, nt, nt); }) {
+      if (pooled && m.pool->lattice) {
+        fill_lattice(m, ctx, nt, *m.pool->lattice);
+        return {};
+      }
+    }
     auto st = [&] {
       if constexpr (requires { m.capped(); }) {
         if (m.capped() && capping_pays(nt, m.prune_outer_products))
@@ -464,6 +489,11 @@ struct AdditiveModel {
   }
 
   Cost initial_cap() const { return Cost(1); }
+
+  /// The cost of contracting subset \p lp with \p rp
+  Cost contraction_cost(Context const& ctx, size_t lp, size_t rp) const {
+    return node_cost(ctx, lp | rp, lp, rp);
+  }
 
   /// The rules that solve_capped may apply when outer products are not pruned
   auto outer_rules(Context const& ctx) const {

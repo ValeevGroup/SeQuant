@@ -231,6 +231,36 @@ EvalSequence single_term_opt(
   }
 }
 
+/// The parenthesized form of \p prod given by \p seq, a tree over \p tensors,
+/// the tensor factors of \p prod
+template <typename Tensors>
+ExprPtr product_from_sequence(Product const& prod, Tensors const& tensors,
+                              EvalSequence const& seq) {
+  using ranges::views::filter;
+  using ranges::views::reverse;
+
+  auto result = container::svector<ExprPtr>{};
+  for (auto i : seq)
+    if (i == -1) {
+      auto rexpr = *result.rbegin();
+      result.pop_back();
+      auto lexpr = *result.rbegin();
+      result.pop_back();
+      result.push_back(ex<Product>(
+          Product{1, ExprPtrList{lexpr, rexpr}, Product::Flatten::No}));
+    } else {
+      result.push_back(tensors.at(i));
+    }
+
+  auto& p_ = (*result.rbegin()).template as<Product>();
+  for (auto&& v :
+       prod | reverse | filter([](const ExprPtr& e) { return e->is_scalar(); }))
+    p_.prepend(1, v, Product::Flatten::No);
+
+  p_.scale(prod.scalar());
+  return *result.rbegin();
+}
+
 }  // namespace detail
 
 ///
@@ -266,7 +296,6 @@ ExprPtr single_term_opt(
     container::vector<NodeBatchAnnotation>* out_axes = nullptr,
     detail::SubnetPool* pool = nullptr, IndexSet const* externals = nullptr) {
   using ranges::views::filter;
-  using ranges::views::reverse;
 
   if (out_axes) out_axes->clear();
   // The contraction of two tensors has no alternative, but the cross-term pool
@@ -294,26 +323,7 @@ ExprPtr single_term_opt(
   auto seq = detail::single_term_opt<Metric>(
       TensorNetwork{tensors}, std::forward<IdxToSz>(idxsz), subnet_cse, cost,
       out_axes, pool, externals);
-  auto result = container::svector<ExprPtr>{};
-  for (auto i : seq)
-    if (i == -1) {
-      auto rexpr = *result.rbegin();
-      result.pop_back();
-      auto lexpr = *result.rbegin();
-      result.pop_back();
-      result.push_back(ex<Product>(
-          Product{1, ExprPtrList{lexpr, rexpr}, Product::Flatten::No}));
-    } else {
-      result.push_back(tensors.at(i));
-    }
-
-  auto& p_ = (*result.rbegin()).as<Product>();
-  for (auto&& v :
-       prod | reverse | filter([](const ExprPtr& e) { return e->is_scalar(); }))
-    p_.prepend(1, v, Product::Flatten::No);
-
-  p_.scale(prod.scalar());
-  return *result.rbegin();
+  return detail::product_from_sequence(prod, tensors, seq);
 }
 
 }  // namespace sequant::opt
