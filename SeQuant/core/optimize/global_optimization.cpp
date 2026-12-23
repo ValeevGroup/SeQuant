@@ -25,11 +25,19 @@ void validate(const OptimizeOptions& opts) {
   if (options.method.valueless_by_exception())
     throw Exception("optimize: unknown global optimization method");
   const auto* genetic = std::get_if<Genetic>(&options.method);
-  if (genetic && !(genetic->population >= 2 && genetic->generations >= 1 &&
-                   genetic->reproduction >= 1 && genetic->mutation >= 0 &&
-                   genetic->mutation <= 100 && genetic->exchange >= 0 &&
-                   genetic->exchange <= 100)) {
-    throw Exception("optimize: invalid parameters of the genetic method");
+  if (genetic) {
+    const auto percent = [](double x) { return x >= 0 && x <= 100; };
+    const auto& initial = genetic->initial_states;
+    if (!(genetic->population >= 2 && genetic->generations >= 1 &&
+          genetic->reproduction >= 1 && genetic->tournament >= 1 &&
+          genetic->beam_width >= 1 && percent(genetic->mutation) &&
+          percent(genetic->min_mutation) && percent(genetic->exchange) &&
+          percent(genetic->block_mutation) && percent(genetic->local_search) &&
+          (!genetic->time_limit || *genetic->time_limit > 0) &&
+          (initial.sequential || initial.coordinate_descent ||
+           initial.progressive_freeze))) {
+      throw Exception("optimize: invalid parameters of the genetic method");
+    }
   }
   const auto* descent = std::get_if<CoordinateDescent>(&options.method);
   if (descent && descent->temperature &&
@@ -93,21 +101,20 @@ GlobalOptimizationReport optimize_jointly(
   state.save_as_best();
   report.seed = seed_of(options.method);
   std::mt19937_64 rng(report.seed);
-  const auto* genetic = std::get_if<Genetic>(&options.method);
-  if (const auto* freeze = std::get_if<ProgressiveFreeze>(&options.method)) {
-    progressive_freeze(state, *freeze);
+  cost_t cost = 0;
+  if (const auto* genetic = std::get_if<Genetic>(&options.method)) {
+    // runs the optimizers that provide its initial states itself
+    cost = genetic_search(state, *genetic, rng);
   } else {
-    // The genetic algorithm starts from the result of the default coordinate
-    // descent
-    coordinate_descent(state,
-                       genetic ? CoordinateDescent{}
-                               : std::get<CoordinateDescent>(options.method),
-                       rng);
+    if (const auto* freeze = std::get_if<ProgressiveFreeze>(&options.method))
+      progressive_freeze(state, *freeze);
+    else
+      coordinate_descent(state, std::get<CoordinateDescent>(options.method),
+                         rng);
+    state.restore_best();
+    cost = state.best_total();
   }
-  state.restore_best();
-  report.cost_global =
-      (genetic ? genetic_search(state, *genetic, rng) : state.best_total())
-          .convert_to<sequant::intmax_t>();
+  report.cost_global = cost.convert_to<sequant::intmax_t>();
 
   for (const FusionGroup& group : s.groups)
     if (s.terms[group.fused].active) ++report.n_fused_groups;

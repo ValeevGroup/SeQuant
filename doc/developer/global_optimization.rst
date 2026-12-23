@@ -203,12 +203,23 @@ program over the lattice builds them, keeping per set of tensors (``Genetic::Can
 
 The descent's factorization and the optimum of the term on its own are always candidates. A candidate of the enumeration keeps its tree as an
 evaluation sequence; ``materialize`` turns that of the winner into the result and nodes of the term.
-*State*: one candidate per term plus one flag per fusion group; its cost sums the costs of the distinct keys over the terms that are in the selected
-state of their group. The population starts with the descent result, the "every term on its own" state and random states. Per generation each member
-gets ``reproduction`` children by uniform crossover of two random members; with probability ``rate`` (``mutation`` percent, decreasing linearly to zero over the
-generations) one gene is changed: a group flag is flipped, or a term gets a random candidate or the best factorization given what the other terms of the state
-compute (``greedy``, which adds a candidate to the list). Parents and children are sorted by cost (ties by genes), duplicates removed, and the next
-generation consists of the best states except for ``exchange`` percent drawn at random from the rest; the best state is always kept. The winner is written back to the terms.
+*State*: one candidate per term plus one flag per fusion group; its cost sums the private costs of the terms that are in the selected state of
+their group and the cost of every shared node that one of them uses. ``Tally`` holds the use counts, so that exchanging the candidate of one term
+costs the size of the two candidates.
+
+*Initial states*: the results of the sequential optimization, the default coordinate descent and progressive freezing (``initial_states``), the
+"every term on its own" state, states near the best of these and random ones.
+
+*Generation*: parents are chosen by tournament. ``Linked`` crossover takes the genes of all terms whose costliest shared node in the second
+parent is the same from the same parent. A mutation makes a random number of changes, each either a *block* change (all terms that can compute a
+random shared node take their best candidate with, or without, it) or a change of one term or group flag. With ``Blocks`` and ``Beam`` a changed
+term may also run the single-term DP against what the others use and add the result to its candidates. A child may be improved by *local search*:
+best responses term by term, and switching single shared nodes on or off in all terms, which finds what needs several terms to change at once.
+Parents and children are sorted by cost (ties by genes), duplicates removed, and the next generation consists of the best states except for
+``exchange`` percent drawn at random from the rest; the best state is always kept. Without improvement for ``patience`` generations all but the
+best quarter is renewed, ``restarts`` times, then the search stops.
+
+The winner is improved by local search, written back to the terms, and finished off by a coordinate descent (``polish``).
 
 Randomness and determinism
 --------------------------
@@ -240,8 +251,9 @@ These are upper bounds derived from the algorithm, not measurements; actual runt
   number of tensors of a single term, as for the single-term optimizer. A move needs memory proportional to the nodes it touches (journal).
 * Progressive freezing: :math:`T` rounds, each re-optimizing the selected term for its optimum and up to ``max_candidates`` forced variants, and for each
   candidate the open terms that share its nets: :math:`O(T\,(1 + C)\,T\,3^n)` with :math:`C` the number of candidates.
-* Genetic algorithm: a generation evaluates ``reproduction * population`` children, each costing :math:`O(T)` for the cost of the state (distinct keys over
-  the candidate signatures) plus, with the mutation probability, one re-optimization :math:`O(3^n)`; the candidate lists need :math:`O(T\,B\,3^n)`.
+* Genetic algorithm: the enumeration of the candidates visits, per term and set of tensors, all pairs of kept subtrees of every split, and compares
+  them for dominance. A child costs :math:`O(T)` candidates of :math:`s` shared nodes each; a local search pass over the shared nodes costs
+  :math:`O\bigl(\sum_S u_S\,c\bigr)` for :math:`u_S` terms that can compute node :math:`S` and :math:`c` candidates per term.
 * Finding the fusion groups of a sum with :math:`s` summands of :math:`k` tensors: :math:`s\,k` candidates, one network canonicalization each, then
   hashing into groups. The canonical form of a permutation sum compares every summand as a possible reference, :math:`O(s^2 r\log s)` for tensors of
   rank :math:`r`; such sums are small in practice.

@@ -96,18 +96,16 @@ struct ProgressiveFreeze {
 /// \brief Global optimization method: genetic algorithm (after A. Engels-Putzka
 /// and M. Hanrath, J. Chem. Phys. 134, 124106 (2011), doi:10.1063/1.3561739).
 ///
-/// The result of the default coordinate descent is the starting point (and the
-/// first candidate of every summand). A state selects one factorization out of
-/// a list of candidates for every summand; its cost is the cost of all distinct
-/// subexpressions. Every generation, \c reproduction new states per state of
-/// the population are made by crossover of two random members and mutated with
-/// a probability that decreases linearly from \c mutation to zero over the
-/// generations (a mutation replaces the factorization of one summand by another
-/// candidate or by the best one given what the other summands compute, which is
-/// a new candidate). The population is then sorted by cost; the next generation
-/// consists of the best states except for a share of \c exchange percent, which
-/// is drawn from the remaining ones to keep the genetic variability. The best
-/// state is returned.
+/// A state selects one factorization out of a list of candidates (see
+/// Candidates) for every summand; its cost is the cost of all distinct
+/// subexpressions. The population starts from the results of the optimizers
+/// of \c initial_states and states derived from them. Every generation,
+/// \c reproduction new states per member are made by crossover of two members
+/// that are chosen by tournament, mutated, and possibly improved by a local
+/// search. The next generation consists of the best states except for a share
+/// of \c exchange percent, which is drawn from the remaining ones to keep the
+/// genetic variability. The best state is never lost, so the result is not
+/// worse than the best initial state.
 ///
 /// With GlobalOptimizationOptions::fuse_permuted_terms every group of terms
 /// that can be fused is one more gene of a state (fused or not); the terms of
@@ -115,8 +113,8 @@ struct ProgressiveFreeze {
 struct Genetic {
   SEQUANT_DESIGNATED_INIT_ONLY;
   /// The factorizations of a term that the states pick from. All spaces
-  /// contain the result of the coordinate descent and the optimum of the term
-  /// on its own, and are subsets of the contraction trees that the single-term
+  /// contain those of the initial states and the optimum of the term on its
+  /// own, and are subsets of the contraction trees that the single-term
   /// optimizer considers. A subexpression is shared if at least two places of
   /// the expressions can compute it.
   enum class Candidates {
@@ -131,6 +129,30 @@ struct Genetic {
     Dominant,
     /// Every tree
     All
+  };
+  /// How the two parents of a child are combined
+  enum class Crossover {
+    /// The factorization of every term is taken from either parent
+    Uniform,
+    /// Terms whose largest shared subexpression in the second parent is the
+    /// same take their factorizations from the same parent
+    Linked
+  };
+  /// What the local search tries
+  enum class LocalSearchMoves {
+    /// Each term in turn takes the best candidate given the others
+    Terms,
+    /// A shared subexpression is switched on or off in all terms at once
+    Shared,
+    Both
+  };
+  /// The optimizers whose results the search starts from
+  struct InitialStates {
+    SEQUANT_DESIGNATED_INIT_ONLY;
+    /// one term after the other (cheap)
+    bool sequential = true;
+    bool coordinate_descent = true;
+    bool progressive_freeze = true;
   };
   Candidates candidates = Candidates::Dominant;
   /// Separate shared subtrees per tree (Candidates::Blocks)
@@ -151,10 +173,37 @@ struct Genetic {
   std::size_t generations = 50;
   /// New states per state of the population in every generation
   std::size_t reproduction = 2;
-  /// Initial mutation probability in percent
+  /// Mutation probability of a child in percent in the first generation; it
+  /// decreases linearly to min_mutation (or stays, if that is larger)
   double mutation = 50;
   /// Share of the next population in percent that is not taken from the best
   double exchange = 20;
+  /// Mutation probability in the last generation in percent
+  double min_mutation = 10;
+  /// A parent is the best of this many random members (1: any member)
+  std::size_t tournament = 3;
+  Crossover crossover = Crossover::Linked;
+  /// Mean number of changes a mutation makes (0: two, or one per thousand
+  /// terms if that is more)
+  std::size_t genes_per_mutation = 0;
+  /// Share of the changes in percent that switch a shared subexpression in all
+  /// terms that can compute it, instead of changing a single term
+  double block_mutation = 50;
+  /// Probability in percent that a child is improved by a local search
+  double local_search = 20;
+  LocalSearchMoves local_search_moves = LocalSearchMoves::Both;
+  /// After this many generations without improvement the search restarts, or
+  /// stops if there are no restarts left (0: never)
+  std::size_t patience = 20;
+  /// Number of restarts: the best quarter of the population is kept and the
+  /// rest renewed
+  std::size_t restarts = 2;
+  InitialStates initial_states = {};
+  /// Wall-clock limit of the search in seconds, after which the best state so
+  /// far is taken. A run that hits it is not reproducible.
+  std::optional<double> time_limit = {};
+  /// Whether the result is finished off by a coordinate descent
+  bool polish = true;
   /// Seed of the random number generator. Random if not set; the seed that was
   /// used is part of the report, so that a run can be reproduced.
   std::optional<std::uint64_t> seed = {};
@@ -225,8 +274,10 @@ struct GlobalOptimizationReport {
   std::size_t iterations = 0;
   /// Number of term re-factorizations that changed the chosen tree
   std::size_t n_changed = 0;
-  /// Number of candidate factorizations of the genetic algorithm
+  /// Number of candidate factorizations of the genetic algorithm and of the
+  /// generations it ran
   std::size_t n_candidates = 0;
+  std::size_t generations = 0;
   /// Number of accepted block moves (included in n_changed)
   std::size_t n_block_moves = 0;
   /// Number of groups of terms that are fused in the result (see

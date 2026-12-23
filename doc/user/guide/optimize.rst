@@ -137,13 +137,29 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
 ``Genetic``
   A genetic algorithm (A. Engels-Putzka and M. Hanrath, J. Chem. Phys. 134, 124106 (2011),
   `doi:10.1063/1.3561739 <https://doi.org/10.1063/1.3561739>`_). A state selects one factorization out of a list of candidates for every
-  summand. It starts from the result of ``CoordinateDescent`` (with default options); every generation, ``reproduction`` new states per member of
-  the ``population`` are made by crossover and mutated (probability ``mutation`` percent, decreasing to zero), and the best states survive except
-  for a share of ``exchange`` percent drawn from the rest to keep the variability. ``generations`` is the number of generations; the seed works as
-  for annealing. Which factorizations of a summand there are is selected by ``candidates``: every contraction tree (``All``, meant for testing),
-  every tree that can be part of an optimum (``Dominant``, the default), the trees with at most ``max_blocks`` separate shared subtrees
-  (``Blocks``) or the most promising ones, built from at most ``beam_width`` subtrees per set of tensors (``Beam``).
-  ``max_candidates_per_term`` and ``max_candidates_total`` limit the memory this takes.
+  summand. The best state is never lost, so the result is not worse than the best state it starts from. The options of
+  :class:`sequant::opt::Genetic` are:
+
+  - ``candidates``: which factorizations of a summand there are: every contraction tree (``All``, meant for testing), every tree that can be part
+    of an optimum (``Dominant``, the default), the trees with at most ``max_blocks`` (2) separate shared subtrees (``Blocks``), or the most
+    promising ones, built from at most ``beam_width`` (16) subtrees per set of tensors (``Beam``).
+  - ``max_candidates_per_term`` (2 100 000) and ``max_candidates_total`` (20 000 000) limit the memory the candidates take (0: no limit).
+    ``Dominant`` and ``All`` fail if a limit is exceeded.
+  - ``population`` (20), ``generations`` (50), ``reproduction`` (2 children per member and generation), ``exchange`` (20 percent of the next
+    generation not taken from the best), ``seed``.
+  - ``tournament`` (3): a parent is the best of this many random members. Larger values favour good states and lose variety faster.
+  - ``crossover``: ``Linked`` (default) keeps summands that share their largest subexpression together, ``Uniform`` treats each on its own.
+  - ``mutation`` (50) and ``min_mutation`` (10): mutation probability of a child in percent in the first and the last generation.
+  - ``genes_per_mutation``: mean number of changes per mutation (0: two, or one per thousand summands if that is more).
+  - ``block_mutation`` (50): percent of the changes that switch a shared subexpression in all summands at once.
+  - ``local_search`` (20): probability in percent that a child is improved until no move helps. ``local_search_moves`` selects the moves:
+    best candidate per summand (``Terms``), switching a shared subexpression in all summands (``Shared``), or ``Both`` (default).
+  - ``patience`` (20) and ``restarts`` (2): after ``patience`` generations without improvement the population is renewed, ``restarts`` times,
+    then the search ends.
+  - ``initial_states``: which optimizers provide the states to start from (``sequential``, ``coordinate_descent``, ``progressive_freeze``; all
+    by default). The latter two can be slow for very large inputs.
+  - ``time_limit``: seconds after which the best state so far is taken (the run is then not reproducible).
+  - ``polish`` (true): finish with a coordinate descent.
 
 .. _optimize-global-fusion:
 

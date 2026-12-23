@@ -395,6 +395,22 @@ void SearchState::report_split_nets() {
   }
 }
 
+void SearchState::reclaim() {
+  journaling_ = false;
+  usage_.clear();
+  users_.clear();
+  pool_.available.clear();
+  total_ = 0;
+  for (std::size_t ti = 0; ti < s_.terms.size(); ++ti) {
+    Term& t = s_.terms[ti];
+    t.owned.clear();
+    t.owned_cost.clear();
+    if (!t.flat) continue;
+    index_term(ti);
+    claim(t);
+  }
+}
+
 void SearchState::save_as_best() {
   best_total_ = total_;
   best_terms_ = s_.terms;

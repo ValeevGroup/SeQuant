@@ -178,6 +178,9 @@ class SearchState {
   /// Fills the diagnostics on split subnetworks of the report
   void report_split_nets();
 
+  /// Recomputes who pays for what from the factorizations of the terms
+  void reclaim();
+
   /// Remembers the current state as the best one
   void save_as_best();
   void save_if_best() {

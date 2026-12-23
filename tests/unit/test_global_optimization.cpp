@@ -733,6 +733,54 @@ std::size_t brute_force(const std::vector<std::wstring>& terms,
 
 }  // namespace
 
+TEST_CASE("options of the genetic algorithm", "[optimize][global]") {
+  using namespace sequant;
+  using Genetic = opt::Genetic;
+
+  const auto run = [](const Genetic& method) {
+    std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                               deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
+                               deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
+    OptimizeOptions opts = global_options();
+    opts.global->method = method;
+    const auto report = optimize_jointly(roots, opts);
+    REQUIRE(report.cost_global <= report.cost_standalone);
+    return report;
+  };
+
+  Genetic method{.seed = 2};
+  method.crossover = Genetic::Crossover::Uniform;
+  for (const auto moves :
+       {Genetic::LocalSearchMoves::Terms, Genetic::LocalSearchMoves::Shared}) {
+    method.local_search_moves = moves;
+    method.local_search = 100;
+    method.block_mutation = 100;
+    method.min_mutation = 100;
+    method.tournament = 1;
+    run(method);
+  }
+
+  // without improvement the search stops after the restarts
+  method = {.generations = 1000, .seed = 2};
+  method.patience = 3;
+  method.restarts = 1;
+  REQUIRE(run(method).generations < 20);
+  method.patience = 0;
+  method.generations = 30;
+  REQUIRE(run(method).generations == 30);
+  method.time_limit = 1e-9;
+  REQUIRE(run(method).generations == 0);
+
+  const std::vector<Genetic> invalid{
+      Genetic{.tournament = 0}, Genetic{.local_search = 101},
+      Genetic{.time_limit = 0.0},
+      Genetic{.initial_states = {.sequential = false,
+                                 .coordinate_descent = false,
+                                 .progressive_freeze = false}}};
+  for (const Genetic& bad : invalid)
+    REQUIRE_THROWS_AS(run(bad), sequant::Exception);
+}
+
 TEST_CASE("candidate spaces of the genetic algorithm", "[optimize][global]") {
   using namespace sequant;
   using Candidates = opt::Genetic::Candidates;
@@ -824,6 +872,19 @@ TEST_CASE("candidate spaces of the genetic algorithm", "[optimize][global]") {
         else
           REQUIRE(cost >= best);
       }
+      // the search itself finds the optimum, without the help of the other
+      // optimizers
+      std::vector<ExprPtr> roots;
+      for (const auto& input : inputs) roots.push_back(deserialize(input));
+      OptimizeOptions opts = global_options();
+      opts.idx_to_extent = extent;
+      opts.global->method =
+          opt::Genetic{.initial_states = {.coordinate_descent = false,
+                                          .progressive_freeze = false},
+                       .polish = false,
+                       .seed = 1};
+      const auto report = optimize_jointly(roots, opts);
+      REQUIRE(report.cost_global.convert_to<std::size_t>() == best);
     }
     REQUIRE(descent_missed > 0);
   }
