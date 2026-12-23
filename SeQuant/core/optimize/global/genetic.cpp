@@ -324,9 +324,10 @@ class Evolution {
   }
 
   Individual make(Genome g) {
-    // states that differ only in the genes of unselected terms are the same
+    // states that differ only in the genes of unselected terms are the same;
+    // a term that gets selected starts from its own optimum
     for (std::size_t k = 0; k < n_; ++k)
-      if (!in_state(g, k)) g[k] = 0;
+      if (!in_state(g, k)) g[k] = own_[terms_[k]];
     count(g);
     return {std::move(g), tally_.total()};
   }
