@@ -55,11 +55,11 @@ class Evolution {
     for (std::size_t gen = 0; gen < method_.generations && n_ > 0; ++gen) {
       ++state_.report().iterations;
       const double rate =
-          method_.generations > 1
-              ? method_.mutation / 100.0 *
-                    (1.0 - static_cast<double>(gen) /
-                               static_cast<double>(method_.generations - 1))
-              : 0.0;
+          method_.mutation / 100.0 *
+          (method_.generations > 1
+               ? 1.0 - static_cast<double>(gen) /
+                           static_cast<double>(method_.generations - 1)
+               : 1.0);
       std::vector<Individual> all = population;
       breed(population, rate, all);
       population = select(std::move(all));
@@ -169,6 +169,9 @@ class Evolution {
   }
 
   Individual make(Genome g) {
+    // states that differ only in the genes of unselected terms are the same
+    for (std::size_t k = 0; k < n_; ++k)
+      if (!in_state(g, k)) g[k] = 0;
     std::unordered_set<Key> seen;
     cost_t sum = 0;
     for (std::size_t k = 0; k < n_; ++k)
