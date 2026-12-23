@@ -134,10 +134,15 @@ class Fuser {
       input.terms.push_back(fusion::make_term(summand));
       input.originals.push_back(summand);
     }
+    for (const fusion::Term &term : input.terms) {
+      if (term.root) stats_.cost_before += tree_cost(*term.root, *term.root);
+    }
+    stats_.cost_after = stats_.cost_before;
     const Solved result =
         solve(std::move(input), externals_, /*top_level=*/true);
     if (!result.fused) return nullptr;
-    return express(result, IndexSet{});
+    IndexSet taken;
+    return express(result, taken);
   }
 
  private:
@@ -157,10 +162,32 @@ class Fuser {
     return sum;
   }
 
+  /// @returns the cost of all contractions of @p node, a value of @p term
+  double tree_cost(const fusion::Node &node, const fusion::Node &term) const {
+    if (!node.left) return 0;
+    const IndexSet inside = indices_of(node.tensors);
+    // open in an operand: external, or not summed within the operand alone
+    container::svector<Index> indices;
+    for (const fusion::Node *operand : {node.left.get(), node.right.get()}) {
+      for (const Index &idx : indices_of(operand->tensors)) {
+        auto uses = [&idx](const ExprPtr &t) {
+          return indices_of({t}).contains(idx);
+        };
+        if (externals_.contains(idx) ||
+            std::ranges::count_if(term.tensors, uses) >
+                std::ranges::count_if(operand->tensors, uses))
+          indices.push_back(idx);
+      }
+    }
+    const cost_t cost = volume(indices);
+    return (cost.is_representable() ? cost.convert_to<double>() : 0.) +
+           tree_cost(*node.left, term) + tree_cost(*node.right, term);
+  }
+
   /// takes out the factors that pay off
   /// @returns false if there is none
   bool round(Solved &sum, const container::set<Index> &externals,
-             bool count_cost) {
+             bool top_level) {
     const fusion::FusionGraph graph =
         fusion::make_fusion_graph(sum.terms, externals);
 
@@ -182,14 +209,10 @@ class Fuser {
       }
       edges.push_back(cut);
       origin.push_back(&edge);
-      if (count_cost) {
-        stats_.cost_before += alone.convert_to<double>();
-        stats_.cost_after += alone.convert_to<double>();
-      }
     }
 
     const fusion::CutResult choice = fusion::choose_fusions(vertex_cost, edges);
-    if (count_cost) stats_.inexact_components = choice.inexact_components;
+    if (top_level) stats_.inexact_components = choice.inexact_components;
 
     std::map<std::size_t, std::vector<Member>> groups;
     for (std::size_t e = 0; e < edges.size(); ++e) {
@@ -298,17 +321,20 @@ class Fuser {
   }
 
   /// @returns the sum of the terms
-  /// @param taken indices that dummies of the sums among the factors must avoid
-  ExprPtr express(const Solved &sum, const IndexSet &taken) {
+  /// @param taken indices that dummies of the sums among the factors must
+  /// avoid; those used in the result are added
+  ExprPtr express(const Solved &sum, IndexSet &taken) {
     std::vector<ExprPtr> summands;
+    IndexSet all = taken;
     for (std::size_t t = 0; t < sum.terms.size(); ++t) {
       if (sum.originals[t]) {
         summands.push_back(sum.originals[t]);
         continue;
       }
       const fusion::Term &term = sum.terms[t];
+      // summands may share dummies, the factors of one may not
       IndexSet used = taken;
-      used.merge(indices_of(term.root->tensors));
+      for (const Index &idx : indices_of(term.root->tensors)) used.insert(idx);
       auto product = std::make_shared<Product>();
       product->scale(term.coefficient);
       for (const ExprPtr &scalar : term.scalars)
@@ -317,7 +343,9 @@ class Fuser {
         product->append(1, term.symmetrizer->clone(), Product::Flatten::No);
       append(*product, *term.root, used);
       summands.push_back(std::move(product));
+      all.insert(used.begin(), used.end());
     }
+    taken = std::move(all);
     if (summands.empty()) return ex<Constant>(0);
     if (summands.size() == 1) return summands.front();
     return ex<Sum>(summands.begin(), summands.end());
@@ -355,12 +383,16 @@ class Fuser {
       if (entry->slots[i] != actual) map.emplace(entry->slots[i], actual);
     }
 
-    Solved summands;
-    summands.terms = entry->summands;
-    summands.originals.resize(summands.terms.size());
-    summands = solve(
-        std::move(summands),
-        container::set<Index>(entry->slots.begin(), entry->slots.end()), false);
+    auto [it, inserted] = solved_.try_emplace(entry);
+    if (inserted) {
+      it->second.terms = entry->summands;
+      it->second.originals.resize(entry->summands.size());
+      it->second =
+          solve(std::move(it->second),
+                container::set<Index>(entry->slots.begin(), entry->slots.end()),
+                false);
+    }
+    Solved summands = it->second;
 
     IndexSet taken = used;
     taken.insert(slots.begin(), slots.end());
@@ -372,10 +404,10 @@ class Fuser {
       term.root =
           renamed(*term.root, replace_proto_indices_of_images(renaming));
     }
+    ExprPtr result = express(summands, taken);
     // a later sum must not reuse the dummies of this one
-    for (const fusion::Term &term : summands.terms)
-      used.merge(indices_of(term.root->tensors));
-    return express(summands, taken);
+    used.insert(taken.begin(), taken.end());
+    return result;
   }
 
   container::set<Index> externals_;
@@ -383,6 +415,8 @@ class Fuser {
   FusionStats &stats_;
   index_to_extent_t extent_;
   fusion::SumPool sums_;
+  /// the fused summands of the sums, in terms of the slots of their entries
+  std::map<const fusion::SumPool::Entry *, Solved> solved_;
 };
 
 /// @returns @p expr fused, or null if there is nothing to gain
@@ -414,10 +448,17 @@ ExprPtr fuse_sum(const ExprPtr &expr,
 
 ExprPtr fuse(const ExprPtr &expr, const FusionOptions &options,
              FusionStats *stats) {
-  const IndexGroups<> groups = get_unique_indices(expr);
   container::svector<Index> externals;
-  for (const auto *group : {&groups.bra, &groups.ket, &groups.aux})
-    externals.insert(externals.end(), group->begin(), group->end());
+  if (expr->is<Sum>()) {
+    // the summands that can take part agree on their externals
+    for (const ExprPtr &summand : expr->as<Sum>().summands()) {
+      if (!fusion::make_term(summand).root) continue;
+      const IndexGroups<> groups = get_unique_indices(summand);
+      for (const auto *group : {&groups.bra, &groups.ket, &groups.aux})
+        externals.insert(externals.end(), group->begin(), group->end());
+      break;
+    }
+  }
   ExprPtr result = fuse_sum(expr, externals, options, stats);
   return result ? result : expr;
 }

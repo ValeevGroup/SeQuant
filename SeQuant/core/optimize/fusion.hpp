@@ -27,9 +27,10 @@ struct FusionStats {
   std::size_t groups = 0;
   /// the number of terms they were taken out of
   std::size_t terms_fused = 0;
-  /// the cost of the root contractions of the terms of the input
+  /// the cost of all contractions of the terms of the input, each counted
+  /// however often it occurs
   double cost_before = 0;
-  /// the same, after fusion, including the cost of forming the sums
+  /// cost_before less what fusion saves, net of the cost of forming the sums
   double cost_after = 0;
   /// the number of groups of interdependent terms for which the choice of
   /// factors is not known to be the best one

@@ -5,8 +5,11 @@
 
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
+#include <SeQuant/core/op.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
 
+#include <algorithm>
+#include <map>
 #include <random>
 #include <string>
 #include <string_view>
@@ -14,6 +17,27 @@
 using namespace sequant;
 
 namespace {
+
+/// @returns whether no index of the expansion of @p expr occurs more than
+/// twice, i.e. whether no dummy name is used for two summations
+bool dummies_are_distinct(const ExprPtr &expr) {
+  ExprPtr expanded = expr->clone();
+  expand(expanded);
+  auto term_is_valid = [](const ExprPtr &term) {
+    std::map<std::wstring, int> counts;
+    term->visit(
+        [&counts](const ExprPtr &atom) {
+          if (!atom->is<Tensor>()) return;
+          for (const Index &idx : atom->as<Tensor>().braketaux())
+            if (idx.nonnull()) ++counts[std::wstring(idx.full_label())];
+        },
+        /*atoms_only=*/true);
+    return std::ranges::all_of(counts,
+                               [](const auto &c) { return c.second <= 2; });
+  };
+  if (!expanded->is<Sum>()) return term_is_valid(expanded);
+  return std::ranges::all_of(expanded->as<Sum>().summands(), term_is_valid);
+}
 
 /// Fuses @p input and checks that the value is unchanged. Sums are priced low
 /// such that fusion pays off for these small examples.
@@ -24,6 +48,8 @@ opt::FusionStats check(std::wstring_view input) {
   CAPTURE(toUtf8(std::wstring(input)));
   CAPTURE(toUtf8(serialize(fused)));
   REQUIRE(equal_after_expansion(expr, fused));
+  REQUIRE(dummies_are_distinct(fused));
+  REQUIRE(stats.cost_after >= 0);
   REQUIRE(stats.cost_after <= stats.cost_before);
   return stats;
 }
@@ -224,6 +250,32 @@ TEST_CASE("fusion", "[optimize][fusion]") {
     for (int trial = 0; trial < 300; ++trial)
       fused += check(random_sum(rng)).terms_fused;
     REQUIRE(fused > 300);  // the sums offer plenty to fuse
+  }
+
+  SECTION("dummies of nested sums in different factors") {
+    check(
+        L"(A{i1;a1} (G{a1;a3} C{a3;a6})) (U{a6;a2} V{a2;i2}) "
+        L"+ (A{i1;a5} (G{a5;a4} B{a4;a2})) (M{a2;a3} (N{a3;a6} E{a6;i2})) "
+        L"+ (A{i1;a4} (G{a4;a2} C{a2;a3})) (M{a3;a1} (N{a1;a5} D{a5;i2})) "
+        L"+ (A{i1;a5} (G{a5;a2} C{a2;a6})) (M{a6;a4} (N{a4;a3} E{a3;i2})) "
+        L"+ (H{i1;a5} J{a5;a3}) (M{a3;a1} (N{a1;a2} E{a2;i2})) "
+        L"+ (A{i1;a1} (G{a1;a6} B{a6;a5})) (M{a5;a3} (N{a3;a2} D{a2;i2})) "
+        L"+ (H{i1;a5} J{a5;a4}) (U{a4;a2} V{a2;i2}) "
+        L"+ (H{i1;a6} J{a6;a4}) (M{a4;a3} (N{a3;a5} D{a5;i2})) "
+        L"+ (A{i1;a3} (G{a3;a2} B{a2;a4})) (U{a4;a5} V{a5;i2})");
+  }
+
+  SECTION("operators are left alone") {
+    const ExprPtr a =
+        ex<FNOperator>(cre({Index(L"a_1")}), ann({Index(L"i_1")}));
+    for (const ExprPtr &expr :
+         {a, ex<Tensor>(L"f", bra{L"i_1"}, ket{L"a_1"}) * a +
+                 ex<Tensor>(L"g", bra{L"i_1"}, ket{L"a_1"}) * a})
+      REQUIRE(opt::fuse(expr) == expr);
+  }
+
+  SECTION("tensors may be named like anything") {
+    check(L"FSum0{i1;a1} B{a1;i2} + FSum0{i1;a1} C{a1;i2}");
   }
 
   SECTION("forming the sum has to pay off") {

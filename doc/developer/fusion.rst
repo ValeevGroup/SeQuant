@@ -131,9 +131,9 @@ names for the summed index. ``SumPool`` brings every sum into a canonical form:
 3. for each candidate, color the open indices by their position, canonicalize all summands, add up equal ones and
    divide all coefficients by the first; keep the smallest of these lists.
 
-Equal lists are one sum, which is then represented by a tensor without symmetry, ``FSum<n>``. Differences in an overall
+Equal lists are one sum, which is then represented by a tensor without symmetry, ``@__fusion_<n>``. Differences in an overall
 factor or sign go into the coefficient of the term. The second round sees two terms with the common operand
-``FSum0`` and gives :math:`(A + D)(B + C)`: a single contraction.
+``@__fusion_0`` and gives :math:`(A + D)(B + C)`: a single contraction.
 
 Each round reduces the number of terms, so the process ends. When no factor pays off any more, the summands of every
 sum are fused by the same procedure, with the open indices of the sum as externals.

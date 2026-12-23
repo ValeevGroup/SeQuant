@@ -113,7 +113,8 @@ std::optional<SumPool::Reference> SumPool::intern(
   }
 
   const auto [it, inserted] = ids_.try_emplace(best->list, ids_.size());
-  const std::wstring label = L"FSum" + std::to_wstring(it->second);
+  // '@' keeps the label apart from those of the input
+  const std::wstring label = L"@__fusion_" + std::to_wstring(it->second);
 
   // the externals come in the order of their colors
   std::vector<std::pair<std::size_t, std::size_t>> trailing;
