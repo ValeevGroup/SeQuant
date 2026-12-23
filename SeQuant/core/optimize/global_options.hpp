@@ -200,8 +200,10 @@ struct Genetic {
   /// rest renewed
   std::size_t restarts = 2;
   InitialStates initial_states = {};
-  /// Wall-clock limit of the search in seconds, after which the best state so
-  /// far is taken. A run that hits it is not reproducible.
+  /// Wall-clock limit in seconds of the evolution and the local search, after
+  /// which the best state so far is taken. The setup of the candidates and
+  /// initial states and the polish are not cut short. A run that hits it is
+  /// not reproducible.
   std::optional<double> time_limit = {};
   /// Whether the result is finished off by a coordinate descent
   bool polish = true;

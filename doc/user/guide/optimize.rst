@@ -159,7 +159,8 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
     then the search ends.
   - ``initial_states``: which optimizers provide the states to start from (``sequential``, ``coordinate_descent``, ``progressive_freeze``; all
     by default). The latter two can be slow for very large inputs.
-  - ``time_limit``: seconds after which the best state so far is taken (the run is then not reproducible).
+  - ``time_limit``: seconds after which the evolution stops and the best state so far is taken (the run is then not reproducible). The setup
+    of the candidates and initial states and the ``polish`` are not limited.
   - ``polish`` (true): finish with a coordinate descent.
 
 .. _optimize-global-fusion:
