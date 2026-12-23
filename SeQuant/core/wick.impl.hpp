@@ -1496,6 +1496,13 @@ ExprPtr WickTheorem<S>::compute(const bool count_only,
   // of this call
   const auto contexts_in_effect = pin_default_contexts();
 
+  // the terms must agree on the bases of the indices that they share (see
+  // pin_symmetrizer_bases())
+  auto with_shared_bases = [](ExprPtr result) {
+    pin_symmetrizer_bases(result);
+    return result;
+  };
+
   if (get_default_context(S).vacuum() == Vacuum::MultiProduct) {
     if (count_only)
       throw Exception(
@@ -1506,7 +1513,7 @@ ExprPtr WickTheorem<S>::compute(const bool count_only,
           "WickTheorem<S>::compute: spin-free operators are not supported "
           "under a MultiProduct vacuum");
     if constexpr (S == Statistics::FermiDirac) {
-      return detail::extended_wick<S>(
+      return with_shared_bases(detail::extended_wick<S>(
           expr_input_ ? expr_input_ : ExprPtr(input_),
           {.full_contractions = full_contractions_,
            .max_cumulant_rank = max_cumulant_rank_,
@@ -1516,14 +1523,15 @@ ExprPtr WickTheorem<S>::compute(const bool count_only,
                nop_pairs(nop_connections_, nop_connections_input_),
            .nop_avoided_connections = nop_pairs(
                nop_avoided_connections_, nop_avoided_connections_input_)},
-          *this);
+          *this));
     } else {
       throw Exception(
           "WickTheorem<S>::compute: bosons are not supported under a "
           "MultiProduct vacuum");
     }
   }
-  return compute_contractions(count_only, skip_input_canonicalization);
+  return with_shared_bases(
+      compute_contractions(count_only, skip_input_canonicalization));
 }
 
 template <Statistics S>
@@ -1629,8 +1637,6 @@ ExprPtr WickTheorem<S>::compute_contractions(
       // from the product, since input_ holds the operator sequence that an
       // earlier compute() split off from it
       extract_indices(*expr_input_);
-      pseudotensor_indices_ =
-          detail::pseudotensor_indices(expr_input_->template as<Product>());
 
       // split off NormalOperators into input_
       auto first_nop_it = ranges::find_if(

@@ -18,6 +18,30 @@ namespace sequant {
 template <Statistics S>
 class WickTheorem;
 
+/// Gives the indices in the slots of the (anti)symmetrizers of the terms of
+/// @p expr one basis per space. Such an index is the same index of the result
+/// in every term, but a contraction pins it to a basis (see
+/// detail::deduced_variance()) only in the terms where its operator is
+/// contracted with one that has a basis. In every other term the index, still
+/// without a basis instance, is replaced by one in that basis, and each slot
+/// without a variance that it is summed with is given the variance that such
+/// slots have in the terms where the index was pinned. A term also pins such an
+/// index if it keeps it, without a basis instance but with a variance, in an
+/// overlap with an index that has one: this is what a contraction that is
+/// not an identity (e.g. between indices with different protoindices) leaves.
+/// The variance is kept apart for the indices in the bra, ket and aux slots
+/// of the (anti)symmetrizers.
+///
+/// WickTheorem::compute() does this for its result. A sum of results, or a
+/// result that tensors holding such indices are multiplied into afterwards
+/// (as when the theorem is given an operator sequence), needs it done again.
+/// @param[in,out] expr an expression; its terms are the summands of its Sums,
+/// and only the terms that are Products are examined
+/// @throw Exception if, for one space, the indices in the slots of the
+/// (anti)symmetrizers are in more than one basis instance, or the slots that
+/// they are summed with differ in variance
+void pin_symmetrizer_bases(ExprPtr &expr);
+
 class IndexBasisRegistry;
 
 namespace detail {
@@ -29,26 +53,18 @@ void assert_protoindexed_not_active(const IndexBasisRegistry &ibr,
                                     const IndexSpace &sp, const Index &a,
                                     const Index &b);
 
-/// @param product a product
-/// @return the indices in the slots of the (anti)symmetrizers of @p product .
-/// Such a slot is not summed with its index and has no variance, so the
-/// operator that holds the index is not given one either
-container::set<Index> pseudotensor_indices(const Product &product);
-
 /// @param own the variance of an operator
 /// @param partner the variance of the operator it is contracted with
 /// @param index the index of the operator
-/// @param pseudotensor_indices the indices that are in the slots of
-/// (anti)symmetrizers (see pseudotensor_indices())
 /// @return the variance that the operator is taken to have where its
 /// contraction is an identity: @p own , unless it has none, @p partner has
-/// one, and @p index has no basis yet (no basis instance) and is not among
-/// @p pseudotensor_indices . Such an operator gets its basis from its
-/// partner and with it the opposite variance, so that the contraction is
-/// the identity
-SlotVariance deduced_variance(
-    SlotVariance own, SlotVariance partner, const Index &index,
-    const container::set<Index> &pseudotensor_indices);
+/// one, and @p index has no basis yet (no basis instance). Such an operator
+/// gets its basis from its partner and with it the opposite variance, so
+/// that the contraction is the identity. This pins @p index to the basis of
+/// the partner in one term only; see sequant::pin_symmetrizer_bases() for the
+/// indices that the terms of a result share
+SlotVariance deduced_variance(SlotVariance own, SlotVariance partner,
+                              const Index &index);
 
 /// controls extended_wick() and cumulant_expand(); see the WickTheorem setters
 /// of the same names

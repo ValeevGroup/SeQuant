@@ -1137,11 +1137,12 @@ TEST_CASE("a contraction has the variances of its operators", "[wick][basis]") {
     CHECK(nmarked > 0);
   }
 
-  SECTION("a projector without a basis keeps projecting onto its own") {
+  SECTION("a projector without a basis projects every term onto one basis") {
     using namespace sequant::mbpt;
-    // t is in ã, the projector is not: its slots cannot record a variance,
-    // so its operators are not given one, and every term of the residual is
-    // projected onto the same basis
+    // t is in ã, the projector and h are not. Where the projector is
+    // contracted with t that pins its index to ã; where it is contracted with
+    // h nothing does, and the index is pinned to the basis it has in the
+    // other term, since it is the same index of the residual in both
     auto registry = make_minimal_registry();
     registry->grant_basis(L"t", get_particle_space(Spin::any), 1);
     auto mbpt_resetter = set_scoped_default_mbpt_context(mbpt::Context(
@@ -1149,12 +1150,100 @@ TEST_CASE("a contraction has the variances of its operators", "[wick][basis]") {
     const auto residual = op::tensor::vac_av(
         op::tensor::A(nₚ(-1), nₕ(-1)) * op::tensor::h(1) * op::tensor::t(1));
     INFO(toUtf8(serialize(residual)));
-    const auto projectors =
-        tensors_labelled(residual, reserved::antisymm_label());
-    REQUIRE(projectors.size() == 2);
-    for (const auto* projector : projectors)
-      for (const Index& idx : projector->_braket())
-        CHECK(idx.basis().metric() == IndexBasisMetric::Unit);
+    REQUIRE(residual->is<Sum>());
+    REQUIRE(residual->as<Sum>().summands().size() == 2);
+    const IndexBasis general = x1.basis();
+    std::size_t nmarked = 0;
+    for (const ExprPtr& term : residual->as<Sum>().summands()) {
+      const auto projectors =
+          tensors_labelled(term, reserved::antisymm_label());
+      REQUIRE(projectors.size() == 1);
+      CHECK(!projectors[0]->_slot_variances().specified());
+      // the index of the projector that is in the space of ã ...
+      const Index* projected = nullptr;
+      for (const Index& idx : projectors[0]->_braket())
+        if (idx.space() == x1.space()) projected = &idx;
+      REQUIRE(projected);
+      CHECK(projected->basis() == general);
+      // ... is summed with a contravariant slot in each term
+      for (const ExprPtr& factor : term->as<Product>().factors()) {
+        const auto& tensor = factor->as<Tensor>();
+        if (tensor.label() == reserved::antisymm_label()) continue;
+        for (const IndexSlot slot : tensor.slots())
+          if (slot.index() == *projected) {
+            CHECK(slot.variance() == X);
+            ++nmarked;
+          }
+      }
+    }
+    CHECK(nmarked == 2);
+    // the terms of a sum of operator products share the projector too:
+    // <A h> has nothing with a basis and is pinned by <A h t>
+    {
+      // at the operator level, where each product goes through Wick's
+      // theorem on its own
+      const auto sum =
+          op::vac_av(op::A(nₚ(-1), nₕ(-1)) * (op::h(1) + op::h(1) * op::t(1)));
+      INFO(toUtf8(serialize(sum)));
+      const auto all = tensors_labelled(sum, reserved::antisymm_label());
+      REQUIRE(all.size() == 3);
+      for (const auto* projector : all)
+        for (const Index& idx : projector->_braket())
+          if (idx.space() == x1.space()) CHECK(idx.basis() == general);
+      // f of <A h> has its slot summed with the projector contravariant
+      std::size_t nlone = 0;
+      for (const ExprPtr& term : sum->as<Sum>().summands()) {
+        if (!tensors_labelled(term, L"t").empty()) continue;
+        ++nlone;
+        const auto fs = tensors_labelled(term, L"f");
+        REQUIRE(fs.size() == 1);
+        for (const IndexSlot slot : fs[0]->_slots())
+          CHECK(slot.variance() ==
+                (slot.index().space() == x1.space() ? X : U));
+      }
+      CHECK(nlone == 1);
+    }
+    // with protoindices a contraction of the projector with t is not an
+    // identity and leaves an overlap of the two; that pins the projector too,
+    // and the index that replaces it keeps its protoindices
+    for (const std::size_t rank : {1, 2}) {
+      auto csv_registry = make_minimal_registry();
+      csv_registry->grant_basis(L"t", get_particle_space(Spin::any), 1);
+      auto csv_resetter = set_scoped_default_mbpt_context(mbpt::Context(
+          {.csv = CSV::Yes, .op_registry_ptr = std::move(csv_registry)}));
+      const auto csv = op::vac_av(op::A(nₚ(-rank), nₕ(-rank)) *
+                                  (op::H(2) + op::H(2) * op::t(rank)));
+      INFO(toUtf8(serialize(csv)));
+      const auto all = tensors_labelled(csv, reserved::antisymm_label());
+      REQUIRE(all.size() == csv->as<Sum>().summands().size());
+      for (const auto* projector : all)
+        for (const Index& idx : projector->_ket()) {
+          CHECK(idx.basis() == general);
+          CHECK(idx.proto_indices().size() == rank);
+        }
+    }
+    // the projectors of different terms cannot be in different bases of a
+    // space
+    ExprPtr clash = deserialize(L"t{˄ã_1;i_1} Â{i_1;ã_1}") +
+                    deserialize(L"t{a_1<;2>;i_1} Â{i_1;a_1<;2>}");
+    REQUIRE_THROWS_WITH(
+        sequant::pin_symmetrizer_bases(clash),
+        Catch::Matchers::ContainsSubstring("more than one basis"));
+    // nor can the slots that they are summed with differ in variance
+    ExprPtr mixed = deserialize(L"t{˄ã_1;i_1} Â{i_1;ã_1}") +
+                    deserialize(L"u{˅ã_1;i_1} Â{i_1;ã_1}");
+    REQUIRE_THROWS_WITH(
+        sequant::pin_symmetrizer_bases(mixed),
+        Catch::Matchers::ContainsSubstring("differ in variance"));
+    // nothing to pin: no term has a basis, or every term has it
+    for (const auto* str :
+         {L"t{a_1;i_1} Â{i_1;a_1} + u{a_1;i_1} Â{i_1;a_1}",
+          L"t{˄ã_1;i_1} Â{i_1;ã_1} + u{˄ã_1;i_1} Â{i_1;ã_1}"}) {
+      ExprPtr expr = deserialize(str);
+      const ExprPtr before = expr->clone();
+      sequant::pin_symmetrizer_bases(expr);
+      CHECK(*expr == *before);
+    }
   }
 
   SECTION("canonicalization moves an operator's variance with its index") {

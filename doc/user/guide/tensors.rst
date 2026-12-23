@@ -291,8 +291,9 @@ An operator that is written over a whole space, like the Hamiltonian, is the sam
 over, so it has no basis and no variances until a contraction ties one of its indices to a basis. Where the contraction is the
 metric tensor, the operator takes the variance opposite to that of the operator it is contracted with, which makes the contraction
 an identity, and the slot of its tensor that is summed with it takes the variance of that operator; these are the variances of
-matrix elements when the other operator is that of an amplitude. The operators that hold the indices of ``Â`` or ``Ŝ`` are left out,
-since the slots of those are given no variance. With a multi-reference vacuum only the extended theorem
+matrix elements when the other operator is that of an amplitude. An index of ``Â`` or ``Ŝ`` is an index of the result, shared by
+all its terms: if a contraction ties it to a basis in one term, it is in that basis in every term, and the slots it is summed with
+have one variance throughout; an expression that ties such indices of one space to two bases is rejected. With a multi-reference vacuum only the extended theorem
 (:ref:`wick-extended`) does this, and only for the part of a contraction outside the active space, where the density is the metric
 tensor. Within the active space no choice of a basis turns the density into an
 identity, so the index of such an operator stays in the orthonormal basis of the active space: the slot of the density that holds it

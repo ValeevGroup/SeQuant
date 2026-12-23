@@ -493,8 +493,6 @@ class WickTheorem {
   // if nonnull, apply wick to the whole expression recursively, else input_ is
   // set this is mutated by compute
   mutable ExprPtr expr_input_;
-  // detail::pseudotensor_indices() of expr_input_
-  mutable container::set<Index> pseudotensor_indices_;
 
   /// @return the variance that @p op is taken to have in its contraction
   /// with @p partner (see detail::deduced_variance()). Under a MultiProduct
@@ -506,7 +504,7 @@ class WickTheorem {
                                 Vacuum vacuum) const {
     if (vacuum == Vacuum::MultiProduct) return op.variance();
     return detail::deduced_variance(op.variance(), partner.variance(),
-                                    op.index(), pseudotensor_indices_);
+                                    op.index());
   }
 
   mutable std::shared_ptr<NormalOperatorSequence<S>> input_;

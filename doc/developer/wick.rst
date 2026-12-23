@@ -71,8 +71,12 @@ Kronecker delta if both are in one basis instance and either its metric is unit 
 (:func:`sequant::make_identity`; the slots of the factor have the variances of the operators, see :doc:`../user/guide/tensors`), except under
 ``Vacuum::MultiProduct`` (see :ref:`below <wick-extended>`). An operator without a variance whose index has no basis instance takes, in
 a contraction, the variance opposite to its partner's (``WickTheorem::deduced_variance``), so that the reduction below can treat the
-factor as an identity; not if an (anti)symmetrizer holds its index, and under ``Vacuum::MultiProduct`` only in the part of a
-contraction outside the active space, which the extended theorem handles (see :doc:`../user/guide/tensors`). An index without a basis instance may yet be narrowed to one by a delta
+factor as an identity; under ``Vacuum::MultiProduct`` only in the part of a
+contraction outside the active space, which the extended theorem handles (see :doc:`../user/guide/tensors`). This pins the index to
+the basis of the partner within one term. An index in a slot of an (anti)symmetrizer is the same index of the result in every term,
+but only the terms in which its operator meets one with a basis pin it, so ``WickTheorem::compute`` finishes by giving such indices
+one basis per space in all terms (:func:`sequant::pin_symmetrizer_bases`); given an operator sequence it has no tensors to do this for,
+and the caller who multiplies them in calls that function, as does one who adds the results of several theorems. An index without a basis instance may yet be narrowed to one by a delta
 of the input, so whether its overlap is an identity is left to the reduction below. For fermionic statistics, each contraction
 additionally picks up a sign of :math:`-1` for every operator that sat strictly between ``left`` and ``right`` at the time of
 contraction — the usual anticommutation rule.

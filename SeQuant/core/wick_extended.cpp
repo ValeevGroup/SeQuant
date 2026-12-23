@@ -15,7 +15,10 @@
 #include <SeQuant/core/utility/string.hpp>
 #include <SeQuant/core/wick.hpp>
 
+#include <range/v3/algorithm/none_of.hpp>
+
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -32,25 +35,11 @@ void assert_protoindexed_not_active(
                  "protoindexed indices must not reach the active space");
 }
 
-container::set<Index> pseudotensor_indices(const Product &product) {
-  container::set<Index> result;
-  for (const ExprPtr &factor : product.factors()) {
-    if (!factor->is<Tensor>()) continue;
-    const auto &tensor = factor->as<Tensor>();
-    if (reserved::is_symmetrizer_label(tensor.label()))
-      for (const Index &idx : tensor.const_braketaux())
-        if (idx.nonnull()) result.insert(idx);
-  }
-  return result;
-}
-
-SlotVariance deduced_variance(
-    SlotVariance own, SlotVariance partner, const Index &index,
-    const container::set<Index> &pseudotensor_indices) {
+SlotVariance deduced_variance(SlotVariance own, SlotVariance partner,
+                              const Index &index) {
   if (own != SlotVariance::Unspecified ||
       partner == SlotVariance::Unspecified ||
-      index.basis().has_basis_instance() ||
-      pseudotensor_indices.contains(index))
+      index.basis().has_basis_instance())
     return own;
   return opposite(partner);
 }
@@ -479,8 +468,6 @@ container::svector<std::shared_ptr<Product>> split_mixed_spaces(
     return t.label() == reserved::kronecker_label() &&
            (t.bra()[0] == idx || t.ket()[0] == idx);
   };
-  const container::set<Index> pseudotensor_indices =
-      detail::pseudotensor_indices(*product);
   struct IdentityVariances {
     SlotVariance bra, ket;
     container::svector<ExprPtr> binding_deltas;
@@ -494,16 +481,11 @@ container::svector<std::shared_ptr<Product>> split_mixed_spaces(
     IdentityVariances identity{variances.bra[0], variances.ket[0], {}};
     auto deduce = [&](const Index &idx, SlotVariance &variance,
                       SlotVariance partner) {
-      const SlotVariance deduced =
-          deduced_variance(variance, partner, idx, pseudotensor_indices);
+      const SlotVariance deduced = deduced_variance(variance, partner, idx);
       if (i < num_input_factors || deduced == variance) return;
       container::svector<std::size_t> deltas;
       for (std::size_t j = num_input_factors; j != factors.size(); ++j) {
         if (bound.contains(j) || !is_kronecker_with(j, idx)) continue;
-        const auto &delta = factors[j]->as<Tensor>();
-        if (pseudotensor_indices.contains(
-                delta.bra()[0] == idx ? delta.ket()[0] : delta.bra()[0]))
-          return;
         deltas.push_back(j);
       }
       variance = deduced;
@@ -880,3 +862,194 @@ template ExprPtr extended_wick<Statistics::FermiDirac>(
     WickTheorem<Statistics::FermiDirac> &);
 
 }  // namespace sequant::detail
+
+namespace sequant {
+
+void pin_symmetrizer_bases(ExprPtr &expr) {
+  if (!expr) return;
+  // the indices in the slots of the (anti)symmetrizers of a product, each
+  // with the type of its slot
+  auto symmetrizer_indices = [](const Product &product) {
+    container::map<Index, SlotType> result;
+    for (const ExprPtr &factor : product.factors()) {
+      if (!factor->is<Tensor>()) continue;
+      const auto &tensor = factor->as<Tensor>();
+      if (!reserved::is_symmetrizer_label(tensor.label())) continue;
+      for (const IndexSlot slot : tensor.slots())
+        if (slot.index().nonnull()) result.emplace(slot.index(), slot.type());
+    }
+    return result;
+  };
+  // calls f on every term of expr: the summands of its (nested) Sums
+  auto for_each_term = [](const ExprPtr &e, auto &&f) {
+    auto impl = [&f](auto &&self, const ExprPtr &x) -> void {
+      if (x->is<Sum>())
+        for (const ExprPtr &summand : x->as<Sum>().summands())
+          self(self, summand);
+      else
+        f(x);
+    };
+    impl(impl, e);
+  };
+
+  // what the terms say about the indices of a space that the
+  // (anti)symmetrizers hold
+  struct Pin {
+    // the basis instance of those that have one
+    std::optional<IndexBasis> basis;
+    // the variance of the slots that those are summed with, for the ones in
+    // bra, ket and aux slots of the (anti)symmetrizers
+    std::array<CommonSlotVariance, 3> variance;
+    // whether one has no basis instance
+    bool have_unpinned = false;
+
+    CommonSlotVariance &variance_for(SlotType type) {
+      return variance[type == SlotType::Bra   ? 0
+                      : type == SlotType::Ket ? 1
+                                              : 2];
+    }
+    SlotVariance variance_of(SlotType type) const {
+      return variance[type == SlotType::Bra   ? 0
+                      : type == SlotType::Ket ? 1
+                                              : 2]
+          .get();
+    }
+  };
+  container::map<IndexSpace, Pin> pins;
+  auto clash = [](const Index &idx) {
+    return Exception(
+        "pin_symmetrizer_bases: the indices in the slots of the "
+        "(anti)symmetrizers are in more than one basis of a space, e.g. " +
+        toUtf8(idx.full_label()));
+  };
+  for_each_term(expr, [&](const ExprPtr &term) {
+    if (!term->is<Product>()) return;
+    const auto &product = term->as<Product>();
+    const auto held = symmetrizer_indices(product);
+    if (held.empty()) return;
+    for (const auto &[idx, type] : held) {
+      Pin &pin = pins[idx.space()];
+      if (!idx.basis().has_basis_instance()) {
+        pin.have_unpinned = true;
+        continue;
+      }
+      if (pin.basis && *pin.basis != idx.basis()) throw clash(idx);
+      pin.basis = idx.basis();
+    }
+    for (const ExprPtr &factor : product.factors()) {
+      if (!factor->is<AbstractTensor>()) continue;
+      const auto &tensor = factor->as<AbstractTensor>();
+      if (reserved::is_symmetrizer_label(tensor._label())) continue;
+      for (const IndexSlot slot : tensor._slots()) {
+        const auto it = held.find(slot.index());
+        if (it != held.end() && slot.index().basis().has_basis_instance())
+          pins[slot.index().space()]
+              .variance_for(it->second)
+              .add(slot.variance());
+      }
+      // a contraction that gave the operator of such an index a variance
+      // (see detail::deduced_variance()) and is not an identity, e.g. for
+      // the protoindices of its two indices, left the index without a basis
+      // instance in an overlap with the index of its partner: the basis of
+      // that one is the basis it is pinned to
+      if (tensor._label() != reserved::overlap_label() ||
+          tensor._bra_rank() != 1 || tensor._ket_rank() != 1)
+        continue;
+      const SlotVariances variances = tensor._slot_variances();
+      const Index &bra = tensor._bra()[0], &ket = tensor._ket()[0];
+      auto pinned_by = [&](const Index &idx, SlotVariance variance,
+                           const Index &partner) {
+        const auto it = held.find(idx);
+        if (it == held.end() || idx.basis().has_basis_instance() ||
+            variance == SlotVariance::Unspecified ||
+            !partner.basis().has_basis_instance() ||
+            partner.space() != idx.space())
+          return;
+        Pin &pin = pins[idx.space()];
+        if (pin.basis && *pin.basis != partner.basis()) throw clash(idx);
+        pin.basis = partner.basis();
+        pin.variance_for(it->second).add(variance);
+      };
+      pinned_by(bra, variances.bra[0], ket);
+      pinned_by(ket, variances.ket[0], bra);
+    }
+  });
+  for (const auto &[space, pin] : pins)
+    for (const auto &variance : pin.variance)
+      if (variance.differ())
+        throw Exception(
+            "pin_symmetrizer_bases: the slots summed with the indices of the "
+            "(anti)symmetrizers in one basis differ in variance");
+  if (ranges::none_of(pins, [](const auto &space_pin) {
+        return space_pin.second.have_unpinned && space_pin.second.basis;
+      }))
+    return;
+
+  // @return the term with its unpinned indices pinned, or the term itself
+  auto pinned_term = [&](const ExprPtr &term) -> ExprPtr {
+    if (!term->is<Product>()) return term;
+    const auto held = symmetrizer_indices(term->as<Product>());
+    container::map<Index, Index> replacements;
+    // the variance that the slots summed with a new index take
+    container::map<Index, SlotVariance> variances;
+    auto idxfac = detail::fresh_index_factory(*term);
+    for (const auto &[idx, type] : held) {
+      const Pin &pin = pins.at(idx.space());
+      if (idx.basis().has_basis_instance() || !pin.basis) continue;
+      // an index with protoindices is made from one like it in the basis
+      replacements.emplace(
+          idx, idx.has_proto_indices()
+                   ? idxfac.make(Index(*pin.basis, 1, idx.proto_indices(),
+                                       idx.symmetric_proto_indices()))
+                   : idxfac.make(*pin.basis));
+    }
+    if (replacements.empty()) return term;
+    // a protoindex of an image may be replaced too
+    const auto rules = replace_proto_indices_of_images(replacements);
+    for (const auto &[idx, type] : held) {
+      const auto it = rules.find(idx);
+      if (it != rules.end())
+        variances.emplace(it->second, pins.at(idx.space()).variance_of(type));
+    }
+    // the factors may be shared with other terms and with the input
+    ExprPtr result = term->clone();
+    for (ExprPtr &factor : result->as<Product>()) {
+      if (!factor->is<AbstractTensor>()) continue;
+      auto &tensor = factor->as<AbstractTensor>();
+      tensor._transform_indices(rules);
+      if (reserved::is_symmetrizer_label(tensor._label()) ||
+          !factor->is<Tensor>())
+        continue;
+      // collected first: setting a variance invalidates the view of slots
+      struct Mark {
+        SlotType type;
+        std::size_t ordinal;
+        SlotVariance variance;
+      };
+      container::svector<Mark> marks;
+      for (const IndexSlot slot : tensor._slots()) {
+        if (slot.variance() != SlotVariance::Unspecified) continue;
+        const auto it = variances.find(slot.index());
+        if (it != variances.end() && it->second != SlotVariance::Unspecified)
+          marks.push_back({slot.type(), slot.ordinal(), it->second});
+      }
+      for (const Mark &mark : marks)
+        factor->as<Tensor>().set_slot_variance(mark.type, mark.ordinal,
+                                               mark.variance);
+    }
+    return result;
+  };
+  auto pinned = [&pinned_term](auto &&self, const ExprPtr &e) -> ExprPtr {
+    if (!e->is<Sum>()) return pinned_term(e);
+    container::svector<ExprPtr> summands;
+    bool changed = false;
+    for (const ExprPtr &summand : e->as<Sum>().summands()) {
+      summands.push_back(self(self, summand));
+      changed |= summands.back().get() != summand.get();
+    }
+    return changed ? ex<Sum>(summands.begin(), summands.end()) : e;
+  };
+  expr = pinned(pinned, expr);
+}
+
+}  // namespace sequant
