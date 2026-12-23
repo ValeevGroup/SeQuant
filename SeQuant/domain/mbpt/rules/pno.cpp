@@ -125,8 +125,18 @@ ExprPtr projection_move_legs(ExprPtr const& node, projection_scope& scope) {
 
   container::map<Index, Index> replacements;
   container::svector<ExprPtr> overlaps;
+  // the bra and ket slots whose variance changes with the basis of their leg
+  struct moved_slot {
+    SlotType type;
+    std::size_t ordinal;
+    SlotVariance variance;
+  };
+  container::svector<moved_slot> moved_slots;
+  const SlotVariances variances = tnsr._slot_variances();
   std::size_t slot = 0;
   for (Index const& x : tnsr._braket()) {
+    const std::size_t ordinal =
+        slot < tnsr._bra_rank() ? slot : slot - tnsr._bra_rank();
     const bool bra_leg = slot++ < tnsr._bra_rank();
     if (is_occupied(x) || ranges::contains(scope.externals, x)) continue;
     auto const& target_pair = own_pair ? pair : x.proto_indices();
@@ -152,14 +162,39 @@ ExprPtr projection_move_legs(ExprPtr const& node, projection_scope& scope) {
     if (it == scope.moved.end()) scope.moved.emplace(x, replacement);
     scope.moved_here.insert(x);
     replacements.emplace(x, replacement);
+    // the integral holds matrix elements, so the slot of its moved leg is
+    // covariant if the leg's new basis has a general metric; the overlap
+    // stands for the slot of x and is summed with that of x'
+    const SlotVariance x_variance =
+        (bra_leg ? variances.bra : variances.ket)[ordinal];
+    const SlotVariance replacement_variance =
+        replacement.basis().metric() == IndexBasisMetric::General
+            ? SlotVariance::Covariant
+            : SlotVariance::Unspecified;
+    if (replacement_variance != x_variance)
+      moved_slots.push_back({bra_leg ? SlotType::Bra : SlotType::Ket, ordinal,
+                             replacement_variance});
     // keeps x' and x each in one bra and one ket
-    overlaps.push_back(bra_leg ? make_overlap(x, replacement)
-                               : make_overlap(replacement, x));
+    overlaps.push_back(bra_leg ? make_overlap(x, replacement, x_variance,
+                                              opposite(replacement_variance))
+                               : make_overlap(replacement, x,
+                                              opposite(replacement_variance),
+                                              x_variance));
   }
   if (replacements.empty()) return node;
 
+  auto moved = transform_expr(node, replacements);
+  if (!moved_slots.empty()) {
+    if (!moved->is<Tensor>())
+      throw Exception("mbpt::project_integral_domains: the integral " +
+                      toUtf8(tnsr._label()) +
+                      " is not a Tensor, so the variances of its moved legs "
+                      "cannot be set");
+    for (const auto& [type, ordinal, variance] : moved_slots)
+      moved->as<Tensor>().set_slot_variance(type, ordinal, variance);
+  }
   auto result = std::make_shared<Product>();
-  result->append(1, transform_expr(node, replacements));
+  result->append(1, std::move(moved));
   for (auto const& s : overlaps) result->append(1, s);
   return result;
 }

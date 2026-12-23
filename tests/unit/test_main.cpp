@@ -42,7 +42,6 @@ int main(int argc, char* argv[]) {
        .canonicalization_options =
            CanonicalizeOptions::default_options().copy_and_set(
                CanonicalizationMethod::Topological),
-       .braket_typesetting = BraKetTypesetting::ContraSub,
        // to_latex() reference outputs predominantly assume the original
        // (naive) convention
        .braket_slot_typesetting = BraKetSlotTypesetting::Naive,

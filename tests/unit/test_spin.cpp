@@ -215,6 +215,48 @@ TEST_CASE("spin", "[spin]") {
     REQUIRE(ms_conserving_columns(input->as<Tensor>()) == false);
   }
 
+  SECTION("slot variances") {
+    constexpr auto U = SlotVariance::Unspecified;
+    constexpr auto C = SlotVariance::Covariant;
+    constexpr auto X = SlotVariance::Contravariant;
+    const SlotVariances variances{.bra = {X, C}, .ket = {U, X}};
+    const Tensor t(L"t", bra{L"p↑_1", L"p↓_2"}, ket{L"p↑_3", L"p↓_4"},
+                   TensorSymmetries{.column = ColumnSymmetry::Symm,
+                                    .variance = variances});
+    // changing the spin of an index leaves the slots as they are
+    REQUIRE(swap_spin(t).slot_variances() == variances);
+    REQUIRE(remove_spin(t.clone())->as<Tensor>().slot_variances() == variances);
+    // the indices take the variances of their slots to the other bundle
+    REQUIRE(swap_bra_ket(t.clone())->as<Tensor>().slot_variances() ==
+            SlotVariances{.bra = {U, X}, .ket = {X, C}});
+    // also of an index that is in a bra and in a ket slot
+    REQUIRE(
+        swap_bra_ket(
+            ex<Tensor>(L"t", bra{L"a_1", L"a_2"}, ket{L"a_1", L"a_3"},
+                       TensorSymmetries{.variance = {.bra = {X}, .ket = {C}}}))
+            ->as<Tensor>()
+            .slot_variances() == SlotVariances{.bra = {C}, .ket = {X}});
+
+    // each term of the expansion of an antisymmetric tensor permutes slots
+    const Tensor g(L"g", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"},
+                   TensorSymmetries{.perm = Symmetry::Antisymm,
+                                    .variance = {.bra = {X, C}}});
+    const auto expanded = expand_antisymm(g);
+    REQUIRE(expanded->is<Sum>());
+    std::size_t nterms = 0;
+    expanded->visit(
+        [&nterms, C, X](const ExprPtr& expr) {
+          if (!expr.is<Tensor>()) return;
+          const auto& term = expr.as<Tensor>();
+          ++nterms;
+          REQUIRE(term.slot_variances().bra == (term.bra()[0] == Index{L"i_1"}
+                                                    ? SlotVarianceList{X, C}
+                                                    : SlotVarianceList{C, X}));
+        },
+        true);
+    REQUIRE(nterms == 2);
+  }
+
   SECTION("Tensor: expand_antisymm") {
     // 1-body
     auto input = ex<Tensor>(L"t", bra{L"a_1"}, ket{L"i_1"}, particle_symmetric);

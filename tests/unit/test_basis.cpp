@@ -12,6 +12,7 @@
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/options.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
@@ -959,6 +960,64 @@ TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
       CHECK(idx.basis().extent() == 120);
       CHECK(idx.full_label().find(L'<') == std::wstring::npos);
     }
+    // the slots of f over the PAO basis are covariant unless told otherwise,
+    // and each is summed with a slot of a coefficient tensor of the opposite
+    // variance; the slots that hold the CSVs have none, as those of f had
+    auto check_variances = [](const ExprPtr& expr, SlotVariance of_basis) {
+      const auto& factors = expr->as<Product>().factors();
+      REQUIRE(factors.size() == 3);
+      for (const IndexSlot slot : factors[0]->as<Tensor>().slots())
+        CHECK(slot.variance() == of_basis);
+      for (std::size_t c = 1; c != 3; ++c)
+        for (const IndexSlot slot : factors[c]->as<Tensor>().slots())
+          CHECK(slot.variance() == (slot.index().has_proto_indices()
+                                        ? SlotVariance::Unspecified
+                                        : opposite(of_basis)));
+    };
+    check_variances(out, SlotVariance::Covariant);
+    check_variances(mbpt::csv_transform(f, registry.retrieve(L"μ̃"), L"C",
+                                        {L"f"}, SlotVariance::Contravariant),
+                    SlotVariance::Contravariant);
+    // an orthonormal target needs no variances
+    check_variances(mbpt::csv_transform(f, uocc), SlotVariance::Unspecified);
+    // a coefficient tensor holds the CSV where f held it, bra or ket, and
+    // the index it is summed with in the other slot
+    {
+      const auto& factors = out->as<Product>().factors();
+      const Tensor& f_out = factors[0]->as<Tensor>();
+      const Tensor& c_bra = factors[1]->as<Tensor>();
+      const Tensor& c_ket = factors[2]->as<Tensor>();
+      CHECK(c_bra.bra().at(0) == f.as<Tensor>().bra().at(0));
+      CHECK(c_bra.ket().at(0) == f_out.bra().at(0));
+      CHECK(c_ket.ket().at(0) == f.as<Tensor>().ket().at(0));
+      CHECK(c_ket.bra().at(0) == f_out.ket().at(0));
+    }
+    // a slot of f that had a variance: the coefficient tensor takes it for
+    // the slot that holds the CSV
+    {
+      auto f_marked = f->clone();
+      f_marked->as<Tensor>().set_slot_variance(SlotType::Bra, 0,
+                                               SlotVariance::Contravariant);
+      const ExprPtr marked =
+          mbpt::csv_transform(f_marked, registry.retrieve(L"μ̃"));
+      const auto& factors = marked->as<Product>().factors();
+      REQUIRE(factors.size() == 3);
+      for (const IndexSlot slot : factors[0]->as<Tensor>().slots())
+        CHECK(slot.variance() == SlotVariance::Covariant);
+      const Tensor& c_bra = factors[1]->as<Tensor>();
+      CHECK(c_bra.slot_variances().bra[0] == SlotVariance::Contravariant);
+      CHECK(c_bra.slot_variances().ket[0] == SlotVariance::Contravariant);
+    }
+    // a slot that holds an index of the PAO basis already is covariant too
+    {
+      const Index pao = Index::make_tmp_index(registry.retrieve(L"μ̃"));
+      const ExprPtr mixed = mbpt::csv_transform(
+          ex<Tensor>(L"f", bra{x}, ket{pao}), registry.retrieve(L"μ̃"));
+      const auto& factors = mixed->as<Product>().factors();
+      REQUIRE(factors.size() == 2);
+      for (const IndexSlot slot : factors[0]->as<Tensor>().slots())
+        CHECK(slot.variance() == SlotVariance::Covariant);
+    }
     // a hand-built basis equal to the entry is resolved to the entry too
     Index::reset_tmp_index();
     const ExprPtr out2 = mbpt::csv_transform(f, IndexBasis{uocc, P});
@@ -978,6 +1037,11 @@ TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
           target);
       REQUIRE(s->is<Product>());
       CHECK(s->as<Product>().factors().size() == 3);
+      // it is the overlap of the elements of the basis
+      const Tensor& overlap = s->as<Product>().factor(0)->as<Tensor>();
+      CHECK(overlap.label() == reserved::overlap_label());
+      for (const IndexSlot slot : overlap.slots())
+        CHECK(slot.variance() == SlotVariance::Covariant);
     }
   }
   SECTION("PAO target: the overlap stays") {
@@ -1028,6 +1092,97 @@ TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
   }
   SECTION("an unnamed instance basis as target throws") {
     CHECK_THROWS_AS(mbpt::csv_transform(f, IndexBasis{uocc, 5}), Exception);
+  }
+}
+
+TEST_CASE("bases-orthonormal-for-covariance", "[basis][utilities]") {
+  auto ibr = mbpt::make_min_sr_spaces();
+  ibr->add(L"ã", L"a", 1, {.metric = IndexBasisMetric::General});
+  auto ctx = set_scoped_default_context(
+      Context({.index_basis_registry_shared_ptr = std::move(ibr),
+               .vacuum = Vacuum::SingleProduct}));
+  const IndexBasis generic_a = Index(L"a_1").basis(),
+                   generic_i = Index(L"i_1").basis(),
+                   general_a = Index(L"ã_1").basis();
+  REQUIRE(general_a.metric() == IndexBasisMetric::General);
+  using Bases = container::set<IndexBasis>;
+  auto bases = [](std::wstring_view expr) {
+    return extract_bases_orthonormal_for_covariance(deserialize<ExprPtr>(expr));
+  };
+
+  // nothing is summed over
+  CHECK(bases(L"t{a_1;i_1}").empty());
+  CHECK(bases(L"f{a_1;a_2} + g{a_1;a_2}").empty());
+  // a sum over a covariant and a contravariant slot does not depend on the
+  // basis
+  CHECK(bases(L"f{i_1;˅ã_1} t{˄ã_1;i_2}").empty());
+  // a sum over slots without variances does
+  CHECK(bases(L"f{i_1;a_1} t{a_1;i_2}") == Bases{generic_a});
+  // ... also where the registry says that the basis is not orthonormal, i.e.
+  // where the sum is wrong as written
+  CHECK(bases(L"f{i_1;ã_1} t{ã_1;i_2}") == Bases{general_a});
+  // ... and so does one over two slots of one variance
+  CHECK(bases(L"f{i_1;˅ã_1} t{˅ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"f{i_1;˅ã_1} t{˄ã_1;˄ã_1}") == Bases{general_a});
+  // ... and so does one over a slot with a variance and a slot without
+  CHECK(bases(L"f{i_1;a_1} t{˄a_1;i_2}") == Bases{generic_a});
+  // a trace of one tensor
+  CHECK(bases(L"f{i_1;i_1}") == Bases{generic_i});
+  CHECK(bases(L"2 f{i_1;i_2} γ{i_2;i_1}") == Bases{generic_i});
+  // every term is searched, and so are the summands of a factor
+  CHECK(bases(L"f{i_1;˅ã_1} t{˄ã_1;i_2} + f{i_1;a_1} t{a_1;i_2}") ==
+        Bases{generic_a});
+  CHECK(bases(L"f{i_1;a_1} (t{a_1;i_2} + g{i_3;i_2} t{a_1;i_3})") ==
+        Bases{generic_a, generic_i});
+  // an index in a slot of an (anti)symmetrizer is not summed over with it
+  CHECK(bases(L"Â{i_1;a_1} f{a_1;˅ã_1} t{˄ã_1;i_1}").empty());
+  // the summands of a factor may differ in the variance of an open slot
+  CHECK(bases(L"(g{i_1;˅ã_1} + f{i_1;ã_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"(f{i_1;ã_1} + g{i_1;˅ã_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  // an external index in more than one slot is not summed over
+  CHECK(extract_bases_orthonormal_for_covariance(
+            deserialize<ExprPtr>(L"f{i_1;a_1} t{a_1;i_1}"), {Index(L"i_1")}) ==
+        Bases{generic_a});
+  CHECK(extract_bases_orthonormal_for_covariance(deserialize<ResultExpr>(
+            L"R{i_1} = f{i_1;a_1} t{a_1;i_1}")) == Bases{generic_a});
+  CHECK(extract_bases_orthonormal_for_covariance(ExprPtr{}).empty());
+  // a product within a product
+  CHECK(bases(L"f{i_1;a_1} (t{a_1;i_2} (g{i_2;i_3} t{˄ã_1;˅ã_1}))") ==
+        Bases{generic_a, generic_i});
+  // an auxiliary slot counts
+  CHECK(bases(L"B{i_1;a_1;i_3} B{a_2;i_2;i_3}") == Bases{generic_i});
+
+  // over a complex basis the slots of opposite variances must be a bra and a
+  // ket ...
+  REQUIRE(general_a.field() == Field::Complex);
+  CHECK(bases(L"f{˅ã_1;i_1} t{˄ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"f{i_1;˅ã_1} t{i_2;˄ã_1}") == Bases{general_a});
+  CHECK(bases(L"f{˅ã_1;i_1} t{i_2;˄ã_1}").empty());
+  // ... unless one is an aux slot, which does not tell whether it is
+  // conjugated and is only held to the variances
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} B{a_2;i_2;˄ã_1}").empty());
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} t{˄ã_1;i_2}").empty());
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} t{˅ã_1;i_2}") == Bases{general_a});
+  // ... in every summand of a factor
+  CHECK(bases(L"(g{i_1;˅ã_1} + f{i_1;˅ã_1}) t{˄ã_1;i_2}").empty());
+  CHECK(bases(L"(g{i_1;˅ã_1} + f{˅ã_1;i_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"(f{˅ã_1;i_1} + g{i_1;˅ã_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  // ... but over a real basis any two will do
+  {
+    auto real_ibr = mbpt::make_min_sr_spaces();
+    real_ibr->add(L"ã", L"a", 1,
+                  {.metric = IndexBasisMetric::General, .field = Field::Real});
+    auto real_ctx = set_scoped_default_context(
+        Context({.index_basis_registry_shared_ptr = std::move(real_ibr),
+                 .vacuum = Vacuum::SingleProduct}));
+    const IndexBasis real_a = Index(L"ã_1").basis();
+    REQUIRE(real_a.field() == Field::Real);
+    CHECK(bases(L"f{˅ã_1;i_1} t{˄ã_1;i_2}").empty());
+    CHECK(bases(L"f{i_1;˅ã_1} t{i_2;˄ã_1}").empty());
+    CHECK(bases(L"B{i_1;a_1;˅ã_1} B{a_2;i_2;˄ã_1}").empty());
+    CHECK(bases(L"(g{i_1;˅ã_1} + f{˅ã_1;i_1}) t{˄ã_1;i_2}").empty());
+    CHECK(bases(L"f{i_1;˅ã_1} t{˅ã_1;i_2}") == Bases{real_a});
+    CHECK(bases(L"f{i_1;ã_1} t{ã_1;i_2}") == Bases{real_a});
   }
 }
 

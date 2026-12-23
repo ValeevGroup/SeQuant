@@ -201,6 +201,10 @@ template <typename Container, typename TraceFunction, typename... Args>
                           std::move(expression));
       }
     }();
+    // the permuted indices bring the variances of their slots with them
+    if (expr.slot_variances().specified())
+      result.set_slot_variances(variances_of_indices(
+          expr.slots(), result.bra(), result.ket(), result.aux()));
 
     result.expression() = tracer(
         result.expression(),
@@ -235,10 +239,15 @@ ExprPtr swap_bra_ket(const ExprPtr& expr) {
 
   // Lambda for tensor
   auto tensor_swap = [](const Tensor& tensor) {
-    return ex<Tensor>(tensor.label(), bra(tensor.ket().value()),
-                      ket(tensor.bra().value()), aux(tensor.aux().value()),
-                      tensor.symmetry(), tensor.braket_symmetry(),
-                      tensor.column_symmetry());
+    return ex<Tensor>(
+        tensor.label(), bra(tensor.ket().value()), ket(tensor.bra().value()),
+        aux(tensor.aux().value()),
+        TensorSymmetries{.perm = tensor.symmetry(),
+                         .braket = tensor.braket_symmetry(),
+                         .column = tensor.column_symmetry(),
+                         .variance = {.bra = tensor.slot_variances().ket,
+                                      .ket = tensor.slot_variances().bra,
+                                      .aux = tensor.slot_variances().aux}});
   };
 
   // Lambda for product
@@ -289,8 +298,11 @@ ExprPtr remove_spin(const ExprPtr& expr) {
       }
     }
     return ex<Tensor>(tensor.label(), bra(std::move(b)), ket(std::move(k)),
-                      tensor.aux(), tensor.symmetry(), tensor.braket_symmetry(),
-                      tensor.column_symmetry());
+                      tensor.aux(),
+                      TensorSymmetries{.perm = tensor.symmetry(),
+                                       .braket = tensor.braket_symmetry(),
+                                       .column = tensor.column_symmetry(),
+                                       .variance = tensor.slot_variances()});
   };
 
   auto remove_spin_from_product =
@@ -395,8 +407,10 @@ ExprPtr expand_antisymm(const Tensor& tensor, bool skip_spinsymm) {
   // Return non-symmetric tensor if rank is 1
   if (tensor.bra_rank() <= 1) {
     Tensor new_tensor(tensor.label(), tensor.bra(), tensor.ket(), tensor.aux(),
-                      Symmetry::Nonsymm, tensor.braket_symmetry(),
-                      tensor.column_symmetry());
+                      TensorSymmetries{.perm = Symmetry::Nonsymm,
+                                       .braket = tensor.braket_symmetry(),
+                                       .column = tensor.column_symmetry(),
+                                       .variance = tensor.slot_variances()});
     return std::make_shared<Tensor>(new_tensor);
   }
 
@@ -429,8 +443,11 @@ ExprPtr expand_antisymm(const Tensor& tensor, bool skip_spinsymm) {
       // N.B. must copy
       auto new_tensor =
           Tensor(tensor.label(), bra(bra_list), ket(ket_list), tensor.aux(),
-                 Symmetry::Nonsymm, tensor.braket_symmetry(),
-                 tensor.column_symmetry());
+                 TensorSymmetries{.perm = Symmetry::Nonsymm,
+                                  .braket = tensor.braket_symmetry(),
+                                  .column = tensor.column_symmetry(),
+                                  .variance = tensor.slot_variances_of(
+                                      bra_list, ket_list, tensor.aux())});
 
       if (ms_conserving_columns(new_tensor)) {
         auto new_tensor_product = std::make_shared<Product>();
@@ -600,8 +617,10 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
   std::optional<Tensor> S;
   if (A_is_nconserving) {
     SEQUANT_ASSERT(A_tensor.rank() > 1);
+    auto symmetries = symmetrizer_symmetries;
+    symmetries.variance = A_tensor.slot_variances();
     S = Tensor(reserved::symm_label(), A_tensor.bra(), A_tensor.ket(),
-               A_tensor.aux(), symmetrizer_symmetries);
+               A_tensor.aux(), symmetries);
   } else {  // A is N-nonconserving
     auto n = std::min(A_tensor.bra_rank(), A_tensor.ket_rank());
 
@@ -610,9 +629,12 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
                                          A_tensor.bra().begin() + n);
       container::svector<Index> ket_list(A_tensor.ket().begin(),
                                          A_tensor.ket().begin() + n);
+      auto symmetries = symmetrizer_symmetries;
+      symmetries.variance = A_tensor.slot_variances();
+      symmetries.variance.bra = symmetries.variance.bra.first(n);
+      symmetries.variance.ket = symmetries.variance.ket.first(n);
       S = Tensor(reserved::symm_label(), bra(std::move(bra_list)),
-                 ket(std::move(ket_list)), A_tensor.aux(),
-                 symmetrizer_symmetries);
+                 ket(std::move(ket_list)), A_tensor.aux(), symmetries);
     }
   }
 
@@ -1160,8 +1182,11 @@ Tensor swap_spin(const Tensor& t) {
     k.at(i) = spin_flipped_idx(t.ket().at(i));
   }
 
-  return {t.label(),    bra(std::move(b)),   ket(std::move(k)),  t.aux(),
-          t.symmetry(), t.braket_symmetry(), t.column_symmetry()};
+  return {t.label(), bra(std::move(b)), ket(std::move(k)), t.aux(),
+          TensorSymmetries{.perm = t.symmetry(),
+                           .braket = t.braket_symmetry(),
+                           .column = t.column_symmetry(),
+                           .variance = t.slot_variances()}};
 }
 
 ExprPtr swap_spin(const ExprPtr& expr) {
@@ -1213,8 +1238,16 @@ ExprPtr merge_tensors(const Tensor& O1, const Tensor& O2) {
   // corruption v1/ast_conversions.hpp declines to risk. The cost is only the
   // AntiHermitian preimage, which is outside the hash and derives to the same
   // braket-Nonsymm anyway.
-  return ex<Tensor>(Tensor(O1.label(), bra(b), ket(k), aux(a), O1.symmetry(),
-                           O1.braket_symmetry(), O1.column_symmetry()));
+  const SlotVariances variances =
+      O1.slot_variances().specified() || O2.slot_variances().specified()
+          ? variances_of_indices(ranges::views::concat(O1.slots(), O2.slots()),
+                                 b, k, a)
+          : SlotVariances{};
+  return ex<Tensor>(Tensor(O1.label(), bra(b), ket(k), aux(a),
+                           TensorSymmetries{.perm = O1.symmetry(),
+                                            .braket = O1.braket_symmetry(),
+                                            .column = O1.column_symmetry(),
+                                            .variance = variances}));
 }
 
 std::vector<ExprPtr> open_shell_A_op(const Tensor& A) {

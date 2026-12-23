@@ -50,11 +50,21 @@ struct IndexDomain : boost::spirit::x3::position_tagged {
 };
 
 struct Index : boost::spirit::x3::position_tagged {
+  /// values of #variance
+  static constexpr char unmarked = '\0';
+  static constexpr char contravariant = 'x';
+  static constexpr char covariant = 'c';
+
+  /// the variance mark that precedes the index, if any
+  char variance = unmarked;
   IndexLabel label;
   boost::optional<IndexDomain> domain;
 
-  Index(IndexLabel label = {}, boost::optional<IndexDomain> domain = {})
-      : label(std::move(label)), domain(std::move(domain)) {}
+  Index(char variance = unmarked, IndexLabel label = {},
+        boost::optional<IndexDomain> domain = {})
+      : variance(variance),
+        label(std::move(label)),
+        domain(std::move(domain)) {}
 };
 
 struct Number : boost::spirit::x3::position_tagged {
@@ -176,8 +186,8 @@ BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::ProtoLabel,
                           label, instance);
 BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::IndexDomain,
                           protoLabels, instance);
-BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Index, label,
-                          domain);
+BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Index, variance,
+                          label, domain);
 BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Number,
                           numerator, denominator);
 BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Variable, name,

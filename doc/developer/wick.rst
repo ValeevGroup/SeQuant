@@ -67,8 +67,16 @@ instances. Its metric is that of the subspace instance as registered, which need
 AO basis has none in the occupied space), so its leg :math:`\mu` is instead projected on the subspace's own, orthonormal, basis,
 :math:`\langle \mu | \sum_m | m \rangle \langle m | = s(\mu, m) \langle m |`: the :math:`\delta` that ties the leg to its
 projection becomes an overlap, which reduction leaves standing. The middle factor :math:`s` comes from ``WickTheorem::contraction_value``: the overlap between its indices, which is a
-Kronecker delta if both are in one basis instance of unit metric (:func:`sequant::make_identity`), except under
-``Vacuum::MultiProduct`` (see :ref:`below <wick-extended>`). An index without a basis instance may yet be narrowed to one by a delta
+Kronecker delta if both are in one basis instance and either its metric is unit or one operator is covariant and the other contravariant
+(:func:`sequant::make_identity`; the slots of the factor have the variances of the operators, see :doc:`../user/guide/tensors`), except under
+``Vacuum::MultiProduct`` (see :ref:`below <wick-extended>`). An operator without a variance whose index has no basis instance takes, in
+a contraction, the variance opposite to its partner's (``WickTheorem::deduced_variance``), so that the reduction below can treat the
+factor as an identity; under ``Vacuum::MultiProduct`` only in the part of a
+contraction outside the active space, which the extended theorem handles (see :doc:`../user/guide/tensors`). This pins the index to
+the basis of the partner within one term. An index in a slot of an (anti)symmetrizer is the same index of the result in every term,
+but only the terms in which its operator meets one with a basis pin it, so ``WickTheorem::compute`` finishes by giving such indices
+one basis per space in all terms (:func:`sequant::pin_symmetrizer_bases`); given an operator sequence it has no tensors to do this for,
+and the caller who multiplies them in calls that function, as does one who adds the results of several theorems. An index without a basis instance may yet be narrowed to one by a delta
 of the input, so whether its overlap is an identity is left to the reduction below. For fermionic statistics, each contraction
 additionally picks up a sign of :math:`-1` for every operator that sat strictly between ``left`` and ``right`` at the time of
 contraction — the usual anticommutation rule.
@@ -160,9 +168,9 @@ analysis, where the standard path contracts them in parallel. Each resulting ter
   :math:`\delta` or overlap) connects all the input operators its indices came from, any other tensor (e.g. a coefficient) none.
 
 Finally every one-body ``η`` is optionally rewritten as :math:`\delta - \gamma` (``WickTheorem::eta_as_delta_minus_gamma``; a
-multi-body ``η`` of the input is kept, and the :math:`\delta` is an overlap unless that is a Kronecker delta: between indices
-with different protoindices, in different basis instances or in a non-orthonormal basis, see
-:func:`sequant::is_kronecker_equivalent`), the
+multi-body ``η`` of the input is kept, and the :math:`\delta`, whose slots have the variances of those of the ``η``, is an overlap
+unless that is a Kronecker delta: between indices with different protoindices, in different basis instances or, unless one slot is
+covariant and the other contravariant, in a non-orthonormal basis, see :func:`sequant::is_kronecker_equivalent`), the
 :math:`\delta`\ s over summed indices are applied, and the result is simplified. In it ``γ{ann;cre}`` and ``η{ann;cre}`` are
 one-body, Hermitian and column-symmetric, ``κ{ann…;cre…}`` is of rank :math:`\ge 2`, antisymmetric, Hermitian and
 column-symmetric, and all their indices are active. These symmetries take part in the tensor hash, so a density spelled
@@ -191,12 +199,17 @@ Reducing the result
 
 Raw contraction output can contain chains of Kronecker deltas and overlaps introduced by the space-projection cases above.
 ``WickTheorem::reduce()`` turns these into an index-replacement map and substitutes it through the expression, collapsing delta chains
-and eliminating deltas wherever the internal/external status of the indices they bind allows it. An overlap is applied only if one of
-its indices is *covariant*, a dummy that appears exactly twice and neither has nor is a protoindex, since such an index can be rotated
-into the basis of the other; between two noncovariant indices it stands. The exception is an overlap that is itself a Kronecker delta
+and eliminating deltas wherever the internal/external status of the indices they bind allows it. Before the deltas of a pass are
+applied, a slot without a variance whose index is summed with a slot of a Kronecker delta or an overlap that has one is given the
+opposite variance, the only one for which the sum does not depend on the basis; this is how a slot of an operator over a whole space
+gets its variance once a contraction ties it to a basis. A Kronecker delta without variances that is summed so takes one slot of each
+variance and passes the variance on; the slots of overlaps and of the (anti)symmetrizers are left as they are. An overlap is applied
+only if one of its indices is *covariant*, a dummy that appears exactly twice and neither has nor is a protoindex, since such an
+index can be rotated into the basis of the other; between two noncovariant indices it stands (this sense of the word, which
+``WickTheorem::noncovariant_indices`` uses, is not that of the variance of a slot). The exception is an overlap that is itself a Kronecker delta
 (:func:`sequant::is_kronecker_equivalent`: both indices in one orthonormal basis, i.e. with the same protoindices, not in two
-different basis instances, neither in a basis of general metric, and neither in the own basis of a subspace in which the other, a
-named basis instance, has no registered part): it identifies
+different basis instances, neither in the own basis of a subspace in which the other, a named basis instance, has no registered
+part, and neither in a basis of general metric, unless one of its slots is covariant and the other contravariant): it identifies
 its indices, through the indices they are protoindices of as well, so it is applied unless both are unpaired dummies (not
 appearing exactly twice); unlike a Kronecker delta between them, which is applied, it then stands. These rules apply only if the
 input of Wick's theorem has noncovariant indices; otherwise every overlap is applied. Which parts of a basis are registered is not

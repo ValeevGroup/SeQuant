@@ -61,16 +61,23 @@ template <range_of_castables_to_index IndexRange1,
           range_of_castables_to_index IndexRange2>
 ExprPtr make_density(std::wstring_view label,
                      const bra<IndexRange1> &bra_indices,
-                     const ket<IndexRange2> &ket_indices) {
+                     const ket<IndexRange2> &ket_indices,
+                     const SlotVariances &variances = {}) {
   SEQUANT_ASSERT(ranges::contains(reserved::density_labels(), label));
   SEQUANT_ASSERT(bra_indices.size() == ket_indices.size());
-  return ex<Tensor>(std::wstring(label), bra_indices, ket_indices,
-                    symmetries(label, bra_indices.size()));
+  auto symms = symmetries(label, bra_indices.size());
+  symms.variance = variances;
+  return ex<Tensor>(std::wstring(label), bra_indices, ket_indices, symms);
 }
 
+/// @param ann_variance,cre_variance the variances of the annihilator and of
+/// the creator, which become those of the bra and ket slots
 /// @return γ with bra = @p ann and ket = @p cre, i.e. ⟨a†_cre a_ann⟩
-inline ExprPtr make_rdm(const Index &ann, const Index &cre) {
-  return make_density(rdm_label(), bra{ann}, ket{cre});
+inline ExprPtr make_rdm(const Index &ann, const Index &cre,
+                        SlotVariance ann_variance = SlotVariance::Unspecified,
+                        SlotVariance cre_variance = SlotVariance::Unspecified) {
+  return make_density(rdm_label(), bra{ann}, ket{cre},
+                      detail::metric_variances(ann_variance, cre_variance));
 }
 
 /// @return the multi-body γ with bra = @p ann and ket = @p cre
@@ -81,8 +88,12 @@ ExprPtr make_rdm(const bra<IndexRange1> &ann, const ket<IndexRange2> &cre) {
 }
 
 /// @return η with bra = @p ann and ket = @p cre, i.e. ⟨a_ann a†_cre⟩ = δ - γ
-inline ExprPtr make_hole_rdm(const Index &ann, const Index &cre) {
-  return make_density(hole_rdm_label(), bra{ann}, ket{cre});
+inline ExprPtr make_hole_rdm(
+    const Index &ann, const Index &cre,
+    SlotVariance ann_variance = SlotVariance::Unspecified,
+    SlotVariance cre_variance = SlotVariance::Unspecified) {
+  return make_density(hole_rdm_label(), bra{ann}, ket{cre},
+                      detail::metric_variances(ann_variance, cre_variance));
 }
 
 /// @return the reference expectation value of @p nop as the density tensor
@@ -99,7 +110,8 @@ ExprPtr rdm_from_nop(const NormalOperator<S> &nop, std::wstring_view label) {
       nop.creators() |
       ranges::views::transform([](const auto &op) { return op.index(); }) |
       ranges::to<index_container>();
-  return make_density(label, bra(std::move(braidxs)), ket(std::move(ketidxs)));
+  return make_density(label, bra(std::move(braidxs)), ket(std::move(ketidxs)),
+                      slot_variances(nop));
 }
 
 /// @return κ with bra = @p ann and ket = @p cre

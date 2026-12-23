@@ -26,7 +26,7 @@ std::string describe(const Tensor &tensor) {
   for (const Index &idx : tensor.indices()) {
     str += toUtf8(idx.space().reduce_key(idx.label()));
   }
-  return str;
+  return str + variance_tag(tensor);
 }
 
 std::string describe(const Variable &variable) {
@@ -51,6 +51,18 @@ std::string block_tag(std::string space_tag, const Index &idx) {
                     " ends in a digit or '_', so a basis instance appended to "
                     "it cannot be told from the tag; tag the space otherwise");
   return space_tag += instance;
+}
+
+std::string variance_tag(const Tensor &tensor) {
+  if (!tensor.slot_variances().specified()) return {};
+  std::string tag = "_";
+  for (const IndexSlot slot : tensor.slots()) {
+    if (!slot.index().nonnull()) continue;
+    tag += slot.variance() == SlotVariance::Contravariant ? 'u'
+           : slot.variance() == SlotVariance::Covariant   ? 'd'
+                                                          : 'n';
+  }
+  return tag;
 }
 
 std::string dim_name(std::string space_dim, const Index &idx) {

@@ -1,6 +1,7 @@
 #ifndef SEQUANT_EXPR_UTILITIES_HPP
 #define SEQUANT_EXPR_UTILITIES_HPP
 
+#include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/index.hpp>
@@ -78,6 +79,44 @@ bool is_valid(const ResultExpr &expr, std::string *msg = nullptr);
 [[nodiscard]] ExprPtr transform_expr(
     const Expr &expr, const container::map<Index, Index> &index_replacements,
     Constant::scalar_type scaling_factor = 1);
+
+/// Finds the sums of @p expr whose value depends on the basis of the summed
+/// index being orthonormal, e.g. to let a leaf evaluator verify that the
+/// tensors it supplies are given in such bases.
+///
+/// A sum over an index is invariant to the choice of the basis only if it
+/// pairs a covariant slot with a contravariant slot and, unless the basis is
+/// real (IndexBasis::field()), one of the two is a bra slot and the other is
+/// a ket slot, so that one transforms as the complex conjugate of the other;
+/// over a real basis the types of the slots do not matter. An aux slot is
+/// array-like and does not tell whether it is conjugated, so a pair with an
+/// aux slot is only held to the variances. Any other sum,
+/// e.g. over a pair of slots at least one of which has no variance
+/// (SlotVariance::Unspecified), is correct in an orthonormal basis at most:
+/// a sum over 2 bra slots or 2 ket slots of a complex basis is
+/// not invariant to a unitary change of that basis either. The
+/// slots of the (anti)symmetrizers are not summed with their indices and are
+/// skipped.
+/// @param expr an expression; only the slots of its tensors (normal-ordered
+/// operators included) are examined, so an operator of another kind, e.g. one
+/// that Wick's theorem has not been applied to yet, is not accounted for
+/// @param external_indices the indices that @p expr does not sum over even
+/// where one occurs in more than one slot of the tensors of a product; any
+/// other index that does is taken to be summed over
+/// @return the bases of the indices of such sums; for an index without a
+/// basis instance (IndexBasis::has_basis_instance()) this is the unnamed
+/// basis of its space, and for one with protoindices the basis does not tell
+/// their values. A basis with a general metric (IndexBasis::metric()) among
+/// them is one that the registry says is not orthonormal: the sum over it is
+/// wrong as written, not merely an assumption to verify.
+container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
+    const ExprPtr &expr, const container::set<Index> &external_indices = {});
+
+/// @overload
+/// @param result a result, whose indices are the external indices of its
+/// expression
+container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
+    const ResultExpr &result);
 
 /// @brief Searches for tensors with the given label and removes them from the
 /// given expression Note: The function assumes that there don't exist multiple

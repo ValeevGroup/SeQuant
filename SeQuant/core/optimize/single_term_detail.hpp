@@ -346,7 +346,7 @@ inline container::vector<Index> batchable_mode_list(
            (is_batchable_external && is_batchable_external(ix));
   };
   for (auto&& t : network.tensors()) {
-    for (auto&& ix : slots(*t)) {
+    for (const Index& ix : slots(*t)) {
       if (match(ix) && ranges::find(aux, ix) == ranges::end(aux))
         aux.push_back(ix);
       for (auto&& p : ix.proto_indices())
@@ -474,7 +474,9 @@ void init_results(TensorNetwork const& network, TIdxs const& tidxs,
   using IndexContainer = decltype(OptRes::indices);
   auto tensor_indices = network.tensors()          //
                         | ranges::views::indirect  //
-                        | ranges::views::transform(slots);
+                        | ranges::views::transform([](const AbstractTensor& t) {
+                            return as_indices(slots(t));
+                          });
   auto imed_indices = subset_target_indices(tensor_indices, tidxs, connected);
   SEQUANT_ASSERT(ranges::distance(imed_indices) == ranges::distance(results));
   for (size_t i = 0; i < results.size(); ++i) {
@@ -520,7 +522,7 @@ inline container::vector<std::size_t> contractible_adjacency(
     // indices -- a null carrier would be shared across every tensor with an
     // empty slot and create a spurious edge that needlessly disables pruning.
     // Mirrors init_results, which also enumerates indices via slots().
-    for (auto&& ix : slots(*t)) {
+    for (const Index& ix : slots(*t)) {
       if (!ix.nonnull()) continue;                // skip empty slots
       if (ranges::contains(tidxs, ix)) continue;  // target/output: not summed
       carriers[ix] |= (std::size_t{1} << i);

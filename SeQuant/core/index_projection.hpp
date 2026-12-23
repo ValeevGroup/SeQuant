@@ -1,6 +1,7 @@
 #ifndef SEQUANT_CORE_INDEX_PROJECTION_HPP
 #define SEQUANT_CORE_INDEX_PROJECTION_HPP
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/expressions/expr_ptr.hpp>
 #include <SeQuant/core/index.hpp>
 
@@ -27,9 +28,12 @@ Index tmp_projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
 
 /// @return what relates an index to its projection on a subspace (see
 /// projected_on()), one of which is @p bra and the other @p ket : a Kronecker
-/// delta if the projection is in the basis of the index, else their overlap
-ExprPtr projection_relation(const IndexBasisRegistry &ibr, const Index &bra,
-                            const Index &ket);
+/// delta if the projection is in the basis of the index, else their overlap;
+/// its slots have the variances @p bra_variance and @p ket_variance
+ExprPtr projection_relation(
+    const IndexBasisRegistry &ibr, const Index &bra, const Index &ket,
+    SlotVariance bra_variance = SlotVariance::Unspecified,
+    SlotVariance ket_variance = SlotVariance::Unspecified);
 
 }  // namespace detail
 }  // namespace sequant

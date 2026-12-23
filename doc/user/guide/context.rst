@@ -126,7 +126,9 @@ The ``CSV`` field (default ``CSV::No``), when set to ``CSV::Yes``, makes operato
 operator's occupied indices as proto-indices — instead of plain, independent virtual indices. :func:`sequant::mbpt::csv_transform`
 expands such CSV-dependent tensors into an explicit basis (standard unoccupieds, PAOs, or AOs) when needed downstream; the
 basis is given as an :class:`sequant::IndexSpace` (its own, orthonormal basis), or as an :class:`sequant::IndexBasis`
-registered under a name, whose registry entry says whether it is orthonormal (:func:`sequant::IndexBasis::metric`).
+registered under a name, whose registry entry says whether it is orthonormal (:func:`sequant::IndexBasis::metric`). Over a basis that
+is not, the slots of the expanded tensors that hold its indices are covariant unless ``csv_transform`` is told otherwise, and those of
+the coefficient tensors that they are summed with contravariant (see :doc:`tensors`).
 
 .. literalinclude:: /examples/user/context.cpp
    :language: cpp

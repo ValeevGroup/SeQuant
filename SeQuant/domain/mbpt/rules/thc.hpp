@@ -19,12 +19,15 @@ namespace sequant::mbpt {
 /// also see [DOI 10.1021/acs.jctc.0c01310](https://doi.org/10.1021/acs.jctc.0c01310) for discussion
 /// in the context of related pseudospectral and CP factorizations).
 /// Namely, \f$ g_{b_1 b_2}^{k_1 k_2} \f$ is factorized into
-/// \f$ B_{b_1}[r_1] B^{k_1}[r_1] B_{b_2}[r_2] B^{k_2}[r_2] C[r_1,r_2] \f$
+/// \f$ B_{b_1}[r_1] B^{k_1}[r_1] B_{b_2}[r_2] B^{k_2}[r_2] C[r_1,r_2] \f$.
+/// The bra or ket slot of an outer factor has the variance (SlotVariance) of the slot of the decomposed tensor
+/// that its index comes from; the slots of the auxiliary indices have none.
 ///
 /// \param expr The expression to be tensor-hyper-contracted.
 /// \param aux_space The index space representing the auxiliary indices (\f$ r_1, r_2 \f$ in the example above)
 /// introduced through the decomposition.
-/// \param tensor_label The label of the tensor that shall be decomposed
+/// \param tensor_label The label of the tensor that shall be decomposed; only a tensor with 2 bra and 2 ket slots,
+/// none of them empty, and no auxiliary slots is decomposed
 /// \param outer_factor_label The label of the outer factor tensors (\f$ B \f$ in the example above).
 /// \param core_tensor_label The label of the core tensor (\f$ C \f$ in the example above).
 // clang-format on

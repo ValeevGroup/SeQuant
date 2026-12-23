@@ -22,10 +22,11 @@ Index tmp_projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
 }
 
 ExprPtr projection_relation(const IndexBasisRegistry &ibr, const Index &bra,
-                            const Index &ket) {
+                            const Index &ket, SlotVariance bra_variance,
+                            SlotVariance ket_variance) {
   return ibr.is_projection_on_own_basis(bra.basis(), ket.basis())
-             ? make_overlap(bra, ket)
-             : make_kronecker(bra, ket);
+             ? make_overlap(bra, ket, bra_variance, ket_variance)
+             : make_kronecker(bra, ket, bra_variance, ket_variance);
 }
 
 }  // namespace sequant::detail

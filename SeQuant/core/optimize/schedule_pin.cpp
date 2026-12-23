@@ -70,7 +70,7 @@ void require_pure(ExprPtr const& canonical, std::string const& key) {
 /// slot indices of a tensor factor and their proto indices
 template <typename F>
 void for_each_index(ExprPtr const& factor, F&& f) {
-  for (auto const& ix : slots(factor->as<AbstractTensor>())) {
+  for (Index const& ix : slots(factor->as<AbstractTensor>())) {
     if (!ix.nonnull()) continue;
     f(ix);
     for (auto const& p : ix.proto_indices()) f(p);

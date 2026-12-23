@@ -2,6 +2,7 @@
 // Created by Eduard Valeyev on 2019-03-24.
 //
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
@@ -9,8 +10,10 @@
 #include <SeQuant/core/meta.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 
+#include <cstddef>
 #include <type_traits>
 #include <typeinfo>
+#include <utility>
 #include <vector>
 
 #include <range/v3/algorithm/for_each.hpp>
@@ -177,18 +180,6 @@ struct TensorIndexComparer {
   }
 };
 
-/// @return a comparer that orders by @p block_cmp first, and by @p fallback
-/// if @p block_cmp considers its arguments equivalent
-template <typename Fallback>
-auto block_cmp_first(const TensorBlockIndexComparer& block_cmp,
-                     Fallback fallback) {
-  return [&block_cmp, fallback = std::move(fallback)](const auto& lhs,
-                                                      const auto& rhs) {
-    const int res = block_cmp.compare(lhs, rhs);
-    return res != 0 ? res < 0 : fallback(lhs, rhs);
-  };
-}
-
 TensorCanonicalizer::~TensorCanonicalizer() = default;
 
 TensorCanonicalizer::index_comparer_t
@@ -227,34 +218,39 @@ void DefaultTensorCanonicalizer::canonicalize_braket(AbstractTensor& t) {
 
   // bra<->ket exchange is a symmetry for braket-symmetric tensors, so pick a
   // canonical orientation. The choice is governed solely by the canonical
-  // "colors" of the bra and ket bundles -- i.e. their index spaces, not the
-  // index labels -- so the result is label-independent. Bundles with identical
-  // spaces (e.g. g{p,q;r,s}) compare equal and are left untouched; only
+  // "colors" of the bra and ket bundles -- i.e. their index spaces and slot
+  // variances, not the index labels -- so the result is label-independent.
+  // Bundles with identical slots (e.g. g{p,q;r,s}) compare equal and are left
+  // untouched; only
   // differing-color bundles are reoriented (so e.g. a half-tensor X{;a;x} folds
   // into X{a;;x}).
+  // a slot is identified by the space of its index and its variance
+  using slot_t = std::pair<Index, SlotVariance>;
   const TensorBlockIndexComparer cmp;
-  auto space_less = [&cmp](const Index& a, const Index& b) {
-    return cmp.compare_spaces(a, b) < 0;
+  auto slot_less = [&cmp](const slot_t& a, const slot_t& b) {
+    const int res = cmp.compare_spaces(a.first, b.first);
+    return res != 0 ? res < 0 : a.second < b.second;
   };
 
-  auto bra = mutable_bra_range(t);
-  auto ket = mutable_ket_range(t);
-
-  // Compare the bundles by their space sequences *sorted by color*, so the
-  // decision is independent of the within-bundle index order. Column/perm
+  // Compare the bundles by their slot sequences *sorted by color*, so the
+  // decision is independent of the within-bundle slot order. Column/perm
   // symmetry can permute the bra (and ket) order without changing the tensor,
   // and a comparison over the as-given order could otherwise pick different
   // orientations for equivalent inputs.
-  std::vector<Index> bra_spaces, ket_spaces;
-  for (auto&& idx : bra) bra_spaces.push_back(idx);
-  for (auto&& idx : ket) ket_spaces.push_back(idx);
+  const SlotVariances variances = t._slot_variances();
+  auto sorted_slots = [&slot_less](auto&& indices, SlotVarianceList vars) {
+    std::vector<slot_t> slots;
+    std::size_t i = 0;
+    for (auto&& idx : indices) slots.emplace_back(idx, vars[i++]);
+    ranges::sort(slots, slot_less);
+    return slots;
+  };
+  const auto bra_slots = sorted_slots(t._bra(), variances.bra);
+  const auto ket_slots = sorted_slots(t._ket(), variances.ket);
 
-  ranges::sort(bra_spaces, space_less);
-  ranges::sort(ket_spaces, space_less);
-
-  // canonical orientation: the bundle whose spaces are lexicographically
+  // canonical orientation: the bundle whose slots are lexicographically
   // larger goes to bra.
-  if (ranges::lexicographical_compare(bra_spaces, ket_spaces, space_less)) {
+  if (ranges::lexicographical_compare(bra_slots, ket_slots, slot_less)) {
     t._swap_bra_ket();
   }
 }
@@ -281,15 +277,22 @@ ExprPtr DefaultTensorCanonicalizer::apply(AbstractTensor& t) const {
   };
 
   const TensorBlockIndexComparer block_cmp(external_indices_of(t));
-  return this->apply(t, block_cmp_first(block_cmp, idx_fallback),
-                     block_cmp_first(block_cmp, pair_fallback));
+  auto block_order = [&block_cmp](const auto& lhs, const auto& rhs) {
+    return block_cmp.compare(lhs, rhs);
+  };
+  return this->apply(t, block_order, block_order, idx_fallback, pair_fallback);
 }
 
 ExprPtr TensorBlockCanonicalizer::apply(AbstractTensor& t) const {
   canonicalize_braket(t);
 
   const TensorBlockIndexComparer block_cmp(external_indices_of(t));
-  return DefaultTensorCanonicalizer::apply(t, block_cmp, block_cmp);
+  auto block_order = [&block_cmp](const auto& lhs, const auto& rhs) {
+    return block_cmp.compare(lhs, rhs);
+  };
+  auto no_tie_break = [](const auto&, const auto&) { return false; };
+  return DefaultTensorCanonicalizer::apply(t, block_order, block_order,
+                                           no_tie_break, no_tie_break);
 }
 
 }  // namespace sequant

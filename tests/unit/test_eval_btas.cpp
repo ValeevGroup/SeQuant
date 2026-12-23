@@ -1,5 +1,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "catch2_sequant.hpp"
 #include "tensor_power_fixtures.hpp"
@@ -1898,4 +1899,33 @@ TEST_CASE("eval_slot_alignment_btas", "[eval_btas]") {
                 with_Z(symmetric(L"f", a6, a2) * symmetric(L"e", a1, a6) +
                        tensor(L"q", a2, a1)));
   }
+}
+
+TEST_CASE("a leaf evaluator declares that it reads slot variances",
+          "[eval_btas]") {
+  using namespace sequant;
+  using BTensorD = btas::Tensor<double>;
+  using Catch::Matchers::ContainsSubstring;
+
+  std::srand(2023);
+  auto yield = rand_tensor_yield<BTensorD>{2, 4};
+  const auto layout =
+      EvalExprBTAS::layout(deserialize<ExprPtr>(L"X{a1;i1}")->as<Tensor>());
+
+  // leaves without variances are fetched from any leaf evaluator
+  const auto plain = eval_node(deserialize(L"t{a1;a2} * f{a2;i1}"));
+  REQUIRE_NOTHROW(evaluate(plain, layout, yield));
+  REQUIRE_NOTHROW(evaluate(plain, layout, variance_aware(std::ref(yield))));
+
+  // a leaf with a variance only from one that declares that it reads them
+  const auto marked = eval_node(deserialize(L"t{a1;˄a2} * f{˅a2;i1}"));
+  REQUIRE_THROWS_WITH(evaluate(marked, layout, yield),
+                      ContainsSubstring("variance_aware"));
+  const auto aware = variance_aware(std::ref(yield));
+  REQUIRE_NOTHROW(evaluate(marked, layout, aware));
+  // a reference to an evaluator declares what the evaluator does
+  REQUIRE_NOTHROW(evaluate(marked, layout, std::ref(aware)));
+  static_assert(sequant::meta::variance_aware_leaf_evaluator<decltype(aware)&>);
+  static_assert(!sequant::meta::variance_aware_leaf_evaluator<
+                std::reference_wrapper<rand_tensor_yield<BTensorD>>>);
 }

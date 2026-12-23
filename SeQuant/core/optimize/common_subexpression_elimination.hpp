@@ -1,6 +1,7 @@
 #ifndef SEQUANT_COMMON_SUBEXPRESSION_ELIMINATION_HPP
 #define SEQUANT_COMMON_SUBEXPRESSION_ELIMINATION_HPP
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/binary_node.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
@@ -146,9 +147,14 @@ class SubexpressionReplacer {
         std::ranges::stable_sort(indices, std::less<>{},
                                  [](const Index &idx) { return idx.basis(); });
 
+        const Index::index_vector none;
+        const SlotVariances variances =
+            tree->as_tensor().slot_variances_of(none, none, indices);
         return ex<Tensor>(label, bra(), ket(), aux(std::move(indices)),
-                          Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
-                          ColumnSymmetry::Nonsymm);
+                          TensorSymmetries{.perm = Symmetry::Nonsymm,
+                                           .braket = BraKetSymmetry::Nonsymm,
+                                           .column = ColumnSymmetry::Nonsymm,
+                                           .variance = variances});
       }
 
       return ex<Variable>(label);
