@@ -219,7 +219,11 @@ Parents and children are sorted by cost (ties by genes), duplicates removed, and
 ``exchange`` percent drawn at random from the rest; the best state is always kept. Without improvement for ``patience`` generations all but the
 best quarter is renewed, ``restarts`` times, then the search stops.
 
-The winner is improved by local search, written back to the terms, and finished off by a coordinate descent (``polish``).
+The winner is improved by local search, written back to the terms, and finished off by a coordinate descent (``polish``). This last local
+search does most of the work on coupled-cluster-like inputs, which is why children are not searched by default (``local_search``).
+
+The number of changes made to derive the states near the best one is proportional to the number of terms divided by the changes per mutation, so
+that setting up a population stays linear in the number of terms.
 
 Randomness and determinism
 --------------------------

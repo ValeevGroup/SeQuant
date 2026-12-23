@@ -152,8 +152,9 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
   - ``mutation`` (50) and ``min_mutation`` (10): mutation probability of a child in percent in the first and the last generation.
   - ``genes_per_mutation``: mean number of changes per mutation (0: two, or one per thousand summands if that is more).
   - ``block_mutation`` (50): percent of the changes that switch a shared subexpression in all summands at once.
-  - ``local_search`` (20): probability in percent that a child is improved until no move helps. ``local_search_moves`` selects the moves:
-    best candidate per summand (``Terms``), switching a shared subexpression in all summands (``Shared``), or ``Both`` (default).
+  - ``local_search`` (0): probability in percent that a child is improved until no move helps; the best state gets such a local search in any
+    case, and improving children too costs run time and rarely finds more. ``local_search_moves`` selects the moves: best candidate per
+    summand (``Terms``), switching a shared subexpression in all summands (``Shared``), or ``Both`` (default).
   - ``patience`` (20) and ``restarts`` (2): after ``patience`` generations without improvement the population is renewed, ``restarts`` times,
     then the search ends.
   - ``initial_states``: which optimizers provide the states to start from (``sequential``, ``coordinate_descent``, ``progressive_freeze``; all

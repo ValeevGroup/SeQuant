@@ -189,8 +189,9 @@ struct Genetic {
   /// Share of the changes in percent that switch a shared subexpression in all
   /// terms that can compute it, instead of changing a single term
   double block_mutation = 50;
-  /// Probability in percent that a child is improved by a local search
-  double local_search = 20;
+  /// Probability in percent that a child is improved by a local search. The
+  /// best state gets one in any case
+  double local_search = 0;
   LocalSearchMoves local_search_moves = LocalSearchMoves::Both;
   /// After this many generations without improvement the search restarts, or
   /// stops if there are no restarts left (0: never)

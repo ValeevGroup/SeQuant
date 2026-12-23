@@ -993,7 +993,7 @@ The options of the method :code:`genetic` (see :ref:`optimize-global` for what t
      - :code:`linked`
    * - :code:`mutation`, :code:`min_mutation`, :code:`exchange`, :code:`block_mutation`, :code:`local_search`
      - percent
-     - 50, 10, 20, 50, 20
+     - 50, 10, 20, 50, 0
    * - :code:`genes_per_mutation`
      - integer, 0: scales with the number of terms
      - 0
