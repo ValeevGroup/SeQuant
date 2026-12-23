@@ -1,0 +1,62 @@
+
+.. _file_SeQuant_core_index_projection.cpp:
+
+File index_projection.cpp
+=========================
+
+|exhale_lsh| :ref:`Parent directory <dir_SeQuant_core>` (``SeQuant/core``)
+
+.. |exhale_lsh| unicode:: U+021B0 .. UPWARDS ARROW WITH TIP LEFTWARDS
+
+
+.. contents:: Contents
+   :local:
+   :backlinks: none
+
+Definition (``SeQuant/core/index_projection.cpp``)
+--------------------------------------------------
+
+
+.. toctree::
+   :maxdepth: 1
+
+   program_listing_file_SeQuant_core_index_projection.cpp.rst
+
+
+
+
+
+Includes
+--------
+
+
+- ``SeQuant/core/expressions/tensor.hpp`` (:ref:`file_SeQuant_core_expressions_tensor.hpp`)
+
+- ``SeQuant/core/index_basis_registry.hpp`` (:ref:`file_SeQuant_core_index_basis_registry.hpp`)
+
+- ``SeQuant/core/index_projection.hpp`` (:ref:`file_SeQuant_core_index_projection.hpp`)
+
+
+
+
+
+
+Namespaces
+----------
+
+
+- :ref:`namespace_sequant`
+
+- :ref:`namespace_sequant__detail`
+
+
+Functions
+---------
+
+
+- :ref:`exhale_function_namespacesequant_1_1detail_1a06951c9fc0eb79ce1ec555b735d5c754`
+
+- :ref:`exhale_function_namespacesequant_1_1detail_1a08754cb11d05716ee0a673d5d9a502c9`
+
+- :ref:`exhale_function_namespacesequant_1_1detail_1a7a43ee013b23b4797e6ff09ed4ee8733`
+

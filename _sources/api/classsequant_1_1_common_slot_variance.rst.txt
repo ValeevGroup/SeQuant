@@ -1,0 +1,17 @@
+.. _exhale_class_classsequant_1_1_common_slot_variance:
+
+Class CommonSlotVariance
+========================
+
+- Defined in :ref:`file_SeQuant_core_attr.hpp`
+
+
+Class Documentation
+-------------------
+
+
+.. doxygenclass:: sequant::CommonSlotVariance
+   :project: SeQuant
+   :members:
+   :protected-members:
+   :undoc-members:

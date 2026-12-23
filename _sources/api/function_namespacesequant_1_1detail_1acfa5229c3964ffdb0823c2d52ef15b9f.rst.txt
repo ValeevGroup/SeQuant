@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1detail_1acfa5229c3964ffdb0823c2d52ef15b9f:
+
+Function sequant::detail::intern
+================================
+
+- Defined in :ref:`file_SeQuant_core_expressions_tensor.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::detail::intern(const SlotVariances&)
+   :project: SeQuant

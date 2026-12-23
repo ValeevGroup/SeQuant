@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1detail_1a0f8b06799f39ba7066d9f9fa31dcf11c:
+
+Template Function sequant::detail::erase_leaf_evaluator
+=======================================================
+
+- Defined in :ref:`file_SeQuant_core_eval_eval_expr.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::detail::erase_leaf_evaluator(F const&)
+   :project: SeQuant

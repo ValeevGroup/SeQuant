@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1ad820078eb6f9a6104049415f17fbb621:
+
+Function sequant::get_default_first_dummy_index_ordinal
+=======================================================
+
+- Defined in :ref:`file_SeQuant_core_context.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::get_default_first_dummy_index_ordinal()
+   :project: SeQuant

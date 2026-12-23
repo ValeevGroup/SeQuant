@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1afcc8698cc13e33caf8fc9e2e5fa91d6f:
+
+Function sequant::bann(Index, SlotVariance)
+===========================================
+
+- Defined in :ref:`file_SeQuant_core_op.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::bann(Index, SlotVariance)
+   :project: SeQuant

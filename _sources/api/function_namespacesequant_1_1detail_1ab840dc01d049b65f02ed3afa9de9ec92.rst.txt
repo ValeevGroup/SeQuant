@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1detail_1ab840dc01d049b65f02ed3afa9de9ec92:
+
+Function sequant::detail::deduced_variance
+==========================================
+
+- Defined in :ref:`file_SeQuant_core_wick_extended.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::detail::deduced_variance(SlotVariance, SlotVariance, const Index&)
+   :project: SeQuant

@@ -1,0 +1,14 @@
+.. _exhale_variable_namespacesequant_1_1io_1_1serialization_1_1v1_1_1parse_1a3d5cc82e03e5c269e761e581fad8955e:
+
+Variable sequant::io::serialization::v1::parse::variance_mark
+=============================================================
+
+- Defined in :ref:`file_SeQuant_core_io_serialization_v1_deserialize.cpp`
+
+
+Variable Documentation
+----------------------
+
+
+.. doxygenvariable:: sequant::io::serialization::v1::parse::variance_mark
+   :project: SeQuant

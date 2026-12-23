@@ -1,0 +1,14 @@
+.. _exhale_variable_namespacesequant_1_1meta_1ab5015b800f8cbabf5fffe592799e1f1f:
+
+Template Variable sequant::meta::variance_aware_leaf_evaluator< F >
+===================================================================
+
+- Defined in :ref:`file_SeQuant_core_eval_eval_expr.hpp`
+
+
+Variable Documentation
+----------------------
+
+
+.. doxygenvariable:: sequant::meta::variance_aware_leaf_evaluator< F >
+   :project: SeQuant

@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1ad6ee8c4a327eeb291596a28abe048e22:
+
+Template Function sequant::variance_aware
+=========================================
+
+- Defined in :ref:`file_SeQuant_core_eval_eval_expr.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::variance_aware(F&&)
+   :project: SeQuant

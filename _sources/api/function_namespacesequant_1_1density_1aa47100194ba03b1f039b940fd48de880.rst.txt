@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1density_1aa47100194ba03b1f039b940fd48de880:
+
+Function sequant::density::make_hole_rdm
+========================================
+
+- Defined in :ref:`file_SeQuant_core_density.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::density::make_hole_rdm(const Index&, const Index&, SlotVariance, SlotVariance)
+   :project: SeQuant

@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a58c82a6f549eaa5b34382a1e9d62f681:
+
+Template Function sequant::variances_of_indices
+===============================================
+
+- Defined in :ref:`file_SeQuant_core_slotted_index.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::variances_of_indices(Slots&&, const Bra&, const Ket&, const Aux&)
+   :project: SeQuant

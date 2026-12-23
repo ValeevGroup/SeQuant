@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a9f46a7b2f82aec813d54dc0f84442e62:
+
+Function sequant::pin_symmetrizer_bases
+=======================================
+
+- Defined in :ref:`file_SeQuant_core_wick_extended.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::pin_symmetrizer_bases(ExprPtr&)
+   :project: SeQuant

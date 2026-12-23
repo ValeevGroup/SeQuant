@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a030d681e813fbe9f53277f2d0a6540c9:
+
+Function sequant::slot_variances
+================================
+
+- Defined in :ref:`file_SeQuant_core_expressions_abstract_tensor.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::slot_variances()
+   :project: SeQuant

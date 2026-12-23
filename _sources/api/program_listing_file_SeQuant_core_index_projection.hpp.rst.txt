@@ -1,0 +1,40 @@
+
+.. _program_listing_file_SeQuant_core_index_projection.hpp:
+
+Program Listing for File index_projection.hpp
+=============================================
+
+|exhale_lsh| :ref:`Return to documentation for file <file_SeQuant_core_index_projection.hpp>` (``SeQuant/core/index_projection.hpp``)
+
+.. |exhale_lsh| unicode:: U+021B0 .. UPWARDS ARROW WITH TIP LEFTWARDS
+
+.. code-block:: cpp
+
+   #ifndef SEQUANT_CORE_INDEX_PROJECTION_HPP
+   #define SEQUANT_CORE_INDEX_PROJECTION_HPP
+   
+   #include <SeQuant/core/attr.hpp>
+   #include <SeQuant/core/expressions/expr_ptr.hpp>
+   #include <SeQuant/core/index.hpp>
+   
+   namespace sequant {
+   
+   class IndexBasisRegistry;
+   
+   namespace detail {
+   
+   Index projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
+                      const Index &idx);
+   
+   Index tmp_projected_on(const IndexBasisRegistry &ibr, const IndexSpace &sp,
+                          const Index &idx);
+   
+   ExprPtr projection_relation(
+       const IndexBasisRegistry &ibr, const Index &bra, const Index &ket,
+       SlotVariance bra_variance = SlotVariance::Unspecified,
+       SlotVariance ket_variance = SlotVariance::Unspecified);
+   
+   }  // namespace detail
+   }  // namespace sequant
+   
+   #endif  // SEQUANT_CORE_INDEX_PROJECTION_HPP

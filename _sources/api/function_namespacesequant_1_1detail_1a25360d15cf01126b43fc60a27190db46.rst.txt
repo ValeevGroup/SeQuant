@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1detail_1a25360d15cf01126b43fc60a27190db46:
+
+Function sequant::detail::reject_slot_variances
+===============================================
+
+- Defined in :ref:`file_SeQuant_core_eval_eval_expr.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::detail::reject_slot_variances(EvalExpr const&)
+   :project: SeQuant

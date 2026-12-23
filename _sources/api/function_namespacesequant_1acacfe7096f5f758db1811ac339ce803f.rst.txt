@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1acacfe7096f5f758db1811ac339ce803f:
+
+Function sequant::bcre(Index, SlotVariance)
+===========================================
+
+- Defined in :ref:`file_SeQuant_core_op.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::bcre(Index, SlotVariance)
+   :project: SeQuant
