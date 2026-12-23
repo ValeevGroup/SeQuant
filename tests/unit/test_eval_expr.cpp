@@ -1171,7 +1171,8 @@ TEST_CASE("binarize-system", "[EvalExpr][inline]") {
     auto const nonsymm = binarize(k_system(BraKetSymmetry::Nonsymm));
     REQUIRE(nonsymm.consumed == Flags{false, false});
 
-    // a leaf that names a head must declare its slot variances too
+    // a leaf names a head only if its slots have the head's variances; one
+    // that differs in a variance, or has none, is another block of the tensor
     auto v_system = [](SlotVariances head, SlotVariances leaf) {
       return System{
           ResultExpr(Tensor(L"K", bra{L"i_1"}, ket{L"a_1"},
@@ -1188,10 +1189,7 @@ TEST_CASE("binarize-system", "[EvalExpr][inline]") {
     for (const auto& leaf :
          {SlotVariances{}, SlotVariances{.bra = SlotVariance::Covariant,
                            .ket = SlotVariance::Covariant}})
-      REQUIRE_THROWS_WITH(
-          binarize(v_system(xc, leaf)),
-          ContainsSubstring("declares different symmetries or slot "
-                            "variances"));
+      REQUIRE(binarize(v_system(xc, leaf)).consumed == Flags{false, false});
 
     // a bra-ket symmetric head read swapped: the variances swap with the slots
     auto swapped_v_system = [](SlotVariances head, SlotVariances leaf) {
@@ -1210,9 +1208,7 @@ TEST_CASE("binarize-system", "[EvalExpr][inline]") {
     const SlotVariances cx{.bra = SlotVariance::Covariant,
                            .ket = SlotVariance::Contravariant};
     REQUIRE(binarize(swapped_v_system(xc, cx)).consumed == Flags{true, false});
-    REQUIRE_THROWS_WITH(
-        binarize(swapped_v_system(xc, xc)),
-        ContainsSubstring("declares different symmetries or slot variances"));
+    REQUIRE(binarize(swapped_v_system(xc, xc)).consumed == Flags{false, false});
     // with bra and ket in one space the variances alone tell the swapped
     // spelling
     auto same_space_system = [](SlotVariances leaf) {
@@ -1232,10 +1228,30 @@ TEST_CASE("binarize-system", "[EvalExpr][inline]") {
     };
     REQUIRE(binarize(same_space_system(xc)).consumed == Flags{true, false});
     REQUIRE(binarize(same_space_system(cx)).consumed == Flags{true, false});
-    REQUIRE_THROWS_WITH(
-        binarize(same_space_system(SlotVariances{})),
-        ContainsSubstring("declares different symmetries or slot variances"));
+    REQUIRE(binarize(same_space_system(SlotVariances{})).consumed ==
+            Flags{false, false});
     REQUIRE(find(nonsymm.trees[1], labelled(L"K", true)));
+
+    // heads that differ in the variance of a slot are definitions of
+    // different blocks, and a leaf names the one with its variances
+    {
+      const SlotVariances cc{.bra = SlotVariance::Covariant,
+                             .ket = SlotVariance::Covariant};
+      auto head = [](SlotVariances v) {
+        return Tensor(L"K", bra{L"i_1"}, ket{L"a_1"},
+                      TensorSymmetries{.variance = v});
+      };
+      const System blocks{
+          ResultExpr(head(xc), ex<Tensor>(L"t", bra{L"i_1"}, ket{L"a_1"})),
+          ResultExpr(head(cc), ex<Tensor>(L"u", bra{L"i_1"}, ket{L"a_1"})),
+          ResultExpr(Tensor(L"R", bra{L"i_1"}, ket{L"a_1"}),
+                     ex<Constant>(2) * ex<Tensor>(head(cc)))};
+      auto const inlined = binarize(blocks);
+      REQUIRE(inlined.consumed == Flags{false, true, false});
+      REQUIRE(find(inlined.trees[2], labelled(L"u", true)));
+      REQUIRE_THROWS_WITH(binarize(System{blocks[0], blocks[0]}),
+                          ContainsSubstring("duplicate definition"));
+    }
 
     // a head matching as written wins over one matching swapped: with the
     // conjugate X{a_1;i_1} = s{a_1;i_1} defined next to X{i_1;a_1} =

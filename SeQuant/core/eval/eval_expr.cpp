@@ -1025,29 +1025,31 @@ bool same_spaces(A const& a, B const& b) {
 }
 
 /// \return true if \p x and \p y have the same bra, ket and aux ranks and
-///         slots alike in every position (see same_spaces)
-template <typename X, typename Y>
-bool same_slot_spaces(X const& x, Y const& y) {
+///         slots alike in every position: the same spaces (see same_spaces)
+///         and the same variance
+bool same_slots(Tensor const& x, Tensor const& y) {
   return same_spaces(x.bra(), y.bra()) && same_spaces(x.ket(), y.ket()) &&
-         same_spaces(x.aux(), y.aux());
+         same_spaces(x.aux(), y.aux()) &&
+         x.slot_variances() == y.slot_variances();
 }
 
-/// \return true if \p x with bra and ket swapped has the slot spaces of \p y
-template <typename X, typename Y>
-bool swapped_slot_spaces(X const& x, Y const& y) {
+/// \return true if \p x with bra and ket swapped has the slots of \p y (see
+///         same_slots)
+bool swapped_slots(Tensor const& x, Tensor const& y) {
+  SlotVariances swapped = x.slot_variances();
+  std::swap(swapped.bra, swapped.ket);
   return same_spaces(x.ket(), y.bra()) && same_spaces(x.bra(), y.ket()) &&
-         same_spaces(x.aux(), y.aux());
+         same_spaces(x.aux(), y.aux()) && swapped == y.slot_variances();
 }
 
-/// \return true if two heads cannot be told apart by the leaves naming them:
-///         the same shape, or, if either is bra-ket symmetric, the same shape
-///         with bra and ket swapped
-bool same_shape(ResultExpr const& x, ResultExpr const& y) {
-  if (x.produces_tensor() != y.produces_tensor()) return false;
-  if (same_slot_spaces(x, y)) return true;
+/// \return true if two tensor heads cannot be told apart by the leaves naming
+///         them: the same slots, or, if either is bra-ket symmetric, the same
+///         slots with bra and ket swapped
+bool same_shape(Tensor const& x, Tensor const& y) {
+  if (same_slots(x, y)) return true;
   return (x.braket_symmetry() == BraKetSymmetry::Symm ||
           y.braket_symmetry() == BraKetSymmetry::Symm) &&
-         swapped_slot_spaces(x, y);
+         swapped_slots(x, y);
 }
 
 }  // namespace
@@ -1066,14 +1068,15 @@ struct InlineContext {
       ResultExpr const& res = system_[k];
       if (!res.has_label())
         throw Exception("inline: every equation needs a labelled head");
+      Tensor head = res.produces_tensor() ? res.result_as_tensor() : Tensor{};
       auto& same_label = by_label_[res.label()];
       for (std::size_t j : same_label)
-        if (same_shape(system_[j], res))
+        if (system_[j].produces_tensor() == res.produces_tensor() &&
+            (!res.produces_tensor() || same_shape(heads_[j], head)))
           throw Exception("inline: duplicate definition of " +
                           toUtf8(res.label()));
       same_label.push_back(k);
-      heads_.push_back(res.produces_tensor() ? res.result_as_tensor()
-                                             : Tensor{});
+      heads_.push_back(std::move(head));
 
       auto use = [this](Index const& ix) {
         used_labels_.emplace(ix.label());
@@ -1095,49 +1098,37 @@ struct InlineContext {
     bool swapped;
   };
 
-  /// \return the equation whose tensor head \p leaf names, if any; a leaf
-  ///         that spells a bra-ket symmetric head with bra and ket swapped
-  ///         names it too, unless another head with its label matches it as
-  ///         written
-  /// \throw Exception if \p leaf matches a head but not its symmetries and
-  ///        slot variances, or
+  /// \return the equation whose tensor head \p leaf names, if any: the head
+  ///         with its label and its slots (see same_slots()). A leaf that
+  ///         spells a bra-ket symmetric head with bra and ket swapped names
+  ///         it too, unless another head with its label matches it as
+  ///         written. A leaf that differs from every head with its label in
+  ///         the space or the variance of a slot names another block of the
+  ///         tensor, not a head
+  /// \throw Exception if \p leaf matches a head but not its symmetries, or
   ///        spells a conjugate-symmetric head swapped
   std::optional<TensorMatch> match(Tensor const& leaf) const {
     auto const it = by_label_.find(std::wstring(leaf.label()));
     if (it == by_label_.end()) return std::nullopt;
     auto const matched = [&](std::size_t k, bool swapped) {
       Tensor const& head = heads_[k];
-      // the variances of the head's slots as the leaf spells them
-      SlotVariances head_variances = head.slot_variances();
-      if (swapped) std::swap(head_variances.bra, head_variances.ket);
       if (leaf.symmetry() != head.symmetry() ||
           leaf.braket_symmetry() != head.braket_symmetry() ||
-          leaf.column_symmetry() != head.column_symmetry() ||
-          leaf.slot_variances() != head_variances)
+          leaf.column_symmetry() != head.column_symmetry())
         throw Exception(
             "inline: leaf " + toUtf8(io::serialization::to_string(leaf)) +
             " names head " + toUtf8(io::serialization::to_string(head)) +
-            " but declares different symmetries or slot variances; use "
-            "result_as_tensor()");
+            " but declares different symmetries; use result_as_tensor()");
       return TensorMatch{.k = k, .swapped = swapped};
     };
     for (std::size_t k : it->second)
-      if (system_[k].produces_tensor() && same_slot_spaces(leaf, heads_[k])) {
-        Tensor const& head = heads_[k];
-        // with bra and ket in the same spaces only the variances tell a
-        // swapped spelling of a bra-ket symmetric head from the plain one
-        SlotVariances swapped = head.slot_variances();
-        std::swap(swapped.bra, swapped.ket);
-        return matched(k, head.braket_symmetry() == BraKetSymmetry::Symm &&
-                              swapped_slot_spaces(leaf, head) &&
-                              leaf.slot_variances() != head.slot_variances() &&
-                              leaf.slot_variances() == swapped);
-      }
+      if (system_[k].produces_tensor() && same_slots(leaf, heads_[k]))
+        return matched(k, false);
     for (std::size_t k : it->second) {
       if (!system_[k].produces_tensor()) continue;
       Tensor const& head = heads_[k];
       // a swapped spelling names the same object only if bra-ket symmetric
-      if (!swapped_slot_spaces(leaf, head) ||
+      if (!swapped_slots(leaf, head) ||
           head.braket_symmetry() == BraKetSymmetry::Nonsymm)
         continue;
       if (head.braket_symmetry() == BraKetSymmetry::Conjugate)
