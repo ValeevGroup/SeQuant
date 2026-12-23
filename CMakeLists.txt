@@ -580,6 +580,8 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/fusion/fuse.cpp
         SeQuant/core/optimize/fusion/graph.cpp
         SeQuant/core/optimize/fusion/graph.hpp
+        SeQuant/core/optimize/fusion/sum_pool.cpp
+        SeQuant/core/optimize/fusion/sum_pool.hpp
         SeQuant/core/optimize/name_recycling.hpp
         SeQuant/core/optimize/options.hpp
         SeQuant/core/optimize/permuted_factoring.cpp

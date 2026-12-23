@@ -7,6 +7,7 @@
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
 
+#include <random>
 #include <string>
 #include <string_view>
 
@@ -25,6 +26,41 @@ opt::FusionStats check(std::wstring_view input) {
   REQUIRE(equal_after_expansion(expr, fused));
   REQUIRE(stats.cost_after <= stats.cost_before);
   return stats;
+}
+
+/// @returns a sum of random products of two or three factors over few
+/// tensors, such that many terms have factors in common
+std::wstring random_sum(std::mt19937 &rng) {
+  auto pick = [&rng](int lo, int hi) {
+    return std::uniform_int_distribution<int>(lo, hi)(rng);
+  };
+  std::wstring result;
+  for (int t = pick(2, 9); t > 0; --t) {
+    // dummy names differ from term to term and are permuted within one
+    int names[] = {1, 2, 3, 4, 5, 6};
+    std::ranges::shuffle(names, rng);
+    auto a = [&names](int k) { return L"a" + std::to_wstring(names[k]); };
+    auto one_of = [&](std::initializer_list<const wchar_t *> labels) {
+      return std::wstring(labels.begin()[pick(0, labels.size() - 1)]);
+    };
+    // antisymmetric in the contracted pair, which may be written either way
+    auto pair = [&](int k, int l) {
+      return pick(0, 1) ? a(k) + L"," + a(l) : a(l) + L"," + a(k);
+    };
+    const std::wstring left =
+        one_of({L"g", L"h"}) + L"{i1,i2;" + pair(0, 1) + L"}:A";
+    std::wstring right;
+    if (pick(0, 2) == 0) {
+      right = L"(" + one_of({L"p", L"q"}) + L"{" + a(0) + L";" + a(2) + L"} (" +
+              one_of({L"r", L"s"}) + L"{" + a(1) + L";" + a(3) + L"} " +
+              one_of({L"t", L"u"}) + L"{" + a(2) + L"," + a(3) + L";i3,i4}:A))";
+    } else {
+      right = one_of({L"t", L"u", L"v"}) + L"{" + pair(0, 1) + L";i3,i4}:A";
+    }
+    result += (pick(0, 1) ? L" + " : L" - ") + std::to_wstring(pick(1, 2)) +
+              L" " + (pick(0, 7) == 0 ? L"x " : L"") + left + L" " + right;
+  }
+  return result;
 }
 
 }  // namespace
@@ -125,6 +161,69 @@ TEST_CASE("fusion", "[optimize][fusion]") {
     REQUIRE(fused.bra() == result.bra());
     REQUIRE(fused.ket() == result.ket());
     REQUIRE(fused.expression()->is<Product>());
+  }
+
+  SECTION("a product of sums") {
+    const auto stats = check(
+        L"A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2} "
+        L"+ D{i1;a1} B{a1;i2} + D{i1;a1} C{a1;i2}");
+    REQUIRE(stats.groups == 3);
+    const ExprPtr fused =
+        opt::fuse(deserialize(L"A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2} "
+                              L"+ D{i1;a1} B{a1;i2} + D{i1;a1} C{a1;i2}"),
+                  {.sum_element_cost = 1});
+    REQUIRE(fused->is<Product>());
+    REQUIRE(fused->as<Product>().factors().size() == 2);
+  }
+
+  SECTION("sums that differ by a factor and by names are one sum") {
+    // (A - D) (B + C)
+    const std::wstring_view input =
+        L"A{i1;a1} B{a1;i2} + A{i1;a2} C{a2;i2} "
+        L"- D{i1;a3} B{a3;i2} - D{i1;a1} C{a1;i2}";
+    check(input);
+    REQUIRE(
+        opt::fuse(deserialize(input), {.sum_element_cost = 1})->is<Product>());
+  }
+
+  SECTION("sums with the open indices in different slots") {
+    const std::wstring_view input =
+        L"A{i1,i2;a1,a2} B{a1,a2;i3,i4} + A{i1,i2;a1,a2} C{a1,a2;i3,i4} "
+        L"+ D{i1,i2;a2,a1} B{a1,a2;i3,i4} + D{i1,i2;a2,a1} C{a1,a2;i3,i4}";
+    check(input);
+    REQUIRE(
+        opt::fuse(deserialize(input), {.sum_element_cost = 1})->is<Product>());
+  }
+
+  SECTION("fusion inside a residual sum") {
+    // F (G B + G C + H) -> F (G (B + C) + H)
+    const auto stats = check(
+        L"F{i1;a1} (G{a1;a2} B{a2;i2}) + F{i1;a3} (G{a3;a2} C{a2;i2}) "
+        L"+ F{i1;a1} H{a1;i2}");
+    REQUIRE(stats.groups == 2);
+  }
+
+  SECTION("summands that cancel") {
+    const auto stats =
+        check(L"A{i1;a1} B{a1;i2} - A{i1;a2} B{a2;i2} + C{i1;i2}");
+    REQUIRE(stats.terms_fused == 2);
+  }
+
+  SECTION("dummies of the sums in a product of sums") {
+    const std::wstring_view input =
+        L"(A{i1;a1} P{a1;a2}) (B{a2;a3} Q{a3;i2}) "
+        L"+ (A{i1;a1} P{a1;a2}) (C{a2;a3} R{a3;i2}) "
+        L"+ (D{i1;a1} S{a1;a2}) (B{a2;a3} Q{a3;i2}) "
+        L"+ (D{i1;a1} S{a1;a2}) (C{a2;a3} R{a3;i2})";
+    check(input);
+  }
+
+  SECTION("random sums") {
+    std::mt19937 rng(2026);
+    std::size_t fused = 0;
+    for (int trial = 0; trial < 300; ++trial)
+      fused += check(random_sum(rng)).terms_fused;
+    REQUIRE(fused > 300);  // the sums offer plenty to fuse
   }
 
   SECTION("forming the sum has to pay off") {

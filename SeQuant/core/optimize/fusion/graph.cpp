@@ -21,25 +21,6 @@ namespace sequant::opt::fusion {
 
 namespace {
 
-std::shared_ptr<const Node> make_product(std::shared_ptr<const Node> left,
-                                         std::shared_ptr<const Node> right) {
-  if (!left) return right;
-  if (!right) return left;
-  auto node = std::make_shared<Node>();
-  node->tensors = left->tensors;
-  node->tensors.insert(node->tensors.end(), right->tensors.begin(),
-                       right->tensors.end());
-  node->left = std::move(left);
-  node->right = std::move(right);
-  return node;
-}
-
-std::shared_ptr<const Node> make_leaf(const ExprPtr &tensor) {
-  auto node = std::make_shared<Node>();
-  node->tensors.push_back(tensor);
-  return node;
-}
-
 bool is_symmetrizer(const Tensor &t) {
   return t.label() == reserved::antisymm_label() ||
          t.label() == reserved::symm_label();
@@ -58,7 +39,7 @@ bool add_factor(const ExprPtr &expr, Term &term,
       if (term.symmetrizer) return false;
       term.symmetrizer = expr;
     } else {
-      node = make_product(std::move(node), make_leaf(expr));
+      node = make_node(std::move(node), make_node(expr));
     }
   } else if (expr->is<Product>()) {
     const Product &product = expr->as<Product>();
@@ -67,15 +48,12 @@ bool add_factor(const ExprPtr &expr, Term &term,
     for (const ExprPtr &factor : product.factors()) {
       if (!add_factor(factor, term, nested)) return false;
     }
-    node = make_product(std::move(node), std::move(nested));
+    node = make_node(std::move(node), std::move(nested));
   } else {
     return false;
   }
   return true;
 }
-
-/// bits telling which kinds of slot an index occupies
-enum SlotKind : std::uint8_t { Bra = 1, Ket = 2, Aux = 4, Proto = 8 };
 
 using IndexKinds = container::map<Index, std::uint8_t, Index::FullLabelCompare>;
 
@@ -107,108 +85,66 @@ IndexCounts count_tensors(const container::svector<ExprPtr> &tensors) {
   return counts;
 }
 
-/// A value of a term, canonicalized
-struct Value {
-  /// equal for equal values that carry the same externals
-  std::size_t id = 0;
-  std::int8_t phase = 1;
-  /// the open indices, in canonical order
-  container::svector<Index> slots;
-  /// the kinds of slot the open indices occupy, parallel to slots
-  container::svector<std::uint8_t> kinds;
-};
+Value value_of(const Node &node, const IndexCounts &counts,
+               const IndexColors &colors, auto &&intern) {
+  // the values of the operands, so that (AB)C and A(BC) stay different
+  std::vector<std::size_t> children;
+  if (node.left) {
+    children = {value_of(*node.left, counts, colors, intern).id,
+                value_of(*node.right, counts, colors, intern).id};
+    std::ranges::sort(children);
+  }
 
-class Interner {
+  const IndexKinds kinds = index_kinds(node.tensors);
+  const IndexCounts inside = count_tensors(node.tensors);
+  TensorNetwork::NamedIndexSet open;
+  tensor_network::NamedIndexColorMap named_colors;
+  for (const auto &[idx, count] : inside) {
+    auto color = colors.find(idx);
+    if (color == colors.end() && counts.at(idx) == count) continue;
+    open.insert(idx);
+    named_colors.emplace(idx, color == colors.end() ? 0 : color->second);
+  }
+
+  container::svector<ExprPtr> tensors;
+  for (const ExprPtr &t : node.tensors) tensors.push_back(t->clone());
+  TensorNetwork network(tensors);
+  auto metadata = network.canonicalize_slots(
+      get_default_context_snapshot().cardinal_tensor_labels(), &open,
+      TensorNetwork::SlotCanonicalizationMetadata::named_index_compare_t{},
+      &named_colors);
+
+  Value result;
+  result.phase = metadata.phase;
+  std::vector<std::size_t> data = std::move(children);
+  for (const Index &idx :
+       metadata.named_indices_canonical | ranges::views::indirect) {
+    result.slots.push_back(idx);
+    result.kinds.push_back(kinds.at(idx));
+    data.push_back(named_colors.at(idx));
+    data.push_back(kinds.at(idx));
+  }
+  result.id = intern(metadata, std::move(data));
+  return result;
+}
+
+class Vertices {
  public:
-  Interner(const container::set<Index> &externals) {
-    // ordinals start at 1: color 0 is that of contracted indices
-    for (const Index &idx : externals) {
-      externals_.emplace(idx, externals_.size() + 1);
-    }
-  }
-
-  std::size_t external_ordinal(const Index &idx) const {
-    auto it = externals_.find(idx);
-    return it == externals_.end() ? 0 : it->second;
-  }
-
-  /// @param node a value of a term whose tensors carry the indices @p counts
-  Value value(const Node &node, const IndexCounts &counts) {
-    // the values of the operands, so that (AB)C and A(BC) stay different
-    std::vector<std::size_t> children;
-    if (node.left) {
-      children = {value(*node.left, counts).id, value(*node.right, counts).id};
-      std::ranges::sort(children);
-    }
-
-    const IndexKinds kinds = index_kinds(node.tensors);
-    const IndexCounts inside = count_tensors(node.tensors);
-    TensorNetwork::NamedIndexSet open;
-    tensor_network::NamedIndexColorMap colors;
-    for (const auto &[idx, count] : inside) {
-      const std::size_t ordinal = external_ordinal(idx);
-      if (ordinal == 0 && counts.at(idx) == count) continue;
-      open.insert(idx);
-      colors.emplace(idx, ordinal);
-    }
-
-    container::svector<ExprPtr> tensors;
-    for (const ExprPtr &t : node.tensors) tensors.push_back(t->clone());
-    TensorNetwork network(tensors);
-    auto metadata = network.canonicalize_slots(
-        get_default_context_snapshot().cardinal_tensor_labels(), &open,
-        TensorNetwork::SlotCanonicalizationMetadata::named_index_compare_t{},
-        &colors);
-
-    Value result;
-    result.phase = metadata.phase;
-    std::vector<std::size_t> data = std::move(children);
-    for (const Index &idx :
-         metadata.named_indices_canonical | ranges::views::indirect) {
-      result.slots.push_back(idx);
-      result.kinds.push_back(kinds.at(idx));
-      data.push_back(external_ordinal(idx));
-      data.push_back(kinds.at(idx));
-    }
-
-    std::size_t hash = metadata.hash_value();
-    hash::range(hash, data.begin(), data.end());
-    auto [begin, end] = values_.equal_range(hash);
-    for (auto it = begin; it != end; ++it) {
-      if (it->second.data == data &&
-          it->second.graph->cmp(*metadata.graph) == 0) {
-        result.id = it->second.id;
-        return result;
-      }
-    }
-    result.id = values_.size();
-    values_.emplace(hash,
-                    Key{std::move(metadata.graph), std::move(data), result.id});
-    return result;
-  }
-
   std::size_t vertex(std::vector<std::wstring> interface) {
     return vertices_.try_emplace(std::move(interface), vertices_.size())
         .first->second;
   }
 
-  std::size_t num_vertices() const { return vertices_.size(); }
+  std::size_t size() const { return vertices_.size(); }
 
  private:
-  struct Key {
-    decltype(TensorNetwork::SlotCanonicalizationMetadata::graph) graph;
-    std::vector<std::size_t> data;
-    std::size_t id;
-  };
-
-  container::map<Index, std::size_t, Index::FullLabelCompare> externals_;
-  std::unordered_multimap<std::size_t, Key> values_;
   std::map<std::vector<std::wstring>, std::size_t> vertices_;
 };
 
 /// @returns the vertex of @p factor when @p residual is the other operand
-std::size_t vertex_of(Interner &interner, const Value &factor,
-                      const Value &residual, const ExprPtr &symmetrizer) {
+std::size_t vertex_of(Vertices &vertices, const IndexColors &externals,
+                      const Value &factor, const Value &residual,
+                      const ExprPtr &symmetrizer) {
   std::vector<std::wstring> interface{std::to_wstring(factor.id)};
   // what the residual does with each slot of the factor ...
   container::set<Index, Index::FullLabelCompare> shared;
@@ -225,7 +161,8 @@ std::size_t vertex_of(Interner &interner, const Value &factor,
   std::vector<std::pair<std::size_t, std::uint8_t>> own;
   for (std::size_t i = 0; i < residual.slots.size(); ++i) {
     if (shared.contains(residual.slots[i])) continue;
-    own.emplace_back(interner.external_ordinal(residual.slots[i]),
+    auto external = externals.find(residual.slots[i]);
+    own.emplace_back(external == externals.end() ? 0 : external->second,
                      residual.kinds[i]);
   }
   std::ranges::sort(own);
@@ -235,10 +172,62 @@ std::size_t vertex_of(Interner &interner, const Value &factor,
   }
   // terms under different symmetrizers cannot be added
   if (symmetrizer) interface.push_back(symmetrizer->to_latex());
-  return interner.vertex(std::move(interface));
+  return vertices.vertex(std::move(interface));
 }
 
 }  // namespace
+
+struct ValueTable::Impl {
+  struct Key {
+    decltype(TensorNetwork::SlotCanonicalizationMetadata::graph) graph;
+    std::vector<std::size_t> data;
+    std::size_t id;
+  };
+  std::unordered_multimap<std::size_t, Key> values;
+};
+
+ValueTable::ValueTable() : impl_(std::make_unique<Impl>()) {}
+
+ValueTable::~ValueTable() = default;
+
+Value ValueTable::value(const Node &node, const Node &term,
+                        const IndexColors &colors) {
+  auto intern = [this](TensorNetwork::SlotCanonicalizationMetadata &metadata,
+                       std::vector<std::size_t> data) {
+    std::size_t hash = metadata.hash_value();
+    hash::range(hash, data.begin(), data.end());
+    auto [begin, end] = impl_->values.equal_range(hash);
+    for (auto it = begin; it != end; ++it) {
+      if (it->second.data == data &&
+          it->second.graph->cmp(*metadata.graph) == 0)
+        return it->second.id;
+    }
+    const std::size_t id = impl_->values.size();
+    impl_->values.emplace(
+        hash, Impl::Key{std::move(metadata.graph), std::move(data), id});
+    return id;
+  };
+  return value_of(node, count_tensors(term.tensors), colors, intern);
+}
+
+std::shared_ptr<const Node> make_node(const ExprPtr &tensor) {
+  auto node = std::make_shared<Node>();
+  node->tensors.push_back(tensor);
+  return node;
+}
+
+std::shared_ptr<const Node> make_node(std::shared_ptr<const Node> left,
+                                      std::shared_ptr<const Node> right) {
+  if (!left) return right;
+  if (!right) return left;
+  auto node = std::make_shared<Node>();
+  node->tensors = left->tensors;
+  node->tensors.insert(node->tensors.end(), right->tensors.begin(),
+                       right->tensors.end());
+  node->left = std::move(left);
+  node->right = std::move(right);
+  return node;
+}
 
 Term make_term(const ExprPtr &summand) {
   Term term;
@@ -250,16 +239,20 @@ Term make_term(const ExprPtr &summand) {
 FusionGraph make_fusion_graph(std::span<const Term> terms,
                               const container::set<Index> &externals) {
   FusionGraph graph;
-  Interner interner(externals);
+  ValueTable values;
+  Vertices vertices;
+  // colors start at 1: color 0 is that of contracted indices
+  IndexColors colors;
+  for (const Index &idx : externals) colors.emplace(idx, colors.size() + 1);
+
   for (std::size_t t = 0; t < terms.size(); ++t) {
     const Term &term = terms[t];
     if (!term.root || !term.root->left) continue;
 
-    const IndexCounts counts = count_tensors(term.root->tensors);
     std::optional<std::array<Value, 2>> operands;
     try {
-      operands = {interner.value(*term.root->left, counts),
-                  interner.value(*term.root->right, counts)};
+      operands = {values.value(*term.root->left, *term.root, colors),
+                  values.value(*term.root->right, *term.root, colors)};
     } catch (const Exception &) {
       // e.g. a non-auxiliary hyperindex: the term is left as it is
       continue;
@@ -268,14 +261,14 @@ FusionGraph make_fusion_graph(std::span<const Term> terms,
     Edge edge{.term = t, .side = {}};
     for (std::size_t s = 0; s < 2; ++s) {
       const Value &factor = (*operands)[s];
-      edge.side[s] = {.vertex = vertex_of(interner, factor, (*operands)[1 - s],
-                                          term.symmetrizer),
+      edge.side[s] = {.vertex = vertex_of(vertices, colors, factor,
+                                          (*operands)[1 - s], term.symmetrizer),
                       .phase = factor.phase,
                       .slots = factor.slots};
     }
     graph.edges.push_back(std::move(edge));
   }
-  graph.num_vertices = interner.num_vertices();
+  graph.num_vertices = vertices.size();
   return graph;
 }
 

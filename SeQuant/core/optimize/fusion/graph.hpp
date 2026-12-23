@@ -25,6 +25,13 @@ struct Node {
   std::shared_ptr<const Node> left, right;
 };
 
+/// @returns the value made of the one tensor @p tensor
+[[nodiscard]] std::shared_ptr<const Node> make_node(const ExprPtr &tensor);
+
+/// @returns the product of two values; either of them if the other is null
+[[nodiscard]] std::shared_ptr<const Node> make_node(
+    std::shared_ptr<const Node> left, std::shared_ptr<const Node> right);
+
 /// A summand split into its coefficient and its evaluation order
 struct Term {
   Constant::scalar_type coefficient{1};
@@ -41,6 +48,46 @@ struct Term {
 /// @note a summand with a sum or a non-tensor operator among its factors gets
 /// no evaluation order
 [[nodiscard]] Term make_term(const ExprPtr &summand);
+
+/// The open indices of a value and their colors: indices of different color
+/// are never identified with each other
+using IndexColors = container::map<Index, std::size_t, Index::FullLabelCompare>;
+
+/// A value, canonicalized
+struct Value {
+  /// equal for equal values with equally colored open indices
+  std::size_t id = 0;
+  /// the phase of the value relative to its canonical form
+  std::int8_t phase = 1;
+  /// the open indices, in canonical order
+  container::svector<Index> slots;
+  /// the kinds of slot the open indices occupy (see SlotKind), parallel to
+  /// slots
+  container::svector<std::uint8_t> kinds;
+};
+
+/// bits telling which kinds of slot an index occupies
+enum SlotKind : std::uint8_t { Bra = 1, Ket = 2, Aux = 4, Proto = 8 };
+
+/// Assigns equal ids to equal values
+class ValueTable {
+ public:
+  ValueTable();
+  ~ValueTable();
+
+  /// @param node a value of a term
+  /// @param term the value of the whole term: indices that @p node shares with
+  /// the rest of the term are open
+  /// @param colors indices that are open whether or not the term sums them
+  /// elsewhere, with their (nonzero) colors; all other open indices have color
+  /// 0
+  [[nodiscard]] Value value(const Node &node, const Node &term,
+                            const IndexColors &colors);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 
 /// One of the two root operands of a term in the role of the common factor
 struct Occurrence {

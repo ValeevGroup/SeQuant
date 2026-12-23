@@ -2,6 +2,7 @@
 
 #include <SeQuant/core/optimize/fusion/cut.hpp>
 #include <SeQuant/core/optimize/fusion/graph.hpp>
+#include <SeQuant/core/optimize/fusion/sum_pool.hpp>
 #include <SeQuant/core/optimize/single_term_detail.hpp>
 #include <SeQuant/core/optimize/sum_cost.hpp>
 #include <SeQuant/core/utility/expr.hpp>
@@ -34,24 +35,40 @@ IndexSet indices_of(const container::svector<ExprPtr> &tensors) {
   return result;
 }
 
-/// @returns the expression of @p node: flat where it reads left to right
-ExprPtr expr_of(const fusion::Node &node) {
-  if (!node.left) return node.tensors.front()->clone();
-  ExprPtr left = expr_of(*node.left);
-  auto product = std::make_shared<Product>();
-  if (left->is<Product>()) {
-    for (const ExprPtr &f : left->as<Product>().factors())
-      product->append(1, f, Product::Flatten::No);
-  } else {
-    product->append(1, left, Product::Flatten::No);
-  }
-  product->append(1, expr_of(*node.right), Product::Flatten::No);
-  return product;
+using NodePtr = std::shared_ptr<const fusion::Node>;
+
+/// @returns @p node with its indices replaced according to @p map
+NodePtr renamed(const fusion::Node &node, const IndexMap &map) {
+  if (node.left)
+    return fusion::make_node(renamed(*node.left, map),
+                             renamed(*node.right, map));
+  ExprPtr tensor = node.tensors.front()->clone();
+  tensor->as<Tensor>().transform_indices(map);
+  return fusion::make_node(tensor);
 }
 
 /// The operand of the root of @p term on side @p side
-const fusion::Node &operand(const fusion::Term &term, int side) {
-  return side == 0 ? *term.root->left : *term.root->right;
+const NodePtr &operand(const fusion::Term &term, int side) {
+  return side == 0 ? term.root->left : term.root->right;
+}
+
+/// @returns a renaming of those of @p indices that are in @p taken and not in
+/// @p kept, away from both
+IndexMap fresh_names(const IndexSet &indices, const IndexSet &taken,
+                     const IndexSet &kept) {
+  IndexSet used = taken;
+  used.insert(indices.begin(), indices.end());
+  used.insert(kept.begin(), kept.end());
+  IndexFactory factory(
+      [&used](const Index &idx) { return !used.contains(idx); }, 1);
+  IndexMap result;
+  for (const Index &idx : indices) {
+    if (kept.contains(idx) || !taken.contains(idx)) continue;
+    const Index replacement = factory.make(idx);
+    used.insert(replacement);
+    result.emplace(idx, replacement);
+  }
+  return result;
 }
 
 /// A term taken out of which is its operand on side `side`
@@ -62,72 +79,90 @@ struct Member {
 
 /// @returns the other operand of @p member, renamed to go with the factor of
 /// @p rep
-ExprPtr residual_of(const Member &member, const Member &rep,
-                    std::span<const fusion::Term> terms,
+NodePtr residual_of(const Member &member, const Member &rep,
+                    const std::vector<fusion::Term> &terms,
                     const IndexSet &externals) {
   const fusion::Occurrence &mine = member.edge->side[member.side];
   const fusion::Occurrence &theirs = rep.edge->side[rep.side];
   const fusion::Node &residual =
-      operand(terms[member.edge->term], 1 - member.side);
+      *operand(terms[member.edge->term], 1 - member.side);
   SEQUANT_ASSERT(mine.slots.size() == theirs.slots.size());
 
   IndexMap map;
-  IndexSet mapped;
+  IndexSet kept = externals;
   for (std::size_t i = 0; i < mine.slots.size(); ++i) {
-    mapped.insert(mine.slots[i]);
+    kept.insert(mine.slots[i]);
     if (mine.slots[i] != theirs.slots[i])
       map.emplace(mine.slots[i], theirs.slots[i]);
   }
 
   // the other dummies of the residual must avoid those of the factor
-  IndexSet taken = indices_of(operand(terms[rep.edge->term], rep.side).tensors);
+  IndexSet taken =
+      indices_of(operand(terms[rep.edge->term], rep.side)->tensors);
   taken.insert(theirs.slots.begin(), theirs.slots.end());
-  const IndexSet own = indices_of(residual.tensors);
-  IndexSet used = taken;
-  used.insert(own.begin(), own.end());
-  used.insert(externals.begin(), externals.end());
-  IndexFactory factory(
-      [&used](const Index &idx) { return !used.contains(idx); }, 1);
-  IndexMap fresh;
-  for (const Index &idx : own) {
-    if (mapped.contains(idx) || externals.contains(idx) || !taken.contains(idx))
-      continue;
-    const Index replacement = factory.make(idx);
-    used.insert(replacement);
-    fresh.emplace(idx, replacement);
-  }
+  const IndexMap fresh = fresh_names(indices_of(residual.tensors), taken, kept);
   map.insert(fresh.begin(), fresh.end());
 
-  ExprPtr result = expr_of(residual);
-  return map.empty()
-             ? result
-             : transform_expr(*result, replace_proto_indices_of_images(map));
+  return renamed(residual, replace_proto_indices_of_images(map));
 }
+
+/// The terms of a sum, fused as far as it pays off
+struct Solved {
+  std::vector<fusion::Term> terms;
+  /// parallel to terms: the summand the term is, if it is one of the input
+  std::vector<ExprPtr> originals;
+  bool fused = false;
+};
 
 class Fuser {
  public:
-  Fuser(const Sum &sum, IndexSet externals, const FusionOptions &options)
-      : summands_(sum.summands().begin(), sum.summands().end()),
-        externals_(std::move(externals)),
+  Fuser(container::set<Index> externals, const FusionOptions &options,
+        FusionStats &stats)
+      : externals_(std::move(externals)),
         options_(options),
+        stats_(stats),
         extent_(options.idx_to_extent ? options.idx_to_extent
                                       : [](const Index &idx) -> std::size_t {
           return idx.basis().extent();
-        }) {
-    for (const ExprPtr &summand : summands_) {
-      terms_.push_back(fusion::make_term(summand));
-      // the indices a symmetrizer acts on are open in the term it applies to
-      if (const ExprPtr &symmetrizer = terms_.back().symmetrizer) {
-        const IndexSet acted_on = indices_of({symmetrizer});
-        externals_.insert(acted_on.begin(), acted_on.end());
-      }
-    }
-  }
+        }),
+        sums_(colored(externals_)) {}
 
   /// @returns the fused sum, or null if nothing pays off
-  ExprPtr run(FusionStats &stats) {
-    const fusion::FusionGraph graph = fusion::make_fusion_graph(
-        terms_, container::set<Index>(externals_.begin(), externals_.end()));
+  ExprPtr run(const Sum &sum) {
+    Solved input;
+    for (const ExprPtr &summand : sum.summands()) {
+      input.terms.push_back(fusion::make_term(summand));
+      input.originals.push_back(summand);
+    }
+    const Solved result =
+        solve(std::move(input), externals_, /*top_level=*/true);
+    if (!result.fused) return nullptr;
+    return express(result, IndexSet{});
+  }
+
+ private:
+  static fusion::IndexColors colored(const container::set<Index> &indices) {
+    fusion::IndexColors colors;
+    for (const Index &idx : indices) colors.emplace(idx, colors.size() + 1);
+    return colors;
+  }
+
+  /// fuses the terms of one sum over and over until nothing is gained: taking
+  /// out a factor forms sums, which can be factors again
+  Solved solve(Solved sum, const container::set<Index> &externals,
+               bool top_level) {
+    for (bool first = true; round(sum, externals, top_level && first);
+         first = false) {
+    }
+    return sum;
+  }
+
+  /// takes out the factors that pay off
+  /// @returns false if there is none
+  bool round(Solved &sum, const container::set<Index> &externals,
+             bool count_cost) {
+    const fusion::FusionGraph graph =
+        fusion::make_fusion_graph(sum.terms, externals);
 
     std::vector<cost_t> vertex_cost(graph.num_vertices, cost_t{0});
     std::vector<fusion::CutEdge> edges;
@@ -140,43 +175,53 @@ class Fuser {
         cut.vertex[s] = edge.side[s].vertex;
         // a bare tensor is loaded once however often it is added
         const std::size_t operations =
-            operand(terms_[edge.term], 1 - s).left ? 2 : 1;
+            operand(sum.terms[edge.term], 1 - s)->left ? 2 : 1;
         cut.summand[s] =
             sum_unit(edge.side[1 - s]) * static_cast<cost_t>(operations);
         vertex_cost[cut.vertex[s]] = alone;
       }
       edges.push_back(cut);
       origin.push_back(&edge);
+      if (count_cost) {
+        stats_.cost_before += alone.convert_to<double>();
+        stats_.cost_after += alone.convert_to<double>();
+      }
     }
 
     const fusion::CutResult choice = fusion::choose_fusions(vertex_cost, edges);
-    stats.inexact_components = choice.inexact_components;
+    if (count_cost) stats_.inexact_components = choice.inexact_components;
 
     std::map<std::size_t, std::vector<Member>> groups;
     for (std::size_t e = 0; e < edges.size(); ++e) {
-      stats.cost_before += edges[e].alone.convert_to<double>();
       if (choice.side[e] >= 0)
         groups[edges[e].vertex[choice.side[e]]].push_back(
             {origin[e], choice.side[e]});
     }
-    stats.cost_after = stats.cost_before;
 
     // the fused term goes where the first of its members was
-    std::vector<ExprPtr> result = summands_;
+    std::vector<std::optional<fusion::Term>> fused(sum.terms.size());
+    std::vector<char> gone(sum.terms.size(), 0);
+    bool any = false;
     for (const auto &[vertex, members] : groups) {
-      ExprPtr fused = fuse_group(members, stats);
-      if (!fused) continue;
-      for (const Member &m : members) result[m.edge->term] = nullptr;
-      result[members.front().edge->term] = std::move(fused);
+      any |= fuse_group(members, sum.terms, externals, fused, gone);
     }
-    if (stats.groups == 0) return nullptr;
+    if (!any) return false;
 
-    std::erase(result, nullptr);
-    if (result.size() == 1) return result.front();
-    return ex<Sum>(result.begin(), result.end());
+    Solved result;
+    result.fused = true;
+    for (std::size_t t = 0; t < sum.terms.size(); ++t) {
+      if (fused[t]) {
+        result.terms.push_back(std::move(*fused[t]));
+        result.originals.emplace_back();
+      } else if (!gone[t]) {
+        result.terms.push_back(std::move(sum.terms[t]));
+        result.originals.push_back(std::move(sum.originals[t]));
+      }
+    }
+    sum = std::move(result);
+    return true;
   }
 
- private:
   cost_t volume(const container::svector<Index> &indices) const {
     IndexSet set(indices.begin(), indices.end());
     return detail::inner_aware_volume<cost_t>(
@@ -196,58 +241,148 @@ class Fuser {
            static_cast<cost_t>(options_.sum_element_cost);
   }
 
-  /// @returns the product of the common factor of @p members with the sum of
-  /// their residuals, or null if it is not cheaper
-  ExprPtr fuse_group(const std::vector<Member> &members, FusionStats &stats) {
+  /// replaces the members by the product of their common factor with the sum
+  /// of their residuals, if that is cheaper
+  bool fuse_group(const std::vector<Member> &members,
+                  const std::vector<fusion::Term> &terms,
+                  const container::set<Index> &externals,
+                  std::vector<std::optional<fusion::Term>> &fused,
+                  std::vector<char> &gone) {
     const Member &rep = members.front();
-    const fusion::Term &first = terms_[rep.edge->term];
+    const fusion::Term &first = terms[rep.edge->term];
     const fusion::Occurrence &factor = rep.edge->side[rep.side];
+    const fusion::Occurrence &residual = rep.edge->side[1 - rep.side];
+    const IndexSet open(externals.begin(), externals.end());
 
-    std::vector<ExprPtr> residuals;
+    std::vector<fusion::Term> summands;
+    std::vector<ExprPtr> summed;
     for (const Member &m : members) {
-      const fusion::Term &term = terms_[m.edge->term];
+      const fusion::Term &term = terms[m.edge->term];
       // F_m = phase(m) C and F_rep = phase(rep) C for the canonical C
       const int phase = m.edge->side[m.side].phase * factor.phase;
-      auto product = std::make_shared<Product>();
-      product->scale(term.coefficient * phase);
-      for (const ExprPtr &scalar : term.scalars)
-        product->append(1, scalar, Product::Flatten::No);
-      ExprPtr residual = residual_of(m, rep, terms_, externals_);
-      if (residual->is<Product>()) {
-        for (const ExprPtr &f : residual->as<Product>().factors())
-          product->append(1, f, Product::Flatten::No);
-      } else {
-        product->append(1, residual, Product::Flatten::No);
-      }
-      residuals.push_back(std::move(product));
+      fusion::Term summand;
+      summand.coefficient = term.coefficient * phase;
+      summand.scalars = term.scalars;
+      summand.root = residual_of(m, rep, terms, open);
+      summed.push_back(ex<Product>(summand.root->tensors.begin(),
+                                   summand.root->tensors.end(),
+                                   Product::Flatten::No));
+      summands.push_back(std::move(summand));
     }
 
     const cost_t alone = contraction_cost(*rep.edge);
     const cost_t separate = alone * static_cast<cost_t>(members.size());
-    const cost_t fused =
-        alone + sum_unit(rep.edge->side[1 - rep.side]) *
-                    static_cast<cost_t>(detail::sum_operations(residuals));
-    if (!(fused < separate)) return nullptr;
-    ++stats.groups;
-    stats.terms_fused += members.size();
-    stats.cost_after -= separate.convert_to<double>();
-    stats.cost_after += fused.convert_to<double>();
+    const cost_t together =
+        alone + sum_unit(residual) *
+                    static_cast<cost_t>(detail::sum_operations(summed));
+    if (!(together < separate)) return false;
 
-    ExprPtr common = expr_of(operand(first, rep.side));
-    ExprPtr sum = ex<Sum>(residuals.begin(), residuals.end());
-    auto product = std::make_shared<Product>();
-    if (first.symmetrizer)
-      product->append(1, first.symmetrizer->clone(), Product::Flatten::No);
-    product->append(1, rep.side == 0 ? common : sum, Product::Flatten::No);
-    product->append(1, rep.side == 0 ? sum : common, Product::Flatten::No);
-    return product;
+    const auto sum = sums_.intern(std::move(summands), residual.slots);
+    ++stats_.groups;
+    stats_.terms_fused += members.size();
+    stats_.cost_after -= separate.convert_to<double>();
+    if (sum) stats_.cost_after += together.convert_to<double>();
+
+    for (const Member &m : members) gone[m.edge->term] = 1;
+    if (!sum) return true;  // the summands cancel
+
+    const NodePtr &common = operand(first, rep.side);
+    const NodePtr total = fusion::make_node(sum->placeholder);
+    fusion::Term term;
+    term.coefficient = sum->scale;
+    term.symmetrizer = first.symmetrizer;
+    term.root = rep.side == 0 ? fusion::make_node(common, total)
+                              : fusion::make_node(total, common);
+    fused[rep.edge->term] = std::move(term);
+    return true;
   }
 
-  std::vector<ExprPtr> summands_;
-  IndexSet externals_;
+  /// @returns the sum of the terms
+  /// @param taken indices that dummies of the sums among the factors must avoid
+  ExprPtr express(const Solved &sum, const IndexSet &taken) {
+    std::vector<ExprPtr> summands;
+    for (std::size_t t = 0; t < sum.terms.size(); ++t) {
+      if (sum.originals[t]) {
+        summands.push_back(sum.originals[t]);
+        continue;
+      }
+      const fusion::Term &term = sum.terms[t];
+      IndexSet used = taken;
+      used.merge(indices_of(term.root->tensors));
+      auto product = std::make_shared<Product>();
+      product->scale(term.coefficient);
+      for (const ExprPtr &scalar : term.scalars)
+        product->append(1, scalar, Product::Flatten::No);
+      if (term.symmetrizer)
+        product->append(1, term.symmetrizer->clone(), Product::Flatten::No);
+      append(*product, *term.root, used);
+      summands.push_back(std::move(product));
+    }
+    if (summands.empty()) return ex<Constant>(0);
+    if (summands.size() == 1) return summands.front();
+    return ex<Sum>(summands.begin(), summands.end());
+  }
+
+  /// appends the factors of @p node to @p product, flat where this reads the
+  /// same from left to right
+  void append(Product &product, const fusion::Node &node, IndexSet &used) {
+    if (!node.left) {
+      product.append(1, expression(node, used), Product::Flatten::No);
+      return;
+    }
+    append(product, *node.left, used);
+    product.append(1, expression(*node.right, used), Product::Flatten::No);
+  }
+
+  ExprPtr expression(const fusion::Node &node, IndexSet &used) {
+    if (node.left) {
+      auto product = std::make_shared<Product>();
+      append(*product, node, used);
+      return product;
+    }
+    const auto &tensor = node.tensors.front()->as<Tensor>();
+    const fusion::SumPool::Entry *entry = sums_.find(tensor);
+    if (!entry) return node.tensors.front()->clone();
+
+    // the summands of the sum, renamed to the indices of this occurrence
+    const auto slots =
+        tensor.braketaux() | ranges::to<container::svector<Index>>;
+    IndexMap map;
+    IndexSet open;
+    for (std::size_t i = 0; i < entry->slots.size(); ++i) {
+      const Index &actual = slots[entry->positions[i]];
+      open.insert(entry->slots[i]);
+      if (entry->slots[i] != actual) map.emplace(entry->slots[i], actual);
+    }
+
+    Solved summands;
+    summands.terms = entry->summands;
+    summands.originals.resize(summands.terms.size());
+    summands = solve(
+        std::move(summands),
+        container::set<Index>(entry->slots.begin(), entry->slots.end()), false);
+
+    IndexSet taken = used;
+    taken.insert(slots.begin(), slots.end());
+    for (fusion::Term &term : summands.terms) {
+      IndexMap renaming = map;
+      const IndexMap fresh =
+          fresh_names(indices_of(term.root->tensors), taken, open);
+      renaming.insert(fresh.begin(), fresh.end());
+      term.root =
+          renamed(*term.root, replace_proto_indices_of_images(renaming));
+    }
+    // a later sum must not reuse the dummies of this one
+    for (const fusion::Term &term : summands.terms)
+      used.merge(indices_of(term.root->tensors));
+    return express(summands, taken);
+  }
+
+  container::set<Index> externals_;
   const FusionOptions &options_;
+  FusionStats &stats_;
   index_to_extent_t extent_;
-  std::vector<fusion::Term> terms_;
+  fusion::SumPool sums_;
 };
 
 /// @returns @p expr fused, or null if there is nothing to gain
@@ -259,13 +394,20 @@ ExprPtr fuse_sum(const ExprPtr &expr,
   out = {};
   if (!expr->is<Sum>()) return nullptr;
 
-  IndexSet all;
-  for (const Index &idx : externals) {
-    if (!idx.nonnull()) continue;
+  container::set<Index> all;
+  auto add = [&all](const Index &idx) {
+    if (!idx.nonnull()) return;
     all.insert(idx);
     for (const Index &proto : idx.proto_indices()) all.insert(proto);
+  };
+  for (const Index &idx : externals) add(idx);
+  // the indices a symmetrizer acts on are open in the term it applies to
+  for (const ExprPtr &summand : expr->as<Sum>().summands()) {
+    if (const ExprPtr symmetrizer = fusion::make_term(summand).symmetrizer) {
+      for (const Index &idx : symmetrizer->as<Tensor>().braketaux()) add(idx);
+    }
   }
-  return Fuser(expr->as<Sum>(), std::move(all), options).run(out);
+  return Fuser(std::move(all), options, out).run(expr->as<Sum>());
 }
 
 }  // namespace
