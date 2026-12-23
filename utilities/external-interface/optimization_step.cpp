@@ -106,6 +106,8 @@ opt::Genetic parse_genetic(const nlohmann::json &options,
       if (!v.is_number_unsigned() || v.get<std::size_t>() == 0)
         throw Exception(what + " must be a positive integer");
       method.*it->second = v.get<std::size_t>();
+      if (k == "population" && method.population < 2)
+        throw Exception(what + " must be at least 2");
     } else if (auto it = std::ranges::find_if(percentages, named);
                it != std::end(percentages)) {
       if (!v.is_number() || v.get<double>() < 0 || v.get<double>() > 100)
