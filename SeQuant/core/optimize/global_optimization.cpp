@@ -81,7 +81,7 @@ GlobalOptimizationReport optimize_jointly(
 
   Structure s;
   const std::vector<std::size_t> root_nodes =
-      collect_structure(s, roots, externals, options.fuse_permuted_terms);
+      collect_structure(s, roots, externals, options);
   report.n_terms = s.terms.size();
   for (const Term& t : s.terms)
     if (t.flat) ++report.n_refactored;
@@ -117,8 +117,8 @@ GlobalOptimizationReport optimize_jointly(
   }
   report.cost_global = cost.convert_to<sequant::intmax_t>();
 
-  for (const FusionGroup& group : s.groups)
-    if (s.terms[group.fused].active) ++report.n_fused_groups;
+  for (std::size_t a = 0; a < s.alternatives.size(); ++a)
+    if (state.selected(a)) ++report.n_fused_groups;
 
   // Write back
   for (std::size_t r = 0; r < roots.size(); ++r)

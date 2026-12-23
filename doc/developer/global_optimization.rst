@@ -12,7 +12,7 @@ Overview
 ``detail::global::optimize_jointly`` proceeds in these steps:
 
 1. **Collect** (``Collector``): the summands of all roots are flattened into *terms* and the nesting of sums and products is recorded in a tree of
-   *nodes*. With fusion enabled the fusion groups are found and their fused products are added as inactive alternatives.
+   *nodes*. The *alternatives* for the summands of each sum (fusion) are added as inactive terms.
 2. **Stage 1**: the terms are optimized one after the other, each against what the previous ones compute; ownership of the nodes is recorded.
 3. **Stage 2**: the selected method improves the choice (coordinate descent, progressive freezing, genetic algorithm).
 4. **Write back**: the roots are rebuilt from the terms (``rebuild``), skipping inactive terms, and the report is filled.
@@ -29,7 +29,7 @@ The code is split by responsibility (all but the first file are in ``global/``):
 - ``global_optimization.cpp``: ``optimize_jointly`` itself, which validates the options and runs the steps above;
 - ``structure.cpp``: collection of the input and write back;
 - ``search_state.cpp``: ``SearchState``, the factorizations of the terms together with what they cost (see
-  *Cost accounting* below), stage 1 and the fusion moves;
+  *Cost accounting* below), stage 1 and the alternative moves;
 - ``coordinate_descent.cpp``, ``progressive_freeze.cpp``, ``genetic.cpp``: the methods of stage 2;
 - ``detail.hpp``: the declarations they share.
 
@@ -38,18 +38,21 @@ Data structures
 
 ``Node`` / ``Structure``
   The tree of the input: a node is a sum (children: its summands), a term (children: the sum factors, in the order of ``Term::sub_labels``) or
-  something that is left alone (``Other``, e.g. a constant). ``Structure`` holds the nodes, the terms and the fusion groups.
+  something that is left alone (``Other``, e.g. a constant). ``Structure`` holds the nodes, the terms and the alternatives.
 
 ``Term``
   A product of tensors, scalars and placeholders. ``flat`` is the product that is (re-)factorized (null for terms that are left untouched, and
   for inactive terms, whose input is kept in ``flat_saved``); ``result`` the current factorization (or the term with placeholders); ``nodes``
   the cost-bearing nodes of that factorization in pre-order (parents before children, root has parent -1) as returned by the cost model;
   ``owned``/``owned_cost`` the nodes this term pays for; ``nets`` the canonical subnetworks of its factors that occur in at least two terms;
-  ``sub_labels``/``sub_exprs``/``sub_placeholders``/``sum_costs`` the sum factors (see below); ``active`` whether the term is part of the result;
+  ``sub_labels``/``sub_exprs``/``sub_placeholders``/``sum_costs`` the sum factors (see below); ``active``
+  whether the term is part of the result, which it is exactly if all alternatives in ``needs`` are selected and none in ``unless`` is;
   ``externals`` the indices the term keeps, if they are declared (see below).
 
-``FusionGroup``
-  ``members`` (terms that can be replaced) and ``fused`` (the term that replaces them). A group is fused exactly if ``fused`` is active.
+``Alternative``
+  A product that can replace some summands of a sum. ``replacement`` is its term, and it is selected exactly if that term is active;
+  ``conflicts`` are the alternatives of the same sum that replace one of the same summands; ``affects`` are the terms that name it in ``needs``
+  (those of the replacement and below) or ``unless`` (those of the replaced summands and below).
 
 ``TermLattice``, ``Candidate``, ``SharedTable``, ``SharedNets``
   The data of the genetic algorithm (see below). The *lattice* of a term holds, for every subset of its tensors (a bit mask), the splits into two
@@ -142,7 +145,7 @@ exp(-p/T), T = ``temperature * cooling^k`` in sweep k. Annealing runs ``max_iter
 
 After each sweep, if ``block_moves`` is set, *block moves* are tried in the order of the number of terms that have the net (descending) and net
 id: the terms that contain the net as a candidate block but do not compute it are re-optimized with the net in ``pool.forced`` and the result is kept if the
-total dropped. If fusion is enabled, every group gets a *fusion move* (below). The sweep loop ends when a sweep changes nothing (and, with
+total dropped. Every alternative gets an *alternative move* (below). The sweep loop ends when a sweep changes nothing (and, with
 annealing, is no longer hot) or after ``max_iterations``. The state with the lowest total at the end of a sweep (stage 1 included) is restored and returned.
 
 By default (``BlockMoveOptions::Subnetworks::AlreadyComputed``) a block move is only tried for a net that at least one term computes already. A saving
@@ -152,8 +155,8 @@ that needs several terms to switch together while none computes the net, and non
 ``BlockMoveOptions::Subnetworks::AllShared`` tries a move for every shared net, which finds such savings. It is not the default because it re-optimizes
 all the terms that have a net for each of them, which is expensive for large expressions.
 
-Fusion
-------
+Alternatives and fusion
+-----------------------
 
 *Finding groups* (``find_permuted_term_groups``, ``optimize/permuted_factoring.hpp``): for every sum, the summands that are flat products of tensors are
 examined (a summand that was factorized already enters in its flat form). Every tensor of such a product is a candidate: the product of the remaining
@@ -162,19 +165,22 @@ remainders are isomorphic (checked, not only hashed) form a group. A tensor with
 summands of a group are expressed with the indices of the first one, the sum of the tensors is formed and checked for validity (slots, bra-ket symmetry;
 groups that fail are dropped), and groups are disjoint (a summand is in at most one). The result is the group's terms and the fused product ``R (T[p1] + T[p2] + ...)``.
 
-*In the optimizer*: the collector adds the fused product as an extra summand child of the sum, as an inactive term (``flat_saved`` set, ``flat``
-null), and records the group. Terms of at least two tensors get a ``flat`` (instead of three) because a fused term can consist of just one
-tensor and the sum. The sum factor of a fused term is a placeholder like any other nested sum; its formation cost is charged per
-element, summand and distinct tensor as described in the user guide, appended to the term's nodes under the key of the canonical sum.
+*Alternatives*: the collector adds the replacement of every alternative as an extra summand child of the sum. The terms of the replacement, including
+those of the sums inside it, need the alternative and start inactive (``flat_saved`` set, ``flat`` null); the terms of the replaced summands are
+taken out by it. These two conditions are all that nesting and overlap take: an alternative inside another one only has an effect while the outer
+one is selected, and selecting one gives up those in conflict. Fusion is
+the source of alternatives; with it, terms of at least two tensors get a ``flat`` (instead of three) because a replacement can consist of just one
+tensor and a sum. The sum factor of a replacement is a placeholder like any other nested sum; its formation cost is charged per element, summand and distinct
+tensor as described in the user guide, appended to the term's nodes under the key of its label.
 
-*Fusion move*: if the group is fused, the fused term is released, deactivated and the members are activated and optimized; otherwise the other way round
-(activation: ``flat = flat_saved``). Terms that relied on released nodes are repaired. The move is kept only if the total dropped; otherwise
-everything is restored (terms and usage) from the journal.
+*Alternative move*: the alternative is selected (giving up the selected ones in conflict) or given up; the affected terms that are no longer
+active are released, those that become active are optimized and claimed. Terms that relied on released nodes are repaired. The move is kept only
+if the total dropped; otherwise everything is restored (terms and usage) from the journal.
 
 The journal
 -----------
 
-A tentative move (block move, fusion move, a switch of a guarded sweep) sets ``journaling``. Before ``claim``/``release``/``set_owned`` change a usage
+A tentative move (block move, alternative move, a switch of a guarded sweep) sets ``journaling``. Before ``claim``/``release``/``set_owned`` change a usage
 entry, ``touch`` stores its previous state (or its absence) once, and ``note`` stores the ownership of every term whose ownership changes.
 ``rollback(old_total)`` puts all of this back, so the state is *exactly* the one before the move whatever the order in which terms claimed
 the nodes (the cost stored for a key is that of its first claimant). Terms' ``flat``, ``result``, ``nodes`` and ``active`` are restored from copies kept by the move.
@@ -187,7 +193,7 @@ own). In every round the open term with the highest ``base`` (first on ties) is 
 (at most ``max_candidates``), the optimum with that net forced, if it costs the same as the optimum and has a different set of nodes. If there is more
 than one candidate, each is evaluated by temporarily making its nodes available and summing, over the open terms that share one of its nets, the
 reduction of their ``base``; the candidate with the largest reduction (the optimum on ties) is fixed (``claim``). ``base`` of the affected open terms is recomputed.
-With fusion enabled, the fusion moves run afterwards until none is accepted. The result is compared with the stage-1 state and the better one is kept.
+The alternative moves run afterwards until none is accepted. The result is compared with the stage-1 state and the better one is kept.
 
 Genetic algorithm
 -----------------
@@ -210,8 +216,9 @@ program over the lattice builds them, keeping per set of tensors (``Genetic::Can
 
 The descent's factorization and the optimum of the term on its own are always candidates. A candidate of the enumeration keeps its tree as an
 evaluation sequence; ``materialize`` turns that of the winner into the result and nodes of the term.
-*State*: one candidate per term plus one flag per fusion group; its cost sums the private costs of the terms that are in the selected state of
-their group and the cost of every shared node that one of them uses. ``Tally`` holds the use counts, so that exchanging the candidate of one term
+*State*: one candidate per term plus one flag per alternative; its cost sums the private costs of the terms that are active given the flags and
+the cost of every shared node that one of them uses. ``normalize`` gives up flags that conflict with an earlier one or lie inside an alternative
+that is not selected, so that equal states have equal genomes. ``Tally`` holds the use counts, so that exchanging the candidate of one term
 costs the size of the two candidates.
 
 *Initial states*: the results of the sequential optimization, the default coordinate descent and progressive freezing (``initial_states``), the
@@ -219,7 +226,7 @@ costs the size of the two candidates.
 
 *Generation*: parents are chosen by tournament. ``Linked`` crossover takes the genes of all terms whose costliest shared node in the second
 parent is the same from the same parent. A mutation makes a random number of changes, each either a *block* change (all terms that can compute a
-random shared node take their best candidate with, or without, it) or a change of one term or group flag. With ``Blocks`` and ``Beam`` a changed
+random shared node take their best candidate with, or without, it) or a change of one term or alternative flag (selecting one gives up those in conflict). With ``Blocks`` and ``Beam`` a changed
 term may also run the single-term DP against what the others use and add the result to its candidates. A child may be improved by *local search*:
 best responses term by term, and switching single shared nodes on or off in all terms, which finds what needs several terms to change at once.
 Parents and children are sorted by cost (ties by genes), duplicates removed, and the next generation consists of the best states except for
@@ -241,14 +248,14 @@ Ties are broken explicitly where the order of a container would otherwise matter
 Termination
 -----------
 
-Block and fusion moves, and the switches of guarded sweeps, are accepted only if the total strictly drops (annealing: with the probabilities above, bounded by its schedule followed by
+Block and alternative moves, and the switches of guarded sweeps, are accepted only if the total strictly drops (annealing: with the probabilities above, bounded by its schedule followed by
 monotone sweeps). The total is a non-negative integer, so the number of accepted changes is finite. Sweeps are in addition limited by ``max_iterations``; ``repair`` has a
 guard against non-termination.
 
 Scaling
 -------
 
-Notation: :math:`T` terms, at most :math:`n` tensors in a term, :math:`G` fusion groups, :math:`B` shared subnetworks (block candidates).
+Notation: :math:`T` terms, at most :math:`n` tensors in a term, :math:`G` alternatives (e.g. fusion groups), :math:`B` shared subnetworks (block candidates).
 These are upper bounds derived from the algorithm, not measurements; actual runtimes depend on how much repairing a move triggers.
 
 * One run of the single-term DP over :math:`n` tensors enumerates the bipartitions of all subsets, :math:`O(3^n)` cost evaluations (each a pool

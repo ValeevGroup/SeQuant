@@ -283,9 +283,9 @@ struct GlobalOptimizationReport {
   std::size_t generations = 0;
   /// Number of accepted block moves (included in n_changed)
   std::size_t n_block_moves = 0;
-  /// Number of groups of terms that are fused in the result (see
-  /// GlobalOptimizationOptions::fuse_permuted_terms) and the number of fusions
-  /// or splits that were made (included in n_changed)
+  /// Number of alternatives (see
+  /// GlobalOptimizationOptions::fuse_permuted_terms) that the result uses and
+  /// the number of times one was selected or given up (included in n_changed)
   std::size_t n_fused_groups = 0;
   std::size_t n_fusion_moves = 0;
   /// The baselines: what the terms cost if each is optimized on its own,

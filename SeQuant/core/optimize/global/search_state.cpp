@@ -277,13 +277,27 @@ void SearchState::rollback(const cost_t& old_total) {
   total_ = old_total;
 }
 
-bool SearchState::fusion_move(FusionGroup& group) {
-  // Whether the group is fused is whether its fused term is active
-  const bool fused = s_.terms[group.fused].active;
-  const std::vector<std::size_t> from =
-      fused ? std::vector<std::size_t>{group.fused} : group.members;
-  const std::vector<std::size_t> to =
-      fused ? group.members : std::vector<std::size_t>{group.fused};
+bool SearchState::alternative_move(std::size_t a) {
+  const bool give_up = selected(a);
+  std::vector<std::size_t> flips{a};
+  if (!give_up)
+    for (std::size_t other : s_.alternatives[a].conflicts)
+      if (selected(other)) flips.push_back(other);
+  std::vector<std::size_t> affected;
+  for (std::size_t f : flips) {
+    const auto& terms = s_.alternatives[f].affects;
+    affected.insert(affected.end(), terms.begin(), terms.end());
+  }
+  sort_unique(affected);
+  const auto chosen = [&](std::size_t b) {
+    return selected(b) != (std::ranges::find(flips, b) != flips.end());
+  };
+  std::vector<std::size_t> from, to;
+  for (std::size_t ti : affected)
+    if (const Term& t = s_.terms[ti]; t.active != is_live(t, chosen))
+      (t.active ? from : to).push_back(ti);
+  // nothing changes if the alternative is inside one that is not selected
+  if (from.empty() && to.empty()) return false;
 
   const cost_t old_total = total_;
   start_journal();
@@ -307,15 +321,12 @@ bool SearchState::fusion_move(FusionGroup& group) {
       Term& t = s_.terms[ti];
       for (const Key& k : release(t)) worklist.push_back(k);
       unindex_term(ti);
-      t.flat_saved = std::move(t.flat);
-      t.flat = nullptr;
-      t.active = false;
-      t.nodes.clear();
+      set_active(t, false);
     }
     for (std::size_t ti : to) {
       Term& t = s_.terms[ti];
-      t.flat = t.flat_saved;
-      t.active = true;
+      set_active(t, true);
+      if (!t.flat) continue;
       optimize_term(t);
       index_term(ti);
       claim(t);

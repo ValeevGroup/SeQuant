@@ -136,7 +136,8 @@ std::optional<PermutationSum> as_permutation_sum(const ExprPtr& expr) {
 /// placeholder tensors whose own structure is collected recursively.
 class Collector {
  public:
-  Collector(Structure& s, bool fuse) : s_(s), fuse_(fuse) {}
+  Collector(Structure& s, const GlobalOptimizationOptions& options)
+      : s_(s), fuse_(options.fuse_permuted_terms) {}
 
   std::size_t collect(const ExprPtr& expr, const IndexSet& externals) {
     const std::size_t me = s_.nodes.size();
@@ -147,38 +148,7 @@ class Collector {
         const std::size_t c = collect(summand, externals);
         s_.nodes[me].children.push_back(c);
       }
-      if (fuse_) {
-        // The fused terms are alternatives to the terms they replace; they take
-        // part in the result once they are switched on
-        // The summands may have been factorized already; what is searched are
-        // the flat products of tensors
-        std::vector<ExprPtr> flat_summands;
-        const Sum& sum = expr->as<Sum>();
-        for (std::size_t k = 0; k < sum.size(); ++k) {
-          const Node& child = s_.nodes[s_.nodes[me].children[k]];
-          const bool flat = child.kind == Node::Kind::Term &&
-                            s_.terms[child.term].sub_labels.empty();
-          flat_summands.push_back(flat ? s_.terms[child.term].result
-                                       : sum.summand(k));
-        }
-        for (PermutedTermGroup& g :
-             find_permuted_term_groups(ex<Sum>(std::move(flat_summands)))) {
-          FusionGroup group;
-          for (std::size_t t : g.terms) {
-            const Node& member = s_.nodes[s_.nodes[me].children[t]];
-            SEQUANT_ASSERT(member.kind == Node::Kind::Term);
-            group.members.push_back(member.term);
-          }
-          const std::size_t c = collect(g.fused, externals);
-          s_.nodes[me].children.push_back(c);
-          group.fused = s_.nodes[c].term;
-          Term& fused = s_.terms[group.fused];
-          fused.flat_saved = std::move(fused.flat);
-          fused.flat = nullptr;
-          fused.active = false;
-          s_.groups.push_back(std::move(group));
-        }
-      }
+      if (alternatives()) add_alternatives(me, expr, externals);
     } else if (expr->is<Product>()) {
       s_.nodes[me].kind = Node::Kind::Term;
       s_.nodes[me].term = s_.terms.size();
@@ -208,7 +178,7 @@ class Collector {
       ExprPtr product = ex<Product>(Product{
           prefactor, factors.begin(), factors.end(), Product::Flatten::No});
       term.result = product;
-      if (n_tensors >= (fuse_ ? 2 : 3)) term.flat = product;
+      if (n_tensors >= min_tensors()) term.flat = product;
       // The sum factors are collected last: this may grow s_.terms
       std::vector<std::size_t> children;
       for (std::size_t i = 0; i < subs.size(); ++i) {
@@ -218,7 +188,7 @@ class Collector {
         children.push_back(collect(subs[i].second, kept));
       }
       s_.nodes[me].children = std::move(children);
-      if (subs.empty() && n_tensors < (fuse_ ? 2 : 3))
+      if (subs.empty() && n_tensors < min_tensors())
         s_.terms[term_idx].result = expr;
     } else {
       s_.nodes[me].kind = Node::Kind::Other;
@@ -228,6 +198,63 @@ class Collector {
   }
 
  private:
+  bool alternatives() const { return fuse_; }
+  /// With alternatives single contractions count too, as they may be shared
+  /// with a replacement or what is in one
+  std::size_t min_tensors() const { return alternatives() ? 2 : 3; }
+
+  /// The alternatives for the summands of the sum \p expr with the node \p me.
+  /// The replacements become further summands, whose terms take part in the
+  /// result once their alternative is selected
+  void add_alternatives(std::size_t me, const ExprPtr& expr,
+                        const IndexSet& externals) {
+    // The summands may have been factorized already; what is searched are
+    // the flat products of tensors
+    std::vector<ExprPtr> flat_summands;
+    const Sum& sum = expr->as<Sum>();
+    for (std::size_t k = 0; k < sum.size(); ++k) {
+      const Node& child = s_.nodes[s_.nodes[me].children[k]];
+      const bool flat = child.kind == Node::Kind::Term &&
+                        s_.terms[child.term].sub_labels.empty();
+      flat_summands.push_back(flat ? s_.terms[child.term].result
+                                   : sum.summand(k));
+    }
+    const ExprPtr flat_sum = ex<Sum>(std::move(flat_summands));
+
+    // summand -> the alternatives that replace it
+    std::vector<std::vector<std::size_t>> replaced(sum.size());
+    for (PermutedTermGroup& a : find_permuted_term_groups(flat_sum)) {
+      for (std::size_t k : a.terms)
+        SEQUANT_ASSERT(s_.nodes[s_.nodes[me].children[k]].kind ==
+                       Node::Kind::Term);
+
+      // collecting the replacement may add alternatives of its own sums
+      const std::size_t c = collect(a.fused, externals);
+      s_.nodes[me].children.push_back(c);
+      const std::size_t id = s_.alternatives.size();
+      s_.alternatives.push_back({.replacement = s_.nodes[c].term});
+      for_each_term(c, [&](Term& t) { t.needs.push_back(id); });
+      for (std::size_t k : a.terms) {
+        for_each_term(s_.nodes[me].children[k],
+                      [&](Term& t) { t.unless.push_back(id); });
+        for (std::size_t other : replaced[k]) {
+          s_.alternatives[id].conflicts.push_back(other);
+          s_.alternatives[other].conflicts.push_back(id);
+        }
+        replaced[k].push_back(id);
+      }
+      sort_unique(s_.alternatives[id].conflicts);
+    }
+    for (const auto& ids : replaced)
+      for (std::size_t id : ids) sort_unique(s_.alternatives[id].conflicts);
+  }
+
+  /// Calls \p f with every term of the node \p n and below
+  template <typename F>
+  void for_each_term(std::size_t n, F&& f) {
+    if (s_.nodes[n].kind == Node::Kind::Term) f(s_.terms[s_.nodes[n].term]);
+    for (std::size_t c : s_.nodes[n].children) for_each_term(c, f);
+  }
   void flatten(const ExprPtr& expr, container::svector<ExprPtr>& tensors,
                container::svector<ExprPtr>& scalars,
                std::vector<std::pair<std::wstring, ExprPtr>>& subs,
@@ -351,11 +378,19 @@ cost_t sum_cost(const ExprPtr& sum, const Tensor& placeholder,
 
 std::vector<std::size_t> collect_structure(
     Structure& s, const std::vector<ExprPtr>& roots,
-    const std::vector<IndexSet>& externals, bool fuse) {
+    const std::vector<IndexSet>& externals,
+    const GlobalOptimizationOptions& options) {
   std::vector<std::size_t> root_nodes;
-  Collector collector(s, fuse);
+  Collector collector(s, options);
   for (std::size_t i = 0; i < roots.size(); ++i)
     root_nodes.push_back(collector.collect(roots[i], externals[i]));
+  // no alternative is selected yet
+  for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
+    Term& t = s.terms[ti];
+    for (const auto* ids : {&t.needs, &t.unless})
+      for (std::size_t a : *ids) s.alternatives[a].affects.push_back(ti);
+    if (!t.needs.empty()) set_active(t, false);
+  }
   return root_nodes;
 }
 

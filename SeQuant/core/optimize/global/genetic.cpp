@@ -10,7 +10,7 @@ namespace sequant::opt::detail::global {
 
 namespace {
 
-/// One candidate per term, followed by one flag per fusion group (1: fused)
+/// One candidate per term, followed by one flag per alternative (1: selected)
 using Genome = std::vector<std::uint32_t>;
 
 struct Individual {
@@ -78,9 +78,9 @@ bool contains(const Candidate& c, std::uint32_t id) {
 
 // Genetic algorithm after A. Engels-Putzka and M. Hanrath, J. Chem. Phys.
 // 134, 124106 (2011), doi:10.1063/1.3561739, Sec. III D. A state picks one
-// of the candidate factorizations of every term. A fusion group is one more
-// gene: whether it is fused. Terms of the side of a group that is not selected
-// do not take part in the cost.
+// of the candidate factorizations of every term. An alternative (e.g. fusion
+// of some terms) is one more gene: whether it is selected. Terms that are not
+// part of the result then do not take part in the cost.
 class Evolution {
  public:
   Evolution(SearchState& state, const Genetic& method, std::mt19937_64& rng)
@@ -90,13 +90,14 @@ class Evolution {
         s_(state.structure()),
         start_(std::chrono::steady_clock::now()),
         tally_(table_) {
-    // Terms that can take part: the active ones and those of the other side
-    // of a fusion group
+    // Terms that can take part: the active ones and those that an alternative
+    // activates
     for (std::size_t ti = 0; ti < s_.terms.size(); ++ti)
       if (s_.terms[ti].flat || s_.terms[ti].flat_saved) terms_.push_back(ti);
     n_ = terms_.size();
-    n_groups_ = s_.groups.size();
-    assign_groups();
+    n_alt_ = s_.alternatives.size();
+    position_.assign(s_.terms.size(), n_);
+    for (std::size_t k = 0; k < n_; ++k) position_[terms_[k]] = k;
     cands_.resize(s_.terms.size());
     own_.assign(s_.terms.size(), 0);
     add_initial_candidates();
@@ -151,26 +152,19 @@ class Evolution {
 
   /// Sets the terms to the state \p genes
   void apply(const Genome& genes) {
-    for (std::size_t k = 0; k < n_; ++k) {
-      Term& t = s_.terms[terms_[k]];
-      if (in_state(genes, k)) {
-        if (!t.active) {
-          t.flat = t.flat_saved;
-          t.active = true;
-        }
-        const Candidate& c = cands_[terms_[k]][genes[k]];
-        if (c.result) {
-          t.result = c.result;
-          t.nodes = c.nodes;
-        } else {
-          const TermLattice lattice = state_.lattice(t);
-          materialize(t, c.sequence, lattice, state_.pool());
-        }
-      } else if (t.active) {
-        t.flat_saved = std::move(t.flat);
-        t.flat = nullptr;
-        t.active = false;
-        t.nodes.clear();
+    const auto selected = [&](std::size_t a) { return genes[n_ + a] != 0; };
+    for (std::size_t ti = 0; ti < s_.terms.size(); ++ti) {
+      Term& t = s_.terms[ti];
+      set_active(t, is_live(t, selected));
+      const std::size_t k = position_[ti];
+      if (k == n_ || !t.active) continue;
+      const Candidate& c = cands_[ti][genes[k]];
+      if (c.result) {
+        t.result = c.result;
+        t.nodes = c.nodes;
+      } else {
+        const TermLattice lattice = state_.lattice(t);
+        materialize(t, c.sequence, lattice, state_.pool());
       }
     }
   }
@@ -185,29 +179,6 @@ class Evolution {
   }
 
  private:
-  static constexpr std::size_t no_group =
-      std::numeric_limits<std::size_t>::max();
-
-  void assign_groups() {
-    group_of_.assign(n_, no_group);
-    is_fused_side_.assign(n_, false);
-    // terms_ is ascending
-    const auto position = [&](std::size_t ti) -> std::optional<std::size_t> {
-      const auto it = std::ranges::lower_bound(terms_, ti);
-      if (it == terms_.end() || *it != ti) return std::nullopt;
-      return it - terms_.begin();
-    };
-    for (std::size_t gi = 0; gi < n_groups_; ++gi) {
-      const FusionGroup& group = s_.groups[gi];
-      if (const auto k = position(group.fused)) {
-        group_of_[*k] = gi;
-        is_fused_side_[*k] = true;
-      }
-      for (const std::size_t member : group.members)
-        if (const auto k = position(member)) group_of_[*k] = gi;
-    }
-  }
-
   /// The shared subnetworks for term \p ti
   const SharedNets& nets_of(std::size_t ti) const {
     return state_.share() ? nets_ : own_nets_[ti];
@@ -302,9 +273,9 @@ class Evolution {
 
   /// The state of the terms as they are
   Individual snapshot() {
-    Genome g(n_ + n_groups_, 0);
-    for (std::size_t gi = 0; gi < n_groups_; ++gi)
-      g[n_ + gi] = s_.terms[s_.groups[gi].fused].active ? 1 : 0;
+    Genome g(n_ + n_alt_, 0);
+    for (std::size_t a = 0; a < n_alt_; ++a)
+      g[n_ + a] = state_.selected(a) ? 1 : 0;
     for (std::size_t k = 0; k < n_; ++k)
       g[k] = in_state(g, k) ? add_candidate(k, s_.terms[terms_[k]])
                             : own_[terms_[k]];
@@ -312,8 +283,42 @@ class Evolution {
   }
 
   bool in_state(const Genome& g, std::size_t k) const {
-    return group_of_[k] == no_group ||
-           (g[n_ + group_of_[k]] == 1) == is_fused_side_[k];
+    return is_live(s_.terms[terms_[k]],
+                   [&](std::size_t a) { return g[n_ + a] != 0; });
+  }
+
+  /// Gives up the alternatives of \p g that conflict with one before them and
+  /// those inside an alternative that is not selected, so that states that mean
+  /// the same are equal
+  void normalize(Genome& g) const {
+    for (std::size_t a = 0; a < n_alt_; ++a)
+      if (g[n_ + a])
+        for (std::size_t other : s_.alternatives[a].conflicts)
+          if (other > a) g[n_ + other] = 0;
+    // an alternative comes before the one it is inside of
+    for (std::size_t a = n_alt_; a-- > 0;)
+      if (g[n_ + a] && !is_live(s_.terms[s_.alternatives[a].replacement],
+                                [&](std::size_t b) { return g[n_ + b] != 0; }))
+        g[n_ + a] = 0;
+  }
+
+  /// Selects alternative \p a in \p g (giving up those in conflict with it) or
+  /// gives it up, keeping the tally
+  void toggle(Genome& g, std::size_t a) {
+    std::vector<std::size_t> flips{a};
+    if (!g[n_ + a])
+      for (std::size_t other : s_.alternatives[a].conflicts)
+        if (g[n_ + other]) flips.push_back(other);
+    std::vector<std::size_t> affected;
+    for (std::size_t f : flips)
+      for (std::size_t ti : s_.alternatives[f].affects)
+        if (position_[ti] != n_) affected.push_back(position_[ti]);
+    sort_unique(affected);
+    for (std::size_t k : affected)
+      if (in_state(g, k)) tally_.remove(candidate(g, k));
+    for (std::size_t f : flips) g[n_ + f] = 1 - g[n_ + f];
+    for (std::size_t k : affected)
+      if (in_state(g, k)) tally_.add(candidate(g, k));
   }
 
   const Candidate& candidate(const Genome& g, std::size_t k) const {
@@ -328,6 +333,7 @@ class Evolution {
   }
 
   Individual make(Genome g) {
+    normalize(g);
     // states that differ only in the genes of unselected terms are the same;
     // a term that gets selected starts from its own optimum
     for (std::size_t k = 0; k < n_; ++k)
@@ -462,10 +468,9 @@ class Evolution {
           continue;
         }
       }
-      const std::size_t k = pick(n_ + n_groups_);
+      const std::size_t k = pick(n_ + n_alt_);
       if (k >= n_) {
-        g[k] = 1 - g[k];
-        count(g);
+        toggle(g, k - n_);
       } else if (coin(0.5)) {
         set(g, k, static_cast<std::uint32_t>(pick(cands_[terms_[k]].size())));
       } else if (complete || coin(0.5)) {
@@ -510,11 +515,12 @@ class Evolution {
   }
 
   Genome random_genome() {
-    Genome g(n_ + n_groups_);
+    Genome g(n_ + n_alt_);
     for (std::size_t k = 0; k < n_; ++k)
       g[k] = static_cast<std::uint32_t>(pick(cands_[terms_[k]].size()));
-    for (std::size_t gi = 0; gi < n_groups_; ++gi)
-      g[n_ + gi] = static_cast<std::uint32_t>(pick(2));
+    for (std::size_t a = 0; a < n_alt_; ++a)
+      g[n_ + a] = static_cast<std::uint32_t>(pick(2));
+    normalize(g);
     return g;
   }
 
@@ -565,11 +571,11 @@ class Evolution {
   }
 
   Genome crossover(const Genome& a, const Genome& b) {
-    Genome child(n_ + n_groups_);
+    Genome child(n_ + n_alt_);
     // Linked: whether the terms that use a shared subexpression in b take
     // their gene from there
     std::unordered_map<std::uint32_t, bool> from_b;
-    for (std::size_t k = 0; k < n_ + n_groups_; ++k) {
+    for (std::size_t k = 0; k < n_ + n_alt_; ++k) {
       std::optional<std::uint32_t> lead;
       if (method_.crossover == Genetic::Crossover::Linked && k < n_)
         for (const auto id : candidate(b, k).shared)
@@ -584,6 +590,7 @@ class Evolution {
       }
       child[k] = take_b ? b[k] : a[k];
     }
+    normalize(child);
     return child;
   }
 
@@ -645,14 +652,12 @@ class Evolution {
   std::mt19937_64& rng_;
   Structure& s_;
   const std::chrono::steady_clock::time_point start_;
-  /// The terms that take part, and their number and that of the groups
+  /// The terms that take part, and their number and that of the alternatives
   std::vector<std::size_t> terms_;
   std::size_t n_ = 0;
-  std::size_t n_groups_ = 0;
-  /// The group of a term (as an index into the groups) and whether the term is
-  /// the fused one
-  std::vector<std::size_t> group_of_;
-  std::vector<bool> is_fused_side_;
+  std::size_t n_alt_ = 0;
+  /// term -> its position in terms_ (n_: it takes no part)
+  std::vector<std::size_t> position_;
   /// term -> its candidates
   std::vector<std::vector<Candidate>> cands_;
   /// term -> the position of its optimum on its own in cands_

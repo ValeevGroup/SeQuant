@@ -41,9 +41,11 @@ struct Term {
   IndexSet externals;
   /// What is (re-)factorized; null if the term is left untouched (or inactive)
   ExprPtr flat;
-  /// Whether the term is part of the result. A term that is the fusion of other
-  /// terms is only active while they are not.
+  /// Whether the term is part of the result, see is_live
   bool active = true;
+  /// The alternatives that have to be selected for the term to be part of the
+  /// result, and those of which each takes it out
+  std::vector<std::size_t> needs, unless;
   /// The factorization input of an inactive term
   ExprPtr flat_saved;
   /// The sum factors of the term (in the order of sub_labels) and what it costs
@@ -68,18 +70,42 @@ struct Term {
   std::vector<std::size_t> nets;
 };
 
-/// Terms that can be fused into one (see CoordinateDescent). The group is fused
-/// if the term \c fused is active (and the members are not).
-struct FusionGroup {
-  std::vector<std::size_t> members;
-  std::size_t fused = 0;
+/// A product that can replace some terms of a sum (see SumAlternative). It is
+/// selected if the term \c replacement is active
+struct Alternative {
+  std::size_t replacement = 0;
+  /// The alternatives of the same sum that replace one of the same terms
+  std::vector<std::size_t> conflicts = {};
+  /// The terms that selecting it or giving it up activates or deactivates
+  std::vector<std::size_t> affects = {};
 };
 
 struct Structure {
   std::vector<Node> nodes;
   std::vector<Term> terms;
-  std::vector<FusionGroup> groups;
+  std::vector<Alternative> alternatives;
 };
+
+/// Whether \p t is part of the result if \p selected tells which alternatives
+/// are
+template <typename Selected>
+bool is_live(const Term& t, Selected&& selected) {
+  return std::ranges::all_of(t.needs, selected) &&
+         std::ranges::none_of(t.unless, selected);
+}
+
+/// Takes \p t into the result or out of it
+inline void set_active(Term& t, bool active) {
+  if (t.active == active) return;
+  if (active) {
+    t.flat = t.flat_saved;
+  } else {
+    t.flat_saved = std::move(t.flat);
+    t.flat = nullptr;
+    t.nodes.clear();
+  }
+  t.active = active;
+}
 
 template <typename T>
 void sort_unique(std::vector<T>& v) {
@@ -88,10 +114,12 @@ void sort_unique(std::vector<T>& v) {
 }
 
 /// Flattens \p roots into \p s. \p externals are the external indices of the
-/// roots, one set for each. \returns the node of every root
+/// roots, one set for each. The alternatives that \p options ask for are
+/// collected too, none of them selected. \returns the node of every root
 std::vector<std::size_t> collect_structure(
     Structure& s, const std::vector<ExprPtr>& roots,
-    const std::vector<IndexSet>& externals, bool fuse);
+    const std::vector<IndexSet>& externals,
+    const GlobalOptimizationOptions& options);
 
 /// The cost knobs that \p opts implies for the terms of \p s: as
 /// cost_params(), except that the placeholder of a sum factor is a volatile
@@ -165,10 +193,14 @@ class SearchState {
   /// ownership altered
   void rollback(const cost_t& old_total);
 
-  /// Fuses the terms of \p group into one term (or splits it again) and keeps
-  /// that only if the total cost decreases. \returns whether the move was
-  /// kept
-  bool fusion_move(FusionGroup& group);
+  /// Whether the alternative \p a of the structure is selected
+  bool selected(std::size_t a) const {
+    return s_.terms[s_.alternatives[a].replacement].active;
+  }
+  /// Selects the alternative \p a (giving up those in conflict with it), or
+  /// gives it up, and keeps that only if the total cost decreases. \returns
+  /// whether the move was kept
+  bool alternative_move(std::size_t a);
 
   /// Fills the baselines of the report. Must precede optimize_sequentially
   void report_single_term();

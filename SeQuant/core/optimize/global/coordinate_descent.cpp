@@ -173,9 +173,9 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method,
       ++changed;
       if (guarded) state.save_if_best();
     }
-    // s.groups is empty unless fusion is enabled
-    for (FusionGroup& group : s.groups) {
-      if (state.fusion_move(group)) {
+    // there are none unless fusion or other alternatives are asked for
+    for (std::size_t a = 0; a < s.alternatives.size(); ++a) {
+      if (state.alternative_move(a)) {
         ++changed;
         ++report.n_fusion_moves;
       }

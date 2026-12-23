@@ -170,14 +170,14 @@ class Freezing {
 // provide the starting costs; nothing is computed until a term is fixed.
 void progressive_freeze(SearchState& state, const ProgressiveFreeze& method) {
   Freezing{state, method}.run();
-  // The terms are fixed; now decide which groups are fused, one move at a
-  // time (what is fixed stays as it is, except for what a move re-optimizes).
-  // There are no groups unless fusion is enabled.
+  // The terms are fixed; now decide about the alternatives, one move at a time
+  // (what is fixed stays as it is, except for what a move re-optimizes). There
+  // are none unless fusion or other alternatives are asked for.
   GlobalOptimizationReport& report = state.report();
   for (bool changed = true; changed;) {
     changed = false;
-    for (FusionGroup& group : state.structure().groups)
-      if (state.fusion_move(group)) {
+    for (std::size_t a = 0; a < state.structure().alternatives.size(); ++a)
+      if (state.alternative_move(a)) {
         changed = true;
         ++report.n_changed;
         ++report.n_fusion_moves;
