@@ -956,7 +956,7 @@ void pin_symmetrizer_bases(ExprPtr &expr) {
           tensor._bra_rank() != 1 || tensor._ket_rank() != 1)
         continue;
       const SlotVariances variances = tensor._slot_variances();
-      const Index &bra = tensor._bra()[0], &ket = tensor._ket()[0];
+      const Index bra = tensor._bra()[0], ket = tensor._ket()[0];
       auto pinned_by = [&](const Index &idx, SlotVariance variance,
                            const Index &partner) {
         const auto it = held.find(idx);
