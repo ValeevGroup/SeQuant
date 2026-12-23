@@ -85,7 +85,7 @@ GlobalOptimizationReport optimize_jointly(
   report.n_terms = s.terms.size();
   for (const Term& t : s.terms)
     if (t.flat) ++report.n_refactored;
-  if (options.fuse_permuted_terms)
+  if (options.fuse_permuted_terms || options.rewrite_sum)
     price_sum_factors(s, opts, options.sum_element_cost);
 
   // Stage 1

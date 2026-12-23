@@ -137,7 +137,9 @@ std::optional<PermutationSum> as_permutation_sum(const ExprPtr& expr) {
 class Collector {
  public:
   Collector(Structure& s, const GlobalOptimizationOptions& options)
-      : s_(s), fuse_(options.fuse_permuted_terms) {}
+      : s_(s),
+        fuse_(options.fuse_permuted_terms),
+        rewrite_(options.rewrite_sum) {}
 
   std::size_t collect(const ExprPtr& expr, const IndexSet& externals) {
     const std::size_t me = s_.nodes.size();
@@ -198,7 +200,7 @@ class Collector {
   }
 
  private:
-  bool alternatives() const { return fuse_; }
+  bool alternatives() const { return fuse_ || rewrite_; }
   /// With alternatives single contractions count too, as they may be shared
   /// with a replacement or what is in one
   std::size_t min_tensors() const { return alternatives() ? 2 : 3; }
@@ -221,20 +223,36 @@ class Collector {
     }
     const ExprPtr flat_sum = ex<Sum>(std::move(flat_summands));
 
+    std::vector<SumAlternative> found;
+    if (fuse_)
+      for (PermutedTermGroup& g : find_permuted_term_groups(flat_sum))
+        found.push_back({std::move(g.terms), std::move(g.fused)});
+    if (rewrite_)
+      for (SumAlternative& a : rewrite_(flat_sum, externals))
+        found.push_back(std::move(a));
+
     // summand -> the alternatives that replace it
     std::vector<std::vector<std::size_t>> replaced(sum.size());
-    for (PermutedTermGroup& a : find_permuted_term_groups(flat_sum)) {
-      for (std::size_t k : a.terms)
-        SEQUANT_ASSERT(s_.nodes[s_.nodes[me].children[k]].kind ==
-                       Node::Kind::Term);
+    for (SumAlternative& a : found) {
+      sort_unique(a.summands);
+      if (a.summands.empty() || a.summands.back() >= sum.size() ||
+          !a.replacement || !a.replacement->is<Product>())
+        throw Exception(
+            "optimize: an alternative needs summands of its sum and a product "
+            "that replaces them");
+      for (std::size_t k : a.summands)
+        if (s_.nodes[s_.nodes[me].children[k]].kind != Node::Kind::Term)
+          throw Exception(
+              "optimize: an alternative can only replace summands that are "
+              "products");
 
       // collecting the replacement may add alternatives of its own sums
-      const std::size_t c = collect(a.fused, externals);
+      const std::size_t c = collect(a.replacement, externals);
       s_.nodes[me].children.push_back(c);
       const std::size_t id = s_.alternatives.size();
       s_.alternatives.push_back({.replacement = s_.nodes[c].term});
       for_each_term(c, [&](Term& t) { t.needs.push_back(id); });
-      for (std::size_t k : a.terms) {
+      for (std::size_t k : a.summands) {
         for_each_term(s_.nodes[me].children[k],
                       [&](Term& t) { t.unless.push_back(id); });
         for (std::size_t other : replaced[k]) {
@@ -323,6 +341,7 @@ class Collector {
 
   Structure& s_;
   bool fuse_;
+  const SumRewriter& rewrite_;
 };
 
 /// @returns the predicate of the volatile leaves of \p is_volatile, extended

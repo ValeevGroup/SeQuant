@@ -1,13 +1,17 @@
 #ifndef SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIONS_HPP
 #define SEQUANT_CORE_OPTIMIZE_GLOBAL_OPTIONS_HPP
 
+#include <SeQuant/core/expressions/expr_ptr.hpp>
+#include <SeQuant/core/index.hpp>
 #include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/utility/aggregate.hpp>
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <variant>
+#include <vector>
 
 namespace sequant::opt {
 
@@ -216,6 +220,27 @@ struct Genetic {
 using GlobalMethod =
     std::variant<CoordinateDescent, ProgressiveFreeze, Genetic>;
 
+/// \brief Another way to write some of the summands of a sum, e.g. with a
+/// common factor taken out
+struct SumAlternative {
+  /// Positions of the summands that are replaced; each of them must be a
+  /// product
+  std::vector<std::size_t> summands;
+  /// The product that replaces them. It may have sums as factors: their
+  /// summands are optimized like all other ones
+  ExprPtr replacement;
+};
+
+/// Proposes alternatives for the summands of \p sum, whose external indices are
+/// \p externals. Not every summand is a product (it may be e.g. a bare tensor
+/// or a constant), and only products can be replaced. The alternatives may
+/// overlap; the optimization selects those that lower the total cost, no two of
+/// them for the same summand. It is called for every sum, including those
+/// inside the replacements it returned (so these must be smaller than what they
+/// replace).
+using SumRewriter = std::function<std::vector<SumAlternative>(
+    const ExprPtr& sum, const IndexSet& externals)>;
+
 /// \brief Options of the joint optimization of several expressions.
 ///
 /// Set OptimizeOptions::global to jointly optimize the factorization of the
@@ -263,6 +288,11 @@ struct GlobalOptimizationOptions {
   /// account for the cost of the terms (otherwise they are left untouched like
   /// single tensors).
   bool fuse_permuted_terms = false;
+  /// A source of further alternatives for the summands of every sum, which the
+  /// method decides about as it does about fusion (see SumRewriter, and
+  /// fuse_permuted_terms, which is one built-in source). The result is
+  /// expressed with the replacements that are selected.
+  SumRewriter rewrite_sum = {};
 };
 
 /// The costs are exact, in units of the objective function.
@@ -283,9 +313,9 @@ struct GlobalOptimizationReport {
   std::size_t generations = 0;
   /// Number of accepted block moves (included in n_changed)
   std::size_t n_block_moves = 0;
-  /// Number of alternatives (see
-  /// GlobalOptimizationOptions::fuse_permuted_terms) that the result uses and
-  /// the number of times one was selected or given up (included in n_changed)
+  /// Number of alternatives (see GlobalOptimizationOptions::fuse_permuted_terms
+  /// and rewrite_sum) that the result uses and the number of times one was
+  /// selected or given up (included in n_changed)
   std::size_t n_fused_groups = 0;
   std::size_t n_fusion_moves = 0;
   /// The baselines: what the terms cost if each is optimized on its own,

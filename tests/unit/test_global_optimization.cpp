@@ -90,6 +90,43 @@ sequant::opt::GlobalOptimizationReport optimize_jointly(
     roots[i] = optimized.results.at(i).expression();
   return optimized.global.value();
 }
+
+/// A naive factorization of common factors, to test the alternatives of the
+/// global optimization with: every two products of a sum that share a tensor,
+/// `a b + a c -> a (b + c)`
+std::vector<sequant::opt::SumAlternative> factor_pairs(
+    const sequant::ExprPtr& sum, const sequant::IndexSet&) {
+  using namespace sequant;
+  const auto& summands = sum->as<Sum>().summands();
+  const auto rest_of = [](const Product& p, std::size_t without) {
+    std::vector<ExprPtr> factors;
+    for (std::size_t k = 0; k < p.factors().size(); ++k)
+      if (k != without) factors.push_back(p.factor(k)->clone());
+    if (factors.size() == 1 && p.scalar() == 1) return factors.front();
+    return ex<Product>(p.scalar(), factors.begin(), factors.end(),
+                       Product::Flatten::No);
+  };
+  std::vector<opt::SumAlternative> result;
+  for (std::size_t i = 0; i < summands.size(); ++i)
+    for (std::size_t j = i + 1; j < summands.size(); ++j) {
+      if (!summands[i]->is<Product>() || !summands[j]->is<Product>()) continue;
+      const auto& a = summands[i]->as<Product>();
+      const auto& b = summands[j]->as<Product>();
+      for (std::size_t x = 0; x < a.factors().size(); ++x)
+        for (std::size_t y = 0; y < b.factors().size(); ++y) {
+          if (!a.factor(x)->is<Tensor>() || *a.factor(x) != *b.factor(y))
+            continue;
+          if (a.factors().size() < 2 || b.factors().size() < 2) continue;
+          std::vector<ExprPtr> factors{
+              a.factor(x)->clone(),
+              ex<Sum>(ExprPtrList{rest_of(a, x), rest_of(b, y)})};
+          result.push_back({{i, j},
+                            ex<Product>(1, factors.begin(), factors.end(),
+                                        Product::Flatten::No)});
+        }
+    }
+  return result;
+}
 }  // namespace
 
 TEST_CASE("objective function properties", "[optimize][global]") {
@@ -909,5 +946,73 @@ TEST_CASE("candidate spaces of the genetic algorithm", "[optimize][global]") {
       REQUIRE(report.cost_global.convert_to<std::size_t>() == best);
     }
     REQUIRE(descent_missed > 0);
+  }
+}
+
+TEST_CASE("alternatives from a sum rewriter", "[optimize][global]") {
+  using namespace sequant;
+  const std::vector<opt::GlobalMethod> methods{
+      opt::CoordinateDescent{}, opt::ProgressiveFreeze{},
+      opt::Genetic{.seed = 1},
+      // only the genetic operators can select anything here
+      opt::Genetic{.initial_states = {.coordinate_descent = false,
+                                      .progressive_freeze = false},
+                   .polish = false,
+                   .seed = 1}};
+  struct Case {
+    std::wstring input;
+    std::size_t n_selected;
+  };
+  const std::vector<Case> cases{
+      // one common factor
+      {L"A{a1;a3} B{a3;a2} + A{a1;a3} C{a3;a2}", 1},
+      // two factorizations of the first summand that exclude each other
+      {L"A{a1;a3} B{a3;a2} + A{a1;a3} C{a3;a2} + D{a1;a3} B{a3;a2}", 1},
+      // a common factor inside the sum of a factorization
+      {L"A{a1;a3} B{a3;a4} C{a4;a2} + A{a1;a3} B{a3;a4} D{a4;a2}", 2}};
+  for (const auto& [input, n_selected] : cases)
+    for (const auto& method : methods) {
+      CAPTURE(toUtf8(input), method.index());
+      const ExprPtr expr = deserialize(input);
+      std::vector<ExprPtr> without{expr->clone()}, with{expr->clone()};
+      OptimizeOptions opts = global_options();
+      opts.idx_to_extent = [](const Index&) -> std::size_t { return 100; };
+      opts.global->method = method;
+      opts.global->sum_element_cost = 1;
+      // a source without proposals: the same costs are counted as below
+      opts.global->rewrite_sum = [](const ExprPtr&, const IndexSet&) {
+        return std::vector<opt::SumAlternative>{};
+      };
+      const auto before = optimize_jointly(without, opts);
+      opts.global->rewrite_sum = factor_pairs;
+      const auto after = optimize_jointly(with, opts);
+      REQUIRE(after.cost_global < before.cost_global);
+      // the nested one may or may not be worth selecting with the outer one
+      REQUIRE(after.n_fused_groups >= 1);
+      REQUIRE(after.n_fused_groups <= n_selected);
+      ExprPtr difference = with[0] - expr->clone();
+      expand(difference);
+      simplify(difference);
+      REQUIRE(difference == ex<Constant>(0));
+    }
+}
+
+TEST_CASE("alternatives that cannot be applied are rejected",
+          "[optimize][global]") {
+  using namespace sequant;
+  const ExprPtr expr = deserialize(L"A{a1;a3} B{a3;a2} + C{a1;a2}");
+  const ExprPtr replacement = deserialize(L"A{a1;a3} B{a3;a2}");
+  // no summand, one that is not there, one that is a bare tensor, no product
+  for (const opt::SumAlternative& bad :
+       {opt::SumAlternative{{}, replacement},
+        opt::SumAlternative{{2}, replacement},
+        opt::SumAlternative{{1}, replacement},
+        opt::SumAlternative{{0}, deserialize(L"C{a1;a2}")}}) {
+    std::vector<ExprPtr> roots{expr->clone()};
+    OptimizeOptions opts = global_options();
+    opts.global->rewrite_sum = [&bad](const ExprPtr&, const IndexSet&) {
+      return std::vector<opt::SumAlternative>{bad};
+    };
+    REQUIRE_THROWS_AS(optimize_jointly(roots, opts), sequant::Exception);
   }
 }

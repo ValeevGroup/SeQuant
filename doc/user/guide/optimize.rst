@@ -230,7 +230,26 @@ and :math:`c_{\mathrm{sum}}` = ``GlobalOptimizationOptions::sum_element_cost`` (
 operation of the objective. Index orders of one tensor count once, so symmetrizing one tensor is cheaper than adding different tensors. Equal
 sums are paid for once, whatever their indices are called. The default is an estimate from a single measurement (throughput of a matrix
 multiplication against that of a permuted accumulation) and depends on the hardware and the objective function; adjust it if the cost of
-additions is under- or overestimated. The charge only applies if fusion is enabled.
+additions is under- or overestimated. The charge only applies if fusion is enabled or ``rewrite_sum`` is set.
+
+Other alternatives for the summands
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Fusion is one built-in way of writing several summands as one product. ``GlobalOptimizationOptions::rewrite_sum``
+(:type:`sequant::opt::SumRewriter`) adds further ones, such as taking out a common factor, :math:`A B + A C \to A (B + C)`. SeQuant does not
+provide such a factorization itself. The function is called for every sum, including those inside the replacements it proposes, and returns any
+number of :class:`sequant::opt::SumAlternative`: the positions of the summands to replace and the product that replaces them. It may propose
+alternatives that overlap; of those that replace the same summand at most one is selected. The optimization methods decide about them as about
+fusion, and the result contains the replacements that lower the total cost.
+
+- A replacement must be a product and the summands it replaces must be products.
+- A factorization of more than two summands has to be proposed as such: replacements are not offered to the function together with the other
+  summands of the sum they were proposed for.
+- ``CoordinateDescent`` and ``ProgressiveFreeze`` select one alternative at a time and keep it if the total cost drops, so a gain that needs two
+  selections at once is found by ``Genetic`` only.
+- Two sums that are equal up to the names of their indices count as the same intermediate only if both are sums of one tensor in different index
+  orders.
+- With alternatives, products of two tensors are optimized (and counted in the report) as well.
 
 Cost of the optimization
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -242,4 +261,4 @@ exponential in the number of tensors of one term (as for :func:`sequant::optimiz
 :math:`B` shared subnetworks and :math:`G` fusion groups, as an upper bound (see :doc:`/developer/global_optimization` for the derivation; it is
 not a measurement). ``GlobalOptimizationReport`` also gives the cost of single-term optimization without and with common subexpression elimination
 (``cost_single_term``, ``cost_single_term_cse``) as baselines. All costs of the report cover only the summands that there is something to
-choose for (three tensors or more; two or more with fusion), not the whole expression. It lists what was done (sweeps, accepted changes, block and fusion moves, costs before and after).
+choose for (three tensors or more; two or more with fusion or ``rewrite_sum``), not the whole expression. It lists what was done (sweeps, accepted changes, block and fusion moves, costs before and after).

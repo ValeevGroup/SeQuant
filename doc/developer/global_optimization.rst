@@ -12,7 +12,7 @@ Overview
 ``detail::global::optimize_jointly`` proceeds in these steps:
 
 1. **Collect** (``Collector``): the summands of all roots are flattened into *terms* and the nesting of sums and products is recorded in a tree of
-   *nodes*. The *alternatives* for the summands of each sum (fusion) are added as inactive terms.
+   *nodes*. The *alternatives* for the summands of each sum (fusion, ``rewrite_sum``) are added as inactive terms.
 2. **Stage 1**: the terms are optimized one after the other, each against what the previous ones compute; ownership of the nodes is recorded.
 3. **Stage 2**: the selected method improves the choice (coordinate descent, progressive freezing, genetic algorithm).
 4. **Write back**: the roots are rebuilt from the terms (``rebuild``), skipping inactive terms, and the report is filled.
@@ -169,8 +169,8 @@ groups that fail are dropped), and groups are disjoint (a summand is in at most 
 those of the sums inside it, need the alternative and start inactive (``flat_saved`` set, ``flat`` null); the terms of the replaced summands are
 taken out by it. These two conditions are all that nesting and overlap take: an alternative inside another one only has an effect while the outer
 one is selected, and selecting one gives up those in conflict. Fusion is
-the source of alternatives; with it, terms of at least two tensors get a ``flat`` (instead of three) because a replacement can consist of just one
-tensor and a sum. The sum factor of a replacement is a placeholder like any other nested sum; its formation cost is charged per element, summand and distinct
+one source of alternatives, ``GlobalOptimizationOptions::rewrite_sum`` the other; with either, terms of at least two tensors get a ``flat`` (instead of
+three) because a replacement can consist of just one tensor and a sum. The sum factor of a replacement is a placeholder like any other nested sum; its formation cost is charged per element, summand and distinct
 tensor as described in the user guide, appended to the term's nodes under the key of its label.
 
 *Alternative move*: the alternative is selected (giving up the selected ones in conflict) or given up; the affected terms that are no longer
