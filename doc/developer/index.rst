@@ -15,5 +15,6 @@ repeats, the :doc:`User Guide </user/guide/index>`, which covers the public API 
    tnc
    cost_model
    global_optimization
+   fusion
    batched_evaluation
    export

@@ -1,0 +1,166 @@
+Fusion internals
+==================
+
+This page describes how :func:`sequant::opt::fuse` (``SeQuant/core/optimize/fusion.hpp`` and
+``SeQuant/core/optimize/fusion/``) works. What it does and how to use it is described in :doc:`/user/guide/fusion`.
+
+The problem
+-------------
+
+Every term of a sum is a number (times variables, times a symmetrizer) times a binary tree of tensors, its *evaluation
+order*. Its root contracts two values, the *operands* :math:`L` and :math:`R`. Fusion picks for every term at most one of
+the two as the common *factor* :math:`F` and replaces all terms that picked the same factor by the single product
+:math:`F (R_1 + R_2 + \dots)`. The tree below each operand stays as it is.
+
+With :math:`C_t` the cost of the root contraction of term :math:`t`, :math:`C_F = C_t` that of contracting :math:`F`
+with the sum, and :math:`a_{t}` the cost of adding the other operand of :math:`t` to that sum, the cost to minimize is
+
+.. math::
+
+   \sum_{F \text{ taken out}} C_F \; + \sum_{t \text{ fused}} a_t \; + \sum_{t \text{ not fused}} C_t .
+
+Throughout, the running example is
+
+.. math::
+
+   A_{i a} B_{a j} + A_{i b} C_{b j} + D_{i a} B_{a j} + D_{i c} C_{c j} .
+
+Steps
+-------
+
+``fusion::make_term`` splits each summand into coefficient and evaluation order; a flat product is read from left to
+right, as ``binarize`` does. Then, repeatedly:
+
+1. build the fusion graph of the sum (``make_fusion_graph``),
+2. choose the factors (``choose_fusions``),
+3. replace every group of terms by one term, whose second operand is a new sum (``SumPool``),
+
+until no factor pays off. Finally the sums formed are fused the same way, each once, and the expression is written out.
+
+When are two factors the same?
+--------------------------------
+
+``ValueTable`` assigns equal ids to equal values. A value is identified by
+
+- the canonical graph of the tensor network of *all* its tensors (``TensorNetwork::canonicalize_slots``), which makes the
+  names of dummy indices and the permutational symmetries irrelevant; the phase this implies is kept alongside;
+- the ids of its two operands, so that :math:`(AB)C` and :math:`A(BC)` differ: fusing them would change the order of
+  contraction of one of them;
+- the kinds of slot (bra, ket, aux, proto) of its open indices;
+- a distinct color per external index, so that :math:`A_{ia}` with :math:`i` external never matches :math:`A_{ja}` with
+  :math:`j` external. Indices that are contracted with the rest of the term are interchangeable.
+
+Terms may only be added if their *residuals*, the other operands, have the same open indices. A vertex of the fusion
+graph is therefore a factor *together with* the interface of its residual: which of the factor's slots it contracts and
+in which kind of slot, and which externals it carries on its own.
+
+The fusion graph
+------------------
+
+Vertices are factors and every term is an edge between its two operands. In the running example:
+
+.. code-block:: none
+
+   A ------ B
+     \    /
+       \/          four vertices A, D, B, C
+       /\          four edges, one per term
+     /    \
+   D ------ C
+
+A choice of factors assigns every edge to one of its ends or to neither, so two groups can never claim the same term.
+The idea of this graph is taken from the optimizer of `Gristmill <https://github.com/DrudgeCAS/gristmill>`_ (J. Zhao,
+with G. E. Scuseria); since the order of contraction is fixed here, every term is exactly one edge, and no maximal
+bicliques have to be enumerated. The same covering problem is known for polynomials as the extraction of kernels, see
+A. Hosangadi, F. Fallah, R. Kastner, *IEEE Trans. Comput.-Aided Des.* **25** (10), 2006. Operation minimization of tensor
+contraction expressions, including pairwise factorization, was studied by A. Hartono et al., ICCS 2005,
+`doi:10.1007/11428831_20 <https://doi.org/10.1007/11428831_20>`_.
+
+Choosing the factors as a minimum cut
+---------------------------------------
+
+Let :math:`y_F \in \{0, 1\}` say whether :math:`F` is taken out. An edge between :math:`u` and :math:`v` then costs
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`y_u, y_v`
+     - 0, 0
+     - 1, 0
+     - 0, 1
+     - 1, 1
+   * - cost
+     - :math:`C`
+     - :math:`a_u`
+     - :math:`a_v`
+     - :math:`\min(a_u, a_v)`
+
+and every vertex taken out costs :math:`C_F` once. Here :math:`a_u \le C` may be assumed: a term whose summand would
+cost more than the term itself is simply left unfused.
+
+A function of binary variables that is a sum of such pairwise terms can be minimized as a minimum s-t cut if each term
+is submodular, :math:`f(0,0) + f(1,1) \le f(0,1) + f(1,0)`. Here it is the opposite,
+:math:`C + \min(a_u, a_v) \ge a_u + a_v`. But if the graph is *bipartite*, the variables of one of its two parts can be
+replaced by their complements, which swaps the two sides of the inequality. Hence bipartite components are solved
+exactly in polynomial time: for a vertex of the first part "taken out" means "on the sink side of the cut", for the
+other part "on the source side". See J.-C. Picard, H. D. Ratliff, *Networks* **5**, 357 (1975),
+`doi:10.1002/net.3230050405 <https://doi.org/10.1002/net.3230050405>`_ and V. Kolmogorov, R. Zabih, *IEEE Trans.
+Pattern Anal. Mach. Intell.* **26**, 147 (2004),
+`doi:10.1109/TPAMI.2004.1262177 <https://doi.org/10.1109/TPAMI.2004.1262177>`_. The maximum flow is found with the
+algorithm of E. A. Dinic, *Soviet Math. Dokl.* **11**, 1277 (1970).
+
+The graph is bipartite whenever the two operands of every term have different interfaces, which is the usual case for
+terms with external indices. Components that are not bipartite, which mostly arise from scalar expressions, are solved
+by enumeration if small and greedily otherwise; ``FusionStats::inexact_components`` counts the latter.
+
+Since :math:`C_F = C_t`, taking a factor out of a single term never pays, and the cut never does. A group is replaced
+only if it is cheaper under the full price of forming the sum, which also charges every distinct tensor.
+
+In the running example, taking out :math:`A` and :math:`D` (or, equally well, :math:`B` and :math:`C`) costs
+:math:`2C + 4a` instead of :math:`4C`. Among several optimal choices the cut with the smallest source side is taken,
+which resolves such ties the same way everywhere.
+
+Sums, recursion and products of sums
+--------------------------------------
+
+The first round gives :math:`A (B + C) + D (B + C)`. The two sums are equal, but were formed separately, with different
+names for the summed index. ``SumPool`` brings every sum into a canonical form:
+
+1. canonicalize each summand with the open indices of the sum uniformly colored;
+2. take the orders of the open indices in the summands with the smallest value id as candidates;
+3. for each candidate, color the open indices by their position, canonicalize all summands, add up equal ones and
+   divide all coefficients by the first; keep the smallest of these lists.
+
+Equal lists are one sum, which is then represented by a tensor without symmetry, ``FSum<n>``. Differences in an overall
+factor or sign go into the coefficient of the term. The second round sees two terms with the common operand
+``FSum0`` and gives :math:`(A + D)(B + C)`: a single contraction.
+
+Each round reduces the number of terms, so the process ends. When no factor pays off any more, the summands of every
+sum are fused by the same procedure, with the open indices of the sum as externals.
+
+Writing out the result
+------------------------
+
+A residual is renamed to go with the indices of the factor that is kept, and dummy indices that the two would share are
+replaced by fresh ones. When the placeholder tensors are expanded into their sums, the dummy indices of a sum also have
+to avoid those of the other sums in the same product.
+
+Cost of the algorithm
+-----------------------
+
+Each round canonicalizes a number of networks proportional to the total depth of all trees, and no step compares all
+pairs of terms. The general bound of Dinic's algorithm is :math:`O(V^2 E)`; on fusion graphs it is fast in practice. The
+benchmark ``fuse_random_sum`` (``benchmarks/optimize.cpp``) takes 0.04 s for 1,000, 0.4 s for 10,000 and 4.4 s for
+100,000 terms of two factors, with a peak memory of 0.7 GB (one thread of a 2026 workstation, ``RelWithDebInfo``).
+
+Known limitations
+-------------------
+
+- No look-ahead: the choice of one round does not account for what can be fused within the sums it forms. In particular
+  a product of sums is missed if taking out one side alone does not pay.
+- No term is split. :math:`XX + 2XY + YY = (X+Y)^2` needs :math:`2XY = XY + XY`, which pays off only in the following
+  round, and there are in general many ways to split a coefficient, of which only particular ones make residuals equal.
+  A square that stands on its own could be recognized (its symmetrized coefficient matrix has rank 1); this is not
+  implemented yet.
+- Volatile tensors (see :doc:`cost_model`) are not weighted, and a term whose value is also needed as an intermediate
+  elsewhere is priced as if fusing it saved its contraction.

@@ -15,6 +15,7 @@ generation, canonicalization, cost-based optimization, batching, code generation
    canonicalization
    spin_tracing
    optimize
+   fusion
    batching
    export
    io
