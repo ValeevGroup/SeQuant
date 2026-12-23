@@ -90,6 +90,7 @@ GlobalOptimizationReport optimize_jointly(
 
   // Stage 1
   SearchState state(s, opts, options.share_subexpressions, report);
+  state.report_single_term();
   state.optimize_sequentially();
   report.cost_standalone = state.total().convert_to<sequant::intmax_t>();
   state.find_shared_nets();

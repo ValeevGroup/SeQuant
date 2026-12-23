@@ -211,4 +211,5 @@ exponential in the number of tensors of one term (as for :func:`sequant::optimiz
 ``max_iterations`` sweeps, each re-optimizing every summand once plus the block and fusion moves, i.e. about
 :math:`O\bigl(\mathrm{iterations}\cdot(T + B\,T + G)\cdot 3^n\bigr)` for :math:`T` summands of at most :math:`n` tensors,
 :math:`B` shared subnetworks and :math:`G` fusion groups, as an upper bound (see :doc:`/developer/global_optimization` for the derivation; it is
-not a measurement). ``GlobalOptimizationReport`` lists what was done (sweeps, accepted changes, block and fusion moves, costs before and after).
+not a measurement). ``GlobalOptimizationReport`` also gives the cost of single-term optimization without and with common subexpression elimination
+(``cost_single_term``, ``cost_single_term_cse``) as baselines. It lists what was done (sweeps, accepted changes, block and fusion moves, costs before and after).

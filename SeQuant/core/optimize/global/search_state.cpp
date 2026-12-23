@@ -344,6 +344,23 @@ bool SearchState::fusion_move(FusionGroup& group) {
   return false;
 }
 
+void SearchState::report_single_term() {
+  SEQUANT_ASSERT(pool_.available.empty());
+  cost_t each = 0, distinct = 0;
+  std::unordered_set<Key> seen;
+  for (Term& t : s_.terms) {
+    if (!t.flat) continue;
+    optimize_term(t);
+    for (const auto& n : t.nodes) {
+      each += n.cost;
+      if (seen.insert(n.sid).second) distinct += n.cost;
+    }
+  }
+  require_representable(each);
+  report_.cost_single_term = each.convert_to<sequant::intmax_t>();
+  report_.cost_single_term_cse = distinct.convert_to<sequant::intmax_t>();
+}
+
 void SearchState::optimize_sequentially() {
   for (std::size_t ti = 0; ti < s_.terms.size(); ++ti) {
     Term& t = s_.terms[ti];

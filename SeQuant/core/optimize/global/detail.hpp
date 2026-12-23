@@ -170,6 +170,9 @@ class SearchState {
   /// kept
   bool fusion_move(FusionGroup& group);
 
+  /// Fills the baselines of the report. Must precede optimize_sequentially
+  void report_single_term();
+
   /// Stage 1: one term after the other, each against what the previous ones
   /// compute
   void optimize_sequentially();

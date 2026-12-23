@@ -136,6 +136,8 @@ TEST_CASE("global optimization", "[optimize][global]") {
     opt::GlobalOptimizationReport report = optimize_jointly(roots);
     REQUIRE(report.n_terms == 3);
     REQUIRE(report.cost_global <= report.cost_standalone);
+    REQUIRE(report.cost_single_term_cse < report.cost_single_term);
+    REQUIRE(report.cost_global <= report.cost_single_term_cse);
     REQUIRE(roots.size() == 3);
     for (std::size_t i = 0; i < roots.size(); ++i)
       REQUIRE(count_tensors(roots[i]) == leaves[i]);
