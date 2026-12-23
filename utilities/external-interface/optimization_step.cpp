@@ -894,8 +894,11 @@ void OptimizationStep::apply_global(
                 << report.n_changed << " changes (" << report.n_block_moves
                 << " block moves, " << report.n_fusion_moves
                 << " fusion moves, " << report.n_fused_groups
-                << " fused groups), unique cost " << report.cost_standalone
-                << " -> " << report.cost_global << "; " << report.n_shared_nets
+                << " fused groups), single-term cost "
+                << report.cost_single_term << " ("
+                << report.cost_single_term_cse << " with reuse), unique cost "
+                << report.cost_standalone << " -> " << report.cost_global
+                << "; " << report.n_shared_nets
                 << " subnetworks in >= 2 terms, " << report.n_shared_nets_split
                 << " of them factored in more than one way"
                 << (report.n_candidates

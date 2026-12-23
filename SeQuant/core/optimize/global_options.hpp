@@ -287,7 +287,9 @@ struct GlobalOptimizationReport {
   std::size_t n_fused_groups = 0;
   std::size_t n_fusion_moves = 0;
   /// The baselines: what the terms cost if each is optimized on its own,
-  /// without and with computing what they then have in common only once
+  /// without and with computing what they then have in common only once. As
+  /// all costs here, they cover the terms that there is something to choose
+  /// for, not those left untouched
   sequant::intmax_t cost_single_term = 0;
   sequant::intmax_t cost_single_term_cse = 0;
   /// Cost of all distinct subexpressions after the first pass, in which the
