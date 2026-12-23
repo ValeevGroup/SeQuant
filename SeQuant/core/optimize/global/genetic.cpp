@@ -233,8 +233,15 @@ class Evolution {
     c.nodes = t.nodes;
     auto& v = cands_[terms_[k]];
     for (std::size_t i = 0; i < v.size(); ++i)
-      if (v[i].priv == c.priv && v[i].shared == c.shared)
+      if (v[i].priv == c.priv && v[i].shared == c.shared) {
+        // the tree of the optimizer breaks ties of the cost by the memory it
+        // takes, unlike an enumerated one
+        if (!v[i].result) {
+          v[i].result = std::move(c.result);
+          v[i].nodes = std::move(c.nodes);
+        }
         return static_cast<std::uint32_t>(i);
+      }
     index_candidate(k, c);
     v.push_back(std::move(c));
     return static_cast<std::uint32_t>(v.size() - 1);
