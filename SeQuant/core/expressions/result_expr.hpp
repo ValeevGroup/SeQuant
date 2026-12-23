@@ -78,6 +78,10 @@ class ResultExpr {
   /// @return the variances of each bra, ket and aux slot of the result
   /// @sa SlotVariance
   SlotVariances slot_variances() const;
+  /// @param variances the variances of the bra, ket and aux slots; a list made
+  /// from a single variance gives it to every slot of its bundle
+  /// @throw Exception if @p variances gives a variance to a slot that the
+  /// result does not have (see SlotVarianceList::fit())
   void set_slot_variances(SlotVariances variances);
 
   /// @return bra slots

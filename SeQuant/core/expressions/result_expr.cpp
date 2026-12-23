@@ -77,7 +77,9 @@ void ResultExpr::set_column_symmetry(ColumnSymmetry symm) { m_csymm = symm; }
 SlotVariances ResultExpr::slot_variances() const { return m_variances; }
 
 void ResultExpr::set_slot_variances(SlotVariances variances) {
-  m_variances = variances;
+  m_variances = {.bra = variances.bra.fit(m_braIndices.size()),
+                 .ket = variances.ket.fit(m_ketIndices.size()),
+                 .aux = variances.aux.fit(m_auxIndices.size())};
 }
 
 const ResultExpr::IndexContainer &ResultExpr::bra() const {

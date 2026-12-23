@@ -1412,6 +1412,15 @@ TEST_CASE("slot variance", "[elements]") {
     REQUIRE(r.result_as_tensor().slot_variances() == r.slot_variances());
     REQUIRE(r.clone() == r);
     REQUIRE(serialize(r).starts_with(L"R{˄a_1;˅i_1}:N-N-N = "));
+    // ... as set, fitted to its slots like those of a Tensor
+    {
+      auto set = r.clone();
+      set.set_slot_variances({.bra = X, .ket = C});
+      REQUIRE(set.slot_variances() == mixed);
+      REQUIRE(set == r);
+      if (assert_behavior() != AssertBehavior::Abort)
+        REQUIRE_THROWS_AS(set.set_slot_variances({.bra = {X, C}}), Exception);
+    }
     const auto groups =
         r.index_particle_grouping<container::svector<SlottedIndex>>();
     REQUIRE(groups.size() == 1);
