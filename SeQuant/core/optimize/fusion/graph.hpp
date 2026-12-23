@@ -1,0 +1,77 @@
+#ifndef SEQUANT_CORE_OPTIMIZE_FUSION_GRAPH_HPP
+#define SEQUANT_CORE_OPTIMIZE_FUSION_GRAPH_HPP
+
+// The fusion graph: factors as vertices and terms as edges, after the
+// optimizer of Gristmill (J. Zhao, https://github.com/DrudgeCAS/gristmill).
+// The contraction order being fixed, every term is exactly one edge here.
+
+#include <SeQuant/core/container.hpp>
+#include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/index.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+
+namespace sequant::opt::fusion {
+
+/// A value of a fixed evaluation order: a tensor, or the product of two values
+struct Node {
+  /// the tensors of this value, in the order of the term
+  container::svector<ExprPtr> tensors;
+  /// the operands; null for a single tensor
+  std::shared_ptr<const Node> left, right;
+};
+
+/// A summand split into its coefficient and its evaluation order
+struct Term {
+  Constant::scalar_type coefficient{1};
+  /// the factors that are scalars but not numbers (variables and their powers)
+  container::svector<ExprPtr> scalars;
+  /// the (anti)symmetrizer applied to the term, if any
+  ExprPtr symmetrizer;
+  /// null if the summand cannot take part in fusion
+  std::shared_ptr<const Node> root;
+};
+
+/// Splits @p summand into a Term. A flat product is evaluated left to right, as
+/// binarize() does; a nested product is evaluated on its own first.
+/// @note a summand with a sum or a non-tensor operator among its factors gets
+/// no evaluation order
+[[nodiscard]] Term make_term(const ExprPtr &summand);
+
+/// One of the two root operands of a term in the role of the common factor
+struct Occurrence {
+  /// identifies the factor together with the interface of the residual (the
+  /// other operand): occurrences with equal vertex can be fused
+  std::size_t vertex = 0;
+  /// the phase of the factor relative to its canonical form
+  std::int8_t phase = 1;
+  /// the open indices of the factor, in canonical order
+  container::svector<Index> slots;
+};
+
+struct Edge {
+  /// position of the term in the input
+  std::size_t term = 0;
+  /// [0]: the left operand is the factor, [1]: the right one
+  std::array<Occurrence, 2> side;
+};
+
+struct FusionGraph {
+  /// one edge per term whose root is a product; terms that are a single tensor,
+  /// or that cannot be canonicalized, have none
+  container::vector<Edge> edges;
+  std::size_t num_vertices = 0;
+};
+
+/// @param terms the summands of one sum
+/// @param externals the open indices of that sum
+[[nodiscard]] FusionGraph make_fusion_graph(
+    std::span<const Term> terms, const container::set<Index> &externals);
+
+}  // namespace sequant::opt::fusion
+
+#endif  // SEQUANT_CORE_OPTIMIZE_FUSION_GRAPH_HPP
