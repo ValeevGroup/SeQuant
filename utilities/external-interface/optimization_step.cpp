@@ -41,6 +41,117 @@ bool OptimizationStep::accepts_options() const { return true; }
 
 bool OptimizationStep::requires_options() const { return false; }
 
+namespace {
+
+/// The value of \p v that is named by \p names, the alternatives of the option
+/// \p what
+template <typename Enum, std::size_t N>
+Enum parse_enum(const nlohmann::json &v,
+                const std::pair<const char *, Enum> (&names)[N],
+                const std::string &what) {
+  std::string expected;
+  for (const auto &[text, value] : names) {
+    if (v.is_string() && v.get<std::string>() == text) return value;
+    expected += std::string(expected.empty() ? "'" : ", '") + text + "'";
+  }
+  throw Exception(what + " must be one of " + expected);
+}
+
+opt::Genetic parse_genetic(const nlohmann::json &options,
+                           const std::string &name) {
+  using Genetic = opt::Genetic;
+  static constexpr std::pair<const char *, std::size_t Genetic::*> counts[] = {
+      {"max_blocks", &Genetic::max_blocks},
+      {"max_candidates_per_term", &Genetic::max_candidates_per_term},
+      {"max_candidates_total", &Genetic::max_candidates_total},
+      {"genes_per_mutation", &Genetic::genes_per_mutation},
+      {"patience", &Genetic::patience},
+      {"restarts", &Genetic::restarts}};
+  static constexpr std::pair<const char *, std::size_t Genetic::*>
+      positive_counts[] = {{"beam_width", &Genetic::beam_width},
+                           {"population", &Genetic::population},
+                           {"generations", &Genetic::generations},
+                           {"reproduction", &Genetic::reproduction},
+                           {"tournament", &Genetic::tournament}};
+  static constexpr std::pair<const char *, double Genetic::*> percentages[] = {
+      {"mutation", &Genetic::mutation},
+      {"min_mutation", &Genetic::min_mutation},
+      {"exchange", &Genetic::exchange},
+      {"block_mutation", &Genetic::block_mutation},
+      {"local_search", &Genetic::local_search}};
+  static constexpr std::pair<const char *, Genetic::Candidates> spaces[] = {
+      {"blocks", Genetic::Candidates::Blocks},
+      {"beam", Genetic::Candidates::Beam},
+      {"dominant", Genetic::Candidates::Dominant},
+      {"all", Genetic::Candidates::All}};
+  static constexpr std::pair<const char *, Genetic::Crossover> crossovers[] = {
+      {"uniform", Genetic::Crossover::Uniform},
+      {"linked", Genetic::Crossover::Linked}};
+  static constexpr std::pair<const char *, Genetic::LocalSearchMoves> moves[] =
+      {{"terms", Genetic::LocalSearchMoves::Terms},
+       {"shared", Genetic::LocalSearchMoves::Shared},
+       {"both", Genetic::LocalSearchMoves::Both}};
+
+  Genetic method;
+  for (const auto &[k, v] : options.items()) {
+    const std::string what =
+        "Option '" + k + "' of method 'genetic' for " + name;
+    const auto named = [&k](const auto &option) { return k == option.first; };
+    if (auto it = std::ranges::find_if(counts, named); it != std::end(counts)) {
+      if (!v.is_number_unsigned())
+        throw Exception(what + " must be an unsigned integer");
+      method.*it->second = v.get<std::size_t>();
+    } else if (auto it = std::ranges::find_if(positive_counts, named);
+               it != std::end(positive_counts)) {
+      if (!v.is_number_unsigned() || v.get<std::size_t>() == 0)
+        throw Exception(what + " must be a positive integer");
+      method.*it->second = v.get<std::size_t>();
+    } else if (auto it = std::ranges::find_if(percentages, named);
+               it != std::end(percentages)) {
+      if (!v.is_number() || v.get<double>() < 0 || v.get<double>() > 100)
+        throw Exception(what + " must be a percentage between 0 and 100");
+      method.*it->second = v.get<double>();
+    } else if (k == "candidates") {
+      method.candidates = parse_enum(v, spaces, what);
+    } else if (k == "crossover") {
+      method.crossover = parse_enum(v, crossovers, what);
+    } else if (k == "local_search_moves") {
+      method.local_search_moves = parse_enum(v, moves, what);
+    } else if (k == "initial_states") {
+      if (!v.is_array() || v.empty())
+        throw Exception(what + " must be a non-empty array");
+      method.initial_states = {.sequential = false,
+                               .coordinate_descent = false,
+                               .progressive_freeze = false};
+      static constexpr std::pair<const char *, bool Genetic::InitialStates::*>
+          states[] = {{"sequential", &Genetic::InitialStates::sequential},
+                      {"coordinate_descent",
+                       &Genetic::InitialStates::coordinate_descent},
+                      {"progressive_freeze",
+                       &Genetic::InitialStates::progressive_freeze}};
+      for (const auto &state : v)
+        method.initial_states.*parse_enum(state, states, what) = true;
+    } else if (k == "time_limit") {
+      if (!v.is_number() || !(v.get<double>() > 0))
+        throw Exception(what + " must be a positive number (of seconds)");
+      method.time_limit = v.get<double>();
+    } else if (k == "polish") {
+      if (!v.is_boolean()) throw Exception(what + " must be a boolean");
+      method.polish = v.get<bool>();
+    } else if (k == "seed") {
+      if (!v.is_number_unsigned())
+        throw Exception(what + " must be an unsigned integer");
+      method.seed = v.get<std::uint64_t>();
+    } else {
+      throw Exception("Unknown option '" + k + "' for method 'genetic' of " +
+                      name);
+    }
+  }
+  return method;
+}
+
+}  // namespace
+
 void OptimizationStep::set_options(const nlohmann::json &options) {
   if (!options.is_object()) {
     throw Exception(kind() + " expects a JSON object for its options!");
@@ -270,37 +381,7 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
         }
         settings.method = method;
       } else if (method_name == "genetic") {
-        opt::Genetic method;
-        for (const auto &[k, v] : method_options.items()) {
-          if (k == "population" || k == "generations" || k == "reproduction") {
-            if (!v.is_number_unsigned() || v.get<std::size_t>() == 0) {
-              throw Exception("Option '" + k + "' of method '" + method_name +
-                              "' for " + name + " must be a positive integer");
-            }
-            (k == "population"    ? method.population
-             : k == "generations" ? method.generations
-                                  : method.reproduction) = v.get<std::size_t>();
-          } else if (k == "mutation" || k == "exchange") {
-            if (!v.is_number() || v.get<double>() < 0 ||
-                v.get<double>() > 100) {
-              throw Exception("Option '" + k + "' of method '" + method_name +
-                              "' for " + name +
-                              " must be a percentage between 0 and 100");
-            }
-            (k == "mutation" ? method.mutation : method.exchange) =
-                v.get<double>();
-          } else if (k == "seed") {
-            if (!v.is_number_unsigned()) {
-              throw Exception("Option 'seed' of method '" + method_name +
-                              "' for " + name + " must be an unsigned integer");
-            }
-            method.seed = v.get<std::uint64_t>();
-          } else {
-            throw Exception("Unknown option '" + k + "' for method '" +
-                            method_name + "' of " + name);
-          }
-        }
-        settings.method = method;
+        settings.method = parse_genetic(method_options, name);
       } else if (method_name == "progressive_freeze") {
         opt::ProgressiveFreeze method;
         for (const auto &[k, v] : method_options.items()) {
@@ -817,6 +898,12 @@ void OptimizationStep::apply_global(
                 << " -> " << report.cost_global << "; " << report.n_shared_nets
                 << " subnetworks in >= 2 terms, " << report.n_shared_nets_split
                 << " of them factored in more than one way"
+                << (report.n_candidates
+                        ? ", " + std::to_string(report.n_candidates) +
+                              " candidates, " +
+                              std::to_string(report.generations) +
+                              " generations"
+                        : "")
                 << (report.seed ? ", seed " + std::to_string(report.seed) : "")
                 << "\n";
     }

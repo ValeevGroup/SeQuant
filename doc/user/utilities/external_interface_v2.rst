@@ -929,8 +929,8 @@ labels given in :code:`index_spaces`:
        :code:`temperature` (enables simulated annealing, in percent), :code:`cooling` (0.7, in (0, 1]) and :code:`seed`).
        :code:`progressive_freeze`: fixes the summands one after the other, most expensive first (Hartono et al., ICCS 2006,
        `doi:10.1007/11758501_39 <https://doi.org/10.1007/11758501_39>`_; option :code:`max_candidates`). :code:`genetic`: genetic algorithm
-       (Engels-Putzka and Hanrath, J. Chem. Phys. 134, 124106 (2011), `doi:10.1063/1.3561739 <https://doi.org/10.1063/1.3561739>`_; options
-       :code:`population`, :code:`generations`, :code:`reproduction`, :code:`mutation` and :code:`exchange` (percent) and :code:`seed`).
+       (Engels-Putzka and Hanrath, J. Chem. Phys. 134, 124106 (2011), `doi:10.1063/1.3561739 <https://doi.org/10.1063/1.3561739>`_; see
+       :ref:`its options <external_interface_genetic>`).
      - :code:`coordinate_descent`
      - No
    * - :code:`report`
@@ -965,6 +965,56 @@ decreases. Unlike running that step beforehand, this keeps terms apart whose pro
 Methods with a random component draw a seed if none is given and report it (with :code:`report`); fix the :code:`seed` for reproducible results.
 The optimized cost is the cost of all distinct subexpressions, which is what a following :code:`cse` step can exploit. Whether a lower operation count
 means a shorter runtime has to be checked for the case at hand.
+
+.. _external_interface_genetic:
+
+The options of the method :code:`genetic` (see :ref:`optimize-global` for what they mean):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Option
+     - Value
+     - Default
+   * - :code:`candidates`
+     - :code:`blocks`, :code:`beam`, :code:`dominant` or :code:`all`
+     - :code:`dominant`
+   * - :code:`max_blocks`, :code:`beam_width`
+     - integer; separate shared subtrees per tree (:code:`blocks`) and subtrees kept per set of tensors (:code:`beam`, positive)
+     - 2, 16
+   * - :code:`max_candidates_per_term`, :code:`max_candidates_total`
+     - integer, 0: no limit
+     - 2100000, 20000000
+   * - :code:`population`, :code:`generations`, :code:`reproduction`, :code:`tournament`
+     - positive integer (:code:`population` at least 2)
+     - 20, 50, 2, 3
+   * - :code:`crossover`
+     - :code:`linked` or :code:`uniform`
+     - :code:`linked`
+   * - :code:`mutation`, :code:`min_mutation`, :code:`exchange`, :code:`block_mutation`, :code:`local_search`
+     - percent
+     - 50, 10, 20, 50, 20
+   * - :code:`genes_per_mutation`
+     - integer, 0: scales with the number of terms
+     - 0
+   * - :code:`local_search_moves`
+     - :code:`terms`, :code:`shared` or :code:`both`
+     - :code:`both`
+   * - :code:`patience`, :code:`restarts`
+     - integer
+     - 20, 2
+   * - :code:`initial_states`
+     - array of :code:`sequential`, :code:`coordinate_descent`, :code:`progressive_freeze`
+     - all three
+   * - :code:`time_limit`
+     - seconds
+     - none
+   * - :code:`polish`
+     - boolean
+     - true
+   * - :code:`seed`
+     - integer
+     - random
 
 :code:`replay` is an object with the following properties:
 
