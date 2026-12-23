@@ -45,6 +45,7 @@ class Evolution {
     n_groups_ = s_.groups.size();
     assign_groups();
     cands_.resize(s_.terms.size());
+    own_.assign(s_.terms.size(), 0);
     for (std::size_t ti : terms_) add_initial_candidates(ti);
   }
 
@@ -154,7 +155,7 @@ class Evolution {
           return !state_.net_terms().contains(net);
         });
       }
-      add_candidate(ti, c);
+      own_[ti] = add_candidate(ti, c);
     }
     for (std::size_t net : nets) {
       Term c = base;
@@ -219,8 +220,7 @@ class Evolution {
     population.push_back(make(descent_state));  // the descent result
     if (method_.population > 1) {
       Genome g = descent_state;
-      for (std::size_t k = 0; k < n_; ++k)
-        g[k] = std::min<std::size_t>(1, cands_[terms_[k]].size() - 1);
+      for (std::size_t k = 0; k < n_; ++k) g[k] = own_[terms_[k]];
       population.push_back(make(std::move(g)));  // every term on its own
     }
     while (population.size() < method_.population)
@@ -302,6 +302,8 @@ class Evolution {
   std::vector<bool> is_fused_side_;
   /// term -> its candidates
   std::vector<std::vector<Candidate>> cands_;
+  /// term -> the position of its optimum on its own in cands_
+  std::vector<std::size_t> own_;
 };
 
 }  // namespace
