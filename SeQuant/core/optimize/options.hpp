@@ -141,20 +141,22 @@ struct CSEOptions {
 };
 
 /// Roofline parameters for the peak objectives' secondary (tie-break) cost.
-/// When \c machine_balance > 0, the per-contraction tie-break cost becomes the
-/// roofline wall-time proxy \c max(flops, machine_balance * Q), where the data
-/// movement \c Q = max(operand+result footprint, block_prefactor * flops /
-/// sqrt(fast_mem_elems / block_tiles)) combines the compulsory single-pass
-/// traffic with the finite-cache (Hong-Kung) re-read bound. This charges
-/// bandwidth-bound contractions (e.g. single-PNO-index ones) their true memory
-/// traffic while leaving compute-bound (dense) contractions at \c flops, so it
-/// is inert in the dense case. \c machine_balance == 0 (default) recovers the
-/// pure-flop tie-break. See doc/developer/cost_model.rst ("Roofline
-/// performance cost").
+/// When \c flops_per_element_access > 0, the per-contraction tie-break cost
+/// becomes the roofline wall-time proxy \c max(flops, flops_per_element_access
+/// * Q), where the data movement \c Q = max(operand+result footprint,
+/// block_prefactor * flops / sqrt(fast_mem_elems / block_tiles)) combines the
+/// compulsory single-pass traffic with the finite-cache (Hong-Kung) re-read
+/// bound. This charges bandwidth-bound contractions (e.g. single-PNO-index
+/// ones) their true memory traffic while leaving compute-bound (dense)
+/// contractions at \c flops, so it is inert in the dense case. \c
+/// flops_per_element_access == 0 (default) recovers the pure-flop tie-break.
+/// See doc/developer/cost_model.rst ("Roofline performance cost").
 struct RooflineParams {
   SEQUANT_DESIGNATED_INIT_ONLY;
-  /// Machine balance beta = 8*F/B in FLOPs per element of traffic. 0 = off.
-  double machine_balance = 0.0;
+  /// beta: how many FLOPs the machine performs in the time it takes to access
+  /// one element in memory, i.e. FLOP rate over element rate. 0 = data
+  /// movement is free.
+  double flops_per_element_access = 0.0;
   /// Capacity M of the binding fast memory level, in elements (e.g. LLC/8).
   double fast_mem_elems = 0.0;
   /// Resident-tile count c0 in the blocking bound (b ~ sqrt(M/c0)); ~3 for the
@@ -168,7 +170,7 @@ struct RooflineParams {
 /// to the objective models. Bundled so callers (and \ref sequant::optimize via
 /// \ref OptimizeOptions) pass one object rather than five positional arguments.
 /// All have neutral defaults: an empty \c is_volatile_leaf disables replay
-/// weighting, and \c roofline.machine_balance == 0 keeps the pure-flop
+/// weighting, and \c roofline.flops_per_element_access == 0 keeps the pure-flop
 /// tie-break.
 struct CostParams {
   SEQUANT_DESIGNATED_INIT_ONLY;
@@ -187,7 +189,7 @@ struct CostParams {
   /// whose final selection is instead threshold-gated by \c peak_threshold.
   double peak_flops_tolerance = 0.10;
   /// Roofline parameters for the peak objectives' secondary cost; see
-  /// \ref RooflineParams. machine_balance == 0 => pure-flop tie-break.
+  /// \ref RooflineParams. flops_per_element_access == 0 => pure-flop tie-break.
   RooflineParams roofline = {};
   /// In-flight batch-contribution footprint multiplier for the batched
   /// objectives; see BatchPolicy::accumulation_factor. 0 (default) = no
@@ -359,9 +361,9 @@ struct OptimizeOptions {
   double footprint_weight = 0.0;
 
   /// Roofline parameters for the peak objectives' secondary (tie-break) cost;
-  /// see \ref RooflineParams. machine_balance == 0 (default) => pure-flop
-  /// tie-break (no behavior change). Consulted only by the peak objectives
-  /// (DenseSpaceTime*, DenseTimeSpace*).
+  /// see \ref RooflineParams. flops_per_element_access == 0 (default) =>
+  /// pure-flop tie-break (no behavior change). Consulted only by the peak
+  /// objectives (DenseSpaceTime*, DenseTimeSpace*).
   RooflineParams roofline = {};
 
   /// Optional out-channel: when non-null, optimize() records for each

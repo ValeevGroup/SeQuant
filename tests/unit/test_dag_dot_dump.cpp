@@ -115,7 +115,7 @@ TEST_CASE("dot-dump-residual", "[.][dot-dump]") {
   opts.idx_to_extent = idx_to_extent;
   opts.inner_pow = regime.inner_pow_fn();
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
 
   auto make_head = [](std::size_t rank) -> Tensor {

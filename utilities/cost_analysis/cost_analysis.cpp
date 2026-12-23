@@ -80,7 +80,8 @@ Config load_config(const json& d) {
     // be positive
     if (c.optimize.volatile_weight <= 0.0)
       throw Exception("optimize.volatile_weight must be > 0");
-    c.optimize.machine_balance = o.value("machine_balance", 0.0);
+    c.optimize.flops_per_element_access =
+        o.value("flops_per_element_access", 0.0);
     c.optimize.fast_mem_elems = o.value("fast_mem_elems", 0.0);
   }
   if (d.contains("cache")) {
@@ -257,7 +258,8 @@ OptimizeOptions make_opts(const Config& cfg) {
     // MPQC: volatile_weight pinned to 1.0 when caching is off.
     o.volatile_weight = cfg.cache.enabled ? cfg.optimize.volatile_weight : 1.0;
     if (cfg.cache.enabled) {
-      o.roofline.machine_balance = cfg.optimize.machine_balance;
+      o.roofline.flops_per_element_access =
+          cfg.optimize.flops_per_element_access;
       o.roofline.fast_mem_elems = cfg.optimize.fast_mem_elems;
     }
   }

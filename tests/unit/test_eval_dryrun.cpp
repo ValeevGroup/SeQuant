@@ -562,7 +562,7 @@ TEST_CASE("optimize_result keys batch annotations onto the whole Sum",
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -931,9 +931,9 @@ TEST_CASE("dryrun POST-transform PAO/K batch-mode verdict", "[dryrun-df]") {
     // FAITHFUL replica of the real C60 run's OptimizeOptions
     // (make_optimize_options + cck.ipp batch policy, 614336 job log):
     //   batch:pao_target_size=256, batch:aux_target_size=72
-    //   optimize:volatile_weight=20, machine_balance=200, fast_mem_elems=1e6
-    //   is_volatile_leaf = (label == "t"), accumulation_factor = 1.0 (MPQC
-    //   dflt)
+    //   optimize:volatile_weight=20, flops_per_element_access=200,
+    //   fast_mem_elems=1e6 is_volatile_leaf = (label == "t"),
+    //   accumulation_factor = 1.0 (MPQC dflt)
     opts.batch_policy.batch_target_size =
         [pao_ts, aux_ts](Index const& ix) -> std::size_t {
       return ix.basis().base_key() == L"μ̃" ? pao_ts   // pao_target_size
@@ -947,7 +947,7 @@ TEST_CASE("dryrun POST-transform PAO/K batch-mode verdict", "[dryrun-df]") {
     opts.batch_policy.infeasible_is_error = false;  // may be over budget
     opts.volatile_weight = vol_weight;
     if (use_roofline) {
-      opts.roofline.machine_balance = 200.0;
+      opts.roofline.flops_per_element_access = 200.0;
       opts.roofline.fast_mem_elems = 1000000.0;
     }
     opts.term_batch_axes = axes_map;
@@ -1322,7 +1322,7 @@ TEST_CASE("roofline-exec-charges", "[dryrun-costmodel][roofline]") {
   // the right operand and nothing for the result, so BOTH failed: with the
   // 4000-vs-100-element operands used below, swapping the operand order moved
   // `exec` by the whole ratio of the two footprints.
-  sequant::RooflineParams rp{.machine_balance = 200.0,
+  sequant::RooflineParams rp{.flops_per_element_access = 200.0,
                              .fast_mem_elems = 1000000.0};
   auto const regime = backend_test_regime();
   auto cm = std::make_shared<CostModel const>(regime, rp);
@@ -1387,11 +1387,12 @@ TEST_CASE("roofline-exec-charges", "[dryrun-costmodel][roofline]") {
 
   // (b) and it is exactly the roofline cost at the operand+result footprint.
   double const expected = sequant::opt::detail::roofline_op_cost(
-      flops_lr, traffic_elems, rp.machine_balance, rp.fast_mem_elems,
+      flops_lr, traffic_elems, rp.flops_per_element_access, rp.fast_mem_elems,
       rp.block_tiles, rp.block_prefactor);
   CHECK(exec_lr == Catch::Approx(expected));
-  // Guard against the check being vacuous (machine_balance high enough that
-  // the op really is bandwidth-bound, so `traffic` is what is being tested).
+  // Guard against the check being vacuous (flops_per_element_access high enough
+  // that the op really is bandwidth-bound, so `traffic` is what is being
+  // tested).
   CHECK(expected > flops_lr);
 }
 
@@ -2039,8 +2040,8 @@ TEST_CASE("giant-term-replay", "[dryrun-eval]") {
 
   // FAITHFUL real C60 config (614336 job log): occ=120, PNO=42, OSV=310,
   // mu~=1800, aux=4320, pao_target_size=256, aux_target_size=72,
-  // volatile_weight=20, machine_balance=200, fast_mem_elems=1e6. SAME regime
-  // and SAME batchable predicate the [dryrun-df] verdict case uses.
+  // volatile_weight=20, flops_per_element_access=200, fast_mem_elems=1e6. SAME
+  // regime and SAME batchable predicate the [dryrun-df] verdict case uses.
   auto regime = df_regime(kC60_pVDZF12);
   auto cm = std::make_shared<CostModel const>(regime);
 
@@ -2068,7 +2069,7 @@ TEST_CASE("giant-term-replay", "[dryrun-eval]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -2373,7 +2374,7 @@ TEST_CASE("perf-first-no-4pao", "[dryrun-objective]") {
     opts.inner_pow = regime.inner_pow_fn();
     opts.batch_policy = policy;
     opts.volatile_weight = 20.0;
-    opts.roofline.machine_balance = 200.0;
+    opts.roofline.flops_per_element_access = 200.0;
     opts.roofline.fast_mem_elems = 1000000.0;
     opts.term_batch_axes = axes_map;
 
@@ -2624,7 +2625,7 @@ TEST_CASE("external-seeding-lowers-peak", "[dryrun-extmode]") {
              [](Tensor const& t) { return t.label() == L"t"; },
              regime.inner_pow_fn(),
              /*volatile_weight=*/20.0,
-             /*machine_balance=*/200.0,
+             /*flops_per_element_access=*/200.0,
              /*fast_mem_elems=*/1000000.0,
              /*block_tiles=*/3.0,
              /*block_prefactor=*/1.0,
@@ -2785,7 +2786,7 @@ TEST_CASE("external-occ-sizing", "[dryrun-occ-sizing]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -3102,7 +3103,7 @@ TEST_CASE("c60-perf-first-audit", "[dryrun-c60-batchability-audit]") {
       opts.inner_pow = regime.inner_pow_fn();
       opts.batch_policy = policy;
       opts.volatile_weight = 20.0;
-      opts.roofline.machine_balance = 200.0;
+      opts.roofline.flops_per_element_access = 200.0;
       opts.roofline.fast_mem_elems = 1000000.0;
       opts.term_batch_axes = axes_map;
 
@@ -3343,7 +3344,7 @@ TEST_CASE("dryrun scratch-fold captures batched peak", "[dryrun][peak]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -3683,7 +3684,7 @@ TEST_CASE("dryrun gated cache footprint-gates the giant", "[dryrun][cache]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
   auto optimized = test::optimize_headless(giant, opts);

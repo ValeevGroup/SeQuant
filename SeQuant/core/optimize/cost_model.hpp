@@ -691,42 +691,43 @@ int pareto_best(container::vector<FP> const& f) {
 /// Returns \c max(flops, beta * Q), with data movement
 /// \c Q = max(traffic, kappa * flops / sqrt(M / c0)) combining compulsory
 /// single-pass traffic with the finite-cache (Hong-Kung) re-read bound. With
-/// \c beta (machine_balance) <= 0 this is exactly \c flops (pure-flop
+/// \c beta (flops_per_element_access) <= 0 this is exactly \c flops (pure-flop
 /// tie-break, no behavior change). \c traffic is the operand+result footprint
 /// (elements), \c M is fast_mem_elems, \c c0 is block_tiles, \c kappa is
 /// block_prefactor. See doc/developer/cost_model.rst ("Roofline
 /// performance cost").
 inline double roofline_op_cost(double flops, double traffic,
-                               double machine_balance, double fast_mem_elems,
-                               double block_tiles,
+                               double flops_per_element_access,
+                               double fast_mem_elems, double block_tiles,
                                double block_prefactor) noexcept {
-  if (machine_balance <= 0.0) return flops;
+  if (flops_per_element_access <= 0.0) return flops;
   double Q = traffic;
   if (fast_mem_elems > 0.0 && block_tiles > 0.0)
     Q = std::max(
         Q, block_prefactor * flops / std::sqrt(fast_mem_elems / block_tiles));
-  return std::max(flops, machine_balance * Q);
+  return std::max(flops, flops_per_element_access * Q);
 }
 
 /// \brief \ref roofline_op_cost for an arbitrary cost type. For an exact
 /// (integer) \p Cost the (floating-point) roofline estimate is rounded up to an
-/// integer per contraction; with machine_balance <= 0 it is exactly \p flops.
+/// integer per contraction; with flops_per_element_access <= 0 it is exactly \p
+/// flops.
 template <typename Cost>
 Cost roofline_op_cost_as(Cost const& flops, Cost const& traffic,
-                         double machine_balance, double fast_mem_elems,
+                         double flops_per_element_access, double fast_mem_elems,
                          double block_tiles, double block_prefactor) {
   if constexpr (std::is_floating_point_v<Cost>) {
-    return roofline_op_cost(flops, traffic, machine_balance, fast_mem_elems,
-                            block_tiles, block_prefactor);
+    return roofline_op_cost(flops, traffic, flops_per_element_access,
+                            fast_mem_elems, block_tiles, block_prefactor);
   } else {
-    if (machine_balance <= 0.0) return flops;
+    if (flops_per_element_access <= 0.0) return flops;
     // an estimate from a saturated operand could come out below the true cost
     if (!is_representable(flops)) return flops;
     if (!is_representable(traffic)) return traffic;
-    double const est =
-        roofline_op_cost(flops.template convert_to<double>(),
-                         traffic.template convert_to<double>(), machine_balance,
-                         fast_mem_elems, block_tiles, block_prefactor);
+    double const est = roofline_op_cost(
+        flops.template convert_to<double>(),
+        traffic.template convert_to<double>(), flops_per_element_access,
+        fast_mem_elems, block_tiles, block_prefactor);
     return std::max(flops, cost_ceil<Cost>(est));
   }
 }
@@ -767,9 +768,9 @@ struct PeakModel {
   /// Replay weight applied to volatile contractions in the flop tie-break.
   double volatile_weight = 1.0;
   /// Roofline parameters for the secondary (tie-break) cost; see
-  /// \ref RooflineParams and \ref roofline_op_cost. machine_balance == 0
-  /// (default) => pure-flop tie-break (no behavior change).
-  double machine_balance = 0.0;
+  /// \ref RooflineParams and \ref roofline_op_cost. flops_per_element_access ==
+  /// 0 (default) => pure-flop tie-break (no behavior change).
+  double flops_per_element_access = 0.0;
   double fast_mem_elems = 0.0;
   double block_tiles = 3.0;
   double block_prefactor = 1.0;
@@ -974,14 +975,14 @@ struct PeakModel {
   /// The secondary (tie-break) cost of contracting \p lp with \p rp: roofline
   /// wall-time proxy per replay, charged volatile_weight times for volatile
   /// (replayed) contractions. traffic = operand+result footprint. With
-  /// machine_balance==0 this reduces to flops.
+  /// flops_per_element_access==0 this reduces to flops.
   Cost contraction_cost(Context const& ctx, size_t lp, size_t rp) const {
     size_t const n = lp | rp;
     double const w = (ctx.volatile_mask & n) ? volatile_weight : 1.0;
     Cost cost = ctx.flops_of(lp, rp);
-    if (machine_balance > 0.0)
+    if (flops_per_element_access > 0.0)
       cost = roofline_op_cost_as<Cost>(cost, ctx.S[lp] + ctx.S[rp] + ctx.S[n],
-                                       machine_balance, fast_mem_elems,
+                                       flops_per_element_access, fast_mem_elems,
                                        block_tiles, block_prefactor);
     return w == 1.0 ? cost : cost_scaled<Cost>(cost, w);
   }
@@ -1271,11 +1272,11 @@ struct PeakBatchedModel {
   /// Replay weight applied to volatile contractions in the flop tie-break.
   double volatile_weight = 1.0;
   /// Roofline parameters for the secondary (tie-break) cost; see
-  /// \ref RooflineParams and \ref roofline_op_cost. machine_balance == 0
-  /// (default) => pure-flop tie-break (no behavior change). Uses full
+  /// \ref RooflineParams and \ref roofline_op_cost. flops_per_element_access ==
+  /// 0 (default) => pure-flop tie-break (no behavior change). Uses full
   /// (unsliced) operand+result footprints (total per-replay traffic; slicing
   /// reduces peak, not total work).
-  double machine_balance = 0.0;
+  double flops_per_element_access = 0.0;
   double fast_mem_elems = 0.0;
   double block_tiles = 3.0;
   double block_prefactor = 1.0;
@@ -1825,7 +1826,8 @@ struct PeakBatchedModel {
     // Secondary (tie-break) cost: roofline wall-time proxy per replay, charged
     // volatile_weight times for volatile (replayed) contractions. Uses the full
     // (unsliced) operand+result footprint as the per-replay traffic; slicing
-    // reduces peak (primary mode), not total work. machine_balance==0 => flops.
+    // reduces peak (primary mode), not total work. flops_per_element_access==0
+    // => flops.
     bool const is_volatile = (ctx.volatile_mask & n) != 0;
     double const w = is_volatile ? volatile_weight : 1.0;
     double const cflops =
@@ -1833,8 +1835,9 @@ struct PeakBatchedModel {
                 ctx.use_fast_flops
                     ? ctx.fast_flops(lp, rp)
                     : ctx.flops_of(ctx.idx[lp], ctx.idx[rp], ctx.idx[n]),
-                ctx.sz(lp, 0) + ctx.sz(rp, 0) + ctx.sz(n, 0), machine_balance,
-                fast_mem_elems, block_tiles, block_prefactor);
+                ctx.sz(lp, 0) + ctx.sz(rp, 0) + ctx.sz(n, 0),
+                flops_per_element_access, fast_mem_elems, block_tiles,
+                block_prefactor);
     // Perf-first ceiling gate: under a finite budget, peak below the budget is
     // free, so flops-neutral contracted slicing must not be applied merely to
     // lower a sub-budget peak. Enabling nsl as a third Pareto objective keeps
@@ -2442,7 +2445,7 @@ double peak_cost_batched(
       is_volatile_leaf,
       /* inner_pow */ {},
       /* volatile_weight */ 1.0,
-      /* machine_balance */ 0.0,
+      /* flops_per_element_access */ 0.0,
       /* fast_mem_elems */ 0.0,
       /* block_tiles */ 3.0,
       /* block_prefactor */ 1.0,
@@ -2476,7 +2479,7 @@ double reconstructed_batched_peak(
       is_volatile_leaf,
       /* inner_pow */ {},
       /* volatile_weight */ 1.0,
-      /* machine_balance */ 0.0,
+      /* flops_per_element_access */ 0.0,
       /* fast_mem_elems */ 0.0,
       /* block_tiles */ 3.0,
       /* block_prefactor */ 1.0,

@@ -727,7 +727,8 @@ std::map<std::string, std::string> planner_record(OptimizeOptions const& opts) {
   r["footprint_weight"] = std::to_string(opts.footprint_weight);
   r["peak_flops_tolerance"] = std::to_string(opts.peak_flops_tolerance);
   r["prune_outer_products"] = opts.prune_outer_products ? "true" : "false";
-  r["roofline.machine_balance"] = std::to_string(opts.roofline.machine_balance);
+  r["roofline.flops_per_element_access"] =
+      std::to_string(opts.roofline.flops_per_element_access);
   r["roofline.fast_mem_elems"] = std::to_string(opts.roofline.fast_mem_elems);
   r["roofline.block_tiles"] = std::to_string(opts.roofline.block_tiles);
   r["roofline.block_prefactor"] = std::to_string(opts.roofline.block_prefactor);

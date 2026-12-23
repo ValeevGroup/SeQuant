@@ -39,7 +39,7 @@ prints the absolute path so the output is easy to locate.
 | `sizes` | `<label>` | approximate size per index space, e.g. `{"i": 10, "a": 38}` | — |
 | `optimize` | `objective` | `dense_flops` / `dense_time_space` (flops first, peak memory as tie-break) / `dense_space_time` (`dense_peak_size` is its old name) / `dense_size`; the last two are deprecated in `sequant::ObjectiveFunction` | `dense_flops` |
 | | `volatile_leaf` | amplitude label being solved (e.g. `t`, `R`); empty disables volatile weighting | `R` |
-| | `reorder`, `cse_subnet`, `volatile_weight`, `machine_balance`, `fast_mem_elems` | forwarded to `sequant::OptimizeOptions`\* | see `OptSpec` |
+| | `reorder`, `cse_subnet`, `volatile_weight`, `flops_per_element_access`, `fast_mem_elems` | forwarded to `sequant::OptimizeOptions`\* | see `OptSpec` |
 | `cache` | `enabled` | run the cache-reuse simulation | `true` |
 | | `min_repeats` | reuse threshold to cache an intermediate | `2` |
 | | `max_footprint` | cache budget, in **elements** (not MB); `0` = unlimited | `0` |
@@ -48,7 +48,7 @@ prints the absolute path so the output is easy to locate.
 | | `dump_tree` | also write each result's binarized tree to `<name>.tree.txt` | `false` |
 | `equations` | `[{name, equation_file}]` | equations to analyze | — |
 
-\* `machine_balance`/`fast_mem_elems` (the roofline tie-break) are only forwarded
+\* `flops_per_element_access`/`fast_mem_elems` (the roofline tie-break) are only forwarded
 when `volatile_leaf` is non-empty *and* `cache.enabled` is `true`, since the
 roofline term models per-replay rebuild traffic, which is only meaningful when
 persistent intermediates are actually cached; `volatile_weight` is likewise

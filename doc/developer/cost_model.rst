@@ -137,7 +137,7 @@ compute-bound from bandwidth-bound contractions, which raw flop count cannot do 
    \mathrm{cost} = \max(\mathrm{flops},\ \beta \cdot Q), \qquad
    Q = \max\!\left(\mathrm{traffic},\ \kappa \cdot \frac{\mathrm{flops}}{\sqrt{M / c_0}}\right)
 
-where :math:`\beta` (``machine_balance``) is the machine's FLOPs-per-element-of-traffic ratio, :math:`\mathrm{traffic}` is the contraction's
+where :math:`\beta` (``flops_per_element_access``) is the machine's FLOPs-per-element-of-traffic ratio, :math:`\mathrm{traffic}` is the contraction's
 operand-plus-result footprint (elements), :math:`M` (``fast_mem_elems``) is the capacity of the relevant fast-memory level, :math:`c_0`
 (``block_tiles``) is the number of resident tiles a blocked implementation needs (roughly 3, for the two operands and the result of a
 blocked GEMM), and :math:`\kappa` (``block_prefactor``) folds in backend-specific constants (FMA width, packing overhead, ...). With

@@ -477,7 +477,7 @@ TEST_CASE("ordered-w20-aux-witness", "[ordered-executor-witness-water20]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -1112,7 +1112,7 @@ TEST_CASE("ordered-w20-auxocc-dryrun", "[ordered][w20-auxocc-walk]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -1583,7 +1583,7 @@ TEST_CASE("cell table: cells derived from the w20 default schedule",
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
   std::vector<Node> forest;
@@ -2004,7 +2004,7 @@ TEST_CASE("ordered-mirrored-strict-walk", "[ordered][cell_table]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
   std::vector<Node> forest;
@@ -2271,7 +2271,7 @@ TEST_CASE("mirrored-w20-mixed-pass-dump",
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -2447,7 +2447,7 @@ TEST_CASE("ordered-cache-halt", "[ordered][cache-halt]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -2755,7 +2755,7 @@ TEST_CASE("dryrun-2iter-report", "[dryrun-2iter-report]") {
   // roofline cost of the schedule (max(flops, beta*Q) per executed op at its
   // sliced extents), comparable with the DP's chosen_flops objective.
   auto cm = std::make_shared<sequant::eval::dryrun::CostModel const>(
-      regime, sequant::RooflineParams{.machine_balance = 200.0,
+      regime, sequant::RooflineParams{.flops_per_element_access = 200.0,
                                       .fast_mem_elems = 1000000.0});
 
   // BATCH mode (SEQUANT_UT_DRYRUN_BATCH = none | aux [default] | aux_occ |
@@ -2856,7 +2856,7 @@ TEST_CASE("dryrun-2iter-report", "[dryrun-2iter-report]") {
   opts.volatile_weight = std::getenv("SEQUANT_UT_DRYRUN_VW")
                              ? std::atof(std::getenv("SEQUANT_UT_DRYRUN_VW"))
                              : 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -3530,7 +3530,7 @@ TEST_CASE("meter-replay-equals-direct", "[ordered-executor][meter]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -3737,7 +3737,7 @@ TEST_CASE("w20-peak-composition", "[w20-peak-composition]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -4595,7 +4595,7 @@ TEST_CASE("ordered-assemble-dest-size", "[ordered][assemble-dest]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -4913,7 +4913,7 @@ TEST_CASE("ordered-invariant-escape-once", "[ordered][block-skip]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
 
@@ -5098,7 +5098,7 @@ TEST_CASE("ordered-pia-bound-reproduced", "[ordered][pia-rebind]") {
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = axes_map;
   std::vector<Node> forest;
@@ -5434,7 +5434,7 @@ TEST_CASE("ordered executor computes cells through apply_one_op only",
     opts.inner_pow = regime.inner_pow_fn();
     opts.batch_policy = policy;
     opts.volatile_weight = 20.0;
-    opts.roofline.machine_balance = 200.0;
+    opts.roofline.flops_per_element_access = 200.0;
     opts.roofline.fast_mem_elems = 1000000.0;
     opts.term_batch_axes = axes_map;
 

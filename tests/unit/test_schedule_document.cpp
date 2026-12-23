@@ -1383,7 +1383,7 @@ TEST_CASE("fingerprint captures DAG-shaping inputs and nothing size-dependent",
   REQUIRE(planner.count("footprint_weight") == 1);
   REQUIRE(planner.count("peak_flops_tolerance") == 1);
   REQUIRE(planner.count("prune_outer_products") == 1);
-  REQUIRE(planner.count("roofline.machine_balance") == 1);
+  REQUIRE(planner.count("roofline.flops_per_element_access") == 1);
   REQUIRE(planner.count("roofline.fast_mem_elems") == 1);
   REQUIRE(planner.count("roofline.block_tiles") == 1);
   REQUIRE(planner.count("roofline.block_prefactor") == 1);
@@ -2254,7 +2254,7 @@ Document build_document(sequant::ExprPtr const& sum,
   opts.inner_pow = regime.inner_pow_fn();
   opts.batch_policy = policy;
   opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
+  opts.roofline.flops_per_element_access = 200.0;
   opts.roofline.fast_mem_elems = 1000000.0;
   opts.term_batch_axes = std::make_shared<AxesMap>();
 
