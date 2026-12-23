@@ -191,17 +191,21 @@ class Evolution {
   void assign_groups() {
     group_of_.assign(n_, no_group);
     is_fused_side_.assign(n_, false);
-    for (std::size_t k = 0; k < n_; ++k)
-      for (std::size_t gi = 0; gi < n_groups_; ++gi) {
-        const FusionGroup& group = s_.groups[gi];
-        if (terms_[k] == group.fused) {
-          group_of_[k] = gi;
-          is_fused_side_[k] = true;
-        } else if (std::ranges::find(group.members, terms_[k]) !=
-                   group.members.end()) {
-          group_of_[k] = gi;
-        }
+    // terms_ is ascending
+    const auto position = [&](std::size_t ti) -> std::optional<std::size_t> {
+      const auto it = std::ranges::lower_bound(terms_, ti);
+      if (it == terms_.end() || *it != ti) return std::nullopt;
+      return it - terms_.begin();
+    };
+    for (std::size_t gi = 0; gi < n_groups_; ++gi) {
+      const FusionGroup& group = s_.groups[gi];
+      if (const auto k = position(group.fused)) {
+        group_of_[*k] = gi;
+        is_fused_side_[*k] = true;
       }
+      for (const std::size_t member : group.members)
+        if (const auto k = position(member)) group_of_[*k] = gi;
+    }
   }
 
   /// The shared subnetworks for term \p ti
