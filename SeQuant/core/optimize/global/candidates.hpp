@@ -4,6 +4,7 @@
 #include <SeQuant/core/optimize/global/detail.hpp>
 
 #include <cstdint>
+#include <optional>
 
 /// The factorizations of single terms that the genetic algorithm picks from
 namespace sequant::opt::detail::global {
@@ -47,10 +48,13 @@ using SharedNets = std::unordered_map<std::size_t, std::size_t>;
 
 SharedNets find_shared_places(const std::vector<const TermLattice*>& lattices);
 
-/// The candidate of the factorization with the nodes \p nodes. Without \p share
-/// nothing is shared (\p nets is empty then)
+/// The candidate of the factorization with the nodes \p nodes.
+/// \param own_term if nothing is shared between terms: the term. \p nets are
+/// those of this term alone then, so that what it computes twice is still paid
+/// for once, under keys that no other term has
 Candidate candidate_of(const std::vector<SubnetPool::Entry>& nodes,
-                       const SharedNets& nets, bool share, SharedTable& table);
+                       const SharedNets& nets,
+                       std::optional<std::size_t> own_term, SharedTable& table);
 
 /// The candidates of the space \p method.candidates for a term with the
 /// lattice \p lattice and the sum factors \p sum_costs
@@ -59,8 +63,8 @@ Candidate candidate_of(const std::vector<SubnetPool::Entry>& nodes,
 std::vector<Candidate> enumerate_candidates(
     const TermLattice& lattice,
     const std::vector<std::pair<Key, cost_t>>& sum_costs,
-    const SharedNets& nets, bool share, SubnetPool& pool, SharedTable& table,
-    const Genetic& method);
+    const SharedNets& nets, std::optional<std::size_t> own_term,
+    SubnetPool& pool, SharedTable& table, const Genetic& method);
 
 /// Sets the factorization (result and nodes) of \p t to the tree \p sequence
 void materialize(Term& t, const EvalSequence& sequence,

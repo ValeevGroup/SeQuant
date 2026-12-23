@@ -51,17 +51,31 @@ SharedNets find_shared_places(const std::vector<const TermLattice*>& lattices) {
   return shared;
 }
 
+namespace {
+
+/// The key of the shared subexpression \p sid in the SharedTable
+Key table_key(Key sid, std::optional<std::size_t> own_term) {
+  if (own_term) hash::combine(sid, *own_term);
+  return sid;
+}
+
+}  // namespace
+
 Candidate candidate_of(const std::vector<SubnetPool::Entry>& nodes,
-                       const SharedNets& nets, bool share, SharedTable& table) {
+                       const SharedNets& nets,
+                       std::optional<std::size_t> own_term,
+                       SharedTable& table) {
   Candidate result;
   for (const auto& node : nodes) {
     // the entry of a sum factor, see SearchState::optimize_term
     const bool sum = node.sid == node.net && (node.sid >> 63) != 0;
     const auto it = sum ? nets.end() : nets.find(node.net);
-    if (sum && share)
-      result.shared.push_back(table.intern(node.sid, node.cost, 2));
+    if (sum)
+      result.shared.push_back(
+          table.intern(table_key(node.sid, own_term), node.cost, 2));
     else if (it != nets.end())
-      result.shared.push_back(table.intern(node.sid, node.cost, it->second));
+      result.shared.push_back(
+          table.intern(table_key(node.sid, own_term), node.cost, it->second));
     else
       result.priv += node.cost;
   }
@@ -92,11 +106,12 @@ struct IdsHash {
 
 class Enumeration {
  public:
-  Enumeration(const TermLattice& lattice, const SharedNets& nets, bool share,
-              SubnetPool& pool, SharedTable& table, const Genetic& method)
+  Enumeration(const TermLattice& lattice, const SharedNets& nets,
+              std::optional<std::size_t> own_term, SubnetPool& pool,
+              SharedTable& table, const Genetic& method)
       : lattice_(lattice),
         nets_(nets),
-        share_(share),
+        own_term_(own_term),
         pool_(pool),
         table_(table),
         method_(method),
@@ -119,12 +134,8 @@ class Enumeration {
       Candidate c;
       c.priv = p.priv;
       c.shared = p.shared;
-      for (const auto& [key, cost] : sum_costs) {
-        if (!share_)
-          c.priv += cost;
-        else
-          c.shared.push_back(table_.intern(key, cost, 2));
-      }
+      for (const auto& [key, cost] : sum_costs)
+        c.shared.push_back(table_.intern(table_key(key, own_term_), cost, 2));
       sort_unique(c.shared);
       emit(full, i, c.sequence);
       result.push_back(std::move(c));
@@ -208,7 +219,8 @@ class Enumeration {
           std::ranges::set_union(a.shared, b.shared,
                                  std::back_inserter(p.shared));
           if (shared) {
-            const auto id = table_.intern(p.sid, split.cost, net_it->second);
+            const auto id = table_.intern(table_key(p.sid, own_term_),
+                                          split.cost, net_it->second);
             auto pos = std::ranges::lower_bound(p.shared, id);
             if (pos == p.shared.end() || *pos != id) p.shared.insert(pos, id);
             p.blocks = 1;
@@ -312,7 +324,7 @@ class Enumeration {
 
   const TermLattice& lattice_;
   const SharedNets& nets_;
-  const bool share_;
+  const std::optional<std::size_t> own_term_;
   SubnetPool& pool_;
   SharedTable& table_;
   const Genetic& method_;
@@ -325,9 +337,10 @@ class Enumeration {
 std::vector<Candidate> enumerate_candidates(
     const TermLattice& lattice,
     const std::vector<std::pair<Key, cost_t>>& sum_costs,
-    const SharedNets& nets, bool share, SubnetPool& pool, SharedTable& table,
-    const Genetic& method) {
-  return Enumeration{lattice, nets, share, pool, table, method}.run(sum_costs);
+    const SharedNets& nets, std::optional<std::size_t> own_term,
+    SubnetPool& pool, SharedTable& table, const Genetic& method) {
+  return Enumeration{lattice, nets, own_term, pool, table, method}.run(
+      sum_costs);
 }
 
 void materialize(Term& t, const EvalSequence& sequence,

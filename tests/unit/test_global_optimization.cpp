@@ -802,6 +802,26 @@ TEST_CASE("candidate spaces of the genetic algorithm", "[optimize][global]") {
     }
   }
 
+  SECTION("an intermediate that one term computes twice is paid for once") {
+    // without sharing between terms, both occurrences of A B still are one
+    std::vector<ExprPtr> roots{
+        deserialize(L"A{i1;a1} B{a1;i2} A{i2;a2} B{a2;i3}")};
+    for (const auto space : {Candidates::Blocks, Candidates::Beam,
+                             Candidates::Dominant, Candidates::All}) {
+      std::vector<ExprPtr> descent{roots[0]->clone()};
+      std::vector<ExprPtr> genetic{roots[0]->clone()};
+      OptimizeOptions opts = global_options();
+      opts.global->share_subexpressions = false;
+      // small occupied and large virtual: (A B) (A B) is the optimum
+      opts.idx_to_extent = [](const Index& i) -> std::size_t {
+        return i.space() == Index(L"a1").space() ? 20 : 2;
+      };
+      const auto expected = optimize_jointly(descent, opts).cost_global;
+      opts.global->method = opt::Genetic{.candidates = space, .seed = 1};
+      REQUIRE(optimize_jointly(genetic, opts).cost_global <= expected);
+    }
+  }
+
   SECTION("too many candidates") {
     std::vector<ExprPtr> roots{
         deserialize(L"A{a1;a2} B{a2;a3} C{a3;a4} D{a4;i1}")};

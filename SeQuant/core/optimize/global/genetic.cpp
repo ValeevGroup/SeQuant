@@ -204,6 +204,15 @@ class Evolution {
       }
   }
 
+  /// The shared subnetworks for term \p ti
+  const SharedNets& nets_of(std::size_t ti) const {
+    return state_.share() ? nets_ : own_nets_[ti];
+  }
+  std::optional<std::size_t> own_term(std::size_t ti) const {
+    if (state_.share()) return std::nullopt;
+    return ti;
+  }
+
   /// Makes the shared subexpressions of \p c known to the moves of term \p k
   void index_candidate(std::size_t k, const Candidate& c) {
     if (users_.size() < table_.size()) users_.resize(table_.size());
@@ -218,7 +227,8 @@ class Evolution {
   /// Adds the factorization of \p t to the candidates of term \p k unless an
   /// interchangeable one is there already. \returns its position
   std::uint32_t add_candidate(std::size_t k, const Term& t) {
-    Candidate c = candidate_of(t.nodes, nets_, state_.share(), table_);
+    Candidate c =
+        candidate_of(t.nodes, nets_of(terms_[k]), own_term(terms_[k]), table_);
     c.result = t.result;
     c.nodes = t.nodes;
     auto& v = cands_[terms_[k]];
@@ -249,14 +259,18 @@ class Evolution {
       std::vector<const TermLattice*> all;
       for (const TermLattice& l : lattices) all.push_back(&l);
       nets_ = find_shared_places(all);
+    } else {
+      own_nets_.resize(s_.terms.size());
+      for (std::size_t k = 0; k < n_; ++k)
+        own_nets_[terms_[k]] = find_shared_places({&lattices[k]});
     }
     std::size_t total = 0;
     for (std::size_t k = 0; k < n_; ++k) {
       const std::size_t ti = terms_[k];
       Term& base = bases[k];
       cands_[ti] =
-          enumerate_candidates(lattices[k], base.sum_costs, nets_,
-                               state_.share(), state_.pool(), table_, method_);
+          enumerate_candidates(lattices[k], base.sum_costs, nets_of(ti),
+                               own_term(ti), state_.pool(), table_, method_);
       lattices[k] = {};
       for (const Candidate& c : cands_[ti]) index_candidate(k, c);
       state_.optimize_term(base);
@@ -633,6 +647,8 @@ class Evolution {
   std::vector<std::uint32_t> own_;
   SharedTable table_;
   SharedNets nets_;
+  /// term -> its subnetworks, if nothing is shared between terms
+  std::vector<SharedNets> own_nets_;
   /// shared subexpression -> the terms (positions in terms_, ascending) that
   /// have a candidate with it
   std::vector<std::vector<std::uint32_t>> users_;
