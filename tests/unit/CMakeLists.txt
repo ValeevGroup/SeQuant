@@ -70,6 +70,7 @@ target_compile_definitions(unit_tests-sequant-eval-obj PRIVATE
 ##########################
 set(optimize_test_sources
     "test_extract_subtrees.cpp"
+    "test_factor_outer.cpp"
     "test_fusion.cpp"
     "test_name_recycling.cpp"
     "test_optimize.cpp"
