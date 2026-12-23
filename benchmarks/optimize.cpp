@@ -9,6 +9,7 @@
 #include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/io/serialization/serialization.hpp>
 #include <SeQuant/core/optimize/common_subexpression_elimination.hpp>
+#include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -19,6 +20,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -387,3 +389,46 @@ BENCHMARK_CAPTURE(global_optimize_cc_residuals, genetic,
 BENCHMARK_CAPTURE(global_optimize_df_cc_residuals, progressive_freeze,
                   opt::GlobalMethod{opt::ProgressiveFreeze{}})
     ->Arg(2);
+
+namespace {
+
+/// @returns @p n_terms contractions of random pairs of factors. There are few
+/// enough factors that most of them occur in several terms, such that the
+/// fusion graph is one large connected component.
+ExprPtr fusible_sum(std::size_t n_terms) {
+  std::mt19937 rng(2026);
+  std::uniform_int_distribution<std::size_t> factor(0, n_terms / 8);
+  auto sum = std::make_shared<Sum>();
+  for (std::size_t t = 0; t < n_terms; ++t) {
+    const Index a1(L"a_1"), a2(L"a_2");
+    auto left = ex<Tensor>(L"g" + std::to_wstring(factor(rng)),
+                           bra{Index(L"i_1"), Index(L"i_2")}, ket{a1, a2},
+                           Symmetry::Antisymm);
+    auto right =
+        ex<Tensor>(L"t" + std::to_wstring(factor(rng)), bra{a1, a2},
+                   ket{Index(L"i_3"), Index(L"i_4")}, Symmetry::Antisymm);
+    sum->append(ex<Product>(ExprPtrList{left, right}));
+  }
+  return sum;
+}
+
+}  // namespace
+
+static void fuse_random_sum(benchmark::State &state) {
+  const ExprPtr expr = fusible_sum(state.range(0));
+  opt::FusionStats stats;
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(
+        opt::fuse(expr, {.idx_to_extent = extent}, &stats));
+  }
+  state.counters["groups"] = static_cast<double>(stats.groups);
+  state.counters["terms_fused"] = static_cast<double>(stats.terms_fused);
+  state.counters["cost_ratio"] = stats.cost_after / stats.cost_before;
+}
+
+BENCHMARK(fuse_random_sum)
+    ->Arg(1000)
+    ->Arg(10000)
+    ->Arg(100000)
+    ->Unit(benchmark::kMillisecond)
+    ->Iterations(1);
