@@ -52,6 +52,10 @@ namespace detail {
 ///        inner_pow is the optional k-aware CSV/PNO composite extent, and
 ///        batch_persistent_only restricts batching to persistent subnetworks --
 ///        all ObjectiveFunction::DenseSpaceTimeBatched only.
+/// \param externals The indices (and their protoindices) that stay open in
+///        the result, in addition to those that occur once; null: only the
+///        latter. Needed for an index that occurs several times in the network
+///        but is kept, e.g. by the head of the equation.
 /// \param out_axes When non-null and \p Metric ==
 ///        ObjectiveFunction::DenseSpaceTimeBatched, filled with the per-node
 ///        sliced-sets of the returned sequence's contraction (\c -1) nodes, in
@@ -66,11 +70,17 @@ template <ObjectiveFunction Metric, has_index_extent IdxToSz>
 EvalSequence single_term_opt(
     TensorNetwork const& network, IdxToSz&& idxsz, bool subnet_cse,
     CostParams const& cost = {},
-    container::vector<NodeBatchAnnotation>* out_axes = nullptr) {
+    container::vector<NodeBatchAnnotation>* out_axes = nullptr,
+    SubnetPool* pool = nullptr, IndexSet const* externals = nullptr) {
   if (out_axes) out_axes->clear();
   // the slot counts recover an external slot index on their own, but not an
   // index carried only as a protoindex of the externals, so declare them all
-  auto const& tidxs = network.ext_indices();
+  IndexSet declared;
+  if (externals) {
+    declared = network.ext_indices();
+    declared.insert(externals->begin(), externals->end());
+  }
+  auto const& tidxs = externals ? declared : network.ext_indices();
   // Unpack the cost knobs into the names the recurrence arms below use, so the
   // arms are unchanged. (void)-cast all, since each if-constexpr arm uses only
   // a subset.
@@ -103,8 +113,8 @@ EvalSequence single_term_opt(
   if constexpr (Metric == ObjectiveFunction::DenseSpaceTime ||
                 Metric == ObjectiveFunction::DenseTimeSpace) {
     SEQUANT_ASSERT(
-        !subnet_cse &&
-        "subnet_cse not supported with DenseSpaceTime / DenseTimeSpace");
+        (!subnet_cse || Metric == ObjectiveFunction::DenseTimeSpace) &&
+        "subnet_cse not supported with DenseSpaceTime");
     SEQUANT_ASSERT(!out_axes &&
                    "out_axes only supported with the batched peak objectives");
     (void)is_batchable_contracted_index;
@@ -113,22 +123,35 @@ EvalSequence single_term_opt(
     (void)footprint_weight;  // peak objectives use the roofline tie-break
     // is_volatile_leaf / volatile_weight / roofline feed only the secondary
     // tie-break among equal-peak schedules (peak itself ignores them).
-    PeakModel model{idxsz,
-                    inner_pow,
-                    is_volatile_leaf,
-                    volatile_weight,
-                    roofline.machine_balance,
-                    roofline.fast_mem_elems,
-                    roofline.block_tiles,
-                    roofline.block_prefactor,
-                    peak_flops_tolerance};
-    model.perf_first = (Metric == ObjectiveFunction::DenseTimeSpace);
-    model.prune_outer_products = prune_outer_products;
-    return run_single_term_opt(model, network, tidxs);
+    // costs are exact integers, so that candidates compare exactly
+    auto const run = [&]<bool CSE>() {
+      PeakModel<std::remove_cvref_t<IdxToSz>, cost_t, CSE> model{
+          idxsz,
+          inner_pow,
+          is_volatile_leaf,
+          volatile_weight,
+          roofline.machine_balance,
+          roofline.fast_mem_elems,
+          roofline.block_tiles,
+          roofline.block_prefactor,
+          peak_flops_tolerance};
+      model.perf_first = (Metric == ObjectiveFunction::DenseTimeSpace);
+      model.prune_outer_products = prune_outer_products;
+      model.pool = pool;
+      // CSE needs the identities of the subexpressions
+      SubnetPool local_pool;
+      if (CSE && !pool) model.pool = &local_pool;
+      return run_single_term_opt(model, network, tidxs);
+    };
+    if constexpr (Metric == ObjectiveFunction::DenseTimeSpace) {
+      if (subnet_cse) return run.template operator()<true>();
+    }
+    return run.template operator()<false>();
   } else if constexpr (Metric == ObjectiveFunction::DenseSpaceTimeBatched ||
                        Metric == ObjectiveFunction::DenseTimeSpaceBatched) {
     SEQUANT_ASSERT(!subnet_cse &&
                    "subnet_cse not supported with the batched objectives");
+    SEQUANT_ASSERT(!pool && "pool only supported with DenseTimeSpace");
     (void)footprint_weight;  // peak objectives use the roofline tie-break
     // is_volatile_leaf gates batching; volatile_weight / roofline feed the
     // secondary tie-break among equal-peak schedules.
@@ -176,13 +199,14 @@ EvalSequence single_term_opt(
     (void)batch_target_size;
     (void)batch_persistent_only;
     (void)peak_flops_tolerance;
-    AdditiveModel model{flops_counter(idxsz, inner_pow),
-                        footprint_counter(idxsz, inner_pow),
+    AdditiveModel model{flops_counter_as<cost_t>(idxsz, inner_pow),
+                        footprint_counter_as<cost_t>(idxsz, inner_pow),
                         volatile_mask,
                         nr,
                         footprint_weight,
                         subnet_cse};
     model.prune_outer_products = prune_outer_products;
+    model.pool = pool;
     return run_single_term_opt(model, network, tidxs);
   } else {
     static_assert(Metric == ObjectiveFunction::DenseSize,
@@ -195,15 +219,46 @@ EvalSequence single_term_opt(
     (void)batch_target_size;
     (void)batch_persistent_only;
     (void)peak_flops_tolerance;
-    AdditiveModel model{memsize_counter(idxsz, inner_pow),
-                        footprint_counter(idxsz, inner_pow),
+    AdditiveModel model{memsize_counter_as<cost_t>(idxsz, inner_pow),
+                        footprint_counter_as<cost_t>(idxsz, inner_pow),
                         volatile_mask,
                         nr,
                         footprint_weight,
                         subnet_cse};
     model.prune_outer_products = prune_outer_products;
+    model.pool = pool;
     return run_single_term_opt(model, network, tidxs);
   }
+}
+
+/// The parenthesized form of \p prod given by \p seq, a tree over \p tensors,
+/// the tensor factors of \p prod
+template <typename Tensors>
+ExprPtr product_from_sequence(Product const& prod, Tensors const& tensors,
+                              EvalSequence const& seq) {
+  using ranges::views::filter;
+  using ranges::views::reverse;
+
+  auto result = container::svector<ExprPtr>{};
+  for (auto i : seq)
+    if (i == -1) {
+      auto rexpr = *result.rbegin();
+      result.pop_back();
+      auto lexpr = *result.rbegin();
+      result.pop_back();
+      result.push_back(ex<Product>(
+          Product{1, ExprPtrList{lexpr, rexpr}, Product::Flatten::No}));
+    } else {
+      result.push_back(tensors.at(i));
+    }
+
+  auto& p_ = (*result.rbegin()).template as<Product>();
+  for (auto&& v :
+       prod | reverse | filter([](const ExprPtr& e) { return e->is_scalar(); }))
+    p_.prepend(1, v, Product::Flatten::No);
+
+  p_.scale(prod.scalar());
+  return *result.rbegin();
 }
 
 }  // namespace detail
@@ -231,18 +286,21 @@ EvalSequence single_term_opt(
 ///        the \c -1-handling arm of the loop below). Left empty if \p prod
 ///        has fewer than 3 factors (no factorization is performed) or if
 ///        \p Metric != DenseSpaceTimeBatched.
+/// \param externals see the detail \ref single_term_opt overload
 ///
 template <ObjectiveFunction Metric = ObjectiveFunction::DenseFLOPs,
           has_index_extent IdxToSz>
 ExprPtr single_term_opt(
     Product const& prod, IdxToSz&& idxsz, bool subnet_cse = false,
     CostParams const& cost = {},
-    container::vector<NodeBatchAnnotation>* out_axes = nullptr) {
+    container::vector<NodeBatchAnnotation>* out_axes = nullptr,
+    detail::SubnetPool* pool = nullptr, IndexSet const* externals = nullptr) {
   using ranges::views::filter;
-  using ranges::views::reverse;
 
   if (out_axes) out_axes->clear();
-  if (prod.factors().size() < 3) {
+  // The contraction of two tensors has no alternative, but the cross-term pool
+  // wants to know what it costs and which subnetwork it computes
+  if (prod.factors().size() < (pool ? 2 : 3)) {
     // No DP needed for < 3 factors, but out_axes must still carry one entry per
     // contraction node (= #tensor factors - 1), or the caller's concatenated
     // node_batch_axes ends up one short of what binarize emits (binarize folds
@@ -262,30 +320,10 @@ ExprPtr single_term_opt(
   auto const tensors =
       prod | filter([](ExprPtr const& e) { return is_tensor_factor(*e); }) |
       ranges::to_vector;
-  auto seq = detail::single_term_opt<Metric>(TensorNetwork{tensors},
-                                             std::forward<IdxToSz>(idxsz),
-                                             subnet_cse, cost, out_axes);
-  auto result = container::svector<ExprPtr>{};
-  for (auto i : seq)
-    if (i == -1) {
-      auto rexpr = *result.rbegin();
-      result.pop_back();
-      auto lexpr = *result.rbegin();
-      result.pop_back();
-      auto p = Product{1, ExprPtrList{lexpr, rexpr}, Product::Flatten::No};
-      result.push_back(ex<Product>(Product{
-          1, p.factors().begin(), p.factors().end(), Product::Flatten::No}));
-    } else {
-      result.push_back(tensors.at(i));
-    }
-
-  auto& p_ = (*result.rbegin()).as<Product>();
-  for (auto&& v :
-       prod | reverse | filter([](const ExprPtr& e) { return e->is_scalar(); }))
-    p_.prepend(1, v, Product::Flatten::No);
-
-  p_.scale(prod.scalar());
-  return *result.rbegin();
+  auto seq = detail::single_term_opt<Metric>(
+      TensorNetwork{tensors}, std::forward<IdxToSz>(idxsz), subnet_cse, cost,
+      out_axes, pool, externals);
+  return detail::product_from_sequence(prod, tensors, seq);
 }
 
 }  // namespace sequant::opt

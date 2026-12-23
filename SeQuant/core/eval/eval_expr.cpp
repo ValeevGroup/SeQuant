@@ -626,21 +626,33 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
   // operand (see fold_left_to_node in binary_node.hpp: the accumulator is
   // always `l`), so every chain Sum node accumulates its left operand in
   // place -- see EvalExpr::accumulate_in_place.
+  // A leaf of a bra-ket symmetric tensor is stored in either orientation, and
+  // so is the Sum if all its summands are, as it is laid out as the first one
+  // is. A Sum of the other kind is oriented as written, which no other factor
+  // of a product it is a part of could be paired with otherwise.
+  bool const braket_symmetric =
+      all_tensors && ranges::all_of(summands, [](auto&& n) {
+        return n->as_tensor().braket_symmetry() == BraKetSymmetry::Symm;
+      });
+
   auto make_sum = [i = 0,                                        //
                    hs = imed_hashes(hvals) | ranges::to_vector,  //
-                   all_tensors, &opts](EvalExpr const& left,
-                                       EvalExpr const&) mutable -> EvalExpr {
+                   all_tensors, braket_symmetric,
+                   &opts](EvalExpr const& left,
+                          EvalExpr const&) mutable -> EvalExpr {
     auto h = ranges::at(hs, ++i);
     if (all_tensors) {
       auto const& t = left.as_tensor();
       EvalExpr result{
           EvalOp::Sum,         //
           ResultType::Tensor,  //
-          detail::make_tensor_wo_symmetries(opts, bra(t.bra()), ket(t.ket()),
-                                            aux(t.aux())),  //
-          left.canon_indices(),                             //
-          1,                                                //
-          h,                                                //
+          detail::make_tensor(
+              opts, bra(t.bra()), ket(t.ket()), aux(t.aux()), Symmetry::Nonsymm,
+              braket_symmetric ? BraKetSymmetry::Symm : BraKetSymmetry::Nonsymm,
+              ColumnSymmetry::Nonsymm),  //
+          left.canon_indices(),          //
+          1,                             //
+          h,                             //
           nullptr};
       result.set_accumulate_in_place(true);
       return result;
@@ -821,8 +833,19 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
     auto left = fold_left_to_node(factors | move, make_prod);
     auto right = binarize(Constant{prod.scalar()});
 
+    // a scalar multiple keeps a bra-ket symmetry, but a complex multiple of a
+    // conjugate-symmetric tensor is not
+    const auto multiple_braket_symm =
+        left->is_tensor() &&
+                left->as_tensor().braket_symmetry() == BraKetSymmetry::Symm
+            ? BraKetSymmetry::Symm
+            : BraKetSymmetry::Nonsymm;
     auto expr = left->is_tensor()
-                    ? detail::make_tensor(left->as_tensor(), false, opts)
+                    ? detail::make_tensor(
+                          opts, bra(left->as_tensor().bra()),
+                          ket(left->as_tensor().ket()),
+                          aux(left->as_tensor().aux()), Symmetry::Nonsymm,
+                          multiple_braket_symm, ColumnSymmetry::Nonsymm)
                 : left->is_constant() ? (left->expr() * right->expr())
                                       : detail::make_variable();
     auto type = left->is_tensor() ? ResultType::Tensor : ResultType::Scalar;

@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "contracted_batching_step.hpp"
 #include "cse_step.hpp"
 #include "export_step.hpp"
 #include "index_batching_step.hpp"
@@ -63,6 +64,19 @@ TEST_CASE("cse step", "[extint]") {
     REQUIRE(ctx.has_data("cse.0"));
     REQUIRE_NOTHROW(
         convert_data<ExportTreeData>(ctx.get_data("cse.0").front().data.get()));
+  }
+
+  SECTION("contracted batch indices are not silently dropped") {
+    ExecutionContext ctx;
+    ctx.set_data("in", 0,
+                 ProcessingData{test_support::tree_data(
+                     {L"R{a1;i1} = + f{a1;a2}:N-N-N g{a2;a3}:N-N-N "
+                      L"t{a3;i1}:N-N-N"})});
+    ContractedBatchingStep batching;
+    batching.set_options(json{{"min_intermediate_size", 1}});
+    REQUIRE(batching.run("b", ctx, {"in.0"}) == 1);
+    CSEStep step;
+    REQUIRE_THROWS_AS(step.run("cse", ctx, {"b.0"}), Exception);
   }
 
   SECTION("an input without entries is passed through") {
@@ -319,6 +333,18 @@ TEST_CASE("cse step input handling", "[extint]") {
         REQUIRE(convert_data<ExportTreeData>(passed_on[1].data.get()) ==
                 second);
       }
+
+      SECTION("a passed-on group can be processed by a following step") {
+        ctx.set_needed_later_predicate(consumed);
+        REQUIRE(step.run("cse", ctx, {"in.0", "in.1"}) == 1);
+
+        // The members of the group have no ID of their own
+        CSEStep following;
+        ctx.set_needed_later_predicate(needed);
+        REQUIRE(following.run("again", ctx, {"cse.0"}) == 2);
+        REQUIRE(ctx.has_data("again.0"));
+        REQUIRE(ctx.has_data("again.1"));
+      }
     }
 
     SECTION("with common subexpressions") {
@@ -407,6 +433,115 @@ TEST_CASE("batch_indices step", "[extint]") {
       REQUIRE(step.run("c", ctx, {"in.0"}) == 1);
       REQUIRE_FALSE(ctx.ids_are_equivalent("c.0", "in.0"));
       REQUIRE(batch_indices(ctx, "c.0").empty());
+    }
+  }
+}
+
+TEST_CASE("batch_contracted_indices step", "[extint]") {
+  SECTION("option validation") {
+    REQUIRE_THROWS_AS(ContractedBatchingStep{}.set_options(json::array()),
+                      Exception);
+    REQUIRE_THROWS_AS(
+        ContractedBatchingStep{}.set_options(json{{"unknown", true}}),
+        Exception);
+    REQUIRE_THROWS_AS(
+        ContractedBatchingStep{}.set_options(json{{"relative_threshold", 0}}),
+        Exception);
+    REQUIRE_THROWS_AS(
+        ContractedBatchingStep{}.set_options(json{{"gap_factor", 1}}),
+        Exception);
+    REQUIRE_THROWS_AS(ContractedBatchingStep{}.set_options(
+                          json{{"relative_baseline", "mode"}}),
+                      Exception);
+    REQUIRE_NOTHROW(ContractedBatchingStep{}.set_options(
+        json{{"gap_factor", 2}, {"first_gap", true}, {"report_peaks", false}}));
+    REQUIRE_THROWS_AS(ContractedBatchingStep{}.set_options(
+                          json{{"min_intermediate_size", -1}}),
+                      Exception);
+    REQUIRE_THROWS_AS(
+        ContractedBatchingStep{}.set_options(json{{"max_batched", 0}}),
+        Exception);
+    REQUIRE_THROWS_AS(
+        ContractedBatchingStep{}.set_options(json{{"max_batched", -2}}),
+        Exception);
+    // Sub-options need their mode
+    REQUIRE_THROWS_AS(
+        ContractedBatchingStep{}.set_options(json{{"first_gap", true}}),
+        Exception);
+    REQUIRE_THROWS_AS(
+        ContractedBatchingStep{}.set_options(json{{"report_peaks", true}}),
+        Exception);
+    REQUIRE_THROWS_AS(ContractedBatchingStep{}.set_options(
+                          json{{"relative_baseline", "mean"}}),
+                      Exception);
+    REQUIRE_NOTHROW(ContractedBatchingStep{}.set_options(
+        json{{"relative_threshold", 2}, {"relative_baseline", "mean"}}));
+
+    // The selection modes exclude each other
+    {
+      ContractedBatchingStep step;
+      step.set_options(json{{"min_intermediate_size", 10}});
+      REQUIRE_THROWS_AS(step.set_options(json{{"relative_threshold", 1.5}}),
+                        Exception);
+      REQUIRE_THROWS_AS(step.set_options(json{{"gap_factor", 2}}), Exception);
+    }
+    {
+      ContractedBatchingStep step;
+      step.set_options(json{{"relative_threshold", 1.5}});
+      REQUIRE_THROWS_AS(step.set_options(json{{"min_intermediate_size", 10}}),
+                        Exception);
+      REQUIRE_THROWS_AS(step.set_options(json{{"gap_factor", 2}}), Exception);
+    }
+    {
+      ContractedBatchingStep step;
+      step.set_options(json{{"gap_factor", 2}});
+      REQUIRE_THROWS_AS(step.set_options(json{{"min_intermediate_size", 10}}),
+                        Exception);
+      REQUIRE_THROWS_AS(step.set_options(json{{"relative_threshold", 1.5}}),
+                        Exception);
+    }
+  }
+
+  SECTION("batching of the largest intermediate") {
+    auto batched = [](ExecutionContext &ctx, std::string_view id) {
+      return convert_data<ExportTreeData>(ctx.get_data(id).front().data.get())
+          .entries.front()
+          .contracted_batch_indices;
+    };
+    const std::wstring_view definition =
+        L"R{a1;i1} = + f{a1;a2}:N-N-N g{a2;a3}:N-N-N t{a3;i1}:N-N-N";
+
+    SECTION("intermediate above the threshold") {
+      ExecutionContext ctx;
+      ctx.set_data("in", 0,
+                   ProcessingData{test_support::tree_data({definition})});
+      ContractedBatchingStep step;
+      step.set_options(json{{"min_intermediate_size", 1}});
+      REQUIRE(step.run("b", ctx, {"in.0"}) == 1);
+      REQUIRE_FALSE(batched(ctx, "b.0").empty());
+    }
+
+    SECTION("intermediate below the threshold") {
+      ExecutionContext ctx;
+      ctx.set_data("in", 0,
+                   ProcessingData{test_support::tree_data({definition})});
+      ContractedBatchingStep step;
+      step.set_options(json{{"min_intermediate_size", 1e30}});
+      REQUIRE(step.run("b", ctx, {"in.0"}) == 1);
+      REQUIRE(ctx.ids_are_equivalent("b.0", "in.0"));
+    }
+
+    SECTION("sums are not batched") {
+      ExecutionContext ctx;
+      ctx.set_data(
+          "in", 0,
+          ProcessingData{test_support::tree_data(
+              {L"R{a1;i1} = + f{a1;a2}:N-N-N g{a2;a3}:N-N-N t{a3;i1}:N-N-N"
+               L" + f{a1;a2}:N-N-N t{a2;i1}:N-N-N"})});
+      ContractedBatchingStep step;
+      step.set_options(json{{"min_intermediate_size", 1}});
+      REQUIRE(step.run("b", ctx, {"in.0"}) == 1);
+      REQUIRE(ctx.ids_are_equivalent("b.0", "in.0"));
     }
   }
 }

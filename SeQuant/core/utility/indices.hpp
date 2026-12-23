@@ -901,13 +901,20 @@ auto subset_target_indices(meta::range_of<Index, 2> auto const& rng,
   for (auto&& [ix, n] : slot_counts)
     if (n == 1) external.emplace(ix);
 
+  container::vector<char> is_external;  // by position in carriers
+  is_external.reserve(carriers.size());
+  for (auto&& [k, m] : carriers) is_external.push_back(external.contains(k));
+
   container::vector<IndexSet> result(S);
   for (size_t i = 1; i < S; ++i) {
     if (connected && !(*connected)[i]) continue;  // pruned: result[i] unused
     // the open_atoms rule, with the carriers as bitmasks
-    for (auto&& [k, m] : carriers)
-      if ((m & i) && ((m & (S - 1 - i)) || external.contains(k)))
-        result[i].emplace(k);
+    size_t a = 0;
+    for (auto&& [k, m] : carriers) {
+      if ((m & i) && ((m & (S - 1 - i)) || is_external[a]))
+        result[i].emplace_hint(result[i].end(), k);  // carriers is sorted
+      ++a;
+    }
   }
   for (size_t t = 0; t < N; ++t)
     for (auto&& ix : ranges::at(rng, t)) result[size_t{1} << t].emplace(ix);

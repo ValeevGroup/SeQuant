@@ -30,6 +30,12 @@
 				},
 				"replay": {
 					"default": null
+				},
+				"global": {
+					"default": {
+						"method": "coordinate_descent",
+						"fuse_terms": true
+					}
 				}
 			},
 			"steps": [
@@ -39,6 +45,7 @@
 					"inputs": "${source}",
 					"options": {
 						"objective": "DenseFLOPs",
+						"global": "${global}",
 						"replay": "${replay}"
 					}
 				},
@@ -267,9 +274,28 @@
 			}
 		},
 		{
+			"template": "optimized_tree",
+			"id": "plain",
+			"parameters": {
+				"source": [
+					"traced.en",
+					"biorth"
+				],
+				"global": null
+			}
+		},
+		{
+			"id": "plain_deps",
+			"kind": "dependencies",
+			"inputs": "plain_tree",
+			"options": {
+				"autodetect": true
+			}
+		},
+		{
 			"id": "batched",
 			"kind": "batch_indices",
-			"inputs": "with_deps",
+			"inputs": "plain_deps",
 			"options": {
 				"selection_strategy": "largest"
 			}
@@ -277,7 +303,10 @@
 		{
 			"id": "batched_cse",
 			"kind": "cse",
-			"inputs": "batched"
+			"inputs": "batched",
+			"options": {
+				"nested": false
+			}
 		},
 		{
 			"kind": "export",

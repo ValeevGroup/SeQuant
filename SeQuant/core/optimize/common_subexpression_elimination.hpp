@@ -20,12 +20,16 @@
 #include <span>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace sequant::opt {
 
 namespace cse {
+
+/// The maximum number of passes of a nested elimination
+inline constexpr std::size_t max_nested_passes = 64;
 
 /// Functor that can be used to identify common subexpressions while iterating
 /// expression trees
@@ -56,6 +60,12 @@ class SubexpressionIdentifier {
     intermediate_hashs.emplace(&tree, 1);
 
     return true;
+  }
+
+  /// Registers an occurrence of the given tree that doesn't stem from a visited
+  /// tree. The tree must outlive this object.
+  void add_occurrence(const TreeNode &tree) {
+    ++intermediate_hashs.try_emplace(&tree, 0).first->second;
   }
 
   SubexpressionUsageCounts<TreeNode, force_hash_collisions>
@@ -91,6 +101,14 @@ class SubexpressionIdentifier {
       intermediate_hashs;
 };
 
+/// @returns the name of the intermediate defined by the given tree
+template <typename TreeNode>
+std::wstring definition_label(const TreeNode &definition) {
+  const ExprPtr &lhs = definition->expr();
+  return lhs->is<Tensor>() ? std::wstring(lhs->as<Tensor>().label())
+                           : std::wstring(lhs->as<Variable>().label());
+}
+
 /// Functor that will perform the elimination of previously found subexpressions
 template <std::ranges::range VectorLike, typename TreeNode,
           typename Transformer, typename LabelGenerator,
@@ -100,20 +118,33 @@ class SubexpressionReplacer {
   SubexpressionReplacer(
       VectorLike &expr_trees,
       const SubexpressionUsageCounts<TreeNode, force_hash_collisions> &map,
-      const Transformer &transformer, const LabelGenerator &label_gen)
+      SubexpressionNames<TreeNode, force_hash_collisions> &names,
+      const Transformer &transformer, const LabelGenerator &label_gen,
+      std::size_t first_name_counter = 1)
       : expr_trees(expr_trees),
         subexpressions(map),
         expr_to_tree(transformer),
+        cse_names(names),
+        name_counter(first_name_counter),
         label_gen(label_gen) {}
 
-  void perform_replacements(std::size_t begin, std::size_t end) {
+  /// @param definitions Sorted positions of expressions that define
+  /// intermediates. What an intermediate stands for is not replaced by the
+  /// intermediate itself inside its own definition.
+  void perform_replacements(std::size_t begin, std::size_t end,
+                            std::span<const std::size_t> definitions = {}) {
     // Ensure we won't have to reallocate while iterating over the expressions
     expr_trees.reserve(expr_trees.size() + subexpressions.size());
     cse_definition_indices.reserve(subexpressions.size());
 
     for (std::size_t i = begin; i < end; ++i) {
       current_expr_idx = i;
-      expr_trees.at(i + expr_offset).visit_internal(*this);
+      auto &tree = expr_trees.at(i + expr_offset);
+      current_definition.clear();
+      if (std::ranges::binary_search(definitions, i)) {
+        current_definition = definition_label(tree);
+      }
+      tree.visit_internal(*this);
     }
   }
 
@@ -128,6 +159,10 @@ class SubexpressionReplacer {
     }
 
     auto label_it = cse_names.find(tree);
+
+    if (label_it != end(cse_names) && label_it->second == current_definition) {
+      return true;
+    }
 
     std::wstring label = label_it == end(cse_names)
                              ? toUtf16(label_gen(tree, name_counter++))
@@ -224,14 +259,76 @@ class SubexpressionReplacer {
   VectorLike &expr_trees;
   std::size_t expr_offset = 0;
   std::size_t current_expr_idx = 0;
+  std::wstring current_definition;
   const SubexpressionUsageCounts<TreeNode, force_hash_collisions>
       &subexpressions;
   const Transformer &expr_to_tree;
-  SubexpressionNames<TreeNode, force_hash_collisions> cse_names;
+  SubexpressionNames<TreeNode, force_hash_collisions> &cse_names;
   std::size_t name_counter = 1;
   const LabelGenerator &label_gen;
   std::vector<std::size_t> cse_definition_indices;
 };
+
+/// Later passes of a nested elimination may use an intermediate that has been
+/// defined further down. Moves the definitions of intermediates in front of
+/// their first use (keeping the order of everything else) and updates
+/// @p definitions (indices of intermediate definitions) accordingly.
+template <typename VectorLike>
+void move_definitions_before_uses(VectorLike &expr_trees, std::size_t begin,
+                                  std::size_t end,
+                                  std::vector<std::size_t> &definitions) {
+  using TreeNode = std::ranges::range_value_t<VectorLike>;
+
+  const std::size_t n = end - begin;
+  std::unordered_map<std::wstring, std::size_t> definition_of;
+  for (std::size_t pos : definitions) {
+    definition_of.emplace(definition_label(expr_trees[pos]), pos - begin);
+  }
+
+  // The definitions that every expression uses
+  std::vector<std::vector<std::size_t>> uses(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    expr_trees[begin + i].visit_leaf([&](const TreeNode &leaf) {
+      const ExprPtr &expr = leaf->expr();
+      const std::wstring label =
+          expr->template is<Tensor>()
+              ? std::wstring(expr->template as<Tensor>().label())
+          : expr->template is<Variable>()
+              ? std::wstring(expr->template as<Variable>().label())
+              : std::wstring();
+      if (auto it = definition_of.find(label); it != definition_of.end()) {
+        uses[i].push_back(it->second);
+      }
+    });
+    std::ranges::sort(uses[i]);
+    uses[i].erase(std::unique(uses[i].begin(), uses[i].end()), uses[i].end());
+  }
+
+  std::vector<std::size_t> order;
+  order.reserve(n);
+  std::vector<char> visited(n, false);
+  const auto emit = [&](const auto &self, std::size_t i) -> void {
+    if (visited[i]) return;
+    visited[i] = true;
+    for (std::size_t dependency : uses[i]) self(self, dependency);
+    order.push_back(i);
+  };
+  for (std::size_t i = 0; i < n; ++i) emit(emit, i);
+
+  std::vector<TreeNode> reordered;
+  reordered.reserve(n);
+  std::vector<std::size_t> new_index(n);
+  for (std::size_t k = 0; k < n; ++k) {
+    new_index[order[k]] = k;
+    reordered.push_back(std::move(expr_trees[begin + order[k]]));
+  }
+  for (std::size_t k = 0; k < n; ++k) {
+    expr_trees[begin + k] = std::move(reordered[k]);
+  }
+  for (std::size_t &pos : definitions) {
+    pos = begin + new_index[pos - begin];
+  }
+}
 
 }  // namespace cse
 
@@ -251,6 +348,12 @@ struct CSEOptions {
         return std::format("CSE{}", counter);
       };
   std::vector<Index> batch_indices = {};
+  /// Also look for common subexpressions inside the definitions of
+  /// intermediates found so far (and in the rest of the expressions), until no
+  /// further ones exist. Without this, only maximal common subtrees are
+  /// extracted and a subexpression that is shared but sits inside another
+  /// intermediate's definition is computed once per such definition.
+  bool nested = true;
 };
 
 /// @return a CSEOptions::filter_predicate that accepts a subexpression only if
@@ -303,29 +406,89 @@ std::vector<std::size_t> eliminate_common_subexpressions(
 
   using TreeNode = std::ranges::range_value_t<VectorLike>;
 
-  cse::SubexpressionIdentifier<TreeNode, force_hash_collisions> identifier(
-      opts.batch_indices);
+  std::vector<std::size_t> all_positions;
+  std::size_t end_idx = expr_end;
+  std::size_t name_counter = 1;
 
-  for (const TreeNode &current : std::ranges::subrange(
-           expr_trees.begin() + expr_begin, expr_trees.begin() + expr_end)) {
-    current.visit_internal(identifier);
+  // The intermediates found so far. Later passes count them as occurrences of
+  // their subexpression so that further occurrences (e.g. inside the
+  // definition of another intermediate) are replaced by them.
+  SubexpressionNames<TreeNode, force_hash_collisions> names(
+      SubexpressionNames<TreeNode, force_hash_collisions>{}.bucket_count(),
+      TreeNodeHasher<TreeNode, force_hash_collisions>{},
+      TreeNodeEqualityComparator<TreeNode>(opts.batch_indices));
+
+  for (std::size_t pass = 0; pass < (opts.nested ? cse::max_nested_passes : 1u);
+       ++pass) {
+    cse::SubexpressionIdentifier<TreeNode, force_hash_collisions> identifier(
+        opts.batch_indices);
+
+    // The top node of a definition differs from the subexpression it defines,
+    // so its occurrence is not found when visiting
+    for (const auto &name : names) {
+      identifier.add_occurrence(name.first);
+    }
+    for (std::size_t i = expr_begin; i < end_idx; ++i) {
+      const TreeNode &current = expr_trees[i];
+      if (!std::ranges::binary_search(all_positions, i)) {
+        current.visit_internal(identifier);
+        continue;
+      }
+      // What an intermediate stands for is part of its own definition (as a
+      // subtree of its top node if there is a phase) but not an occurrence
+      const std::wstring own = cse::definition_label(current);
+      current.visit_internal([&](const TreeNode &node) {
+        if (auto it = names.find(node); it != names.end() && it->second == own)
+          return true;
+        return identifier(node);
+      });
+    }
+
+    SubexpressionUsageCounts<TreeNode, force_hash_collisions>
+        subexpression_usages = identifier.take_subexpression_map();
+
+    // Apply filter (existing intermediates have been selected before)
+    std::erase_if(subexpression_usages, [&](const auto &pair) {
+      return !names.contains(pair.first) &&
+             !opts.filter_predicate(pair.first, pair.second);
+    });
+
+    if (subexpression_usages.empty()) break;
+
+    cse::SubexpressionReplacer<VectorLike, TreeNode, Transformer,
+                               decltype(opts.label_gen), force_hash_collisions>
+        replacer(expr_trees, subexpression_usages, names, expr_to_tree,
+                 opts.label_gen, name_counter);
+
+    replacer.perform_replacements(expr_begin, end_idx, all_positions);
+
+    const std::vector<std::size_t> &new_positions = replacer.cse_indices();
+    if (new_positions.empty()) break;
+    name_counter += new_positions.size();
+
+    // The positions of this pass refer to the container after this pass;
+    // earlier ones move by the definitions inserted in front of them.
+    // (new_positions is ascending and each one is final.)
+    for (std::size_t &old : all_positions) {
+      std::size_t shift = 0;
+      for (std::size_t p : new_positions) {
+        if (p <= old + shift) ++shift;
+      }
+      old += shift;
+    }
+    all_positions.insert(all_positions.end(), new_positions.begin(),
+                         new_positions.end());
+    std::ranges::sort(all_positions);
+    end_idx += new_positions.size();
   }
 
-  SubexpressionUsageCounts<TreeNode, force_hash_collisions>
-      subexpression_usages = identifier.take_subexpression_map();
+  if (opts.nested && !all_positions.empty()) {
+    cse::move_definitions_before_uses(expr_trees, expr_begin, end_idx,
+                                      all_positions);
+  }
 
-  // Apply filter
-  std::erase_if(subexpression_usages, [&opts](const auto &pair) {
-    return !opts.filter_predicate(pair.first, pair.second);
-  });
-
-  cse::SubexpressionReplacer<VectorLike, TreeNode, Transformer,
-                             decltype(opts.label_gen), force_hash_collisions>
-      replacer(expr_trees, subexpression_usages, expr_to_tree, opts.label_gen);
-
-  replacer.perform_replacements(expr_begin, expr_end);
-
-  return replacer.cse_indices();
+  std::ranges::sort(all_positions);
+  return all_positions;
 }
 
 template <std::ranges::range VectorLike,
@@ -529,9 +692,10 @@ std::vector<std::size_t> extract_persistent_subexpressions(
     return {};
   }
 
+  SubexpressionNames<TreeNode> names;
   cse::SubexpressionReplacer<VectorLike, TreeNode, Transformer,
                              std::remove_cvref_t<decltype(label_gen)>>
-      replacer(expr_trees, persistent, expr_to_tree, label_gen);
+      replacer(expr_trees, persistent, names, expr_to_tree, label_gen);
   replacer.perform_replacements(0, expr_trees.size());
 
   return replacer.cse_indices();

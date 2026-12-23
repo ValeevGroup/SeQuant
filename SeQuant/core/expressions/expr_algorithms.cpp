@@ -110,12 +110,8 @@ ExprPtr lone_term(const ExprPtr& expr) {
   return nullptr;
 }
 
-}  // namespace
-
-ExprPtr& canonicalize(ExprPtr& expr) {
-  // the contexts are read at several points of this call and of the hooks
-  const auto contexts_in_effect = pin_default_contexts();
-  const auto opts = CanonicalizeOptions::default_options();
+/// canonicalize(ExprPtr&, const CanonicalizeOptions&) with the contexts pinned
+ExprPtr& canonicalize_pinned(ExprPtr& expr, const CanonicalizeOptions& opts) {
   if (expr->is_canonical(opts)) return expr;
   const auto contexts_version = current_contexts_version();
   const auto byproduct = expr->canonicalize(opts);
@@ -126,10 +122,23 @@ ExprPtr& canonicalize(ExprPtr& expr) {
   // form on its own may differ from its form as a summand or factor
   if (auto term = lone_term(expr)) {
     expr = std::move(term);
-    return canonicalize(expr);
+    return canonicalize_pinned(expr, opts);
   }
   expr->mark_canonical(opts, contexts_version);
   return expr;
+}
+
+}  // namespace
+
+ExprPtr& canonicalize(ExprPtr& expr) {
+  // the contexts are read at several points of this call and of the hooks
+  const auto contexts_in_effect = pin_default_contexts();
+  return canonicalize_pinned(expr, CanonicalizeOptions::default_options());
+}
+
+ExprPtr& canonicalize(ExprPtr& expr, const CanonicalizeOptions& opts) {
+  const auto contexts_in_effect = pin_default_contexts();
+  return canonicalize_pinned(expr, opts);
 }
 
 ExprPtr canonicalize(ExprPtr&& expr_rv) {

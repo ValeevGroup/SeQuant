@@ -368,6 +368,9 @@ class Product : public Expr {
   /// identical to the hash of the factor itself.
   hash_type memoizing_hash() const override;
 
+  /// @return the hash of this object that includes the scalar
+  hash_type static_equality_hash() const override;
+
   ExprPtr canonicalize_impl(CanonicalizeOptions);
 
   bool static_equal(const Expr &that) const override;

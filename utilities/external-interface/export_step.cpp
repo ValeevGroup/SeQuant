@@ -5,6 +5,7 @@
 #include "utils.hpp"
 
 #include <SeQuant/core/container.hpp>
+#include <SeQuant/core/export/batch_checker.hpp>
 #include <SeQuant/core/export/context.hpp>
 #include <SeQuant/core/export/export.hpp>
 #include <SeQuant/core/export/expression_group.hpp>
@@ -233,6 +234,13 @@ void ExportStep::set_options(const nlohmann::json &options) {
       }
 
       optimize_ = value.get<bool>();
+    } else if (key == "inline_sums") {
+      if (!value.is_number_unsigned()) {
+        throw Exception("Value for " + kind() + " option '" + key +
+                        "' must be a non-negative integer");
+      }
+
+      inline_sums_ = value.get<std::size_t>();
     } else if (key == "check_stack_order") {
       if (!value.is_boolean()) {
         throw Exception("Value for " + kind() + " option '" + key +
@@ -529,6 +537,13 @@ std::size_t ExportStep::run(std::string_view, ExecutionContext &exctx,
     if (irrep_context_.has_value()) {
       genctx.set_irrep_context(irrep_context_.value());
     }
+    if (inline_sums_ > 0) {
+      if (!optimize_) {
+        throw Exception("Option 'inline_sums' of " + kind() +
+                        " requires 'optimize' to be enabled");
+      }
+      genctx.set_inline_sum_terms(inline_sums_);
+    }
 
     auto export_with = [&](auto &&gen) {
       if (optimize_) {
@@ -539,11 +554,13 @@ std::size_t ExportStep::run(std::string_view, ExecutionContext &exctx,
       return perform_export(gen, genctx);
     };
 
+    // Silently wrong batching is never wanted, so this check is always on
+    using BatchChecked = BatchCheckingGenerator<decltype(generator)>;
     if (check_stack_order_) {
-      generated = export_with(
-          StackCheckingGenerator<decltype(generator)>(std::move(generator)));
+      generated = export_with(StackCheckingGenerator<BatchChecked>(
+          BatchChecked(std::move(generator))));
     } else {
-      generated = export_with(std::move(generator));
+      generated = export_with(BatchChecked(std::move(generator)));
     }
   } else {
     throw Exception("Unsupported export language '" + language_ + "'");
@@ -881,6 +898,12 @@ std::vector<ExpressionGroup<>> ExportStep::prepare_expressions(
         genctx.set_batch_indices(current.batch_indices, current.tree->id());
       }
 
+      if (!current.contracted_batch_indices.empty()) {
+        // Note: this throws on generators that don't support this
+        genctx.set_contracted_batch_indices(current.contracted_batch_indices,
+                                            current.tree->id());
+      }
+
       if (current.symm_contribution_target.has_value()) {
         auto symm_it = std::ranges::find(
             symms, current.tree->as_tensor(),
@@ -909,17 +932,45 @@ std::vector<ExpressionGroup<>> ExportStep::prepare_expressions(
 
       SEQUANT_ASSERT(it != group.rend());
 
-      ResultExpr symmetrization(
-          symm_res, result_symmetrization(symm_res, unsymm_res.label()));
+      ExprPtr symm_expr = result_symmetrization(symm_res, unsymm_res.label());
 
-      const auto batch_indices = genctx.batch_indices((*it)->id());
+      auto batch_indices = genctx.batch_indices((*it)->id());
 
-      ExportNode<> symm_tree = to_export_tree(std::move(symmetrization));
+      // A loop slice of the precursor covers only the current batch of its
+      // modes. A permutation that moves a batched index to another slot reads
+      // the slice of a different iteration, so such a symmetrization has to
+      // run on the assembled precursor, outside of any batching loop.
+      bool permutes_batched = false;
+      symm_expr->visit(
+          [&](const ExprPtr &expr) {
+            if (!expr.is<Tensor>()) {
+              return;
+            }
+            auto view = expr.as<Tensor>().const_indices();
+            const std::vector<Index> indices(view.begin(), view.end());
+            auto ref_view = unsymm_res.const_indices();
+            const std::vector<Index> refs(ref_view.begin(), ref_view.end());
+            SEQUANT_ASSERT(indices.size() == refs.size());
+            for (std::size_t k = 0; k < indices.size(); ++k) {
+              const auto batched = [&](const Index &idx) {
+                return std::ranges::find(batch_indices, idx) !=
+                       batch_indices.end();
+              };
+              if (indices[k] != refs[k] &&
+                  (batched(refs[k]) || batched(indices[k]))) {
+                permutes_batched = true;
+              }
+            }
+          },
+          /* atoms_only = */ true);
+
+      ExportNode<> symm_tree =
+          to_export_tree(ResultExpr(symm_res, std::move(symm_expr)));
       std::size_t symm_id = symm_tree->id();
 
       group.insert(it.base(), std::move(symm_tree));
 
-      if (!batch_indices.empty()) {
+      if (!batch_indices.empty() && !permutes_batched) {
         genctx.set_batch_indices(batch_indices, symm_id);
       }
     }

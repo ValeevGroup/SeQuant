@@ -84,6 +84,12 @@ std::size_t Expr::size() const { return end() - begin(); }
 
 bool Expr::empty() const { return size() == 0; }
 
+Expr::hash_type Expr::equality_hash() const {
+  auto val = hash::value(type_id());
+  hash::combine(val, static_equality_hash());
+  return val;
+}
+
 ExprPtr &Expr::operator[](std::size_t idx) {
   SEQUANT_ASSERT(idx < size());
   return begin()[idx];

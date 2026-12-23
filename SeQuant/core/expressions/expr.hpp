@@ -411,6 +411,18 @@ class Expr : public std::enable_shared_from_this<Expr> {
     return hasher ? hasher(shared_from_this()) : memoizing_hash();
   }
 
+  /// Computes the hash that distinguishes every two expressions that do not
+  /// compare equal: for expressions @c a and @c b , `a == b` if and only if
+  /// `a.equality_hash() == b.equality_hash()` , barring hash collisions.
+  /// @details hash_value() is only guaranteed to agree on equal expressions; it
+  /// is deliberately the same for expressions that merely differ by a scalar
+  /// factor (such as the terms `A` and `2 A` , or the sums `A + B` and
+  /// `A - B` ), and for a Product or Sum of one factor and that factor. This
+  /// one separates them, and the types.
+  /// @note not memoized: the cost is linear in the size of the expression
+  /// @sa Expr::hash_value
+  hash_type equality_hash() const;
+
   /// Computes and returns the derived type identifier
   /// @sa Expr::get_type_id
   /// @return the hash value for this Expr
@@ -633,6 +645,12 @@ class Expr : public std::enable_shared_from_this<Expr> {
     else
       return default_hash_value;
   }
+  /// @return the hash of this object that distinguishes everything that
+  /// static_equal distinguishes, without regard to the type (that is added by
+  /// Expr::equality_hash())
+  /// @note the default is hash_value(), which suffices for the types whose
+  /// hash_value() depends on all that static_equal compares; others override
+  virtual hash_type static_equality_hash() const { return hash_value(); }
   /// invalidates the memoized hash and the canonical mark
   /// @note to be called by every mutation of this object's own data
   virtual void reset_hash_value() const {

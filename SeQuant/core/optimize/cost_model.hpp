@@ -3,10 +3,10 @@
 
 #include <SeQuant/core/eval/node_batch_annotation.hpp>
 #include <SeQuant/core/optimize/single_term_detail.hpp>  // helpers + EvalSequence + OptRes
-
-#include <range/v3/view/concat.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <concepts>
@@ -14,8 +14,11 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace sequant::opt::detail {
@@ -31,8 +34,13 @@ container::vector<typename Model::State> solve_single_term(
     typename Model::Context& ctx) {
   auto const nt = network.tensors().size();
   container::vector<typename Model::State> st(size_t{1} << nt);
-  auto const connected =
-      outer_product_connectivity(network, tidxs, m.prune_outer_products);
+  // the built-in models keep the mask their build_context computed
+  auto const connected = [&]() -> container::vector<char> {
+    if constexpr (requires { ctx.connected; })
+      return ctx.connected;
+    else
+      return outer_product_connectivity(network, tidxs, m.prune_outer_products);
+  }();
   for (size_t n = 1; n < st.size(); ++n) {
     if (std::popcount(n) == 1) {
       st[n] = m.leaf(ctx, n);
@@ -45,6 +53,204 @@ container::vector<typename Model::State> solve_single_term(
         m.relax(ctx, n, lp, rp, st[lp], st[rp], acc);
     st[n] = std::move(acc);
     m.finalize(ctx, n, st);
+  }
+  return st;
+}
+
+/// Writes the lattice of a network of \p nt tensors (see SubnetPool::lattice):
+/// the splits are those that solve_single_term considers
+template <class Model>
+void fill_lattice(Model const& m, typename Model::Context const& ctx,
+                  std::size_t nt, TermLattice& lattice) {
+  std::size_t const size = std::size_t{1} << nt;
+  lattice.n_tensors = nt;
+  lattice.net_ids = ctx.net_ids;
+  lattice.splits.assign(size, {});
+  for (std::size_t n = 1; n < size; ++n) {
+    if (std::popcount(n) == 1 || !ctx.connected[n]) continue;
+    for (auto&& [lp, rp] : bits::bipartitions(n))
+      if (lp != 0 && rp != 0 && ctx.connected[lp] && ctx.connected[rp])
+        lattice.splits[n].push_back(
+            {static_cast<std::uint32_t>(lp), static_cast<std::uint32_t>(rp),
+             to_cost_t(m.contraction_cost(ctx, lp, rp))});
+  }
+}
+
+/// The smallest number of tensors for which solve_capped is faster than
+/// solve_single_term, by whether outer products are pruned
+inline bool capping_pays(std::size_t n_tensors, bool prune_outer_products) {
+  return n_tensors >= (prune_outer_products ? 10 : 8);
+}
+
+/// \brief The restrictions on outer products of R. N. C. Pfeifer, J. Haegeman
+/// and F. Verstraete, Phys. Rev. E 90, 033315 (2014),
+/// doi:10.1103/PhysRevE.90.033315, Sec. II.B.2: the contractions that are never
+/// needed to reach the fewest flops.
+///
+/// Only the conditions on the contraction at hand are applied; the further ones
+/// on a composite partner would exclude more, at no change of the result. Valid
+/// for the flop count of a SubsetFlops::is_simple_network.
+template <typename Cost>
+class OuterProductRules {
+ public:
+  explicit OuterProductRules(SubsetFlops<Cost> const& flops, std::size_t size)
+      : flops_(&flops), outer_(size, Cost(0)) {}
+
+  /// \returns whether contracting subsets \p a and \p b may be needed
+  bool admits(std::size_t a, std::size_t b) const {
+    bool const is_outer = !(flops_->legs(a) & flops_->legs(b));
+    Cost const &oa = outer_[a], &ob = outer_[b];
+    if (oa == 0 && ob == 0) return true;
+    if (is_outer) {
+      // successive outer products in non-decreasing size
+      return (oa != 0 && dimension(b) >= oa) || (ob != 0 && dimension(a) >= ob);
+    }
+    // two outer products are not contracted with each other
+    if (oa != 0 && ob != 0) return false;
+    auto const y = oa != 0 ? a : b, x = oa != 0 ? b : a;
+    // all legs of the outer product go to its partner, and what the partner
+    // keeps is larger than either factor
+    if (flops_->legs(y) & ~flops_->legs(x)) return false;
+    return flops_->dimension(flops_->legs(x) & ~flops_->legs(y)) > outer_[y];
+  }
+
+  /// Records how subset \p n is formed: \p splits are those of its cheapest
+  /// trees, each as one of its two parts
+  template <typename Splits>
+  void built(std::size_t n, Splits const& splits) {
+    Cost smallest(0);
+    for (std::size_t a : splits) {
+      std::size_t const b = n ^ a;
+      // not an outer product if any cheapest tree does not end in one
+      if (flops_->legs(a) & flops_->legs(b)) return;
+      Cost const larger = std::max(dimension(a), dimension(b));
+      if (smallest == 0 || larger < smallest) smallest = larger;
+    }
+    outer_[n] = smallest;
+  }
+
+ private:
+  Cost dimension(std::size_t n) const {
+    return flops_->dimension(flops_->legs(n));
+  }
+
+  SubsetFlops<Cost> const* flops_;
+  /// of a subset formed by an outer product only: the size of the larger
+  /// factor; 0 otherwise
+  container::vector<Cost> outer_;
+};
+
+/// \brief The solve_single_term DP with cost capping, after
+/// R. N. C. Pfeifer, J. Haegeman and F. Verstraete, "Faster identification of
+/// optimal contraction sequences for tensor networks", Phys. Rev. E 90, 033315
+/// (2014), doi:10.1103/PhysRevE.90.033315, Sec. II.B.1.
+///
+/// Subsets are built bottom-up from pairs of subsets built before, and only by
+/// trees costing at most a cap, which is raised until the whole network has
+/// been built. Costs only accumulate, hence a tree within the cap consists of
+/// subtrees within it: what a subset holds when it is first built is final.
+///
+/// Requires of \p Model, besides what solve_single_term requires, that
+/// split_cost(ctx, lp, rp, lp_state, rp_state), the cost of the cheapest tree
+/// that splits a subset into \c lp and \c rp, is at least that of either
+/// part, and cap_growth(ctx) > 1. The states of the subsets on the optimal tree
+/// equal those of solve_single_term. If \p Model provides outer_rules(ctx),
+/// those are applied too: the cost is still that of solve_single_term, the tree
+/// may be another one of that cost.
+///
+/// \returns nothing if, with most subsets being built, pairing them up costs
+/// far more than solve_single_term
+template <class Model>
+std::optional<container::vector<typename Model::State>> solve_capped(
+    Model const& m, TensorNetwork const& network,
+    typename Model::Context& ctx) {
+  auto const nt = network.tensors().size();
+  auto const size = size_t{1} << nt;
+  auto const& connected = ctx.connected;
+  container::vector<typename Model::State> st(size);
+  // built[c]: the subsets of c tensors that have their state
+  container::vector<container::vector<size_t>> built(nt + 1);
+  container::vector<char> is_built(size, 0);
+  for (size_t t = 0; t < nt; ++t) {
+    size_t const n = size_t{1} << t;
+    st[n] = m.leaf(ctx, n);
+    built[1].push_back(n);
+    is_built[n] = 1;
+  }
+  auto rules = [&] {
+    if constexpr (requires { m.outer_rules(ctx); })
+      return m.outer_rules(ctx);
+    else
+      return std::optional<OuterProductRules<cost_t>>{};  // none
+  }();
+  container::svector<size_t> cheapest;
+  auto const growth = m.cap_growth(ctx);
+  auto cap = m.initial_cap();
+  // the splits of the subsets being built, as (subset, lp)
+  container::vector<std::pair<size_t, size_t>> splits;
+  // the pairs one pass may look at and the splits it may hold at a time
+  size_t pair_budget = 4;
+  for (size_t t = 0; t < nt; ++t) pair_budget *= 3;
+  constexpr size_t max_splits = size_t{1} << 22;
+  while (!is_built[size - 1]) {
+    std::optional<decltype(cap)> cheapest_rejected;
+    size_t pairs = 0;
+    for (size_t c = 2; c <= nt; ++c) {
+      splits.clear();
+      for (size_t d = 1; 2 * d <= c; ++d) {
+        pairs += built[d].size() * built[c - d].size();
+        if (pairs > pair_budget || splits.size() > max_splits)
+          return std::nullopt;
+        for (size_t a : built[d])
+          for (size_t b : built[c - d]) {
+            size_t const n = a | b;
+            if ((a & b) || (2 * d == c && b < a) || is_built[n] ||
+                !connected[n] || (rules && !rules->admits(a, b)))
+              continue;
+            // as in bits::bipartitions, rp holds the highest tensor of n
+            auto const [lp, rp] = std::minmax(a, b);
+            auto const cost = m.split_cost(ctx, lp, rp, st[lp], st[rp]);
+            if (cost <= cap)
+              splits.emplace_back(n, lp);
+            else if (!cheapest_rejected || cost < *cheapest_rejected)
+              cheapest_rejected = cost;
+          }
+      }
+      // relax in the order of solve_single_term, which decides ties
+      std::sort(splits.begin(), splits.end());
+      for (size_t i = 0; i < splits.size();) {
+        size_t const n = splits[i].first;
+        auto acc = m.init(ctx, n);
+        size_t const first = i;
+        for (; i < splits.size() && splits[i].first == n; ++i) {
+          size_t const lp = splits[i].second, rp = n ^ lp;
+          m.relax(ctx, n, lp, rp, st[lp], st[rp], acc);
+        }
+        st[n] = std::move(acc);
+        m.finalize(ctx, n, st);
+        if constexpr (requires { st[n].ops; }) {
+          if (rules) {
+            cheapest.clear();
+            for (size_t j = first; j < i; ++j) {
+              size_t const lp = splits[j].second;
+              if (m.split_cost(ctx, lp, n ^ lp, st[lp], st[n ^ lp]) ==
+                  st[n].ops)
+                cheapest.push_back(lp);
+            }
+            rules->built(n, cheapest);
+          }
+        }
+        built[c].push_back(n);
+        is_built[n] = 1;
+      }
+    }
+    if (!is_built[size - 1]) {
+      // nothing was rejected only if sizes too large to tell apart misled the
+      // outer product rules: leave that to the exhaustive search
+      if (!cheapest_rejected) return std::nullopt;
+      cap *= growth;
+      if (cap < *cheapest_rejected) cap = *cheapest_rejected;
+    }
   }
   return st;
 }
@@ -62,10 +268,44 @@ EvalSequence run_single_term_opt(Model const& m, TensorNetwork const& network,
                                  TIdxs const& tidxs) {
   auto const nt = network.tensors().size();
   if (nt == 1) return EvalSequence{0};
-  if (nt == 2) return EvalSequence{0, 1, -1};
+  // The only contraction of two tensors has no alternative, but a cross-term
+  // pool needs to learn what it costs
+  bool pooled = false;
+  if constexpr (requires { m.pool; }) pooled = m.pool != nullptr;
+  if (nt == 2 && !pooled) return EvalSequence{0, 1, -1};
+  auto const solve = [&](typename Model::Context& ctx) -> EvalSequence {
+    if constexpr (requires { m.contraction_cost(ctx, nt, nt); }) {
+      if (pooled && m.pool->lattice) {
+        fill_lattice(m, ctx, nt, *m.pool->lattice);
+        return {};
+      }
+    }
+    auto st = [&] {
+      if constexpr (requires { m.capped(); }) {
+        if (m.capped() && capping_pays(nt, m.prune_outer_products))
+          if (auto capped = solve_capped(m, network, ctx))
+            return std::move(*capped);
+      }
+      return solve_single_term(m, network, tidxs, ctx);
+    }();
+    return m.reconstruct(ctx, st);
+  };
+  if constexpr (requires(typename Model::Context& c) {
+                  m.restart(c);
+                  m.pool;
+                }) {
+    if (pooled && m.pool->context) {
+      std::shared_ptr<void>& kept = *m.pool->context;
+      if (kept)
+        m.restart(*static_cast<typename Model::Context*>(kept.get()));
+      else
+        kept = std::make_shared<typename Model::Context>(
+            m.build_context(network, tidxs));
+      return solve(*static_cast<typename Model::Context*>(kept.get()));
+    }
+  }
   typename Model::Context ctx = m.build_context(network, tidxs);
-  auto st = solve_single_term(m, network, tidxs, ctx);
-  return m.reconstruct(ctx, st);
+  return solve(ctx);
 }
 
 /// \brief Companion to \ref run_single_term_opt that also reports, for each
@@ -104,10 +344,13 @@ run_single_term_opt_axes(Model const& m, TensorNetwork const& network,
 /// per-intermediate footprint penalty, volatile replay weighting, and subnet
 /// common-subexpression elimination (CSE) are all handled by the hooks.
 ///
-/// \tparam CostFn A callable <tt>(lhs, rhs, result) -> double</tt>.
-/// \tparam FootprintFn A callable <tt>(result) -> double</tt>.
+/// \tparam CostFn A callable <tt>(lhs, rhs, result) -> Cost</tt>, \c Cost being
+/// \c double or an exact integer (\ref cost_t, as used by single_term_opt).
+/// \tparam FootprintFn A callable <tt>(result) -> Cost</tt>.
 template <typename CostFn, typename FootprintFn>
 struct AdditiveModel {
+  using Cost = std::invoke_result_t<CostFn&, IndexSet const&, IndexSet const&,
+                                    IndexSet const&>;
   CostFn cost_fn;
   FootprintFn footprint_fn;
   size_t volatile_mask;
@@ -117,69 +360,176 @@ struct AdditiveModel {
   /// Prune disconnected (outer-product) subsets from the DP (see
   /// OptimizeOptions::prune_outer_products). Default true.
   bool prune_outer_products = true;
+  /// Optional cross-term CSE context, see \ref SubnetPool and PeakModel::pool.
+  /// A non-root node whose structural id is in pool->available costs nothing
+  /// (and neither does anything below it); after the DP pool->used lists the
+  /// nodes of the chosen tree with their true cost.
+  SubnetPool* pool = nullptr;
 
   /// Per-subset DP cell: the relevant OptRes fields the additive DP mutates.
   struct State {
-    double ops = std::numeric_limits<double>::max();
+    Cost ops = Cost(0);
+    bool valid = false;  // false: not (yet) reachable
     size_t lp = 0;
     size_t rp = 0;
     container::vector<size_t> subnets;
+    size_t sid = 0;  // structural id of the subtree (pool only)
   };
 
   /// Precomputed tables AND mutable DP scratch, built once by build_context.
   struct Context {
     /// Per-subset open indices (and scratch) from init_results.
     container::vector<OptRes> results;
+    /// See outer_product_connectivity
+    container::vector<char> connected;
+    /// The contraction costs between subsets under cost_fn
+    SubsetCosts<CostFn> costs;
+    /// The open indices of subset \c n
+    auto open() const {
+      return [this](size_t n) -> IndexSet const& { return results[n].indices; };
+    }
     /// Canonical-subnet ids per subset (CSE only).
     container::vector<size_t> meta_ids;
     /// Optimal cost per canonical subnet id, populated during the DP (CSE
     /// only).
-    container::vector<double> unique_meta_costs;
+    container::vector<Cost> unique_meta_costs;
+    /// Pool only: interned canonical subnetwork id per subset
+    container::vector<size_t> net_ids;
+    /// Pool only: subsets that must not be split (see SubnetPool::forced)
+    container::vector<size_t> blocks;
   };
 
   template <typename TIdxs>
   Context build_context(TensorNetwork const& network,
                         TIdxs const& tidxs) const {
     Context ctx;
-    ctx.results.resize(size_t{1} << network.tensors().size());
+    auto const nt = network.tensors().size();
+    ctx.results.resize(size_t{1} << nt);
     // Outer-product pruning: skip building index sets for disconnected subsets
     // the DP will never form (solve_single_term also skips them).
-    auto const connected =
+    auto const& connected = ctx.connected =
         outer_product_connectivity(network, tidxs, prune_outer_products);
-    init_results(network, tidxs, ctx.results, &connected);
-    if (subnet_cse) {
-      auto md = build_subnet_metadata(network, ctx.results, connected);
-      ctx.meta_ids = std::move(md.meta_ids);
-      ctx.unique_meta_costs = std::move(md.unique_meta_costs);
+    // Tabulated flop counts need the open indices of the leaves and of the
+    // network only, unless something else asks for those of every subset
+    if constexpr (requires { ctx.costs.tabulated; }) {
+      if (!subnet_cse && !pool && footprint_weight == 0.0) {
+        container::vector<char> ends(ctx.results.size(), 0);
+        for (size_t t = 0; t < nt; ++t) ends[size_t{1} << t] = 1;
+        ends.back() = 1;
+        init_results(network, tidxs, ctx.results, &ends);
+        ctx.costs.build(cost_fn, nt, ctx.open());
+        if (ctx.costs.tabulated) return ctx;
+        ctx.results.assign(ctx.results.size(), OptRes{});
+      }
     }
+    init_results(network, tidxs, ctx.results, &connected);
+    if (subnet_cse || pool) {
+      auto md =
+          build_subnet_metadata(network, ctx.results, connected,
+                                /* include_singletons = */ pool != nullptr);
+      if (pool) {
+        ctx.net_ids.assign(ctx.results.size(),
+                           std::numeric_limits<size_t>::max());
+        for (size_t n = 0; n < ctx.results.size(); ++n)
+          if (md.meta_ids[n] != std::numeric_limits<size_t>::max())
+            ctx.net_ids[n] = pool->net_id(md.keys[md.meta_ids[n]]);
+      }
+      if (subnet_cse) {
+        ctx.meta_ids = md.meta_ids;
+        ctx.unique_meta_costs.resize(md.keys.size());
+      }
+    }
+    ctx.costs.build(cost_fn, network.tensors().size(), ctx.open());
+    restart(ctx);
     return ctx;
   }
 
-  State leaf(Context const& /*ctx*/, size_t /*n*/) const {
+  /// Renews what depends on the state of the search rather than on the term
+  void restart(Context& ctx) const {
+    if (pool) ctx.blocks = pool->block_masks(ctx.net_ids);
+    ctx.unique_meta_costs.assign(ctx.unique_meta_costs.size(), Cost(0));
+  }
+
+  State leaf(Context const& ctx, size_t n) const {
     // ops 0; the singleton sequence is implicit in reconstruct.
-    return State{0.0, 0, 0, {}};
+    State st;
+    st.valid = true;
+    if (pool)
+      st.sid = pool->struct_id(ctx.net_ids[n], SubnetPool::no_child,
+                               SubnetPool::no_child);
+    return st;
   }
 
-  State init(Context const& /*ctx*/, size_t /*n*/) const {
-    return State{std::numeric_limits<double>::max(), 0, 0, {}};
-  }
+  State init(Context const& /*ctx*/, size_t /*n*/) const { return State{}; }
 
-  void relax(Context& ctx, size_t n, size_t lp, size_t rp, State const& lp_st,
-             State const& rp_st, State& acc) const {
+  /// The cost of the contraction forming subset \p n from \p lp and \p rp
+  Cost node_cost(Context const& ctx, size_t n, size_t lp, size_t rp) const {
     // A subset is volatile iff it contains any volatile leaf; the contraction
     // that forms it is then re-executed on every replay. volatile_mask == 0
     // (no predicate / DenseSize / volatile_weight<=1) makes w == 1 everywhere.
     double const w = (volatile_mask & n) ? volatile_weight : 1.0;
-
     // Per-intermediate memory-footprint penalty (storage of THIS result),
     // added once and NOT scaled by the replay weight w (peak footprint is a
     // one-time materialization cost). Zero when footprint_weight == 0.
-    double const fp =
-        footprint_weight != 0.0
-            ? footprint_weight * footprint_fn(ctx.results[n].indices)
-            : 0.0;
+    Cost result = cost_scaled<Cost>(ctx.costs(cost_fn, ctx.open(), lp, rp), w);
+    if (footprint_weight != 0.0)
+      result += cost_scaled<Cost>(footprint_fn(ctx.results[n].indices),
+                                  footprint_weight);
+    return result;
+  }
 
-    double new_cost = 0;
+  /// Whether run_single_term_opt may use solve_capped: not if a subset may
+  /// cost less than its parts (CSE, pool), nor for unknown cost functions,
+  /// which may be negative
+  bool capped() const {
+    return !pool && !subnet_cse && volatile_weight >= 0.0 &&
+           std::isfinite(volatile_weight) && footprint_weight >= 0.0 &&
+           std::isfinite(footprint_weight) &&
+           requires(SubsetCosts<CostFn> const& c) { c.min_growth(); };
+  }
+
+  Cost initial_cap() const { return Cost(1); }
+
+  /// The cost of contracting subset \p lp with \p rp
+  Cost contraction_cost(Context const& ctx, size_t lp, size_t rp) const {
+    return node_cost(ctx, lp | rp, lp, rp);
+  }
+
+  /// The rules that solve_capped may apply when outer products are not pruned
+  auto outer_rules(Context const& ctx) const {
+    std::optional<OuterProductRules<Cost>> rules;
+    // they are proven for plain flop counts only
+    if constexpr (requires { ctx.costs.tabulated; }) {
+      if (!prune_outer_products && ctx.costs.tabulated &&
+          footprint_weight == 0.0 &&
+          (volatile_mask == 0 || volatile_weight == 1.0) &&
+          ctx.costs.flops.is_simple_network())
+        rules.emplace(ctx.costs.flops, ctx.results.size());
+    }
+    return rules;
+  }
+
+  /// The least factor by which solve_capped raises its cap
+  Cost cap_growth(Context const& ctx) const {
+    if constexpr (requires { ctx.costs.min_growth(); })
+      return Cost(ctx.costs.min_growth());
+    else
+      return Cost(2);
+  }
+
+  Cost split_cost(Context const& ctx, size_t lp, size_t rp, State const& lp_st,
+                  State const& rp_st) const {
+    return node_cost(ctx, lp | rp, lp, rp) + lp_st.ops + rp_st.ops;
+  }
+
+  void relax(Context& ctx, size_t n, size_t lp, size_t rp, State const& lp_st,
+             State const& rp_st, State& acc) const {
+    if (pool && SubnetPool::splits_block(ctx.blocks, n)) return;
+    // A subset that could not be formed (it splits a block) cannot be built on
+    if (!lp_st.valid || !rp_st.valid) return;
+    Cost const own = node_cost(ctx, n, lp, rp);
+
+    Cost new_cost = Cost(0);
     container::vector<size_t> combined_subnets;
     if (subnet_cse) {
       // subnets is always kept sorted; set_union requires sorted inputs and
@@ -187,24 +537,31 @@ struct AdditiveModel {
       std::set_union(lp_st.subnets.begin(), lp_st.subnets.end(),
                      rp_st.subnets.begin(), rp_st.subnets.end(),
                      std::back_inserter(combined_subnets));
-      new_cost = w * cost_fn(ctx.results[lp].indices,  //
-                             ctx.results[rp].indices,  //
-                             ctx.results[n].indices)   //
-                 + fp;
+      new_cost = own;
       for (auto id : combined_subnets) {
         new_cost += ctx.unique_meta_costs[id];
       }
     } else {
-      new_cost = w * cost_fn(ctx.results[lp].indices,  //
-                             ctx.results[rp].indices,  //
-                             ctx.results[n].indices)   //
-                 + fp + lp_st.ops + rp_st.ops;
+      new_cost = own + lp_st.ops + rp_st.ops;
     }
 
-    if (new_cost <= acc.ops) {
+    size_t sid = 0;
+    if (pool) {
+      sid = pool->struct_id(ctx.net_ids[n], lp_st.sid, rp_st.sid);
+      // already computed elsewhere (never the root: its term must be
+      // evaluated): everything below is free
+      if (n + 1 != ctx.results.size() && pool->available.contains(sid)) {
+        new_cost = Cost(0);
+        combined_subnets.clear();
+      }
+    }
+
+    if (!acc.valid || new_cost <= acc.ops) {
+      acc.valid = true;
       acc.ops = new_cost;
       acc.lp = lp;
       acc.rp = rp;
+      acc.sid = sid;
       if (subnet_cse) {
         acc.subnets = std::move(combined_subnets);
       }
@@ -212,54 +569,62 @@ struct AdditiveModel {
   }
 
   void finalize(Context& ctx, size_t n, container::vector<State>& st) const {
-    if (!subnet_cse) return;
+    // a subset that splits a forced block has not been formed, hence has no
+    // cost to record
+    if (!subnet_cse || !st[n].valid) return;
+    // a node that is computed elsewhere does not contribute (see relax)
+    if (pool && n + 1 != ctx.results.size() &&
+        pool->available.contains(st[n].sid))
+      return;
     auto mid = ctx.meta_ids[n];
     // Canonically equivalent subnetworks share the same topology and index
     // sizes, so their cost is identical. Overwriting with a later bitmask's
     // cost is intentional and benign.
     // Recompute w exactly as relax does: a subset is volatile iff it contains
     // any volatile leaf, so the stored cost must use the same scaling.
-    double const w = (volatile_mask & n) ? volatile_weight : 1.0;
-    ctx.unique_meta_costs[mid] =
-        w * cost_fn(ctx.results[st[n].lp].indices,
-                    ctx.results[st[n].rp].indices, ctx.results[n].indices) +
-        (footprint_weight != 0.0
-             ? footprint_weight * footprint_fn(ctx.results[n].indices)
-             : 0.0);
+    ctx.unique_meta_costs[mid] = node_cost(ctx, n, st[n].lp, st[n].rp);
     auto it = std::lower_bound(st[n].subnets.begin(), st[n].subnets.end(), mid);
     if (it == st[n].subnets.end() || *it != mid) {
       st[n].subnets.insert(it, mid);
     }
   }
 
-  EvalSequence reconstruct(Context const& /*ctx*/,
+  EvalSequence reconstruct(Context const& ctx,
                            container::vector<State> const& st) const {
-    using ranges::views::concat;
-    // Rebuild per-subset sequences bottom-up: singletons emit their tensor
-    // index, internal nodes emit the
-    // children ordered by lseq[0] < rseq[0] followed by -1. Subsets are visited
-    // in increasing order, so st[lp]/st[rp] (lp,rp < n) are already built.
-    container::vector<EvalSequence> seq(st.size());
-    for (size_t n = 0; n < st.size(); ++n) {
-      auto const pc = std::popcount(n);
-      if (pc == 1) {
-        seq[n].emplace_back(std::countr_zero(n));
-      } else if (pc >= 2) {
-        // Pruned (outer-product) subsets are never relaxed, so lp/rp stay at
-        // their default 0/0 sentinel (bits::bipartitions guarantees a real
-        // split always assigns both nonzero together); skip them here too --
-        // they are never referenced as a child by a subset actually on the
-        // reconstructed path, since solve_single_term only relaxes into a
-        // parent through children that are themselves connected.
-        if (st[n].lp == 0 && st[n].rp == 0) continue;
-        auto const& lseq = seq[st[n].lp];
-        auto const& rseq = seq[st[n].rp];
-        seq[n] = (lseq[0] < rseq[0] ? concat(lseq, rseq) : concat(rseq, lseq)) |
-                 ranges::to<EvalSequence>;
-        seq[n].push_back(-1);
-      }
+    if (pool && st.size() > 2) {
+      pool->used.clear();
+      std::function<void(size_t, int)> rec = [&](size_t n, int parent) {
+        if (std::popcount(n) < 2) return;
+        State const& s = st[n];
+        int const me = static_cast<int>(pool->used.size());
+        pool->used.push_back({s.sid,
+                              to_cost_t<Cost>(node_cost(ctx, n, s.lp, s.rp)),
+                              parent, ctx.net_ids[n]});
+        rec(s.lp, me);
+        rec(s.rp, me);
+      };
+      rec(st.size() - 1, -1);
     }
-    return seq.back();
+    if (st.size() > 2 && !st.back().valid)
+      throw Exception("no contraction order keeps the forced blocks intact");
+    if (st.size() > 2) require_representable(st.back().ops);
+    // Emit the chosen tree in post-order, the child holding the lowest tensor
+    // first. Only subsets on the path are visited, all of which were relaxed.
+    EvalSequence seq;
+    auto const emit = [&](auto const& self, size_t n) -> void {
+      if (std::has_single_bit(n)) {
+        seq.emplace_back(std::countr_zero(n));
+        return;
+      }
+      size_t first = st[n].lp, second = st[n].rp;
+      if (std::countr_zero(second) < std::countr_zero(first))
+        std::swap(first, second);
+      self(self, first);
+      self(self, second);
+      seq.push_back(-1);
+    };
+    emit(emit, st.size() - 1);
+    return seq;
   }
 };
 
@@ -343,16 +708,51 @@ inline double roofline_op_cost(double flops, double traffic,
   return std::max(flops, machine_balance * Q);
 }
 
+/// \brief \ref roofline_op_cost for an arbitrary cost type. For an exact
+/// (integer) \p Cost the (floating-point) roofline estimate is rounded up to an
+/// integer per contraction; with machine_balance <= 0 it is exactly \p flops.
+template <typename Cost>
+Cost roofline_op_cost_as(Cost const& flops, Cost const& traffic,
+                         double machine_balance, double fast_mem_elems,
+                         double block_tiles, double block_prefactor) {
+  if constexpr (std::is_floating_point_v<Cost>) {
+    return roofline_op_cost(flops, traffic, machine_balance, fast_mem_elems,
+                            block_tiles, block_prefactor);
+  } else {
+    if (machine_balance <= 0.0) return flops;
+    // an estimate from a saturated operand could come out below the true cost
+    if (!is_representable(flops)) return flops;
+    if (!is_representable(traffic)) return traffic;
+    double const est =
+        roofline_op_cost(flops.template convert_to<double>(),
+                         traffic.template convert_to<double>(), machine_balance,
+                         fast_mem_elems, block_tiles, block_prefactor);
+    return std::max(flops, cost_ceil<Cost>(est));
+  }
+}
+
 /// \brief Peak-memory single-term cost model (DenseSpaceTime objective).
 ///
 /// Implements the all-co-resident pebble-game DP, factored into the CostModel
 /// hooks driven by \ref run_single_term_opt. The recurrence minimizes peak
 /// memory: while one child evaluates, the other child's leaf inputs sit
 /// resident. A Pareto frontier of (peak, flops) per subset lets the
-/// lexicographic (peak, then flops) optimum be reached. No CSE.
+/// lexicographic (peak, then flops) optimum be reached.
+///
+/// With \p SubnetCSE a subexpression that occurs more than once in the tree is
+/// computed once, so the flop count is that of the distinct subexpressions.
+/// The peak is approximate: a result that the child evaluated first has already
+/// computed counts like a loaded input in the other child, and keeping it in
+/// memory between its uses is not charged. Requires \ref pool, which provides
+/// the identities of the subexpressions. As for AdditiveModel the search is a
+/// heuristic: a frontier point that offers something to reuse is kept even if
+/// it is costlier, but only up to max_reusable_points per subset.
 ///
 /// \tparam IdxToSz A callable mapping an Index to its extent.
-template <typename IdxToSz>
+/// \tparam Cost The type of the counted flops and footprints: \c double
+/// (default) or an exact integer such as \ref cost_t (as used by
+/// single_term_opt, so that candidate costs compare exactly).
+template <typename IdxToSz, typename Cost = double, bool SubnetCSE = false>
 struct PeakModel {
   IdxToSz idxsz;
   /// k-aware inner (CSV/PNO composite) extent; see footprint_counter. Required
@@ -387,18 +787,60 @@ struct PeakModel {
   /// Prune disconnected (outer-product) subsets from the DP (see
   /// OptimizeOptions::prune_outer_products). Default true.
   bool prune_outer_products = true;
+  /// Optional cross-term CSE context (see SubnetPool): a node whose structural
+  /// id is in pool->available counts as already computed -- zero flops and a
+  /// footprint equal to its result (it is loaded like an input); the subtree
+  /// below it is kept for reconstruction only. After the DP pool->used lists
+  /// the nodes of the chosen tree with their true flop cost.
+  SubnetPool* pool = nullptr;
+
+  /// A node of the tree of a frontier point (CSE only). Trees are stored in
+  /// pre-order, with the child that is evaluated first coming first.
+  struct TreeNode {
+    size_t sid;
+    /// number of nodes of the subtree, itself included
+    size_t n_nodes;
+    Cost footprint;
+    /// flops of this contraction alone
+    Cost flops;
+    /// size of the leaves of the subtree (what waits while a sibling is
+    /// evaluated)
+    Cost inputs;
+  };
+  /// The tree of a frontier point and what it offers to reuse (CSE only)
+  struct Subtree {
+    container::vector<TreeNode> nodes;
+    /// sorted structural ids of the intermediates; that of the root is added
+    /// by finalize
+    container::svector<size_t> ids;
+    /// sorted structural ids of the two children, which identify the root
+    /// while it has no id of its own
+    std::array<size_t, 2> children = {};
+
+    bool is_contraction() const { return nodes.size() > 1; }
+  };
+  struct NoSubtree {};
+  using Tree = std::conditional_t<SubnetCSE, Subtree, NoSubtree>;
 
   /// One non-dominated (peak, flops) trade-off for a subset, with the
   /// bipartition / order / child-frontier-indices needed to reconstruct it.
   /// \c lp_idx / \c rp_idx select which frontier point of each child was used.
   struct FrontPoint {
-    double peak = std::numeric_limits<double>::max();
-    double flops = std::numeric_limits<double>::max();
+    Cost peak = Cost(0);
+    Cost flops = Cost(0);
     size_t lp = 0;
     size_t rp = 0;
     bool lp_first = true;
     int lp_idx = -1;
     int rp_idx = -1;
+    /// structural id of the subtree (pool only)
+    size_t sid = 0;
+    // empty without CSE; MSVC only elides it with its own spelling
+#if defined(_MSC_VER) && !defined(__clang__)
+    [[msvc::no_unique_address]] Tree tree{};
+#else
+    [[no_unique_address]] Tree tree{};
+#endif
   };
 
   /// Per-subset DP cell: the PARETO FRONTIER of non-dominated (peak, flops)
@@ -420,90 +862,316 @@ struct PeakModel {
   /// open (result) indices (for the per-contraction flop tie-break), and
   /// flops_of(lhs, rhs, result) the flop count of one binary contraction.
   struct Context {
-    container::vector<double> S;
-    container::vector<double> L;
+    /// See outer_product_connectivity
+    container::vector<char> connected;
+    container::vector<Cost> S;
+    container::vector<Cost> L;
     container::vector<IndexSet> idx;
-    std::function<double(IndexSet const&, IndexSet const&, IndexSet const&)>
-        flops_of;
+    /// The flop counter (optional: not default-constructible) and its
+    /// per-subset tables
+    using Flops = FlopsCounter<Cost, std::decay_t<IdxToSz>,
+                               std::decay_t<decltype(inner_pow)>>;
+    std::optional<Flops> flops;
+    SubsetCosts<Flops> costs;
+    /// The open indices of subset \c n
+    auto open() const {
+      return [this](size_t n) -> IndexSet const& { return idx[n]; };
+    }
+    /// Flop count of the contraction of subsets \c lp and \c rp
+    Cost flops_of(size_t lp, size_t rp) const {
+      return costs(*flops, open(), lp, rp);
+    }
     /// Bitmask of volatile leaf tensors (for the flop tie-break weight).
     std::size_t volatile_mask = 0;
+    /// Pool only: interned canonical subnetwork id per subset
+    container::vector<size_t> net_ids;
+    /// Pool only: subsets that must not be split (see SubnetPool::forced)
+    container::vector<size_t> blocks;
   };
 
   template <typename TIdxs>
   Context build_context(TensorNetwork const& network,
                         TIdxs const& tidxs) const {
-    // CSE is not supported for DenseSpaceTime.
+    SEQUANT_ASSERT(!SubnetCSE || pool);
     Context ctx;
     auto const nt = network.tensors().size();
     auto const sz = size_t{1} << nt;
     container::vector<OptRes> results(sz);
     // Outer-product pruning: skip building tables for disconnected subsets the
     // DP will never form (solve_single_term also skips them).
-    auto const connected =
+    auto const& connected = ctx.connected =
         outer_product_connectivity(network, tidxs, prune_outer_products);
     init_results(network, tidxs, results, &connected);
-    auto fp = footprint_counter(idxsz, inner_pow);
-    ctx.S.assign(sz, 0.0);
+    if (pool) {
+      auto md = build_subnet_metadata(network, results, connected,
+                                      /* include_singletons = */ true);
+      ctx.net_ids.assign(sz, std::numeric_limits<size_t>::max());
+      for (size_t n = 0; n < sz; ++n)
+        if (md.meta_ids[n] != std::numeric_limits<size_t>::max())
+          ctx.net_ids[n] = pool->net_id(md.keys[md.meta_ids[n]]);
+    }
+    auto fp = footprint_counter_as<Cost>(idxsz, inner_pow);
+    ctx.S.assign(sz, Cost(0));
     ctx.idx.resize(sz);
     for (size_t n = 0; n < sz; ++n) {
-      ctx.S[n] = (n == 0 || !connected[n]) ? 0.0 : fp(results[n].indices);
+      ctx.S[n] = (n == 0 || !connected[n]) ? Cost(0) : fp(results[n].indices);
       ctx.idx[n] = std::move(results[n].indices);
     }
-    ctx.L.assign(sz, 0.0);
+    ctx.L.assign(sz, Cost(0));
     for (size_t n = 0; n < sz; ++n)
       for (size_t b = 0; b < nt; ++b)
         if (n & (size_t{1} << b)) ctx.L[n] += ctx.S[size_t{1} << b];
-    ctx.flops_of = [c = flops_counter(idxsz, inner_pow)](
-                       IndexSet const& lhs, IndexSet const& rhs,
-                       IndexSet const& result) { return c(lhs, rhs, result); };
+    ctx.flops.emplace(flops_counter_as<Cost>(idxsz, inner_pow));
+    ctx.costs.build(*ctx.flops, network.tensors().size(), ctx.open());
     ctx.volatile_mask = leaf_volatile_mask(network, is_volatile_leaf);
+    restart(ctx);
     return ctx;
   }
 
+  /// Renews what depends on the state of the search rather than on the term
+  void restart(Context& ctx) const {
+    if (pool) ctx.blocks = pool->block_masks(ctx.net_ids);
+  }
+
   State leaf(Context const& ctx, size_t n) const {
-    return State{
-        FrontPoint{ctx.S[n], 0.0, 0, 0, true, -1, -1}};  // load: 0 flops
+    FrontPoint p{ctx.S[n], Cost(0), 0, 0, true, -1, -1};  // load: 0 flops
+    if (pool)
+      p.sid = pool->struct_id(ctx.net_ids[n], SubnetPool::no_child,
+                              SubnetPool::no_child);
+    if constexpr (SubnetCSE)
+      p.tree.nodes = {{p.sid, 1, ctx.S[n], Cost(0), ctx.S[n]}};
+    return State{p};
   }
 
   State init(Context const& /*ctx*/, size_t /*n*/) const {
     return State{};  // empty frontier; relax fills it
   }
 
+  /// Whether run_single_term_opt may use solve_capped, which finds the
+  /// fewest flops: only if they decide first, and every subset is computed
+  bool capped() const {
+    return !pool && !SubnetCSE && perf_first && volatile_weight >= 0.0 &&
+           std::isfinite(volatile_weight);
+  }
+
+  Cost initial_cap() const { return Cost(1); }
+
+  /// The least factor by which solve_capped raises its cap
+  Cost cap_growth(Context const& ctx) const {
+    return Cost(ctx.costs.min_growth());
+  }
+
+  /// The fewest flops of a tree that splits a subset into \p lp and \p rp
+  Cost split_cost(Context const& ctx, size_t lp, size_t rp, State const& lp_st,
+                  State const& rp_st) const {
+    auto const fewest = [](State const& st) {
+      return std::ranges::min_element(st, {}, &FrontPoint::flops)->flops;
+    };
+    // summed in the order of relax, so that the rounding is the same
+    return fewest(lp_st) + fewest(rp_st) + contraction_cost(ctx, lp, rp);
+  }
+
+  /// The secondary (tie-break) cost of contracting \p lp with \p rp: roofline
+  /// wall-time proxy per replay, charged volatile_weight times for volatile
+  /// (replayed) contractions. traffic = operand+result footprint. With
+  /// machine_balance==0 this reduces to flops.
+  Cost contraction_cost(Context const& ctx, size_t lp, size_t rp) const {
+    size_t const n = lp | rp;
+    double const w = (ctx.volatile_mask & n) ? volatile_weight : 1.0;
+    Cost cost = ctx.flops_of(lp, rp);
+    if (machine_balance > 0.0)
+      cost = roofline_op_cost_as<Cost>(cost, ctx.S[lp] + ctx.S[rp] + ctx.S[n],
+                                       machine_balance, fast_mem_elems,
+                                       block_tiles, block_prefactor);
+    return w == 1.0 ? cost : cost_scaled<Cost>(cost, w);
+  }
+
   void relax(Context& ctx, size_t n, size_t lp, size_t rp, State const& lp_st,
              State const& rp_st, State& acc) const {
-    double const both = ctx.S[lp] + ctx.S[rp] + ctx.S[lp | rp];
-    // A volatile contraction (subset n contains a volatile leaf) is replayed
-    // every iteration, so its flops are scaled by volatile_weight -- matching
-    // the DenseFLOPs convention. The contraction flops are order-independent.
-    double const w = (ctx.volatile_mask & n) ? volatile_weight : 1.0;
-    // Secondary (tie-break) cost: roofline wall-time proxy per replay, charged
-    // w times for volatile (replayed) contractions. traffic = operand+result
-    // footprint. With machine_balance==0 this reduces to flops (no change).
-    double const cflops =
-        w * roofline_op_cost(ctx.flops_of(ctx.idx[lp], ctx.idx[rp], ctx.idx[n]),
-                             ctx.S[lp] + ctx.S[rp] + ctx.S[n], machine_balance,
-                             fast_mem_elems, block_tiles, block_prefactor);
+    if (pool && SubnetPool::splits_block(ctx.blocks, n)) return;
+    Cost const both = ctx.S[lp] + ctx.S[rp] + ctx.S[lp | rp];
+    Cost const cflops = contraction_cost(ctx, lp, rp);
     // Cross every (peak,flops) trade-off of the two children.
     for (int li = 0; li < static_cast<int>(lp_st.size()); ++li)
       for (int ri = 0; ri < static_cast<int>(rp_st.size()); ++ri) {
-        double const pL = lp_st[li].peak, pR = rp_st[ri].peak;
-        double const lp_first_cand =
-            std::max({ctx.L[rp] + pL, ctx.S[lp] + pR, both});
-        double const rp_first_cand =
-            std::max({ctx.L[lp] + pR, ctx.S[rp] + pL, both});
-        pareto_insert(
-            acc, FrontPoint{std::min(lp_first_cand, rp_first_cand),
-                            lp_st[li].flops + rp_st[ri].flops + cflops, lp, rp,
-                            lp_first_cand <= rp_first_cand, li, ri});
+        FrontPoint cand;
+        if constexpr (SubnetCSE) {
+          cand = combine_reusing(lp_st[li], rp_st[ri], ctx.S[n], cflops);
+        } else {
+          Cost const pL = lp_st[li].peak, pR = rp_st[ri].peak;
+          Cost const lp_first_cand =
+              std::max({Cost(ctx.L[rp] + pL), Cost(ctx.S[lp] + pR), both});
+          Cost const rp_first_cand =
+              std::max({Cost(ctx.L[lp] + pR), Cost(ctx.S[rp] + pL), both});
+          cand.peak = std::min(lp_first_cand, rp_first_cand);
+          cand.flops = lp_st[li].flops + rp_st[ri].flops + cflops;
+          cand.lp_first = lp_first_cand <= rp_first_cand;
+        }
+        cand.lp = lp;
+        cand.rp = rp;
+        cand.lp_idx = li;
+        cand.rp_idx = ri;
+        if constexpr (SubnetCSE)
+          cand.tree.children = {std::min(lp_st[li].sid, rp_st[ri].sid),
+                                std::max(lp_st[li].sid, rp_st[ri].sid)};
+        if (pool) {
+          // only the points that survive get an id (see finalize)
+          size_t const sid = pool->find_struct_id(ctx.net_ids[n], lp_st[li].sid,
+                                                  rp_st[ri].sid);
+          // already computed elsewhere (never the root: its term must be
+          // evaluated): just loaded, everything below is free
+          if (n + 1 != ctx.S.size() && pool->available.contains(sid)) {
+            cand.peak = ctx.S[n];
+            cand.flops = Cost(0);
+            if constexpr (SubnetCSE) {
+              cand.tree.nodes = {{sid, 1, ctx.S[n], Cost(0), ctx.L[n]}};
+              cand.tree.ids.clear();
+            }
+          }
+        }
+        if constexpr (SubnetCSE)
+          insert_reusable(acc, std::move(cand));
+        else
+          pareto_insert(acc, cand);
       }
   }
 
-  void finalize(Context& /*ctx*/, size_t /*n*/,
-                container::vector<State>& /*st*/) const {}
+  /// Cap on the frontier of a subset with CSE, which can otherwise grow
+  /// exponentially with the number of tensors
+  static constexpr size_t max_reusable_points = 8;
 
-  EvalSequence reconstruct(Context const& /*ctx*/,
+  /// pareto_insert for points that can be reused: a point only dominates
+  /// another one if it also computes all of its intermediates. Beyond
+  /// max_reusable_points the costliest point is dropped
+  static void insert_reusable(State& frontier, FrontPoint&& p)
+    requires SubnetCSE
+  {
+    auto const dominates = [](FrontPoint const& a, FrontPoint const& b) {
+      if (a.peak > b.peak || a.flops > b.flops) return false;
+      if (!b.tree.is_contraction()) return true;
+      return a.tree.is_contraction() && a.tree.children == b.tree.children &&
+             std::includes(a.tree.ids.begin(), a.tree.ids.end(),
+                           b.tree.ids.begin(), b.tree.ids.end());
+    };
+    for (FrontPoint const& e : frontier)
+      if (dominates(e, p)) return;
+    std::erase_if(frontier,
+                  [&](FrontPoint const& e) { return dominates(p, e); });
+    frontier.push_back(std::move(p));
+    if (frontier.size() > max_reusable_points)
+      frontier.erase(std::max_element(
+          frontier.begin(), frontier.end(),
+          [](FrontPoint const& a, FrontPoint const& b) {
+            return a.flops < b.flops || (a.flops == b.flops && a.peak < b.peak);
+          }));
+  }
+
+  /// What the evaluation of a subtree takes
+  struct Needs {
+    Cost peak, flops, inputs;
+  };
+
+  /// Evaluates the subtree of \p tree rooted at node \p i, given the
+  /// subexpressions \p computed so far (to which it adds its own)
+  static Needs evaluate(container::vector<TreeNode> const& tree, size_t i,
+                        container::svector<size_t>& computed)
+    requires SubnetCSE
+  {
+    TreeNode const& node = tree[i];
+    if (std::find(computed.begin(), computed.end(), node.sid) != computed.end())
+      return {node.footprint, Cost(0), node.footprint};
+    // a leaf, or an intermediate that is loaded as it is available elsewhere
+    if (node.n_nodes == 1) return {node.footprint, Cost(0), node.inputs};
+    size_t const l = i + 1, r = l + tree[l].n_nodes;
+    Needs const first = evaluate(tree, l, computed);
+    Needs const second = evaluate(tree, r, computed);
+    computed.push_back(node.sid);
+    return {std::max(
+                {Cost(second.inputs + first.peak),
+                 Cost(tree[l].footprint + second.peak),
+                 Cost(tree[l].footprint + tree[r].footprint + node.footprint)}),
+            first.flops + second.flops + node.flops,
+            first.inputs + second.inputs};
+  }
+
+  /// Whether the sorted ranges \p a and \p b have a common element
+  static bool intersect(container::svector<size_t> const& a,
+                        container::svector<size_t> const& b) {
+    for (auto i = a.begin(), j = b.begin(); i != a.end() && j != b.end();) {
+      if (*i == *j) return true;
+      *i < *j ? ++i : ++j;
+    }
+    return false;
+  }
+
+  /// The point formed by contracting \p l and \p r with CSE, in the order
+  /// with the lower peak; \p footprint and \p flops are those of this
+  /// contraction. The id of the root is set by the caller.
+  static FrontPoint combine_reusing(FrontPoint const& l, FrontPoint const& r,
+                                    Cost const& footprint, Cost const& flops)
+    requires SubnetCSE
+  {
+    // without a common intermediate the second child takes what it takes alone
+    bool const share = intersect(l.tree.ids, r.tree.ids);
+    auto const in_order = [&](FrontPoint const& first,
+                              FrontPoint const& second) {
+      Needs b{second.peak, second.flops, second.tree.nodes.front().inputs};
+      if (share) {
+        container::svector<size_t> computed = first.tree.ids;
+        b = evaluate(second.tree.nodes, 0, computed);
+      }
+      TreeNode const& a = first.tree.nodes.front();
+      Cost const both =
+          a.footprint + second.tree.nodes.front().footprint + footprint;
+      return Needs{std::max({Cost(b.inputs + first.peak),
+                             Cost(a.footprint + b.peak), both}),
+                   first.flops + b.flops + flops, a.inputs + b.inputs};
+    };
+    Needs const lf = in_order(l, r);
+    Needs const rf = in_order(r, l);
+    bool const lp_first = lf.peak <= rf.peak;
+    Needs const& best = lp_first ? lf : rf;
+    FrontPoint const& first = lp_first ? l : r;
+    FrontPoint const& second = lp_first ? r : l;
+    FrontPoint result;
+    result.peak = best.peak;
+    result.flops = best.flops;
+    result.lp_first = lp_first;
+    auto const& a = first.tree.nodes;
+    auto const& b = second.tree.nodes;
+    auto& nodes = result.tree.nodes;
+    nodes.reserve(1 + a.size() + b.size());
+    nodes.push_back(
+        {0, 1 + a.size() + b.size(), footprint, flops, best.inputs});
+    nodes.insert(nodes.end(), a.begin(), a.end());
+    nodes.insert(nodes.end(), b.begin(), b.end());
+    std::set_union(first.tree.ids.begin(), first.tree.ids.end(),
+                   second.tree.ids.begin(), second.tree.ids.end(),
+                   std::back_inserter(result.tree.ids));
+    return result;
+  }
+
+  /// Gives the frontier points of subset \p n their structural ids
+  void finalize(Context& ctx, size_t n, container::vector<State>& st) const {
+    if (!pool) return;
+    for (FrontPoint& p : st[n]) {
+      p.sid = pool->struct_id(ctx.net_ids[n], st[p.lp][p.lp_idx].sid,
+                              st[p.rp][p.rp_idx].sid);
+      if constexpr (SubnetCSE) {
+        p.tree.nodes.front().sid = p.sid;
+        if (p.tree.is_contraction()) {
+          auto& ids = p.tree.ids;
+          ids.insert(std::lower_bound(ids.begin(), ids.end(), p.sid), p.sid);
+        }
+      }
+    }
+  }
+
+  EvalSequence reconstruct(Context const& ctx,
                            container::vector<State> const& st) const {
     size_t const full = st.size() - 1;
+    if (st.size() > 2 && st[full].empty())
+      throw Exception("no contraction order keeps the forced blocks intact");
     // Follow back-pointers (which child + which child frontier point).
     std::function<EvalSequence(size_t, int)> build =
         [&](size_t n, int idx) -> EvalSequence {
@@ -520,6 +1188,21 @@ struct PeakModel {
       s.push_back(-1);
       return s;
     };
+    auto record = [&](int root_idx) {
+      if (!pool) return;
+      pool->used.clear();
+      std::function<void(size_t, int, int)> rec = [&](size_t n, int idx,
+                                                      int parent) {
+        if (std::popcount(n) < 2) return;
+        FrontPoint const& fp = st[n][idx];
+        cost_t const c = to_cost_t<Cost>(contraction_cost(ctx, fp.lp, fp.rp));
+        int const me = static_cast<int>(pool->used.size());
+        pool->used.push_back({fp.sid, c, parent, ctx.net_ids[n]});
+        rec(fp.lp, fp.lp_idx, me);
+        rec(fp.rp, fp.rp_idx, me);
+      };
+      rec(full, root_idx, -1);
+    };
     if (perf_first) {
       // Perf-first / peak-second (non-batched): min flops, ties by lower peak,
       // bypassing the peak_flops_tolerance epsilon band (a peak-first knob).
@@ -530,22 +1213,35 @@ struct PeakModel {
             (rootf[i].flops == rootf[pbest].flops &&
              rootf[i].peak < rootf[pbest].peak))
           pbest = i;
+      require_representable(rootf[pbest].peak);
+      require_representable(rootf[pbest].flops);
+      record(pbest);
       return build(full, pbest);
     }
     // ε-tolerant selection: among frontier points within
     // (1 + peak_flops_tolerance) of the minimum peak, take the fewest flops
     // (ties broken by lower peak). tolerance == 0 recovers strict peak-min.
     auto const& root = st[full];
-    double minpeak = std::numeric_limits<double>::max();
+    Cost minpeak = root.front().peak;
     for (auto const& fp : root) minpeak = std::min(minpeak, fp.peak);
-    double const thresh = minpeak * (1.0 + peak_flops_tolerance);
+    require_representable(minpeak);
+    // an infinite tolerance puts no limit on the peak (and has no exact Cost)
+    bool const any_peak = std::isinf(peak_flops_tolerance);
+    Cost const thresh =
+        any_peak || peak_flops_tolerance == 0.0
+            ? minpeak
+            : cost_scaled<Cost>(minpeak, 1.0 + peak_flops_tolerance);
     int best = -1;
     for (int i = 0; i < static_cast<int>(root.size()); ++i)
-      if (root[i].peak <= thresh &&
+      if (is_representable(root[i].peak) &&
+          (any_peak || root[i].peak <= thresh) &&
           (best < 0 || root[i].flops < root[best].flops ||
            (root[i].flops == root[best].flops &&
             root[i].peak < root[best].peak)))
         best = i;
+    require_representable(root[best].peak);
+    require_representable(root[best].flops);
+    record(best);
     return build(full, best);
   }
 };
@@ -773,6 +1469,8 @@ struct PeakBatchedModel {
   /// Precomputed tables and per-(subset, sliced-set) lookup parameters built
   /// once by build_context.
   struct Context {
+    /// See outer_product_connectivity
+    container::vector<char> connected;
     /// Ordered, deduplicated batchable indices (bit \c k maps to \c
     /// batchable_modes[k]).
     container::vector<Index> batchable_modes;
@@ -802,77 +1500,17 @@ struct PeakBatchedModel {
     /// nbatches[k] times.
     container::vector<double> nbatches;
 
-    // --- fast per-subset flop precompute (relax tie-break hot path) ---
-    // Per subset, sorted (FullLabelCompare-ordered) atom IDs: outer atoms are
-    // the plain indices + the proto-indices of composites; inner atoms are the
-    // composites themselves -- exactly tot_indices()'s outer/inner split. IDs
-    // are assigned in FullLabelCompare order so the union merge multiplies in
-    // the SAME order as inner_aware_volume, giving a bit-identical result.
-    // fast_flops(lp, rp) == flops_of(idx[lp], idx[rp], idx[lp|rp]) by
-    // construction (gated by the [fast-flops-parity] test). use_fast_flops is
-    // false only in that test, to exercise the flops_of reference path.
-    bool use_fast_flops = true;
-    container::vector<container::svector<std::uint32_t>> f_outer;
-    container::vector<container::svector<std::uint32_t>> f_inner;
-    container::vector<double> fo_ext;         // outer atom -> extent
-    container::vector<Index> fi_index;        // inner atom -> composite Index
-    container::vector<std::uint32_t> fi_grp;  // inner atom -> proto-group id
-    bool f_inner_engaged = false;
-    std::function<double(Index const&, std::size_t)> f_inner_pow;
-    mutable container::vector<std::uint32_t> f_grpcount;   // scratch (ngrp)
-    mutable container::svector<std::uint32_t> f_union_in;  // scratch
+    /// Tables of the relax tie-break, the hot path: fast_flops(lp, rp) ==
+    /// flops_of(idx[lp], idx[rp], idx[lp|rp]) (gated by the
+    /// [fast-flops-parity] test). use_fast_flops is false if the network is too
+    /// large to tabulate, and in that test to exercise the reference path.
+    bool use_fast_flops = false;
+    SubsetFlops<double> tables_flops;
 
     /// Flop count of the binary contraction (subset \c lp) x (subset \c rp),
-    /// equivalent to flops_of(idx[lp], idx[rp], idx[n]) with n = lp|rp, but
-    /// reading precomputed atom-ID lists instead of rebuilding index sets per
-    /// call. (idx[n] is a subset of idx[lp] U idx[rp], so it adds nothing.)
+    /// see SubsetFlops
     double fast_flops(std::size_t lp, std::size_t rp) const {
-      double mem = 1.0;
-      {
-        auto const& A = f_outer[lp];
-        auto const& B = f_outer[rp];
-        std::size_t i = 0, j = 0;
-        while (i < A.size() && j < B.size()) {
-          if (A[i] < B[j])
-            mem *= fo_ext[A[i++]];
-          else if (B[j] < A[i])
-            mem *= fo_ext[B[j++]];
-          else {
-            mem *= fo_ext[A[i]];
-            ++i;
-            ++j;
-          }
-        }
-        while (i < A.size()) mem *= fo_ext[A[i++]];
-        while (j < B.size()) mem *= fo_ext[B[j++]];
-      }
-      auto const& AI = f_inner[lp];
-      auto const& BI = f_inner[rp];
-      if (!AI.empty() || !BI.empty()) {
-        f_union_in.clear();
-        std::size_t i = 0, j = 0;
-        while (i < AI.size() && j < BI.size()) {
-          std::uint32_t id;
-          if (AI[i] < BI[j])
-            id = AI[i++];
-          else if (BI[j] < AI[i])
-            id = BI[j++];
-          else {
-            id = AI[i];
-            ++i;
-            ++j;
-          }
-          f_union_in.push_back(id);
-        }
-        while (i < AI.size()) f_union_in.push_back(AI[i++]);
-        while (j < BI.size()) f_union_in.push_back(BI[j++]);
-        // f_inner_engaged whenever a composite exists (enforced at setup).
-        for (auto id : f_union_in) ++f_grpcount[fi_grp[id]];
-        for (auto id : f_union_in)
-          mem *= f_inner_pow(fi_index[id], f_grpcount[fi_grp[id]]);
-        for (auto id : f_union_in) f_grpcount[fi_grp[id]] = 0;
-      }
-      return mem == 1.0 ? 0.0 : mem;
+      return tables_flops(lp, rp);
     }
 
     /// Footprint of subset s under an explicit sliced-set union mask (the
@@ -1143,7 +1781,7 @@ struct PeakBatchedModel {
     // DP will never form (solve_single_term also skips them). connected[n]==1
     // for singletons/empty and for connected subsets; the (~2x connected)
     // needed-mask is derived internally where a complement lookup requires it.
-    auto const connected =
+    auto const& connected = ctx.connected =
         outer_product_connectivity(network, tidxs, prune_outer_products);
     ctx.tables =
         sliced_footprints(network, tidxs, idxsz, is_batchable_contracted_index,
@@ -1163,77 +1801,11 @@ struct PeakBatchedModel {
                        IndexSet const& lhs, IndexSet const& rhs,
                        IndexSet const& result) { return c(lhs, rhs, result); };
 
-    // Fast-flops atom tables (see Context::fast_flops). Atom IDs are assigned
-    // in FullLabelCompare order so the union-merge multiply order matches
-    // inner_aware_volume exactly (bit-identical flops). Disconnected subsets
-    // have empty ctx.idx (pruned) and contribute no atoms; fast_flops is only
-    // ever called for connected bipartitions.
-    {
-      std::set<Index, Index::FullLabelCompare> outer_atoms, inner_atoms;
-      for (std::size_t n = 0; n < sz; ++n)
-        for (auto const& ix : ctx.idx[n]) {
-          if (ix.has_proto_indices()) {
-            inner_atoms.insert(ix);
-            for (auto const& p : ix.proto_indices()) outer_atoms.insert(p);
-          } else {
-            outer_atoms.insert(ix);
-          }
-        }
-      std::map<Index, std::uint32_t, Index::FullLabelCompare> oid, iid;
-      ctx.fo_ext.reserve(outer_atoms.size());
-      for (auto const& a : outer_atoms) {
-        oid.emplace(a, static_cast<std::uint32_t>(ctx.fo_ext.size()));
-        ctx.fo_ext.push_back(
-            static_cast<double>(detail::outer_extent(idxsz, a)));
-      }
-      // A composite (inner atom) is sized by inner_pow alone; there is no
-      // integer-extent fallback for it (sizing a composite by its base-space
-      // extent is the 4-PAO-integral class of bug), so a network with
-      // composites requires an engaged inner_pow -- the same rule
-      // inner_aware_volume enforces for the unbatched objectives.
-      if (!inner_atoms.empty() && !option_engaged(inner_pow))
-        throw Exception(
-            "PeakBatchedModel: composite (CSV/PNO) indices present but no "
-            "inner_pow provided -- sizing composites by base extent is a bug. "
-            "Pass a real inner_pow (e.g. SizeRegime::inner_pow_fn()).");
-      std::map<std::wstring, std::uint32_t> gid;  // proto-signature -> group id
-      for (auto const& c : inner_atoms) {
-        iid.emplace(c, static_cast<std::uint32_t>(ctx.fi_index.size()));
-        ctx.fi_index.push_back(c);
-        std::wstring sig;
-        for (auto const& p : c.proto_indices()) {
-          sig += p.full_label();
-          sig += L',';
-        }
-        auto it = gid.find(sig);
-        ctx.fi_grp.push_back(
-            it != gid.end()
-                ? it->second
-                : gid.emplace(sig, static_cast<std::uint32_t>(gid.size()))
-                      .first->second);
-      }
-      ctx.f_grpcount.assign(gid.size(), 0);
-      ctx.f_outer.resize(sz);
-      ctx.f_inner.resize(sz);
-      for (std::size_t n = 0; n < sz; ++n) {
-        auto& oo = ctx.f_outer[n];
-        auto& ii = ctx.f_inner[n];
-        for (auto const& ix : ctx.idx[n]) {
-          if (ix.has_proto_indices()) {
-            ii.push_back(iid.at(ix));
-            for (auto const& p : ix.proto_indices()) oo.push_back(oid.at(p));
-          } else {
-            oo.push_back(oid.at(ix));
-          }
-        }
-        std::sort(oo.begin(), oo.end());
-        oo.erase(std::unique(oo.begin(), oo.end()), oo.end());
-        std::sort(ii.begin(), ii.end());
-        ii.erase(std::unique(ii.begin(), ii.end()), ii.end());
-      }
-      ctx.f_inner_engaged = option_engaged(inner_pow);
-      ctx.f_inner_pow = inner_pow;
-    }
+    // Disconnected subsets have empty ctx.idx (pruned) and contribute no atoms;
+    // fast_flops is only ever called for connected bipartitions.
+    ctx.use_fast_flops = ctx.tables_flops.build(
+        ctx.nt, [&](std::size_t n) -> IndexSet const& { return ctx.idx[n]; },
+        idxsz, inner_pow);
     return ctx;
   }
 

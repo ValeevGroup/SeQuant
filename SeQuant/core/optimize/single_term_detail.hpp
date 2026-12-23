@@ -13,13 +13,14 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/optimize/options.hpp>
+#include <SeQuant/core/optimize/saturating_uint128.hpp>
+#include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/tensor_network.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
-#include <SeQuant/external/bliss/graph.hh>
 
 #include <range/v3/algorithm/contains.hpp>
 #include <range/v3/algorithm/find.hpp>
@@ -32,10 +33,16 @@
 #include <range/v3/view/transform.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <limits>
+#include <map>
+#include <memory>
+#include <optional>
 #include <type_traits>
 
 namespace sequant::opt {
@@ -54,6 +61,75 @@ template <typename F>
 concept has_index_extent = std::is_invocable_r_v<size_t, F, Index const&>;
 
 namespace detail {
+
+/// \brief Exact integer used for operation counts and footprints by the
+/// single-term and the cross-term (global) optimization, so that comparing the
+/// cost of two candidates is exact. The batched objectives use \c double.
+///
+/// 128 bits where the compiler has them, unless SeQuant is configured with
+/// \c SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS.
+#if defined(__SIZEOF_INT128__) && \
+    !defined(SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS)
+using cost_t = SaturatingUint128;
+#else
+using cost_t = sequant::intmax_t;
+#endif
+
+/// \brief Converts a non-negative floating-point cost to \p Cost, rounding up
+/// for an exact (integer) \p Cost.
+template <typename Cost>
+Cost cost_ceil(double x) {
+  if constexpr (std::is_floating_point_v<Cost>) {
+    return static_cast<Cost>(x);
+  } else if constexpr (requires { Cost::ceil(x); }) {
+    return Cost::ceil(x);
+  } else {
+    if (!std::isfinite(x)) throw Exception("a cost must be a finite number");
+    return Cost(std::ceil(x));
+  }
+}
+
+/// \brief Whether \p c is an actual cost, not the saturated value of a bounded
+/// \p Cost
+template <typename Cost>
+bool is_representable(Cost const& c) {
+  if constexpr (requires { c.is_representable(); })
+    return c.is_representable();
+  else
+    return true;
+}
+
+/// \throw Exception if \p c, a cost of the result, is not representable
+template <typename Cost>
+void require_representable(Cost const& c) {
+  if (!is_representable(c))
+    throw Exception(
+        "the cost of the optimized expression exceeds 128 bits; configure "
+        "SeQuant with SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS=ON");
+}
+
+/// \brief \p c scaled by the (replay) weight \p w; exact for integral weights,
+/// rounded up otherwise (exact \p Cost only).
+template <typename Cost>
+Cost cost_scaled(Cost const& c, double w) {
+  if constexpr (std::is_floating_point_v<Cost>) {
+    return c * w;
+  } else {
+    if (!(w >= 0)) throw Exception("a cost weight must not be negative");
+    if (w == 1.0 || !is_representable(c)) return c;
+    if (w == std::floor(w)) return c * cost_ceil<Cost>(w);
+    return cost_ceil<Cost>(c.template convert_to<double>() * w);
+  }
+}
+
+/// \brief \p c as an exact integer (rounded up if it is floating point)
+template <typename Cost>
+cost_t to_cost_t(Cost const& c) {
+  if constexpr (std::is_floating_point_v<Cost>)
+    return cost_ceil<cost_t>(c);
+  else
+    return c;
+}
 
 /// \brief The integer extent of the proto-free index \p ix under \p ixex.
 ///
@@ -111,18 +187,26 @@ constexpr bool option_engaged(F const& f) {
 ///       \c k=1), reproducing a single grid-averaged extent per composite,
 ///       which under-counts multi-composite tensors: for heavy-tailed domains
 ///       the mean of d^k far exceeds the k-th power of the mean of d.
-template <typename Tot, typename Ixex, typename InnerPow>
-double inner_aware_volume(Tot const& tot_idxs, Ixex const& ixex,
-                          InnerPow const& inner_pow) {
-  double mem = 1.;
-  for (auto const& o : tot_idxs.outer)
-    mem *= static_cast<double>(outer_extent(ixex, o));
+template <typename Cost = double, typename Tot, typename Ixex,
+          typename InnerPow>
+Cost inner_aware_volume(Tot const& tot_idxs, Ixex const& ixex,
+                        InnerPow const& inner_pow) {
+  Cost mem = Cost(1);
+  for (auto const& o : tot_idxs.outer) {
+    if constexpr (std::is_floating_point_v<Cost>)
+      mem *= static_cast<Cost>(outer_extent(ixex, o));
+    else
+      mem *= Cost(outer_extent(ixex, o));
+  }
   if (option_engaged(inner_pow)) {
     for (auto const& c : tot_idxs.inner) {
       std::size_t k = 0;
       for (auto const& o : tot_idxs.inner)
         if (o.proto_indices() == c.proto_indices()) ++k;
-      mem *= inner_pow(c, k);
+      if constexpr (std::is_floating_point_v<Cost>)
+        mem *= inner_pow(c, k);
+      else
+        mem *= cost_ceil<Cost>(inner_pow(c, k));
     }
   } else {
     // No inner_pow, but this tensor has composite (CSV/PNO tensor-of-tensor)
@@ -152,25 +236,38 @@ double inner_aware_volume(Tot const& tot_idxs, Ixex const& ixex,
 ///        \ref inner_aware_volume. Empty (default) sizes composites by \p ixex.
 /// \return A callable <tt>(lhs, rhs, result) -> double</tt> yielding the
 /// flop count of the contraction.
-template <typename InnerPow = std::function<double(Index const&, std::size_t)>>
-auto flops_counter(has_index_extent auto&& ixex, InnerPow inner_pow = {}) {
-  return [ixex = std::forward<decltype(ixex)>(ixex),
-          inner_pow = std::move(inner_pow)](
-             meta::range_of<Index> auto const& lhs,
-             meta::range_of<Index> auto const& rhs,
-             meta::range_of<Index> auto const& result) -> double {
+template <typename Cost, typename Ixex, typename InnerPow>
+struct FlopsCounter {
+  Ixex ixex;
+  InnerPow inner_pow;
+
+  Cost operator()(meta::range_of<Index> auto const& lhs,
+                  meta::range_of<Index> auto const& rhs,
+                  meta::range_of<Index> auto const& result) const {
     using ranges::views::concat;
     // <IndexSet> is required here: concatenating the three operands repeats
     // every contracted/shared index, so it must be deduplicated before taking
-    // the extent product (cf. memsize_counter, which processes each operand
+    // the extent product (cf. MemsizeCounter, which processes each operand
     // separately and so can use the default vector container).
     auto tot_idxs = tot_indices<IndexSet>(concat(lhs, rhs, result));
-    double total_flops = inner_aware_volume(tot_idxs, ixex, inner_pow);
+    Cost total_flops = inner_aware_volume<Cost>(tot_idxs, ixex, inner_pow);
     // A product of exactly 1. means the index set was empty (the accumulation
     // init value), i.e. a scalar contraction => zero flops. Extents are
     // integer-valued, so this equality is exact.
-    return total_flops == 1. ? 0. : total_flops;
-  };
+    return total_flops == Cost(1) ? Cost(0) : total_flops;
+  }
+};
+
+template <typename Cost, typename InnerPow>
+auto flops_counter_as(has_index_extent auto&& ixex, InnerPow inner_pow) {
+  return FlopsCounter<Cost, std::decay_t<decltype(ixex)>, InnerPow>{
+      std::forward<decltype(ixex)>(ixex), std::move(inner_pow)};
+}
+
+template <typename InnerPow = std::function<double(Index const&, std::size_t)>>
+auto flops_counter(has_index_extent auto&& ixex, InnerPow inner_pow = {}) {
+  return flops_counter_as<double>(std::forward<decltype(ixex)>(ixex),
+                                  std::move(inner_pow));
 }
 
 /// \brief Cost function returning the total memory footprint of a binary
@@ -185,27 +282,40 @@ auto flops_counter(has_index_extent auto&& ixex, InnerPow inner_pow = {}) {
 ///        \ref inner_aware_volume. Empty (default) sizes composites by \p ixex.
 /// \return A callable <tt>(lhs, rhs, result) -> double</tt> yielding the
 /// summed memory size of the three operands.
-template <typename InnerPow = std::function<double(Index const&, std::size_t)>>
-auto memsize_counter(has_index_extent auto&& ixex, InnerPow inner_pow = {}) {
-  return [ixex = std::forward<decltype(ixex)>(ixex),
-          inner_pow = std::move(inner_pow)](
-             meta::range_of<Index> auto const& lhs,
-             meta::range_of<Index> auto const& rhs,
-             meta::range_of<Index> auto const& result) -> double {
-    double total_mem{0};
+template <typename Cost, typename Ixex, typename InnerPow>
+struct MemsizeCounter {
+  Ixex ixex;
+  InnerPow inner_pow;
+
+  Cost operator()(meta::range_of<Index> auto const& lhs,
+                  meta::range_of<Index> auto const& rhs,
+                  meta::range_of<Index> auto const& result) const {
+    Cost total_mem{0};
     // Each operand is sized independently, so the default (vector) container of
     // tot_indices suffices -- a single operand's index list has no duplicates,
-    // unlike the concatenated set flops_counter must dedup.
+    // unlike the concatenated set FlopsCounter must dedup.
     for (auto&& tot_idxs :
          {tot_indices(lhs), tot_indices(rhs), tot_indices(result)}) {
-      double mem = inner_aware_volume(tot_idxs, ixex, inner_pow);
+      Cost mem = inner_aware_volume<Cost>(tot_idxs, ixex, inner_pow);
       // mem == 1. means this operand had no indices (the accumulation init
       // value), i.e. a scalar; it contributes no memory. Same exact-equality
-      // convention as flops_counter above.
-      if (mem != 1.) total_mem += mem;
+      // convention as FlopsCounter above.
+      if (mem != Cost(1)) total_mem += mem;
     }
     return total_mem;
-  };
+  }
+};
+
+template <typename Cost, typename InnerPow>
+auto memsize_counter_as(has_index_extent auto&& ixex, InnerPow inner_pow) {
+  return MemsizeCounter<Cost, std::decay_t<decltype(ixex)>, InnerPow>{
+      std::forward<decltype(ixex)>(ixex), std::move(inner_pow)};
+}
+
+template <typename InnerPow = std::function<double(Index const&, std::size_t)>>
+auto memsize_counter(has_index_extent auto&& ixex, InnerPow inner_pow = {}) {
+  return memsize_counter_as<double>(std::forward<decltype(ixex)>(ixex),
+                                    std::move(inner_pow));
 }
 
 /// \brief Cost function returning the storage footprint (element count) of a
@@ -224,15 +334,302 @@ auto memsize_counter(has_index_extent auto&& ixex, InnerPow inner_pow = {}) {
 ///        which under-counts multi-composite tensors.
 /// \return A callable <tt>(result) -> double</tt> yielding the element count of
 /// the result tensor.
-template <typename InnerPow = std::function<double(Index const&, std::size_t)>>
-auto footprint_counter(has_index_extent auto&& ixex, InnerPow inner_pow = {}) {
+template <typename Cost, typename InnerPow>
+auto footprint_counter_as(has_index_extent auto&& ixex, InnerPow inner_pow) {
   return [ixex = std::forward<decltype(ixex)>(ixex),
           inner_pow = std::move(inner_pow)](
-             meta::range_of<Index> auto const& result) -> double {
-    double mem = inner_aware_volume(tot_indices(result), ixex, inner_pow);
-    return mem == 1. ? 0. : mem;
+             meta::range_of<Index> auto const& result) -> Cost {
+    Cost mem = inner_aware_volume<Cost>(tot_indices(result), ixex, inner_pow);
+    return mem == Cost(1) ? Cost(0) : mem;
   };
 }
+
+template <typename InnerPow = std::function<double(Index const&, std::size_t)>>
+auto footprint_counter(has_index_extent auto&& ixex, InnerPow inner_pow = {}) {
+  return footprint_counter_as<double>(std::forward<decltype(ixex)>(ixex),
+                                      std::move(inner_pow));
+}
+
+/// \brief Flop counts of the contractions between subsets of one network, from
+/// bitmasks of their open indices instead of index sets.
+///
+/// Every index atom of the network gets one bit: the outer atoms are the plain
+/// indices and the protoindices of composites, the inner atoms the composites,
+/// i.e. the split of \ref tot_indices. Bits are assigned in FullLabelCompare
+/// order, so that the factors are multiplied in the order in which
+/// \ref FlopsCounter multiplies them and the results are identical.
+///
+/// \tparam Cost the type of the flop counts, see \ref cost_t
+template <typename Cost>
+class SubsetFlops {
+ public:
+  /// the largest number of outer, and of inner, atoms that can be tabulated
+  static constexpr std::size_t max_atoms = 64;
+
+  /// \param n_tensors The number of tensors of the network
+  /// \param open Maps a subset (a bitmask of tensors) to its open indices; only
+  /// the singletons, which must keep all of their slots, and the full network
+  /// are asked for
+  /// \param ixex Invocable mapping a proto-free Index to its extent
+  /// \param inner_pow See \ref inner_aware_volume; required with composites
+  /// \return false, leaving this unusable, if there are too many atoms
+  template <typename Open, typename Ixex, typename InnerPow>
+  bool build(std::size_t n_tensors, Open const& open, Ixex const& ixex,
+             InnerPow const& inner_pow) {
+    IndexSet outer, inner;
+    for (std::size_t t = 0; t < n_tensors; ++t)
+      for (auto const& ix : open(std::size_t{1} << t)) {
+        if (ix.has_proto_indices()) {
+          inner.insert(ix);
+          for (auto const& p : ix.proto_indices()) outer.insert(p);
+        } else {
+          outer.insert(ix);
+        }
+      }
+    if (outer.size() > max_atoms || inner.size() > max_atoms) return false;
+
+    extents_.clear();
+    for (auto const& ix : outer) extents_.push_back(outer_extent(ixex, ix));
+    limits_.clear();
+    for (auto const e : extents_)
+      limits_.push_back(std::numeric_limits<std::uint64_t>::max() /
+                        std::max<std::uint64_t>(e, 1));
+
+    composites_.assign(inner.begin(), inner.end());
+    groups_.assign(composites_.size(), 0);
+    for (std::size_t i = 0; i < composites_.size(); ++i)
+      for (std::size_t j = 0; j < composites_.size(); ++j)
+        if (composites_[i].proto_indices() == composites_[j].proto_indices())
+          groups_[i] |= std::uint64_t{1} << j;
+    if (!composites_.empty()) {
+      if (!option_engaged(inner_pow))
+        throw Exception(
+            "SubsetFlops: composite (CSV/PNO) indices present but no "
+            "inner_pow provided -- sizing composites by base extent is a bug. "
+            "Pass a real inner_pow (e.g. SizeRegime::inner_pow_fn()).");
+      inner_pow_ = inner_pow;
+    }
+
+    auto bit = [](IndexSet const& atoms, Index const& ix) {
+      auto const it = atoms.find(ix);
+      SEQUANT_ASSERT(it != atoms.end());
+      return std::uint64_t{1} << (it - atoms.begin());
+    };
+    // the atoms a tensor carries (see carried_atoms)
+    container::vector<Masks> leaves(n_tensors);
+    for (std::size_t t = 0; t < n_tensors; ++t)
+      for (auto const& ix : open(std::size_t{1} << t)) {
+        if (ix.has_proto_indices()) {
+          leaves[t].inner |= bit(inner, ix);
+          for (auto const& p : ix.proto_indices())
+            leaves[t].outer |= bit(outer, p);
+        } else {
+          leaves[t].outer |= bit(outer, ix);
+        }
+      }
+    // the protoindices of every composite
+    container::vector<std::uint64_t> protos(composites_.size(), 0);
+    for (std::size_t i = 0; i < composites_.size(); ++i)
+      for (auto const& p : composites_[i].proto_indices())
+        protos[i] |= bit(outer, p);
+    // the external atoms are those the full network keeps open
+    std::size_t const full = (std::size_t{1} << n_tensors) - 1;
+    Masks external;
+    for (auto const& ix : open(full)) {
+      if (ix.has_proto_indices())
+        external.inner |= bit(inner, ix);
+      else
+        external.outer |= bit(outer, ix);
+    }
+
+    container::vector<Masks> carried(full + 1);
+    for (std::size_t n = 1; n <= full; ++n) {
+      auto const& rest = carried[n & (n - 1)];
+      auto const& low = leaves[std::countr_zero(n)];
+      carried[n] = {rest.outer | low.outer, rest.inner | low.inner};
+    }
+    // the open_atoms rule; the protoindices of an open composite are open too
+    masks_.assign(full + 1, {});
+    for (std::size_t n = 1; n <= full; ++n) {
+      auto const& part = carried[n];
+      auto const& rest = carried[full ^ n];
+      auto& m = masks_[n];
+      if (std::has_single_bit(n))
+        m = part;
+      else
+        m = {part.outer & (rest.outer | external.outer),
+             part.inner & (rest.inner | external.inner)};
+      for (auto in = m.inner; in; in &= in - 1)
+        m.outer |= protos[std::countr_zero(in)];
+    }
+    return true;
+  }
+
+  /// \returns the flop count of the contraction of subsets \p lp and \p rp:
+  /// the volume of the union of their open indices (which includes those of
+  /// the result), 0 for a scalar contraction
+  Cost operator()(std::size_t lp, std::size_t rp) const {
+    Cost v = dimension(masks_[lp].outer | masks_[rp].outer);
+    auto const inner = masks_[lp].inner | masks_[rp].inner;
+    for (auto m = inner; m; m &= m - 1) {
+      auto const i = std::countr_zero(m);
+      double const d =
+          inner_pow_(composites_[i], std::popcount(inner & groups_[i]));
+      if constexpr (std::is_floating_point_v<Cost>)
+        v *= d;
+      else
+        v *= cost_ceil<Cost>(d);
+    }
+    return v == Cost(1) ? Cost(0) : v;
+  }
+
+  /// \returns the smallest extent of the network's outer indices, at least 2
+  std::size_t min_extent() const {
+    std::size_t result = 0;
+    for (auto e : extents_)
+      if (e > 1 && (result == 0 || e < result)) result = e;
+    return std::max<std::size_t>(result, 2);
+  }
+
+  /// \returns the outer atoms subset \p n keeps open, one bit each
+  std::uint64_t legs(std::size_t n) const { return masks_[n].outer; }
+
+  /// \returns the product of the extents of the outer atoms \p atoms
+  Cost dimension(std::uint64_t atoms) const {
+    if constexpr (std::is_floating_point_v<Cost>) {
+      Cost v(1);
+      for (; atoms; atoms &= atoms - 1)
+        v *= static_cast<Cost>(extents_[std::countr_zero(atoms)]);
+      return v;
+    } else {
+      // multiply in the native type for as long as that cannot overflow
+      std::uint64_t native = 1;
+      std::optional<Cost> wide;
+      for (; atoms; atoms &= atoms - 1) {
+        auto const i = std::countr_zero(atoms);
+        if (native > limits_[i]) {
+          wide = wide ? Cost(*wide * native) : Cost(native);
+          native = 1;
+        }
+        native *= extents_[i];
+      }
+      return wide ? Cost(*wide * native) : Cost(native);
+    }
+  }
+
+  /// \returns whether the network is connected, without composites, traces,
+  /// hyperindices and extents below 2: each index is on two tensors, or on one
+  /// if it is external
+  bool is_simple_network() const {
+    if (!composites_.empty()) return false;
+    for (auto e : extents_)
+      if (e < 2) return false;
+    std::size_t const full = masks_.size() - 1;
+    auto const external = masks_[full].outer;
+    std::uint64_t once = 0, twice = 0, more = 0;
+    for (auto rest = full; rest; rest &= rest - 1) {
+      auto const atoms = masks_[rest & -rest].outer;
+      more |= twice & atoms;
+      twice |= once & atoms;
+      once |= atoms;
+    }
+    if (more || (once & ~twice) != external) return false;
+    // grow the part reached from the first tensor
+    std::size_t reached = 1;
+    auto atoms = masks_[1].outer;
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (auto rest = full & ~reached; rest; rest &= rest - 1) {
+        auto const t = rest & -rest;
+        if (!(masks_[t].outer & atoms)) continue;
+        reached |= t;
+        atoms |= masks_[t].outer;
+        grew = true;
+      }
+    }
+    return reached == full;
+  }
+
+  /// \returns whether subset \p n keeps any composite open
+  bool has_composites(std::size_t n) const { return masks_[n].inner != 0; }
+
+ private:
+  struct Masks {
+    std::uint64_t outer = 0;
+    std::uint64_t inner = 0;
+  };
+  container::vector<Masks> masks_;
+  /// outer atom -> extent
+  container::vector<std::size_t> extents_;
+  /// outer atom -> the largest product its extent can multiply natively
+  container::vector<std::uint64_t> limits_;
+  /// inner atom -> composite Index
+  container::vector<Index> composites_;
+  /// inner atom -> the inner atoms with the same protoindices
+  container::vector<std::uint64_t> groups_;
+  std::function<double(Index const&, std::size_t)> inner_pow_;
+};
+
+/// \brief The costs of the contractions between subsets of one network under
+/// \p CostFn; in general by calling it with the open indices of the subsets.
+///
+/// \c open maps a subset to its open indices, as for SubsetFlops::build.
+template <typename CostFn>
+struct SubsetCosts {
+  template <typename Open>
+  void build(CostFn const&, std::size_t /*n_tensors*/, Open const&) {}
+
+  template <typename Open>
+  auto operator()(CostFn const& cost_fn, Open const& open, std::size_t lp,
+                  std::size_t rp) const {
+    return cost_fn(open(lp), open(rp), open(lp | rp));
+  }
+};
+
+/// Flop counts are computed from bitmasks if the network is small enough
+template <typename Cost, typename Ixex, typename InnerPow>
+struct SubsetCosts<FlopsCounter<Cost, Ixex, InnerPow>> {
+  using CostFn = FlopsCounter<Cost, Ixex, InnerPow>;
+  SubsetFlops<Cost> flops;
+  bool tabulated = false;
+
+  std::size_t min_growth() const { return tabulated ? flops.min_extent() : 2; }
+
+  template <typename Open>
+  void build(CostFn const& cost_fn, std::size_t n_tensors, Open const& open) {
+    tabulated = flops.build(n_tensors, open, cost_fn.ixex, cost_fn.inner_pow);
+  }
+
+  template <typename Open>
+  Cost operator()(CostFn const& cost_fn, Open const& open, std::size_t lp,
+                  std::size_t rp) const {
+    return tabulated ? flops(lp, rp)
+                     : cost_fn(open(lp), open(rp), open(lp | rp));
+  }
+};
+
+/// The size of every subset is computed once
+template <typename Cost, typename Ixex, typename InnerPow>
+struct SubsetCosts<MemsizeCounter<Cost, Ixex, InnerPow>> {
+  using CostFn = MemsizeCounter<Cost, Ixex, InnerPow>;
+  container::vector<Cost> sizes;
+
+  std::size_t min_growth() const { return 2; }
+
+  template <typename Open>
+  void build(CostFn const& cost_fn, std::size_t n_tensors, Open const& open) {
+    auto const size_of =
+        footprint_counter_as<Cost>(cost_fn.ixex, cost_fn.inner_pow);
+    sizes.assign(std::size_t{1} << n_tensors, Cost(0));
+    for (std::size_t n = 1; n < sizes.size(); ++n) sizes[n] = size_of(open(n));
+  }
+
+  template <typename Open>
+  Cost operator()(CostFn const&, Open const&, std::size_t lp,
+                  std::size_t rp) const {
+    return sizes[lp] + sizes[rp] + sizes[lp | rp];
+  }
+};
 
 ///
 /// Represents a result of optimization on a range of expressions
@@ -455,8 +852,141 @@ struct SubNetEqual {
   bool operator()(
       TensorNetwork::SlotCanonicalizationMetadata const& left,
       TensorNetwork::SlotCanonicalizationMetadata const& right) const {
-    return bliss::ConstGraphCmp::cmp(*left.graph, *right.graph) == 0;
+    return left.equivalent(right);
   }
+};
+
+/// Network-independent identity of a canonical subnetwork: two subnetworks (of
+/// possibly different tensor networks) have equal keys iff their canonicalized
+/// colored graphs are equal.
+struct SubnetKey {
+  TensorNetwork::SlotCanonicalizationMetadata meta;
+  size_t hash = 0;
+};
+
+struct SubnetKeyHash {
+  size_t operator()(SubnetKey const& k) const noexcept { return k.hash; }
+};
+
+struct SubnetKeyEqual {
+  bool operator()(SubnetKey const& l, SubnetKey const& r) const {
+    return l.hash == r.hash && l.meta.equivalent(r.meta);
+  }
+};
+
+/// The contraction trees of one network: for every subset of its tensors the
+/// splits that a tree may form it from, and what each of these contractions
+/// costs. See \ref SubnetPool::lattice.
+struct TermLattice {
+  struct Split {
+    std::uint32_t lp, rp;
+    cost_t cost;
+  };
+  std::size_t n_tensors = 0;
+  /// Canonical subnetwork id per subset (singletons included)
+  container::vector<size_t> net_ids;
+  /// Per subset; empty for singletons and for subsets that are never formed
+  container::vector<container::vector<Split>> splits;
+};
+
+/// Cross-term common-subexpression context for the DenseTimeSpace single-term
+/// DP.
+///
+/// Common subexpression elimination only merges subtrees that are structurally
+/// identical, so what is shared across terms is identified by a structural id:
+/// the canonical subnetwork of a node combined (commutatively) with the
+/// structural ids of its two children. Nodes whose id is in \c available are
+/// treated as already computed elsewhere: they and everything below them are
+/// free (the root of a term never is). After the DP, \c used lists the nodes
+/// of the chosen tree with their true (unshared) cost.
+struct SubnetPool {
+  /// Interns the canonical subnetwork \p key
+  size_t net_id(SubnetKey const& key) {
+    return nets.try_emplace(key, nets.size()).first->second;
+  }
+  /// Interns the structural identity (commutative in \p a, \p b)
+  size_t struct_id(size_t net, size_t a, size_t b) {
+    if (a > b) std::swap(a, b);
+    return structs.try_emplace(std::array<size_t, 3>{net, a, b}, structs.size())
+        .first->second;
+  }
+  /// \returns the id struct_id would return if it is interned already, no_id
+  /// otherwise
+  size_t find_struct_id(size_t net, size_t a, size_t b) const {
+    if (a > b) std::swap(a, b);
+    auto const it = structs.find({net, a, b});
+    return it == structs.end() ? no_id : it->second;
+  }
+  static constexpr size_t no_id = std::numeric_limits<size_t>::max();
+  static constexpr size_t no_child = std::numeric_limits<size_t>::max();
+
+  container::unordered_set<size_t> available;
+
+  /// If set, where the DP keeps the context of the term it optimizes, to reuse
+  /// it the next time. All of it depends on the term alone, except what the
+  /// cost model renews in \c restart.
+  std::shared_ptr<void>* context = nullptr;
+
+  /// If set, the DP is not run: the lattice of the network is written here and
+  /// the returned sequence is empty
+  TermLattice* lattice = nullptr;
+
+  /// Canonical subnetworks that every network must contract as one block: a
+  /// subset that partially overlaps the subset of a forced subnetwork is never
+  /// formed. Used to try a shared subnetwork in several terms at once.
+  container::unordered_set<size_t> forced;
+  /// Filled by the cost models: the canonical subnetworks (>= 2 tensors) of the
+  /// network optimized last
+  container::vector<size_t> seen_nets;
+
+  /// \returns the subsets of a network (with canonical subnetwork ids
+  /// \p net_ids per subset) that are to be contracted as one block; records
+  /// the canonical subnetworks of the network in seen_nets.
+  container::vector<size_t> block_masks(
+      container::vector<size_t> const& net_ids) {
+    seen_nets.clear();
+    container::vector<size_t> masks;
+    for (size_t n = 0; n < net_ids.size(); ++n) {
+      if (net_ids[n] == std::numeric_limits<size_t>::max() ||
+          std::popcount(n) < 2)
+        continue;
+      seen_nets.push_back(net_ids[n]);
+      if (!forced.contains(net_ids[n])) continue;
+      bool ok = true;
+      for (size_t f : masks) {
+        size_t const m = f & n;
+        if (m != 0 && m != f && m != n) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) masks.push_back(n);
+    }
+    return masks;
+  }
+  /// \returns whether subset \p n partially overlaps one of \p masks
+  static bool splits_block(container::vector<size_t> const& masks, size_t n) {
+    for (size_t f : masks) {
+      size_t const m = f & n;
+      if (m != 0 && m != f && m != n) return true;
+    }
+    return false;
+  }
+
+  /// A node of the chosen tree (pre-order: parents precede their children;
+  /// the root has parent -1) with its true, unshared cost.
+  struct Entry {
+    size_t sid;
+    cost_t cost;
+    int parent;
+    size_t net;  // canonical subnetwork id (independent of the split)
+  };
+  container::vector<Entry> used;
+
+ private:
+  container::unordered_map<SubnetKey, size_t, SubnetKeyHash, SubnetKeyEqual>
+      nets;
+  std::map<std::array<size_t, 3>, size_t> structs;
 };
 
 /// \brief Seeds the DP table with per-subset open indices and singleton/empty
@@ -471,7 +1001,6 @@ template <typename TIdxs>
 void init_results(TensorNetwork const& network, TIdxs const& tidxs,
                   container::vector<OptRes>& results,
                   container::vector<char> const* connected = nullptr) {
-  using IndexContainer = decltype(OptRes::indices);
   auto tensor_indices = network.tensors()          //
                         | ranges::views::indirect  //
                         | ranges::views::transform(slots);
@@ -485,8 +1014,7 @@ void init_results(TensorNetwork const& network, TIdxs const& tidxs,
       results[i].ops = std::numeric_limits<decltype(OptRes::ops)>::max();
       continue;
     }
-    results[i].indices =
-        imed_indices[i] | ranges::views::move | ranges::to<IndexContainer>;
+    results[i].indices = std::move(imed_indices[i]);
     results[i].ops = std::popcount(i) > 1
                          ? std::numeric_limits<decltype(OptRes::ops)>::max()
                          : 0;
@@ -596,24 +1124,20 @@ struct SubnetMetadata {
   /// meta_ids[n] is the canonical-subnet id of subset n, or
   /// numeric_limits<size_t>::max() for subsets with popcount < 2.
   container::vector<size_t> meta_ids;
-  /// Cost of evaluating one representative of each canonical subnet id,
-  /// indexed by id. Populated lazily during the DP.
-  container::vector<double> unique_meta_costs;
+  /// Network-independent key of each canonical subnet id, one per id.
+  container::vector<SubnetKey> keys;
 };
 
 /// \brief Precomputes canonical-subnet identifiers for every subset of size
 /// >= 2 so that structurally equivalent subnetworks share a CSE id.
 ///
 /// Builds a `TensorNetwork` for each subset, canonicalizes it, and assigns a
-/// dense integer id to each distinct canonical form. The returned
-/// `unique_meta_costs` is sized to the number of distinct ids and zero-filled;
-/// it is populated during the DP as each canonical subnet's optimal cost
-/// becomes known.
+/// dense integer id to each distinct canonical form.
 ///
 /// Side effect: `results[n].indices` may be reordered by `canonicalize_slots`.
 inline SubnetMetadata build_subnet_metadata(
     TensorNetwork const& network, container::vector<OptRes>& results,
-    container::vector<char> const& connected) {
+    container::vector<char> const& connected, bool include_singletons = false) {
   SubnetMetadata out;
   // Use max as sentinel for entries with popcount < 2 (singletons/empty),
   // which are skipped below and never assigned a real meta ID.
@@ -625,7 +1149,7 @@ inline SubnetMetadata build_subnet_metadata(
   const auto ctx = get_default_context_snapshot();
   const auto& cardinal_tensor_labels = ctx.cardinal_tensor_labels();
   for (size_t n = 0; n < results.size(); ++n) {
-    if (std::popcount(n) < 2) continue;
+    if (std::popcount(n) < (include_singletons ? 1 : 2)) continue;
     if (!connected[n]) continue;  // outer-product subset, never an intermediate
     auto ts = bits::on_bits_index(n) | bits::sieve(network.tensors());
     container::vector<ExprPtr> ts_expr;
@@ -636,12 +1160,15 @@ inline SubnetMetadata build_subnet_metadata(
     auto meta =
         tn.canonicalize_slots(cardinal_tensor_labels, &results[n].indices);
 
+    const size_t hash = meta.hash_value();
     auto [it, inserted] = meta_to_id.try_emplace(std::move(meta), 0);
-    if (inserted) it->second = meta_to_id.size() - 1;
+    if (inserted) {
+      it->second = meta_to_id.size() - 1;
+      out.keys.push_back(SubnetKey{it->first, hash});
+    }
 
     out.meta_ids[n] = it->second;
   }
-  out.unique_meta_costs.resize(meta_to_id.size(), 0.0);
   return out;
 }
 

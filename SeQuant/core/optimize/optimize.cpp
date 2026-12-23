@@ -8,6 +8,8 @@
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/optimize/cost_model.hpp>
+#include <SeQuant/core/optimize/external_indices.hpp>
+#include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/schedule_pin.hpp>
 #include <SeQuant/core/optimize/single_term.hpp>
@@ -99,50 +101,37 @@ void log_chosen_factorization(ExprPtr const& result,
 /// batched objectives fill \p out_axes (one entry per contraction node,
 /// left-first post-order) when it is non-null; the others never see it.
 ExprPtr single_term_dp(Product const& prod, OptimizeOptions const& opts,
-                       container::vector<NodeBatchAnnotation>* out_axes) {
+                       container::vector<NodeBatchAnnotation>* out_axes,
+                       IndexSet const* externals) {
   bool const subnet_cse = opts.CSE.subnet;
   // Build the cost knobs field-by-field from OptimizeOptions / its BatchPolicy.
   // Batching config (both role predicates, batch_target_size, inner_pow,
   // batch_persistent_only) travels on CostParams.
-  CostParams cost;
-  cost.is_volatile_leaf = opts.batch_policy.is_volatile_leaf;
-  cost.volatile_weight = opts.volatile_weight;
-  cost.footprint_weight = opts.footprint_weight;
-  cost.peak_flops_tolerance = opts.peak_flops_tolerance;
-  cost.roofline = opts.roofline;
-  cost.accumulation_factor = opts.batch_policy.accumulation_factor;
-  cost.hold = opts.batch_policy.hold;
-  cost.infeasible_peak_slack = opts.batch_policy.infeasible_peak_slack;
-  cost.infeasible_is_error = opts.batch_policy.infeasible_is_error;
-  cost.peak_threshold = opts.batch_policy.peak_threshold;
-  cost.prune_outer_products = opts.prune_outer_products;
-  cost.batch_spectator_indices = opts.batch_policy.batch_spectator_indices;
-  cost.is_batchable_contracted_index =
-      opts.batch_policy.is_batchable_contracted_index;
-  cost.is_batchable_external_index =
-      opts.batch_policy.is_batchable_external_index;
-  cost.batch_target_size = opts.batch_policy.batch_target_size;
-  cost.inner_pow = opts.inner_pow;
-  cost.batch_persistent_only = opts.batch_policy.persistent_only;
+  CostParams const cost = cost_params(opts);
   if (opts.objective_function == ObjectiveFunction::DenseFLOPs)
     return opt::single_term_opt<ObjectiveFunction::DenseFLOPs>(
-        prod, opts.idx_to_extent, subnet_cse, cost);
+        prod, opts.idx_to_extent, subnet_cse, cost, nullptr, nullptr,
+        externals);
   if (opts.objective_function == ObjectiveFunction::DenseSize)
     return opt::single_term_opt<ObjectiveFunction::DenseSize>(
-        prod, opts.idx_to_extent, subnet_cse, cost);
+        prod, opts.idx_to_extent, subnet_cse, cost, nullptr, nullptr,
+        externals);
   if (opts.objective_function == ObjectiveFunction::DenseSpaceTime)
     return opt::single_term_opt<ObjectiveFunction::DenseSpaceTime>(
-        prod, opts.idx_to_extent, subnet_cse, cost);
+        prod, opts.idx_to_extent, subnet_cse, cost, nullptr, nullptr,
+        externals);
   if (opts.objective_function == ObjectiveFunction::DenseTimeSpace)
     return opt::single_term_opt<ObjectiveFunction::DenseTimeSpace>(
-        prod, opts.idx_to_extent, subnet_cse, cost);
+        prod, opts.idx_to_extent, subnet_cse, cost, nullptr, nullptr,
+        externals);
   if (opts.objective_function == ObjectiveFunction::DenseSpaceTimeBatched)
     return opt::single_term_opt<ObjectiveFunction::DenseSpaceTimeBatched>(
-        prod, opts.idx_to_extent, subnet_cse, cost, out_axes);
+        prod, opts.idx_to_extent, subnet_cse, cost, out_axes, nullptr,
+        externals);
   SEQUANT_ASSERT(opts.objective_function ==
                  ObjectiveFunction::DenseTimeSpaceBatched);
   return opt::single_term_opt<ObjectiveFunction::DenseTimeSpaceBatched>(
-      prod, opts.idx_to_extent, subnet_cse, cost, out_axes);
+      prod, opts.idx_to_extent, subnet_cse, cost, out_axes, nullptr, externals);
 }
 
 /// Stores \p node_axes under \p optimized in opts.term_batch_axes (non-null).
@@ -175,8 +164,9 @@ void store_term_axes(OptimizeOptions const& opts, Expr const* optimized,
 /// and is reported by PinSession::finish. Otherwise the DP runs on the
 /// canonical term, so the recorded labels are the output's labels. Recording
 /// adds record_term of the result.
-ExprPtr opt_scheduled_term(ExprPtr const& term, OptimizeOptions const& opts) {
-  auto canon = opt::schedule::canonical_term(term);
+ExprPtr opt_scheduled_term(ExprPtr const& term, OptimizeOptions const& opts,
+                           IndexSet const* externals) {
+  auto canon = opt::schedule::canonical_term(term, externals);
   auto key = opt::schedule::term_key(canon);
   bool pure = opt::is_tensor_factor(*canon) || canon->is<Constant>();
   if (canon->is<Product>()) {
@@ -206,7 +196,7 @@ ExprPtr opt_scheduled_term(ExprPtr const& term, OptimizeOptions const& opts) {
     node_axes = std::move(pinned.nodes);
     opts.pinned->bind(result.get(), key);
   } else if (canon->is<Product>()) {
-    result = single_term_dp(canon->as<Product>(), opts, &node_axes);
+    result = single_term_dp(canon->as<Product>(), opts, &node_axes, externals);
   } else {
     result = canon;
   }
@@ -222,16 +212,17 @@ ExprPtr opt_scheduled_term(ExprPtr const& term, OptimizeOptions const& opts) {
 
 /// Optimize a Product that contains only tensor (opt::is_tensor_factor) and
 /// scalar factors.
-ExprPtr opt_pure_product(Product const& prod, OptimizeOptions const& opts) {
+ExprPtr opt_pure_product(Product const& prod, OptimizeOptions const& opts,
+                         IndexSet const* externals) {
   if (opts.pinned || opts.recording)
-    return opt_scheduled_term(ex<Product>(prod), opts);
+    return opt_scheduled_term(ex<Product>(prod), opts, externals);
   // Filled by either batched objective when term_batch_axes is set; every
   // other objective leaves it empty, so the term_batch_axes insertion below is
   // then a no-op-shaped empty-vector entry (harmless: the binarizer only
   // consumes entries for summands a batched objective annotated).
   container::vector<NodeBatchAnnotation> node_axes;
-  ExprPtr result =
-      single_term_dp(prod, opts, opts.term_batch_axes ? &node_axes : nullptr);
+  ExprPtr result = single_term_dp(
+      prod, opts, opts.term_batch_axes ? &node_axes : nullptr, externals);
   if (opts.term_batch_axes)
     store_term_axes(opts, result.get(), std::move(node_axes));
   if (std::getenv("SEQUANT_FACTORIZER_DEBUG"))
@@ -248,13 +239,14 @@ inline constexpr std::wstring_view placeholder_label_prefix = L"@__opt_";
 /// non-scalar factors by substituting placeholder tensors with target indices,
 /// optimizing the resulting tensor-only product, then swapping the originals
 /// back in.
-ExprPtr opt_mixed_product(Product const& prod, OptimizeOptions const& opts) {
+ExprPtr opt_mixed_product(Product const& prod, OptimizeOptions const& opts,
+                          IndexSet const* externals) {
   // a pin cannot rebuild a mixed product; a recording lists it as not
   // pinnable and optimizes it as usual, with the placeholder product below
   // kept out of the record (it is not a term of the root)
   if (opts.pinned)
     throw_not_pinnable(opt::schedule::term_key(
-        opt::schedule::canonical_term(ex<Product>(prod))));
+        opt::schedule::canonical_term(ex<Product>(prod), externals)));
   OptimizeOptions inner = opts;
   inner.recording = nullptr;
   container::svector<ExprPtr> non_tensors(prod.size());
@@ -267,15 +259,19 @@ ExprPtr opt_mixed_product(Product const& prod, OptimizeOptions const& opts) {
       new_factors.emplace_back(f);
     } else {
       non_tensors[i] = f;
-      auto target_idxs = get_unique_indices(f);
-      new_factors.emplace_back(ex<Tensor>(
-          std::wstring(placeholder_label_prefix) + std::to_wstring(i),
-          bra(target_idxs.bra), ket(target_idxs.ket), aux(target_idxs.aux)));
+      IndexSet rest;
+      if (externals)
+        for (std::size_t j = 0; j < prod.size(); ++j)
+          if (j != i) rest.merge(opt::exposed_atoms(prod.factor(j)));
+      new_factors.emplace_back(opt::placeholder_tensor(
+          std::wstring(placeholder_label_prefix) + std::to_wstring(i), f, rest,
+          externals));
     }
   }
 
   auto result = opt_pure_product(
-      Product{prod.scalar(), new_factors, Product::Flatten::No}, inner);
+      Product{prod.scalar(), new_factors, Product::Flatten::No}, inner,
+      externals);
 
   auto replacer = [&non_tensors](ExprPtr& out) {
     if (!out->is<Tensor>()) return;
@@ -298,9 +294,9 @@ ExprPtr opt_mixed_product(Product const& prod, OptimizeOptions const& opts) {
 
   result->visit(replacer, /* atoms_only = */ true);
   if (opts.recording)
-    opts.recording->add(result.get(),
-                        opt::schedule::record_unpinnable_term(
-                            opt::schedule::canonical_term(ex<Product>(prod))));
+    opts.recording->add(result.get(), opt::schedule::record_unpinnable_term(
+                                          opt::schedule::canonical_term(
+                                              ex<Product>(prod), externals)));
   return result;
 }
 
@@ -344,22 +340,51 @@ void relocate_records(
   session.relocate(moves);
 }
 
+/// \p sum with its summands reordered to cluster those that share
+/// intermediates, and the clusters (positions in \p sum) in emission order.
+/// \p externals are the indices that the result keeps (null: those used once)
+std::pair<ExprPtr, container::vector<container::vector<std::size_t>>>
+reorder_summands(Sum const& sum, IndexSet const* externals) {
+  // Binarize once per summand and hand the nodes to reorder() so they aren't
+  // re-built inside clusters()
+  container::vector<FullBinaryNode<EvalExpr>> nodes;
+  nodes.reserve(sum.size());
+  if (externals) {
+    for (auto const& s : sum.summands()) {
+      std::size_t node_counter = 0;
+      nodes.push_back(
+          impl::binarize(s, *externals, BinarizationOptions{}, node_counter));
+    }
+  } else {
+    // per-summand binarize for ordering only; positional head doesn't escape.
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    for (auto const& s : sum.summands()) nodes.push_back(binarize(s));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  }
+  // Same (sum, nodes) opt::reorder consumes, so the flattened cluster order
+  // equals the final summand order the reordered Sum emits.
+  auto order = opt::clusters(sum, nodes);
+  return {ex<Sum>(opt::reorder(sum, nodes)), std::move(order)};
+}
+
 /// Recursive workhorse. \p parallel_outer controls whether the (single)
 /// outermost Sum's summands are processed in parallel; nested recursive
 /// calls always run sequentially to avoid `sequant::for_each` oversubscription.
 ExprPtr optimize_impl(ExprPtr const& expr, OptimizeOptions const& opts,
-                      bool reorder, bool parallel_outer) {
+                      bool reorder, bool parallel_outer,
+                      IndexSet const* externals) {
   bool const scheduled = opts.pinned || opts.recording;
   // under pinning or recording, a lone Tensor or Constant is a term too
   if (scheduled && !expr->is<Product>() && !expr->is<Sum>())
-    return opt_scheduled_term(expr, opts);
+    return opt_scheduled_term(expr, opts, externals);
 
   if (expr->is<Product>()) {
     auto const& prod = expr->as<Product>();
     bool pure = ranges::all_of(prod, [](auto&& x) {
       return opt::is_tensor_factor(*x) || x->is_scalar();
     });
-    return pure ? opt_pure_product(prod, opts) : opt_mixed_product(prod, opts);
+    return pure ? opt_pure_product(prod, opts, externals)
+                : opt_mixed_product(prod, opts, externals);
   }
 
   if (expr->is<Sum>()) {
@@ -383,7 +408,7 @@ ExprPtr optimize_impl(ExprPtr const& expr, OptimizeOptions const& opts,
       try {
         new_smands[i] = optimize_impl(in_sum.summand(i), opts,
                                       /*reorder=*/false,
-                                      /*parallel_outer=*/false);
+                                      /*parallel_outer=*/false, externals);
       } catch (PeakBudgetInfeasible const& e) {
         std::scoped_lock lock{infeasible_mutex};
         infeasible.emplace_back(i, e.min_peak_bytes);
@@ -491,19 +516,8 @@ ExprPtr optimize_impl(ExprPtr const& expr, OptimizeOptions const& opts,
       return result;
     }
 
-    // Binarize once per optimized summand and hand the nodes to reorder()
-    // so they aren't re-built inside clusters(). NOTE: this runs sequentially
-    // by design -- see invariant (2) above.
-    container::vector<FullBinaryNode<EvalExpr>> nodes;
-    nodes.reserve(new_sum.size());
-    // per-summand binarize for ordering only; positional head doesn't escape.
-    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
-    for (auto const& s : new_sum.summands()) nodes.push_back(binarize(s));
-    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
-    // Same (new_sum, nodes) opt::reorder consumes, so the flattened cluster
-    // order equals the final summand order the reordered Sum emits.
-    auto const order = opt::clusters(new_sum, nodes);
-    auto result = ex<Sum>(opt::reorder(new_sum, nodes));
+    // NOTE: this runs sequentially by design -- see invariant (2) above.
+    auto const [result, order] = reorder_summands(new_sum, externals);
     if (opts.recording)
       relocate_records(*opts.recording, new_sum, order, result->as<Sum>());
     rekey_onto(result, new_sum, order);
@@ -515,22 +529,96 @@ ExprPtr optimize_impl(ExprPtr const& expr, OptimizeOptions const& opts,
 
 }  // namespace
 
+namespace {
+
+/// Replaces every one of \p roots by its optimized version, all of them
+/// optimized jointly (opts.global must be set). \p externals are those of the
+/// \p roots.
+opt::GlobalOptimizationReport optimize_jointly(
+    std::vector<ExprPtr>& roots, OptimizeOptions const& opts,
+    std::vector<IndexSet> const& externals) {
+  // the output must not share nodes with the input
+  for (ExprPtr& root : roots) root = root->clone();
+  auto report = opt::detail::global::optimize_jointly(roots, opts, externals);
+  if (opts.reorder == ReorderSum::Reorder)
+    for (std::size_t i = 0; i < roots.size(); ++i)
+      if (roots[i]->is<Sum>())
+        roots[i] = reorder_summands(roots[i]->as<Sum>(), &externals[i]).first;
+  return report;
+}
+
+/// Optimizes \p expr (opts.idx_to_extent must be set); \p externals are its
+/// external indices, or null if they are to be inferred
+OptimizeResult optimize_root(ExprPtr const& expr, OptimizeOptions const& opts,
+                             IndexSet const* externals) {
+  if (opts.global) {
+    std::vector<ExprPtr> roots{expr};
+    std::vector<IndexSet> ext{externals ? *externals
+                                        : opt::exposed_atoms(expr)};
+    auto report = optimize_jointly(roots, opts, ext);
+    return {std::move(roots.front()), std::move(report)};
+  }
+  return {optimize_impl(expr, opts, opts.reorder == ReorderSum::Reorder,
+                        /*parallel_outer=*/true, externals)};
+}
+
+}  // namespace
+
 ExprPtr optimize(ExprPtr const& expr, OptimizeOptions opts) {
-  if (!opts.idx_to_extent) opts.idx_to_extent = default_idx_to_size();
-  return optimize_impl(expr, opts, opts.reorder == ReorderSum::Reorder,
-                       /*parallel_outer=*/true);
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  return optimize_result(expr, std::move(opts)).expr;
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
 }
 
 OptimizeResult optimize_result(ExprPtr const& expr, OptimizeOptions opts) {
   if (!opts.idx_to_extent) opts.idx_to_extent = default_idx_to_size();
-  OptimizeResult res;
-  res.expr = optimize_impl(expr, opts, opts.reorder == ReorderSum::Reorder,
-                           /*parallel_outer=*/true);
-  return res;
+  return optimize_root(expr, opts, nullptr);
+}
+
+OptimizeResult optimize_result(ResultExpr const& expr, OptimizeOptions opts) {
+  if (!opts.idx_to_extent) opts.idx_to_extent = default_idx_to_size();
+  auto const externals = opt::head_indices(expr);
+  return optimize_root(expr.expression(), opts, &externals);
+}
+
+OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
+                                OptimizeOptions opts) {
+  OptimizeResults result{std::move(exprs)};
+  if (!opts.idx_to_extent) opts.idx_to_extent = default_idx_to_size();
+  if (!opts.global) {
+    // every Sum finishes the session, which is single-use
+    if (opts.pinned && result.results.size() > 1 &&
+        ranges::any_of(result.results, [](ResultExpr const& expr) {
+          return expr.expression()->is<Sum>();
+        }))
+      throw Exception(
+          "optimize: a pin session covers one Sum; optimize the expressions "
+          "one at a time, each with its own session");
+    for (ResultExpr& expr : result.results)
+      expr.expression() = optimize_result(expr, opts).expr;
+    return result;
+  }
+  std::vector<ExprPtr> roots;
+  std::vector<IndexSet> externals;
+  roots.reserve(result.results.size());
+  externals.reserve(result.results.size());
+  for (ResultExpr const& expr : result.results) {
+    roots.push_back(expr.expression());
+    externals.push_back(opt::head_indices(expr));
+  }
+  result.global = optimize_jointly(roots, opts, externals);
+  for (std::size_t i = 0; i < roots.size(); ++i)
+    result.results[i].expression() = std::move(roots[i]);
+  return result;
+}
+
+std::vector<ResultExpr> optimize(std::vector<ResultExpr> exprs,
+                                 OptimizeOptions opts) {
+  return optimize_result(std::move(exprs), std::move(opts)).results;
 }
 
 ResultExpr& optimize(ResultExpr& expr, OptimizeOptions opts) {
-  expr.expression() = optimize(expr.expression(), std::move(opts));
+  expr.expression() = optimize_result(expr, std::move(opts)).expr;
   return expr;
 }
 
@@ -549,7 +637,9 @@ inline OptimizeOptions compatibility_opts(bool reorder_sum) {
 }  // namespace
 
 ExprPtr optimize(ExprPtr const& expr, bool reorder_sum) {
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
   return optimize(expr, compatibility_opts(reorder_sum));
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
 }
 
 ResultExpr& optimize(ResultExpr& expr, bool reorder_sum) {

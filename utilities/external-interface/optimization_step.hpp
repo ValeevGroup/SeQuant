@@ -3,6 +3,7 @@
 
 #include "execution_context.hpp"
 #include "filter_step.hpp"
+#include "merge_inputs.hpp"
 #include "processing_data.hpp"
 #include "processing_step.hpp"
 
@@ -51,6 +52,27 @@ class OptimizationStep
   };
 
   std::optional<ReplayOptions> replay_;
+
+  /// Global optimization: all summands that end up in one CSE scope are
+  /// optimized jointly (see OptimizeOptions::global)
+  struct GlobalSettings {
+    opt::GlobalMethod method = opt::CoordinateDescent{};
+    MergeInputs merge;
+    bool report = false;
+    bool share_subexpressions = true;
+    bool fuse_permuted_terms = false;
+    std::size_t sum_element_cost =
+        opt::GlobalOptimizationOptions{}.sum_element_cost;
+  };
+  std::optional<GlobalSettings> global_;
+
+  void set_global_options(const nlohmann::json &options);
+  void apply_global(
+      std::string_view step_id,
+      const std::vector<ExecutionContext::Data<ProcessingData>> &datasets,
+      std::vector<WorkingCopy<ExpressionData>> &working);
+  std::size_t run_global(std::string_view step_id, ExecutionContext &ctx,
+                         const std::vector<std::string_view> &inputs);
 
   void set_replay_options(const nlohmann::json &options);
   void set_batch_options(const nlohmann::json &options);

@@ -57,6 +57,7 @@
 #include <SeQuant/domain/mbpt/convention.hpp>
 #include <SeQuant/domain/mbpt/space_qns.hpp>
 #include "csv_size_fixtures.hpp"
+#include "optimize_utils.hpp"
 #include "tensor_power_fixtures.hpp"
 
 #include <catch2/catch_approx.hpp>
@@ -487,7 +488,7 @@ TEST_CASE("ordered-w20-aux-witness", "[ordered-executor-witness-water20]") {
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -1122,7 +1123,7 @@ TEST_CASE("ordered-w20-auxocc-dryrun", "[ordered][w20-auxocc-walk]") {
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -1591,7 +1592,7 @@ TEST_CASE("cell table: cells derived from the w20 default schedule",
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -2012,7 +2013,7 @@ TEST_CASE("ordered-mirrored-strict-walk", "[ordered][cell_table]") {
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -2281,7 +2282,7 @@ TEST_CASE("mirrored-w20-mixed-pass-dump",
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -2457,7 +2458,7 @@ TEST_CASE("ordered-cache-halt", "[ordered][cache-halt]") {
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -3540,7 +3541,7 @@ TEST_CASE("meter-replay-equals-direct", "[ordered-executor][meter]") {
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -3747,7 +3748,7 @@ TEST_CASE("w20-peak-composition", "[w20-peak-composition]") {
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -4604,7 +4605,7 @@ TEST_CASE("ordered-assemble-dest-size", "[ordered][assemble-dest]") {
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -4922,7 +4923,7 @@ TEST_CASE("ordered-invariant-escape-once", "[ordered][block-skip]") {
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -5106,7 +5107,7 @@ TEST_CASE("ordered-pia-bound-reproduced", "[ordered][pia-rebind]") {
     if (!term) continue;
     sequant::ExprPtr optimized;
     try {
-      optimized = sequant::optimize(term, opts);
+      optimized = sequant::test::optimize_headless(term, opts);
     } catch (std::exception const&) {
       continue;
     }
@@ -5443,7 +5444,7 @@ TEST_CASE("ordered executor computes cells through apply_one_op only",
       if (!term) continue;
       sequant::ExprPtr optimized;
       try {
-        optimized = sequant::optimize(term, opts);
+        optimized = sequant::test::optimize_headless(term, opts);
       } catch (std::exception const&) {
         continue;
       }
@@ -5741,7 +5742,8 @@ TEST_CASE("ordered-lockstep-vs-whole-escape",
   opts.batch_policy = policy;
   opts.term_batch_axes = axes;
   opts.volatile_weight = 10;
-  auto const optimized = sequant::optimize_result(res.expression(), opts).expr;
+  auto const optimized =
+      sequant::test::optimize_result_headless(res.expression(), opts).expr;
   sequant::BinarizationOptions bopts;
   if (auto it = axes->find(optimized.get()); it != axes->end())
     bopts.node_batch_axes = it->second;

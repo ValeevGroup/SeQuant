@@ -225,15 +225,16 @@ class OneByOneProcessingStep
                             detail::AliasPropagator &propagator)
     requires(!std::same_as<DataType, void>)
   {
-    SEQUANT_ASSERT(!input.associated_ids.empty());
+    // Data that is only part of a group (e.g. passed on by a step that merges
+    // its inputs but found nothing to merge) has no individual ID
+    const std::string_view display_id = input.display_id();
 
     auto guarded = [&](auto &&process) -> std::size_t {
       try {
         return process();
       } catch (const std::exception &e) {
         throw Exception("Error in " + kind() + " on input " +
-                        std::string(input.associated_ids.front()) + ": " +
-                        e.what());
+                        std::string(display_id) + ": " + e.what());
       }
     };
 
@@ -267,7 +268,12 @@ class OneByOneProcessingStep
 
       if (new_outputs == 0) {
         new_outputs = 1;
-        alias_source = true;
+        if (input.associated_ids.empty()) {
+          // There is no individual ID to alias, so the output is a copy
+          ctx.set_data(step_id, id_start, ProcessingData(input.data.get()));
+        } else {
+          alias_source = true;
+        }
       }
     }
 

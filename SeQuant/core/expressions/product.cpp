@@ -76,6 +76,8 @@ bool Product::is_commutative() const {
 
 ExprPtr Product::canonicalize_impl(CanonicalizeOptions opts) {
   reset_canonical_mark();
+  // factors_ is modified and reordered in place below
+  reset_hash_value();
 
   // recursively canonicalize non-tensor subfactors (tensors will be
   // canonicalized as part of the TN built of all tensor factors of this) ...
@@ -162,7 +164,6 @@ ExprPtr Product::canonicalize_impl(CanonicalizeOptions opts) {
       // would make the zero product print, hash and compare as nonzero ones
       if (factor.is_zero()) factors_.clear();
     }
-    this->reset_hash_value();
   } else {  // if contains non-tensors, do commutation-checking resort
 
     // comparer that respects cardinal tensor labels
@@ -389,6 +390,13 @@ Expr::hash_type Product::memoizing_hash() const {
   }
 
   return *hash_value_;
+}
+
+Expr::hash_type Product::static_equality_hash() const {
+  auto val = hash::value(scalar());
+  for (const ExprPtr &factor : factors())
+    hash::combine(val, factor->equality_hash());
+  return val;
 }
 
 bool Product::static_equal(const Expr &that) const {

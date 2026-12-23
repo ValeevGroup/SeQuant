@@ -207,6 +207,9 @@ add_feature_info(TBB ENABLE_TBB "Intel Thread-Building Blocks is an optional pre
 option(SEQUANT_USE_SYSTEM_BOOST_HASH "Use system Boost for hashing? Set to OFF to make hashing independent of Boost, thus value-portable" ON)
 add_feature_info(SEQUANT_USE_SYSTEM_BOOST_HASH SEQUANT_USE_SYSTEM_BOOST_HASH "SeQuant uses system Boost for hashing (thus results depend on the Boost version)")
 
+option(SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS "Count costs in the optimizer in arbitrary precision instead of 128-bit integers; slower, but the costs cannot overflow. Compilers without a 128-bit integer always use arbitrary precision" OFF)
+add_feature_info(SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS "The optimizer counts costs in arbitrary precision")
+
 option(SEQUANT_CONTEXT_MANIPULATION_THREADSAFE "Controls if the default context can be changed from multiple threads; recommended to set to OFF and setting context from main thread" ON)
 add_feature_info(SEQUANT_CONTEXT_MANIPULATION_THREADSAFE SEQUANT_CONTEXT_MANIPULATION_THREADSAFE "The default context can be changed from multiple threads")
 
@@ -566,15 +569,30 @@ set(SeQuant_eval_src
 set(SeQuant_optimize_src
         SeQuant/core/optimize/common_subexpression_elimination.hpp
         SeQuant/core/optimize/cost_model.hpp
+        SeQuant/core/optimize/external_indices.cpp
+        SeQuant/core/optimize/external_indices.hpp
         SeQuant/core/optimize/extract_subtrees.hpp
         SeQuant/core/optimize/fusion.cpp
         SeQuant/core/optimize/fusion.hpp
         SeQuant/core/optimize/name_recycling.hpp
         SeQuant/core/optimize/options.hpp
+        SeQuant/core/optimize/permuted_factoring.cpp
+        SeQuant/core/optimize/permuted_factoring.hpp
+        SeQuant/core/optimize/saturating_uint128.hpp
         SeQuant/core/optimize/optimize.cpp
         SeQuant/core/optimize/optimize.hpp
         SeQuant/core/optimize/schedule_pin.cpp
         SeQuant/core/optimize/schedule_pin.hpp
+        SeQuant/core/optimize/global/candidates.cpp
+        SeQuant/core/optimize/global/candidates.hpp
+        SeQuant/core/optimize/global/coordinate_descent.cpp
+        SeQuant/core/optimize/global/detail.hpp
+        SeQuant/core/optimize/global/genetic.cpp
+        SeQuant/core/optimize/global/progressive_freeze.cpp
+        SeQuant/core/optimize/global/search_state.cpp
+        SeQuant/core/optimize/global/structure.cpp
+        SeQuant/core/optimize/global_optimization.cpp
+        SeQuant/core/optimize/global_options.hpp
         SeQuant/core/optimize/single_term.hpp
         SeQuant/core/optimize/single_term_detail.hpp
         SeQuant/core/optimize/sum.cpp
@@ -583,10 +601,14 @@ set(SeQuant_optimize_src
 
 # Export sources (depends on eval)
 set(SeQuant_export_src
+        SeQuant/core/export/batch_checker.cpp
+        SeQuant/core/export/batch_checker.hpp
         SeQuant/core/export/compute_selection.cpp
         SeQuant/core/export/compute_selection.hpp
         SeQuant/core/export/context.cpp
         SeQuant/core/export/context.hpp
+        SeQuant/core/export/contracted_batching.cpp
+        SeQuant/core/export/contracted_batching.hpp
         SeQuant/core/export/export.cpp
         SeQuant/core/export/export.hpp
         SeQuant/core/export/export_expr.cpp
@@ -724,6 +746,10 @@ if (NOT SEQUANT_ASSERT_BEHAVIOR STREQUAL "IGNORE")
 endif()
 if (SEQUANT_CONTEXT_MANIPULATION_THREADSAFE)
     target_compile_definitions(SeQuant-symb PRIVATE SEQUANT_CONTEXT_MANIPULATION_THREADSAFE)
+endif()
+if (SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS)
+    # public: the cost type appears in headers
+    target_compile_definitions(SeQuant-symb PUBLIC SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS)
 endif()
 if (SEQUANT_USE_SYSTEM_BOOST_HASH)
     target_compile_definitions(SeQuant-symb PUBLIC SEQUANT_USE_SYSTEM_BOOST_HASH=1)

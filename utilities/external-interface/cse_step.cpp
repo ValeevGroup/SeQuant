@@ -1,4 +1,5 @@
 #include "cse_step.hpp"
+#include "merge_inputs.hpp"
 #include "processing_data.hpp"
 #include "processing_step_factory.hpp"
 
@@ -33,22 +34,7 @@ bool CSEStep::accepts_options() const { return true; }
 
 bool CSEStep::requires_options() const { return false; }
 
-namespace {
-
-bool is_valid_id(const nlohmann::json &id) {
-  return id.is_string() && !id.get<std::string>().empty();
-}
-
-bool is_valid_merge_group(const nlohmann::json &group) {
-  return is_valid_id(group) || (group.is_array() && !group.empty() &&
-                                std::ranges::all_of(group, is_valid_id));
-}
-
-std::string describe_merge_group(const std::vector<std::string> &ids) {
-  return ids.front() + (ids.size() > 1 ? ", ..." : "");
-}
-
-}  // namespace
+namespace {}  // namespace
 
 void CSEStep::set_options(const nlohmann::json &options) {
   if (!options.is_object()) {
@@ -62,35 +48,15 @@ void CSEStep::set_options(const nlohmann::json &options) {
                         " expects an unsigned integer");
       }
 
-      min_usage_ = value.get<std::size_t>();
-    } else if (key == "merge_inputs") {
-      merge_all_ = false;
-      merge_groups_.clear();
-
-      if (value.is_boolean()) {
-        merge_all_ = value.get<bool>();
-      } else if (value.is_array() &&
-                 std::ranges::all_of(value, is_valid_merge_group)) {
-        for (const nlohmann::json &group : value) {
-          merge_groups_.push_back(group.is_string()
-                                      ? std::vector{group.get<std::string>()}
-                                      : group.get<std::vector<std::string>>());
-        }
-
-        std::set<std::string_view> seen;
-        for (const std::vector<std::string> &ids : merge_groups_) {
-          for (const std::string &id : ids) {
-            if (!seen.insert(id).second) {
-              throw Exception("ID '" + id + "' in option '" + key + "' for " +
-                              kind() + " is listed more than once");
-            }
-          }
-        }
-      } else {
+      settings_.min_usage = value.get<std::size_t>();
+    } else if (key == "nested") {
+      if (!value.is_boolean()) {
         throw Exception("Value for option '" + key + "' for " + kind() +
-                        " has to be a boolean or an array of non-empty IDs or "
-                        "non-empty arrays of non-empty IDs");
+                        " expects a boolean");
       }
+      settings_.nested = value.get<bool>();
+    } else if (key == "merge_inputs") {
+      merge_.set(value, key, kind());
     } else {
       throw Exception("Unknown option key for " + kind() + ": '" + key + "'");
     }
@@ -131,16 +97,30 @@ template <std::ranges::random_access_range ExprRange,
           std::ranges::random_access_range Expr2Inp>
 std::optional<ExportTreeData> perform_cse(
     ExprRange &&exprs, InputRange &&inputs, Expr2Inp &&expr_to_input,
-    const std::vector<std::size_t> &root_ids, std::size_t min_usage) {
+    const std::vector<std::size_t> &root_ids, const CSESettings &settings) {
   if (std::ranges::empty(exprs)) {
     return {};
+  }
+
+  for (const auto &input : inputs) {
+    for (const auto &entry : input.entries) {
+      if (!entry.contracted_batch_indices.empty()) {
+        // The rebuilt entries would silently lose them
+        throw Exception(
+            "CSE can't be performed on expressions that have contracted "
+            "indices to batch over already. Run the batch_contracted_indices "
+            "step after the cse step instead");
+      }
+    }
   }
 
   ExportTreeData output;
   output.entries.reserve(exprs.size());
 
   opt::CSEOptions<ExportNode<>> cse_opts;
-  cse_opts.filter_predicate = opt::min_usage_filter<ExportNode<>>(min_usage);
+  cse_opts.filter_predicate =
+      opt::min_usage_filter<ExportNode<>>(settings.min_usage);
+  cse_opts.nested = settings.nested;
 
   // Expressions can only share subexpressions if they are batched identically
   std::vector<std::optional<std::vector<Index>>> expr_batch_indices;
@@ -276,7 +256,8 @@ std::optional<ExportTreeData> perform_cse(
 }
 
 std::optional<ExportTreeData> perform_merged_cse(
-    std::vector<WorkingCopy<ExportTreeData>> &inputs, std::size_t min_usage) {
+    std::vector<WorkingCopy<ExportTreeData>> &inputs,
+    const CSESettings &settings) {
   std::vector<ExportNode<>> expressions;
   std::vector<std::size_t> root_ids;
   std::vector<std::size_t> expr_to_input;
@@ -291,7 +272,7 @@ std::optional<ExportTreeData> perform_merged_cse(
   std::optional<ExportTreeData> result = perform_cse(
       expressions,
       inputs | std::views::transform(&WorkingCopy<ExportTreeData>::data),
-      expr_to_input, root_ids, min_usage);
+      expr_to_input, root_ids, settings);
 
   if (!result.has_value()) {
     // The inputs remain unchanged
@@ -312,7 +293,7 @@ std::optional<ExportTreeData> perform_merged_cse(
 
 std::size_t CSEStep::run(std::string_view step_id, ExecutionContext &ctx,
                          const std::vector<std::string_view> &input_ids) {
-  if (!merge_all_ && merge_groups_.empty()) {
+  if (!merge_.enabled()) {
     return OneByOneProcessingStep<ExportTreeData, true,
                                   InputAccess::WorkingCopy>::run(step_id, ctx,
                                                                  input_ids);
@@ -326,40 +307,13 @@ std::size_t CSEStep::run(std::string_view step_id, ExecutionContext &ctx,
     }
   }
 
-  // Index into merge_groups_ for each dataset (merge_groups_.size() if the
-  // dataset isn't part of any group and thus processed individually). With
-  // merge_all_, everything belongs to the single group 0.
-  const std::size_t ungrouped = merge_all_ ? 1 : merge_groups_.size();
-  std::vector<std::size_t> group_of(datasets.size(), ungrouped);
+  // Index into the merge groups for each dataset (ungrouped if the dataset
+  // isn't part of any group and thus processed individually). With
+  // merge_all, everything belongs to the single group 0.
+  const std::size_t ungrouped = merge_.size();
+  const std::vector<std::size_t> group_of = merge_.assign(datasets, kind());
   std::vector<std::vector<std::size_t>> members(ungrouped);
-
   for (std::size_t i = 0; i < datasets.size(); ++i) {
-    if (merge_all_) {
-      group_of[i] = 0;
-    } else {
-      for (std::string_view id : ranges::views::concat(
-               datasets[i].associated_ids, datasets[i].associated_group_ids)) {
-        const std::string_view stripped = detail::strip_step_prefix(id);
-        auto it = std::ranges::find_if(
-            merge_groups_, [stripped](const std::vector<std::string> &ids) {
-              return std::ranges::find(ids, stripped) != ids.end();
-            });
-        if (it == merge_groups_.end()) {
-          continue;
-        }
-
-        std::size_t group = it - merge_groups_.begin();
-        if (group_of[i] != ungrouped && group_of[i] != group) {
-          throw Exception(
-              "Input '" + std::string(datasets[i].associated_ids.front()) +
-              "' matches multiple merge_inputs groups of " + kind() + ": '" +
-              describe_merge_group(merge_groups_[group_of[i]]) + "' and '" +
-              describe_merge_group(merge_groups_[group]) + "'");
-        }
-        group_of[i] = group;
-      }
-    }
-
     if (group_of[i] != ungrouped) {
       members[group_of[i]].push_back(i);
     }
@@ -428,7 +382,7 @@ std::size_t CSEStep::run(std::string_view step_id, ExecutionContext &ctx,
     }
 
     std::optional<ExportTreeData> result =
-        perform_merged_cse(group_inputs, min_usage_);
+        perform_merged_cse(group_inputs, settings_);
 
     const std::string output_id =
         std::string(step_id) + "." + std::to_string(total_outputs);
@@ -445,7 +399,7 @@ std::size_t CSEStep::run(std::string_view step_id, ExecutionContext &ctx,
       }
       ctx.set_data(step_id, std::vector<std::size_t>{total_outputs},
                    std::move(passed_on));
-    } else if (merge_all_) {
+    } else if (merge_.all) {
       ctx.add_data_alias(input_ids, output_id);
     } else {
       std::vector<std::string_view> member_ids;
@@ -455,8 +409,8 @@ std::size_t CSEStep::run(std::string_view step_id, ExecutionContext &ctx,
       ctx.add_data_alias(member_ids, output_id);
     }
 
-    if (!merge_all_) {
-      for (const std::string &group_id : merge_groups_[group]) {
+    if (!merge_.all) {
+      for (const std::string &group_id : merge_.groups[group]) {
         const std::string group_alias = std::string(step_id) + "." + group_id;
         if (ctx.has_data(group_alias)) {
           throw Exception("Duplicate group ID name '" + group_id +
@@ -486,7 +440,7 @@ std::size_t CSEStep::process(std::string_view id_prefix, std::size_t id_start,
   std::optional<ExportTreeData> result = perform_cse(
       expressions, std::ranges::subrange(&input.data, &input.data + 1),
       ranges::views::repeat_n(0, input.data.entries.size()), root_ids,
-      min_usage_);
+      settings_);
 
   if (result.has_value()) {
     ctx.set_data(id_prefix, id_start, std::move(result.value()));

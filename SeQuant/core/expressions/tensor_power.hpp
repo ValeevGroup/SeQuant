@@ -123,6 +123,8 @@ class TensorPower : public Expr, public AbstractTensor {
 
   hash_type memoizing_hash() const override;
 
+  hash_type static_equality_hash() const override;
+
   bool static_equal(const Expr& that) const override;
 
   bool static_less_than(const Expr& that) const override;

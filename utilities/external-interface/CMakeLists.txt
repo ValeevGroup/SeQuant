@@ -11,10 +11,12 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 # (SEQUANT_EXTINT_REGISTER_STEP_TYPE) are not dropped as unreferenced.
 add_library(external_interface-obj OBJECT
     json_include.cpp
+    merge_inputs.cpp
     processing.cpp
     utils.cpp
 
     canonicalize_step.cpp
+    contracted_batching_step.cpp
     cse_step.cpp
     density_fitting_step.cpp
     dependency_step.cpp
@@ -24,6 +26,7 @@ add_library(external_interface-obj OBJECT
     filter_step.cpp
     index_batching_step.cpp
     optimization_step.cpp
+    permuted_factoring_step.cpp
     output_step.cpp
     processing_data.cpp
     processing_step.cpp
@@ -129,21 +132,21 @@ set_tests_properties("sequant/external_interface/nevpt2_v2/generate" PROPERTIES 
 
 add_test(
 	NAME "sequant/external_interface/nevpt2_v2/verify"
-	COMMAND "${CMAKE_COMMAND}" -E compare_files "nevpt2_v2.itfaa" "nevpt2.itfaa.expected"
+	COMMAND "${CMAKE_COMMAND}" -E compare_files "nevpt2_v2.itfaa" "nevpt2_v2.itfaa.expected"
 	WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/examples/"
 )
 set_tests_properties("sequant/external_interface/nevpt2_v2/verify" PROPERTIES FIXTURES_REQUIRED "SEQUANT_TEST_EXTERNAL_INTERFACE_NEVPT2v2")
 
 add_test(
 	NAME "sequant/external_interface/nevpt2_v2_cse/verify"
-	COMMAND "${CMAKE_COMMAND}" -E compare_files "nevpt2_v2_cse.itfaa" "nevpt2_cse.itfaa.expected"
+	COMMAND "${CMAKE_COMMAND}" -E compare_files "nevpt2_v2_cse.itfaa" "nevpt2_v2_cse.itfaa.expected"
 	WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/examples/"
 )
 set_tests_properties("sequant/external_interface/nevpt2_v2_cse/verify" PROPERTIES FIXTURES_REQUIRED "SEQUANT_TEST_EXTERNAL_INTERFACE_NEVPT2v2")
 
 add_test(
 	NAME "sequant/external_interface/nevpt2_v2_cse_merged/verify"
-	COMMAND "${CMAKE_COMMAND}" -E compare_files "nevpt2_v2_cse_merged.itfaa" "nevpt2_cse_merged.itfaa.expected"
+	COMMAND "${CMAKE_COMMAND}" -E compare_files "nevpt2_v2_cse_merged.itfaa" "nevpt2_v2_cse_merged.itfaa.expected"
 	WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/examples/"
 )
 set_tests_properties("sequant/external_interface/nevpt2_v2_cse_merged/verify" PROPERTIES FIXTURES_REQUIRED "SEQUANT_TEST_EXTERNAL_INTERFACE_NEVPT2v2")

@@ -5,9 +5,11 @@
 #include <SeQuant/core/expressions/expr_algorithms.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/serialization/serialization.hpp>
+#include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/options.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
 #include <algorithm>
@@ -148,8 +150,18 @@ void require_permutation(TreeShape const& tree, std::size_t n,
 
 }  // namespace
 
-ExprPtr canonical_term(ExprPtr const& term) {
-  return canonicalize(flatten(term->clone()));
+ExprPtr canonical_term(ExprPtr const& term, IndexSet const* externals) {
+  auto flat = flatten(term->clone());
+  if (!externals) return canonicalize(flat);
+  // the external indices are those given, not those used once; any of them
+  // that the term does not use is irrelevant
+  auto const used = opt::used_atoms(*flat);
+  container::set<Index> named;
+  for (auto const& ix : *externals)
+    if (used.contains(ix)) named.emplace(ix);
+  return canonicalize(
+      flat, CanonicalizeOptions::default_options().copy_and_set(
+                std::optional<container::set<Index>>{std::move(named)}));
 }
 
 std::string term_key(ExprPtr const& canonical) {
@@ -494,12 +506,14 @@ eval::schedule::RootRecord RecordSession::finish() const {
   return checked_root(label_, std::move(terms));
 }
 
-RecordedRoot record_root(std::string label, ExprPtr const& root_sum,
-                         OptimizeOptions opts) {
+namespace {
+
+RecordedRoot record_root_of(std::string label, OptimizeOptions opts,
+                            auto&& optimize_root) {
   RecordSession session(std::move(label));
   opts.recording = &session;
   RecordedRoot result;
-  result.optimized = optimize_result(root_sum, opts).expr;
+  result.optimized = optimize_root(opts);
   std::vector<Expr const*> order;
   if (result.optimized->is<Sum>())
     for (auto const& s : result.optimized->as<Sum>().summands())
@@ -508,6 +522,25 @@ RecordedRoot record_root(std::string label, ExprPtr const& root_sum,
     order.push_back(result.optimized.get());
   result.record = session.finish(order);
   return result;
+}
+
+}  // namespace
+
+RecordedRoot record_root(std::string label, ExprPtr const& root_sum,
+                         OptimizeOptions opts) {
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  return record_root_of(std::move(label), std::move(opts),
+                        [&](OptimizeOptions const& o) {
+                          return optimize_result(root_sum, o).expr;
+                        });
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+}
+
+RecordedRoot record_root(std::string label, ResultExpr const& root,
+                         OptimizeOptions opts) {
+  return record_root_of(
+      std::move(label), std::move(opts),
+      [&](OptimizeOptions const& o) { return optimize_result(root, o).expr; });
 }
 
 namespace detail {

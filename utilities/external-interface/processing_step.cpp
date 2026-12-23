@@ -2,6 +2,7 @@
 
 #include <SeQuant/core/utility/exception.hpp>
 
+#include <algorithm>
 #include <string>
 
 namespace sequant::util::extint {
@@ -78,6 +79,19 @@ void alias_individual_ids(ExecutionContext &ctx, std::string_view step_id,
   }
 }
 
+bool group_alias_collides_with_output_id(std::string_view step_id,
+                                         std::string_view alias) {
+  // Outputs without an explicit name are addressable as '<step>.<N>', which
+  // clashes with a group that happens to be called '<N>'
+  if (alias.size() <= step_id.size() + 1 || !alias.starts_with(step_id) ||
+      alias[step_id.size()] != '.') {
+    return false;
+  }
+  std::string_view suffix = alias.substr(step_id.size() + 1);
+  return std::ranges::all_of(suffix,
+                             [](char c) { return c >= '0' && c <= '9'; });
+}
+
 AliasPropagator::AliasPropagator(ExecutionContext &ctx,
                                  std::string_view step_id)
     : ctx_(ctx), step_id_(step_id) {}
@@ -118,6 +132,9 @@ void AliasPropagator::flush() {
 
     if (ctx_.has_data(out_group_id)) {
       if (!ctx_.ids_are_equivalent(assoc_outputs, out_group_id)) {
+        if (group_alias_collides_with_output_id(step_id_, out_group_id)) {
+          continue;
+        }
         throw Exception("Duplicate group ID name '" + std::string(group_id) +
                         "' leading to ambiguity for '" + out_group_id + "'");
       }

@@ -57,6 +57,14 @@ class ExecutionContext {
     /// Position of the data object in the context's store
     std::size_t index = std::numeric_limits<std::size_t>::max();
 
+    /// @returns An ID to refer to the data object by (e.g. in messages): its
+    /// first individual ID or, if it only is part of groups, its first group ID
+    [[nodiscard]] std::string_view display_id() const {
+      SEQUANT_ASSERT(!associated_ids.empty() || !associated_group_ids.empty());
+      return associated_ids.empty() ? associated_group_ids.front()
+                                    : associated_ids.front();
+    }
+
     operator DataT &() { return data.get(); }
     operator std::add_const_t<DataT> &() const { return data.get(); }
 

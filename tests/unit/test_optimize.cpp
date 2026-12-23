@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "catch2_sequant.hpp"
+#include "optimize_utils.hpp"
 
 #include <SeQuant/core/algorithm.hpp>
 #include <SeQuant/core/attr.hpp>
@@ -12,6 +13,7 @@
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/optimize/common_subexpression_elimination.hpp>
+#include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/single_term.hpp>
 #include <SeQuant/core/runtime.hpp>
@@ -32,6 +34,8 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <random>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -398,12 +402,12 @@ TEST_CASE("optimize", "[optimize]") {
       auto opts1 = base;
       opts1.batch_policy.is_volatile_leaf = is_t;
       opts1.volatile_weight = 1;
-      auto res1 = optimize(ex<Product>(prod), opts1);
+      auto res1 = test::optimize_headless(ex<Product>(prod), opts1);
 
       auto opts10 = base;
       opts10.batch_policy.is_volatile_leaf = is_t;
       opts10.volatile_weight = 10;
-      auto res10 = optimize(ex<Product>(prod), opts10);
+      auto res10 = test::optimize_headless(ex<Product>(prod), opts10);
 
       // a bare top-level t leaf means t was contracted last (persistent-first)
       auto top_has_bare_t = [](ExprPtr const& e) {
@@ -425,7 +429,7 @@ TEST_CASE("optimize", "[optimize]") {
       // regardless
       auto opts_off = base;
       opts_off.volatile_weight = 10;  // ignored: predicate empty
-      auto res_off = optimize(ex<Product>(prod), opts_off);
+      auto res_off = test::optimize_headless(ex<Product>(prod), opts_off);
       REQUIRE(res_off == res1);
     }
 
@@ -456,16 +460,16 @@ TEST_CASE("optimize", "[optimize]") {
           deserialize(L"A{i1;x1} B{x1;i2} C{i2;a1}")->as<Product>();
 
       // footprint_weight == 0 reproduces the pure-FLOPs choice ...
-      auto res0 = optimize(ex<Product>(prod), OptimizeOptions{});
-      auto res0_explicit =
-          optimize(ex<Product>(prod),
-                   OptimizeOptions{.inner_pow = {}, .footprint_weight = 0.0});
+      auto res0 = test::optimize_headless(ex<Product>(prod), OptimizeOptions{});
+      auto res0_explicit = test::optimize_headless(
+          ex<Product>(prod),
+          OptimizeOptions{.inner_pow = {}, .footprint_weight = 0.0});
       REQUIRE(res0 == res0_explicit);  // weight 0 is a no-op
 
       // ... a large footprint_weight changes the chosen factorization.
-      auto resF =
-          optimize(ex<Product>(prod),
-                   OptimizeOptions{.inner_pow = {}, .footprint_weight = 100.});
+      auto resF = test::optimize_headless(
+          ex<Product>(prod),
+          OptimizeOptions{.inner_pow = {}, .footprint_weight = 100.});
       REQUIRE(res0 != resF);
     }
 
@@ -474,7 +478,7 @@ TEST_CASE("optimize", "[optimize]") {
       sum->as<Sum>().append(
           ex<Product>(ExprPtrList{deserialize(L"f{a_1;i_1}")}));
       REQUIRE(sum->as<Sum>().summand(0).as<Product>().factors().size() == 1);
-      auto optimized = optimize(sum);
+      auto optimized = test::optimize_headless(sum);
       REQUIRE(optimized->is<Sum>());
       REQUIRE(optimized->as<Sum>().summands().size() == 1);
       REQUIRE(sum->as<Sum>().summand(0).as<Product>().factors().size() == 1);
@@ -515,7 +519,7 @@ TEST_CASE("optimize", "[optimize]") {
       for (auto objective_function :
            {ObjectiveFunction::DenseFLOPs, ObjectiveFunction::DenseSize}) {
         CAPTURE(static_cast<int>(objective_function));
-        auto res = optimize(
+        auto res = test::optimize_headless(
             prod, OptimizeOptions{.objective_function = objective_function,
                                   .inner_pow = {}});
         REQUIRE(res->is<Product>());
@@ -530,10 +534,10 @@ TEST_CASE("optimize", "[optimize]") {
           L" + g_{i3,i4}^{a3,a4} t_{a3,a4}^{i1,i2} t_{a1}^{i3} t_{a2}^{i4}");
       REQUIRE(sum->is<Sum>());
 
-      auto no_reorder = optimize(
+      auto no_reorder = test::optimize_headless(
           sum,
           OptimizeOptions{.reorder = ReorderSum::NoReorder, .inner_pow = {}});
-      auto reorder = optimize(
+      auto reorder = test::optimize_headless(
           sum,
           OptimizeOptions{.reorder = ReorderSum::Reorder, .inner_pow = {}});
       REQUIRE(no_reorder->is<Sum>());
@@ -541,7 +545,7 @@ TEST_CASE("optimize", "[optimize]") {
       REQUIRE(no_reorder->as<Sum>().size() == sum->as<Sum>().size());
       REQUIRE(reorder->as<Sum>().size() == sum->as<Sum>().size());
       // default options == explicit Reorder
-      REQUIRE(*optimize(sum) == *reorder);
+      REQUIRE(*test::optimize_headless(sum) == *reorder);
     }
 
     SECTION("Parallel optimization of summands matches sequential") {
@@ -561,9 +565,9 @@ TEST_CASE("optimize", "[optimize]") {
       } guard{nthreads_save};
 
       set_num_threads(1);
-      auto const seq = optimize(sum);
+      auto const seq = test::optimize_headless(sum);
       set_num_threads(4);
-      auto const par = optimize(sum);
+      auto const par = test::optimize_headless(sum);
 
       REQUIRE(*seq == *par);
     }
@@ -871,7 +875,7 @@ TEST_CASE("optimize", "[optimize]") {
       opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
         return 1;
       };
-      auto optimized = optimize(expr, opts);
+      auto optimized = test::optimize_headless(expr, opts);
       REQUIRE(optimized);
       REQUIRE(count_tensor_leaves(optimized) == 3u);
     }
@@ -888,7 +892,7 @@ TEST_CASE("optimize", "[optimize]") {
       opts.idx_to_extent = [](Index const& ix) -> std::size_t {
         return ix.basis().extent();
       };
-      auto optimized = optimize(expr, opts);
+      auto optimized = test::optimize_headless(expr, opts);
       REQUIRE(optimized);
       // optimized is a binarized product over the same 3 leaves.
       REQUIRE(count_tensor_leaves(optimized) == 3u);
@@ -1214,6 +1218,68 @@ TEST_CASE("optimize", "[optimize]") {
       }
     }
 
+    SECTION("nested") {
+      // (A B) is shared between the definitions of two CSEs
+      const std::vector<std::wstring> inputs = {
+          L"R1 = ((A B) C) E", L"R2 = ((A B) C) F", L"R3 = ((A B) D) G",
+          L"R4 = ((A B) D) H"};
+
+      SECTION("by default") {
+        std::vector<EvalNode<EvalExpr>> expressions = parse_inputs(inputs);
+        opt::eliminate_common_subexpressions(expressions, binarizer);
+        REQUIRE(
+            collect_as_expr(expressions) ==
+            parse_expected(std::vector<std::wstring>{
+                L"CSE3 = A B", L"CSE1 = CSE3 C", L"R1 = CSE1 E", L"R2 = CSE1 F",
+                L"CSE2 = CSE3 D", L"R3 = CSE2 G", L"R4 = CSE2 H"}));
+      }
+
+      SECTION("disabled") {
+        std::vector<EvalNode<EvalExpr>> expressions = parse_inputs(inputs);
+        opt::eliminate_common_subexpressions(expressions, binarizer,
+                                             {.nested = false});
+        REQUIRE(collect_as_expr(expressions) ==
+                parse_expected(std::vector<std::wstring>{
+                    L"CSE1 = (A B) C", L"R1 = CSE1 E", L"R2 = CSE1 F",
+                    L"CSE2 = (A B) D", L"R3 = CSE2 G", L"R4 = CSE2 H"}));
+      }
+    }
+
+    SECTION("nested, with a phase") {
+      // the shared (t W) is the negative of its canonical form in the first
+      // two expressions and contains the shared subexpression (t W) Y
+      std::vector<EvalNode<EvalExpr>> expressions =
+          parse_inputs(std::vector<std::wstring>{
+              L"R1 = ((t{a1,i3;i1,i2}:A-N-S W{i2,i1;i3,a2}) Y{a2;a3}) "
+              L"V{a3;a1}",
+              L"R2 = ((t{a1,i3;i1,i2}:A-N-S W{i2,i1;i3,a2}) Y{a2;a3}) "
+              L"U{a3;a1}",
+              L"R3 = (t{a1,i3;i1,i2}:A-N-S W{i1,i2;i3,a2}) Z{a2;a1}"});
+      opt::eliminate_common_subexpressions(expressions, binarizer);
+      std::size_t n_t = 0;
+      for (const auto& result : collect_as_expr(expressions)) {
+        const std::wstring text = io::serialization::to_string(result);
+        for (std::size_t pos = text.find(L"t{"); pos != std::wstring::npos;
+             pos = text.find(L"t{", pos + 1))
+          ++n_t;
+      }
+      // t is only used by the definition of the common subexpression
+      REQUIRE(n_t == 1);
+    }
+
+    SECTION("nested, reusing an intermediate") {
+      // (A B) is used by an expression and inside the definition of a CSE:
+      // the definition of the former has to be moved in front of the latter
+      std::vector<EvalNode<EvalExpr>> expressions =
+          parse_inputs(std::vector<std::wstring>{
+              L"R1 = ((A B) C) E", L"R2 = ((A B) C) F", L"R3 = (A B) D"});
+      opt::eliminate_common_subexpressions(expressions, binarizer);
+      REQUIRE(collect_as_expr(expressions) ==
+              parse_expected(std::vector<std::wstring>{
+                  L"CSE2 = A B", L"CSE1 = CSE2 C", L"R1 = CSE1 E",
+                  L"R2 = CSE1 F", L"R3 = CSE2 D"}));
+    }
+
     SECTION("TensorPower") {
       // M ⊙ pow(D,-1) shares i_1 between two bra slots
       auto knob_ctx = get_default_context();
@@ -1457,6 +1523,84 @@ TEST_CASE("optimize", "[optimize]") {
       REQUIRE(is_unbalanced);
     }
 
+    SECTION("CSE with DenseTimeSpace") {
+      auto reg = std::make_shared<IndexBasisRegistry>(
+          *get_default_context().index_basis_registry());
+      // the sizes of "CSE effect on optimization result"
+      reg->extent(L"i", 12);
+      reg->extent(L"a", 10);
+      auto ctx_resetter =
+          set_scoped_default_context(get_default_context_snapshot().set(reg));
+      auto const idxsz = [](Index const& ix) -> std::size_t {
+        return ix.nonnull() ? ix.basis().extent() : 1;
+      };
+      auto const time_space = [&](Product const& prod, bool cse,
+                                  opt::detail::SubnetPool* pool = nullptr) {
+        return opt::single_term_opt<ObjectiveFunction::DenseTimeSpace>(
+            prod, idxsz, cse, {}, nullptr, pool);
+      };
+
+      auto const prod =
+          deserialize(L"X{i1;a1} Y{a1;i2} X{i2;a2} Y{a2;i3}")->as<Product>();
+
+      // the balanced tree computes X Y once
+      auto const with_cse = time_space(prod, true);
+      REQUIRE(with_cse->at(0)->is<Product>());
+      REQUIRE(with_cse->at(1)->is<Product>());
+      auto const without_cse = time_space(prod, false);
+      REQUIRE((without_cse->at(0)->is<Tensor>() ||
+               without_cse->at(1)->is<Tensor>()));
+
+      // The cross-term pool reports every contraction of the tree; the two
+      // X Y are the same subexpression
+      for (bool cse : {false, true}) {
+        opt::detail::SubnetPool pool;
+        time_space(prod, cse, &pool);
+        std::map<std::size_t, opt::detail::cost_t> distinct;
+        for (auto const& node : pool.used)
+          distinct.emplace(node.sid, node.cost);
+        opt::detail::cost_t flops = 0;
+        for (auto const& [sid, cost] : distinct) flops += cost;
+        // X Y: 12*10*12, (X Y)(X Y): 12^3; without CSE: X ((Y X) Y)
+        REQUIRE(flops == (cse ? 1440 + 1728 : 1200 + 1200 + 1440));
+      }
+
+      // A candidate that is costlier on its own but offers more to reuse must
+      // survive the pruning
+      {
+        reg->extent(L"i", 9);
+        reg->extent(L"a", 28);
+        auto const resized =
+            set_scoped_default_context(get_default_context_snapshot().set(reg));
+        auto const chain = deserialize(
+                               L"A{i1;a2}:N-N-N B{a2;a3}:N-N-N C{a3;i4}:N-N-N "
+                               L"A{i4;a5}:N-N-N B{a5;a6}:N-N-N")
+                               ->as<Product>();
+        opt::detail::SubnetPool pool;
+        time_space(chain, true, &pool);
+        std::map<std::size_t, opt::detail::cost_t> distinct;
+        for (auto const& node : pool.used)
+          distinct.emplace(node.sid, node.cost);
+        opt::detail::cost_t flops = 0;
+        for (auto const& [sid, cost] : distinct) flops += cost;
+        // A B once (9*28*28), (A B) C (9*28*9), times A B again (9*9*28)
+        REQUIRE(flops == 11592);
+        reg->extent(L"i", 12);
+        reg->extent(L"a", 10);
+      }
+
+      // reachable through OptimizeOptions
+      auto const optimized = test::optimize_headless(
+          ex<Product>(prod),
+          OptimizeOptions{
+              .objective_function = ObjectiveFunction::DenseTimeSpace,
+              .CSE = {.subnet = true},
+              .idx_to_extent = idxsz,
+              .inner_pow = {}});
+      REQUIRE(optimized->at(0)->is<Product>());
+      REQUIRE(optimized->at(1)->is<Product>());
+    }
+
     SECTION("subnet_cse flows through OptimizeOptions") {
       auto reg = std::make_shared<IndexBasisRegistry>(
           *get_default_context().index_basis_registry());
@@ -1475,14 +1619,14 @@ TEST_CASE("optimize", "[optimize]") {
           deserialize(L"X{i1;a1} Y{a1;i2} X{i2;a2} Y{a2;i3}")->as<Product>();
       auto expr = ex<Product>(prod);
 
-      auto res_cse =
-          optimize(expr, OptimizeOptions{.CSE = {.subnet = true},
-                                         .idx_to_extent = idx_to_extent,
-                                         .inner_pow = {}});
-      auto res_no_cse =
-          optimize(expr, OptimizeOptions{.CSE = {.subnet = false},
-                                         .idx_to_extent = idx_to_extent,
-                                         .inner_pow = {}});
+      auto res_cse = test::optimize_headless(
+          expr, OptimizeOptions{.CSE = {.subnet = true},
+                                .idx_to_extent = idx_to_extent,
+                                .inner_pow = {}});
+      auto res_no_cse = test::optimize_headless(
+          expr, OptimizeOptions{.CSE = {.subnet = false},
+                                .idx_to_extent = idx_to_extent,
+                                .inner_pow = {}});
 
       // With CSE: balanced tree -- both children are Products.
       REQUIRE(res_cse->is<Product>());
@@ -1498,7 +1642,7 @@ TEST_CASE("optimize", "[optimize]") {
       REQUIRE(is_unbalanced);
 
       // Default OptimizeOptions => subnet_cse Disable => same as no-CSE shape.
-      auto res_default = optimize(
+      auto res_default = test::optimize_headless(
           expr,
           OptimizeOptions{.idx_to_extent = idx_to_extent, .inner_pow = {}});
       REQUIRE(res_default->is<Product>());
@@ -2359,6 +2503,17 @@ TEST_CASE("PPL: form 4-PNO W vs fold-t (peak-neutral, flop tie-break)",
                          .peak_flops_tolerance = 0.0,
                          .inner_pow = ip}));
   CHECK(peak_w_strict > flops_w);
+  // an infinite tolerance takes the fewest flops at any peak
+  double peak_w_any =
+      rep(L"PeakSize/any:   ",
+          opt::single_term_opt<ObjectiveFunction::DensePeakSize>(
+              prod, idxsz, false,
+              CostParams{.is_volatile_leaf = is_t,
+                         .volatile_weight = 100.0,
+                         .peak_flops_tolerance =
+                             std::numeric_limits<double>::infinity(),
+                         .inner_pow = ip}));
+  CHECK(peak_w_any == flops_w);
   // At volatile_weight=1 (the caching-off regime, where persistent
   // intermediates cannot be amortized across replays) the persistent 4-PNO W is
   // strictly dominated by fold-t on BOTH peak and flops: the batched root
@@ -3142,7 +3297,7 @@ TEST_CASE("an unmet peak budget is an error unless asked otherwise",
       return t.label() == L"t";
     };
     opts.volatile_weight = 20.0;
-    return optimize(expr, opts);
+    return test::optimize_headless(expr, opts);
   };
 
   // the default is on
@@ -3208,7 +3363,7 @@ TEST_CASE("a held operand is homed outside its consumer's loop",
     opts.batch_policy.hold.slow_min_bytes = 0.0;
     opts.volatile_weight = 20.0;
     opts.term_batch_axes = axes_map;
-    auto optimized = optimize(expr, opts);
+    auto optimized = test::optimize_headless(expr, opts);
     REQUIRE(optimized);
     auto it = axes_map->find(optimized.get());
     REQUIRE(it != axes_map->end());
@@ -3383,7 +3538,7 @@ TEST_CASE("binarize stamps per-node batch modes from optimize()",
   opts.batch_policy.infeasible_is_error = false;  // may be over budget
   opts.term_batch_axes = axes_map;
 
-  auto optimized = optimize(expr, opts);
+  auto optimized = test::optimize_headless(expr, opts);
   REQUIRE(optimized);
 
   // optimize() on a bare Product returns opt_pure_product's result directly
@@ -3461,7 +3616,7 @@ TEST_CASE("NoReorder Sum re-keys batch annotations onto the final Sum",
   };
   opts.term_batch_axes = axes_map;
 
-  auto optimized = optimize(expr, opts);
+  auto optimized = test::optimize_headless(expr, opts);
   REQUIRE(optimized->is<Sum>());
   REQUIRE(optimized->as<Sum>().size() == 2);
   // the per-summand entries are folded into one entry under the final Sum
@@ -3852,7 +4007,7 @@ TEST_CASE("outer-product pruning parity (pruned == unpruned)",
   auto run = [&](std::wstring const& term, ObjectiveFunction obj, bool prune) {
     auto optimize_term = [&] {
       auto expr = deserialize(term, {.def_perm_symm = Symmetry::Antisymm});
-      return optimize(expr, opts_for(obj));
+      return test::optimize_headless(expr, opts_for(obj));
     };
     auto out =
         prune ? optimize_term() : without_outer_product_pruning(optimize_term);
@@ -3896,12 +4051,12 @@ TEST_CASE("prune_outer_products option controls pruning (default on)",
     return o;
   };
   // Pruning is loss-free, so both option values give the same factorization.
-  auto with_prune = to_latex(optimize(expr, opts_for(true)));
-  auto no_prune = to_latex(optimize(expr, opts_for(false)));
+  auto with_prune = to_latex(test::optimize_headless(expr, opts_for(true)));
+  auto no_prune = to_latex(test::optimize_headless(expr, opts_for(false)));
   CHECK(with_prune == no_prune);
   // prune_outer_products == false must reproduce the env force-disable path.
   auto env_disabled = to_latex(without_outer_product_pruning(
-      [&] { return optimize(expr, opts_for(true)); }));
+      [&] { return test::optimize_headless(expr, opts_for(true)); }));
   CHECK(no_prune == env_disabled);
 }
 
@@ -3977,7 +4132,8 @@ TEST_CASE("fast_flops equals flops_of over all bipartitions (parity)",
               ctx.flops_of(ctx.idx[lp], ctx.idx[rp], ctx.idx[n]);
           CAPTURE(term, (ip == &ip_on), n, lp, rp, fast, slow);
           CHECK(fast == slow);  // bit-identical by construction
-          if (!ctx.f_inner[lp].empty() || !ctx.f_inner[rp].empty())
+          if (ctx.tables_flops.has_composites(lp) ||
+              ctx.tables_flops.has_composites(rp))
             composite_inner_checked = true;
         }
       }
@@ -3986,6 +4142,166 @@ TEST_CASE("fast_flops equals flops_of over all bipartitions (parity)",
   }
   // The composite term must actually exercise the inner (CSV/PNO) atom path.
   REQUIRE(composite_inner_checked);
+}
+
+// The tabulated costs must be identical to what the cost functions compute from
+// the index sets, including the rounding of large products.
+TEST_CASE("tabulated subset costs equal the cost functions",
+          "[optimize][subset-costs]") {
+  using namespace sequant;
+  namespace o = opt::detail;
+  auto reg = std::make_shared<IndexBasisRegistry>(
+      *get_default_context().index_basis_registry());
+  mbpt::add_df_spaces(reg);
+  mbpt::add_ao_basis(reg, mbpt::Spin::any);
+  mbpt::add_pao_basis(reg, mbpt::Spin::any);
+  auto ctx_resetter =
+      set_scoped_default_context(get_default_context_snapshot().set(reg));
+  // large odd extents, so that the products are inexact in double
+  auto idxsz = [](Index const& ix) -> std::size_t {
+    auto const key = ix.space().base_key();
+    return key == L"i" ? 193 : key == L"a" ? 1931 : 58741;
+  };
+  std::function<double(Index const&, std::size_t)> const inner_pow =
+      [](Index const&, std::size_t k) -> double {
+    return 123.456 * static_cast<double>(k);
+  };
+
+  bool composites_checked = false;
+  auto check = [&]<typename Cost>(std::wstring const& term, Cost) {
+    auto prod = deserialize(term)->as<Product>();
+    std::vector<ExprPtr> ts;
+    for (auto&& f : prod.factors())
+      if (f->is<Tensor>()) ts.push_back(f);
+    TensorNetwork net{ts};
+    std::size_t const size = std::size_t{1} << ts.size();
+    container::vector<o::OptRes> results(size);
+    o::init_results(net, container::svector<Index>{}, results);
+    auto const open = [&](std::size_t n) -> IndexSet const& {
+      return results[n].indices;
+    };
+
+    auto const flops = o::flops_counter_as<Cost>(idxsz, inner_pow);
+    auto const memsize = o::memsize_counter_as<Cost>(idxsz, inner_pow);
+    o::SubsetCosts<std::decay_t<decltype(flops)>> flops_table;
+    o::SubsetCosts<std::decay_t<decltype(memsize)>> memsize_table;
+    flops_table.build(flops, ts.size(), open);
+    memsize_table.build(memsize, ts.size(), open);
+    REQUIRE(flops_table.tabulated);
+    for (std::size_t n = 1; n < size; ++n)
+      for (std::size_t lp = (n - 1) & n; lp; lp = (lp - 1) & n) {
+        std::size_t const rp = n ^ lp;
+        CAPTURE(term, n, lp, rp);
+        CHECK(flops_table(flops, open, lp, rp) ==
+              flops(open(lp), open(rp), open(n)));
+        CHECK(memsize_table(memsize, open, lp, rp) ==
+              memsize(open(lp), open(rp), open(n)));
+        if (flops_table.flops.has_composites(lp)) composites_checked = true;
+      }
+  };
+
+  for (std::wstring const& term :
+       {std::wstring(L"g{μ̃1;μ̃2;Κ1} C{a1<i1>;μ̃1} C{μ̃2;a2<i1,i2>} t{a1<i1>;i1}"),
+        std::wstring(L"g{i1,i2;a1,a2} t{a1,a3;i1,i3} t{a2,a4;i2,i4} "
+                     "g{i3,i4;a3,a5} t{a5,a6;i5,i6} g{i5,i6;a4,a6}")}) {
+    check(term, double{});
+    check(term, o::cost_t{});
+  }
+  REQUIRE(composites_checked);
+}
+
+// Cost capping must not change which tree is found, ties included; with the
+// outer-product rules it may find another tree of the same cost
+TEST_CASE("capped and exhaustive single-term DP agree", "[optimize][capping]") {
+  using namespace sequant;
+  namespace o = opt::detail;
+  std::mt19937 rng(17);
+  auto draw = [&](unsigned n) { return static_cast<unsigned>(rng() % n); };
+
+  int with_rules = 0;
+  for (int sample = 0; sample < 2000; ++sample) {
+    // a random network: every tensor shares an index with an earlier one
+    std::size_t const nt = 2 + draw(7);
+    std::vector<std::wstring> bra(nt), ket(nt);
+    int next_index = 0;
+    auto add = [&](std::wstring& slots) {
+      if (!slots.empty()) slots += L',';
+      slots += (draw(2) ? L"a_" : L"i_") + std::to_wstring(++next_index);
+      return slots.substr(slots.find_last_of(L',') + 1);
+    };
+    auto connect = [&](std::size_t from, std::size_t to) {
+      auto const ix = add(bra[from]);
+      if (!ket[to].empty()) ket[to] += L',';
+      ket[to] += ix;
+    };
+    for (std::size_t t = 1; t < nt; ++t) connect(t, draw(t));
+    for (unsigned extra = draw(nt); extra > 0; --extra) {
+      auto const from = draw(nt), to = draw(nt);
+      if (from != to) connect(from, to);
+    }
+    for (std::size_t t = 0; t < nt; ++t)
+      if (draw(2)) add(bra[t]);  // external
+    std::vector<ExprPtr> ts;
+    for (std::size_t t = 0; t < nt; ++t)
+      ts.push_back(deserialize(
+          L"T" + std::to_wstring(t) + L"{" + bra[t] + L";" + ket[t] + L"}",
+          {.def_perm_symm = Symmetry::Nonsymm}));
+    TensorNetwork net{ts};
+    container::svector<Index> const targets;
+
+    // small and mixed extents, so that outer products and ties occur
+    unsigned const salt = draw(100);
+    auto idxsz = [salt](Index const& ix) -> std::size_t {
+      std::size_t const extents[] = {2, 3, 7, 31};
+      return extents[(ix.ordinal().value() * 7 + salt) % 4];
+    };
+
+    auto check = [&](auto cost_fn, double footprint_weight, bool prune) {
+      o::AdditiveModel model{cost_fn,
+                             o::footprint_counter(idxsz),
+                             /*volatile_mask=*/0u,
+                             /*volatile_weight=*/1.0,
+                             footprint_weight,
+                             /*subnet_cse=*/false};
+      model.prune_outer_products = prune;
+      REQUIRE(model.capped());
+      auto ctx = model.build_context(net, targets);
+      auto const exhaustive = o::solve_single_term(model, net, targets, ctx);
+      auto const found = o::solve_capped(model, net, ctx);
+      // no fallback to the exhaustive search for networks this small
+      REQUIRE(found);
+      auto const& capped = *found;
+      CAPTURE(sample, nt, prune, footprint_weight);
+      CHECK(capped.back().ops == exhaustive.back().ops);
+      if (model.outer_rules(ctx))
+        ++with_rules;
+      else
+        CHECK(model.reconstruct(ctx, capped) ==
+              model.reconstruct(ctx, exhaustive));
+    };
+    // the time-first peak model, whose frontiers hold more than the optimum
+    for (bool prune : {true, false}) {
+      o::PeakModel<decltype(idxsz)> model{idxsz};
+      model.perf_first = true;
+      model.prune_outer_products = prune;
+      REQUIRE(model.capped());
+      auto ctx = model.build_context(net, targets);
+      auto const exhaustive = o::solve_single_term(model, net, targets, ctx);
+      auto const found = o::solve_capped(model, net, ctx);
+      // no fallback to the exhaustive search for networks this small
+      REQUIRE(found);
+      auto const& capped = *found;
+      CAPTURE(sample, nt, prune);
+      CHECK(model.reconstruct(ctx, capped) ==
+            model.reconstruct(ctx, exhaustive));
+    }
+    for (bool prune : {true, false}) {
+      check(o::flops_counter(idxsz), 0.0, prune);
+      check(o::flops_counter(idxsz), 1.5, prune);
+      check(o::memsize_counter(idxsz), 0.0, prune);
+    }
+  }
+  REQUIRE(with_rules > 1000);
 }
 
 TEST_CASE("prune-large-connected", "[optimize][pruning]") {
@@ -4010,7 +4326,7 @@ TEST_CASE("prune-large-connected", "[optimize][pruning]") {
     return ix.nonnull() ? ix.basis().extent() : 1;
   };
   // Pruning ON (default): must complete (the assertion is that it returns).
-  auto out = optimize(expr, o);
+  auto out = test::optimize_headless(expr, o);
   CHECK(out);
 }
 
@@ -4047,9 +4363,9 @@ TEST_CASE("prune-multi-component", "[optimize][pruning]") {
   opt.idx_to_extent = [](Index const& ix) -> std::size_t {
     return ix.nonnull() ? ix.basis().extent() : 1;
   };
-  auto with = to_latex(optimize(prod, opt));
-  auto without = to_latex(
-      without_outer_product_pruning([&] { return optimize(prod, opt); }));
+  auto with = to_latex(test::optimize_headless(prod, opt));
+  auto without = to_latex(without_outer_product_pruning(
+      [&] { return test::optimize_headless(prod, opt); }));
   CHECK(with == without);
 }
 
@@ -4578,7 +4894,7 @@ TEST_CASE("optimize-tensor-power-factors", "[optimize][tensor-power]") {
     OptimizeOptions subnet_opts;
     subnet_opts.CSE.subnet = true;
     for (auto const& opts : {OptimizeOptions{}, batched_opts(), subnet_opts}) {
-      auto const optimized = optimize_result(term, opts).expr;
+      auto const optimized = test::optimize_result_headless(term, opts).expr;
       REQUIRE(optimized->is<Product>());
       REQUIRE(count_powers(optimized) == 1);
       REQUIRE_NOTHROW(
@@ -4589,7 +4905,7 @@ TEST_CASE("optimize-tensor-power-factors", "[optimize][tensor-power]") {
   SECTION("an element-wise product is unchanged up to factor order") {
     auto const term = M * Dinv;
     for (auto const& opts : {OptimizeOptions{}, batched_opts()}) {
-      auto const optimized = optimize(term, opts);
+      auto const optimized = test::optimize_headless(term, opts);
       REQUIRE(optimized->is<Product>());
       REQUIRE(optimized->size() == 2);
       REQUIRE(count_powers(optimized) == 1);
@@ -4767,4 +5083,109 @@ TEST_CASE("pure protoindex is declared external", "[optimize][csv]") {
   cost.inner_pow = inner_pow;
   CHECK(opt::detail::single_term_opt<ObjectiveFunction::DenseSpaceTime>(
             net, idxsz, false, cost) == open);
+}
+
+TEST_CASE("external indices of the head", "[optimize][externals]") {
+  using namespace sequant;
+
+  // a_5 is a hyperindex: it occurs on A and B, and the head keeps it. If it
+  // were summed, A B would not carry it, which makes (A B) C cheap.
+  const auto extent = [](const Index& ix) -> std::size_t {
+    return ix.label() == L"i_2" ? 3 : 30;
+  };
+  const auto result = deserialize<ResultExpr>(
+      L"R{i1;i4;a5} = A{i1;i2;a5} B{i2;i3;a5} C{i3;i4}");
+  const ExprPtr& rhs = result.expression();
+  const auto externals = opt::head_indices(result);
+  // whether the first contraction of the product is of the tensors x and y
+  const auto first_pair_is = [](const ExprPtr& expr, std::wstring_view x,
+                                std::wstring_view y) {
+    for (const ExprPtr& f : expr.as<Product>().factors())
+      if (f.is<Product>()) {
+        const auto& pair = f.as<Product>().factors();
+        return pair.size() == 2 && pair[0].as<Tensor>().label() == x &&
+               pair[1].as<Tensor>().label() == y;
+      }
+    return false;
+  };
+
+  SECTION("single-term optimization") {
+    REQUIRE(first_pair_is(opt::single_term_opt(rhs.as<Product>(), extent), L"A",
+                          L"B"));
+    REQUIRE(
+        first_pair_is(opt::single_term_opt(rhs.as<Product>(), extent, false, {},
+                                           nullptr, nullptr, &externals),
+                      L"B", L"C"));
+  }
+
+  SECTION("optimize()") {
+    const OptimizeOptions opts{.idx_to_extent = extent};
+    // without a head the indices that occur once are external
+    REQUIRE(first_pair_is(test::optimize_headless(rhs, opts), L"A", L"B"));
+    REQUIRE(
+        first_pair_is(optimize(result.clone(), opts).expression(), L"B", L"C"));
+    REQUIRE(first_pair_is(optimize_result(result, opts).expr, L"B", L"C"));
+    REQUIRE(first_pair_is(optimize({result}, opts).front().expression(), L"B",
+                          L"C"));
+    // also as a summand
+    ResultExpr sum(result.result_as_tensor(), rhs + rhs->clone());
+    const auto optimized = optimize(sum, opts).expression();
+    REQUIRE(first_pair_is(optimized.as<Sum>().summand(0), L"B", L"C"));
+  }
+
+  SECTION("a dummy index of a sum factor is not shared with the others") {
+    // both sums contract an index called i_9 within a summand
+    const auto prod = deserialize(
+        L"(A{i1;i9} B{i9;a1} + C{i1;a1}) (D{a1;i9} E{i9;i4} + F{a1;i4})");
+    const IndexSet kept = opt::head_indices(
+        deserialize<ResultExpr>(L"R{i1;i4} = A{i1;i2} B{i2;i4}"));
+    const auto& factors = prod.as<Product>().factors();
+    const auto stand_in = opt::placeholder_tensor(
+        L"P", factors[0], opt::exposed_atoms(factors[1]), &kept);
+    // i_1 and a_1 only
+    std::size_t n = 0;
+    for (const Index& ix : stand_in.as<Tensor>().braketaux())
+      if (ix.nonnull()) ++n;
+    REQUIRE(n == 2);
+  }
+
+  SECTION("sum factors keep what the head and the other factors need") {
+    // the sum factor uses a_5 twice in a summand, but the head keeps it
+    auto mixed = deserialize<ResultExpr>(
+        L"R{i1;i4;a5} = (A{i1;i2;a5} B{i2;i3;a5} + D{i1;i3;a5}) C{i3;i4}");
+    const OptimizeOptions opts{.idx_to_extent = extent};
+    const auto optimized = optimize(mixed, opts).expression();
+    REQUIRE(optimized.is<Product>());
+    REQUIRE(optimized.as<Product>().size() == 2);
+  }
+}
+
+TEST_CASE("costs beyond 128 bits", "[optimize][cost-overflow]") {
+  using namespace sequant;
+  namespace o = sequant::opt::detail;
+  auto const prod = deserialize(L"g{i1,i2;a1,a2} t{a1,a2;i3,i4} t{i3,i4;a3,a4}")
+                        ->as<Product>();
+  auto const opt = [&](std::size_t extent) {
+    return opt::single_term_opt<ObjectiveFunction::DenseFLOPs>(
+        prod, [extent](Index const&) { return extent; });
+  };
+  // the cheapest order costs 2 extent^6
+  CHECK_NOTHROW(opt(std::size_t{1} << 20));  // 2^121
+#if defined(__SIZEOF_INT128__) && \
+    !defined(SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS)
+  if (assert_behavior() != AssertBehavior::Abort) {
+    CHECK_THROWS_AS(opt(std::size_t{1} << 22), sequant::Exception);  // 2^133
+  }
+  using C = o::cost_t;
+  C const big = C::ceil(1e30);
+  CHECK(!(big * big).is_representable());
+  CHECK(!(big * big + big).is_representable());
+  CHECK(big * big > big);
+  CHECK(!o::cost_scaled(big * big, 0.5).is_representable());
+  CHECK(!C::ceil(std::numeric_limits<double>::infinity()).is_representable());
+  CHECK_THROWS_AS(C::ceil(-1.0), sequant::Exception);
+  CHECK_THROWS_AS(C(1) - C(2), sequant::Exception);
+#else
+  CHECK_NOTHROW(opt(std::size_t{1} << 22));
+#endif
 }

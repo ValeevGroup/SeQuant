@@ -19,6 +19,7 @@
 #include <SeQuant/core/eval/eval_node_compare.hpp>
 #include <SeQuant/core/tensor_network.hpp>
 #include <SeQuant/core/tensor_network/v3.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/tensor.hpp>
 #include <SeQuant/external/bliss/graph.hh>
 
@@ -301,9 +302,7 @@ TEST_CASE("canonicalization", "[algorithms]") {
       auto mdB = tnB.canonicalize_slots({}, &named);
       REQUIRE(mdA.graph);
       REQUIRE(mdB.graph);
-      const int cmpAB = mdA.graph->cmp(*mdB.graph);
-      INFO("canonical bliss graph cmp(A, B) = " << cmpAB << " (0 = equal)");
-      REQUIRE(cmpAB == 0);
+      REQUIRE(mdA.equivalent(mdB));
     }
     // PNO-CCSD duplicate-intermediate regression (real PAO/PNO/Κ spaces).
     // A real DF factor g(μ̃,μ̃,Κ) transformed PAO->PNO on its bra vs its ket leg
@@ -325,7 +324,7 @@ TEST_CASE("canonicalization", "[algorithms]") {
       ctx.set(AssertStrictBraKetSymmetry::No);
       auto resetter = set_scoped_default_context(ctx);
 
-      auto graph_cmp = [](std::wstring a, std::wstring b) {
+      auto graphs_equal = [](std::wstring a, std::wstring b) {
         auto exA = deserialize(a), exB = deserialize(b);
         REQUIRE(exA);
         REQUIRE(exB);
@@ -334,7 +333,7 @@ TEST_CASE("canonicalization", "[algorithms]") {
         auto mdB = tnB.canonicalize_slots();
         REQUIRE(mdA.graph);
         REQUIRE(mdB.graph);
-        return mdA.graph->cmp(*mdB.graph);
+        return mdA.equivalent(mdB);
       };
       auto nodes_equal = [](std::wstring a, std::wstring b) {
         auto exA = deserialize(a), exB = deserialize(b);
@@ -354,12 +353,11 @@ TEST_CASE("canonicalization", "[algorithms]") {
       };
 
       // the proto-indexed leaf coefficient folds under bra<->ket swap ...
-      CHECK(graph_cmp(L"C{a_1<i_1,i_2>;μ̃_1}:N-S-S",
-                      L"C{μ̃_1;a_1<i_1,i_2>}:N-S-S") == 0);
+      CHECK(graphs_equal(L"C{a_1<i_1,i_2>;μ̃_1}:N-S-S",
+                         L"C{μ̃_1;a_1<i_1,i_2>}:N-S-S"));
       // ... and so does the g·C product network ...
-      CHECK(graph_cmp(L"g{μ̃_1;μ̃_2;Κ_1}:N-S-S * C{a_1<i_1,i_2>;μ̃_1}:N-S-S",
-                      L"g{μ̃_1;μ̃_2;Κ_1}:N-S-S * C{μ̃_2;a_1<i_1,i_2>}:N-S-S") ==
-            0);
+      CHECK(graphs_equal(L"g{μ̃_1;μ̃_2;Κ_1}:N-S-S * C{a_1<i_1,i_2>;μ̃_1}:N-S-S",
+                         L"g{μ̃_1;μ̃_2;Κ_1}:N-S-S * C{μ̃_2;a_1<i_1,i_2>}:N-S-S"));
 
       // ... and, crucially, the bra- vs ket-transform g·C eval nodes compare
       // EQUAL (so the cache deduplicates them): both when the surviving PNO
@@ -1546,4 +1544,26 @@ TEST_CASE("tensor_power_canonicalization", "[algorithms]") {
     simplify(s);
     CHECK(s->is_zero());
   }
+}
+
+TEST_CASE("canonicalize with explicit options", "[canonicalize]") {
+  using namespace sequant;
+  // i_5 occurs on X and Y only: a dummy unless it is named
+  const ExprPtr input = deserialize(L"X{;;i_5} Y{;;i_5} Z{a_1;i_1}");
+
+  ExprPtr by_default = input->clone();
+  canonicalize(by_default);
+  REQUIRE(to_latex(*by_default).find(L"{i_5}") == std::wstring::npos);
+
+  ExprPtr named = input->clone();
+  canonicalize(named,
+               CanonicalizeOptions::default_options().copy_and_set(
+                   std::optional<container::set<Index>>{
+                       get_used_indices<container::set<Index>>(*input)}));
+  REQUIRE(to_latex(*named).find(L"{i_5}") != std::wstring::npos);
+
+  // the options of the context are used if none are given
+  ExprPtr again = input->clone();
+  canonicalize(again, CanonicalizeOptions::default_options());
+  REQUIRE(*again == *by_default);
 }

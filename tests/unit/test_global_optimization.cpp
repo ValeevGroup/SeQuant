@@ -1,0 +1,1052 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
+
+#include "catch2_sequant.hpp"
+#include "optimize_utils.hpp"
+
+#include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/io/shorthands.hpp>
+#include <SeQuant/core/optimize/global/detail.hpp>
+#include <SeQuant/core/optimize/optimize.hpp>
+#include <SeQuant/core/optimize/options.hpp>
+#include <SeQuant/core/optimize/schedule_pin.hpp>
+#include <SeQuant/core/optimize/single_term.hpp>
+#include <SeQuant/core/optimize/sum.hpp>
+#include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/indices.hpp>
+#include <SeQuant/core/utility/macros.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <map>
+#include <optional>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+std::size_t count_tensors(const sequant::ExprPtr& expr) {
+  using namespace sequant;
+  if (expr.is<Tensor>()) return 1;
+  std::size_t n = 0;
+  if (expr.is<Product>() || expr.is<Sum>()) {
+    for (const auto& f : *expr) n += count_tensors(f);
+  }
+  return n;
+}
+
+/// Whether \p expr contains a product whose factors are exactly the tensors
+/// with the labels \p x and \p y
+bool has_block(const sequant::ExprPtr& expr, std::wstring_view x,
+               std::wstring_view y) {
+  using namespace sequant;
+  if (expr.is<Product>()) {
+    const auto& p = expr.as<Product>();
+    if (p.factors().size() == 2 && p.factors()[0].is<Tensor>() &&
+        p.factors()[1].is<Tensor>()) {
+      const auto a = p.factors()[0].as<Tensor>().label();
+      const auto b = p.factors()[1].as<Tensor>().label();
+      if ((a == x && b == y) || (a == y && b == x)) return true;
+    }
+  }
+  if (expr.is<Product>() || expr.is<Sum>())
+    for (const auto& f : *expr)
+      if (has_block(f, x, y)) return true;
+  return false;
+}
+
+/// \p exprs as right-hand sides of results with the matching heads
+std::vector<sequant::ResultExpr> as_results(
+    const std::vector<sequant::ExprPtr>& exprs) {
+  using namespace sequant;
+  std::vector<ResultExpr> results;
+  for (const ExprPtr& expr : exprs) {
+    const auto idxs = get_unique_indices(expr);
+    results.emplace_back(
+        Tensor(L"R", bra(idxs.bra), ket(idxs.ket), aux(idxs.aux)),
+        expr->clone());
+  }
+  return results;
+}
+
+/// Default options of a global optimization
+sequant::OptimizeOptions global_options() {
+  using namespace sequant;
+  return {.objective_function = ObjectiveFunction::DenseTimeSpace,
+          .reorder = ReorderSum::NoReorder,
+          .global = opt::GlobalOptimizationOptions{}};
+}
+
+/// Jointly optimizes \p roots in place
+sequant::opt::GlobalOptimizationReport optimize_jointly(
+    std::vector<sequant::ExprPtr>& roots,
+    const sequant::OptimizeOptions& opts = global_options()) {
+  auto optimized = sequant::optimize_result(as_results(roots), opts);
+  for (std::size_t i = 0; i < roots.size(); ++i)
+    roots[i] = optimized.results.at(i).expression();
+  return optimized.global.value();
+}
+
+/// A naive factorization of common factors, to test the alternatives of the
+/// global optimization with: every two products of a sum that share a tensor,
+/// `a b + a c -> a (b + c)`
+std::vector<sequant::opt::SumAlternative> factor_pairs(
+    const sequant::ExprPtr& sum, const sequant::IndexSet&) {
+  using namespace sequant;
+  const auto& summands = sum->as<Sum>().summands();
+  const auto rest_of = [](const Product& p, std::size_t without) {
+    std::vector<ExprPtr> factors;
+    for (std::size_t k = 0; k < p.factors().size(); ++k)
+      if (k != without) factors.push_back(p.factor(k)->clone());
+    if (factors.size() == 1 && p.scalar() == 1) return factors.front();
+    return ex<Product>(p.scalar(), factors.begin(), factors.end(),
+                       Product::Flatten::No);
+  };
+  std::vector<opt::SumAlternative> result;
+  for (std::size_t i = 0; i < summands.size(); ++i)
+    for (std::size_t j = i + 1; j < summands.size(); ++j) {
+      if (!summands[i]->is<Product>() || !summands[j]->is<Product>()) continue;
+      const auto& a = summands[i]->as<Product>();
+      const auto& b = summands[j]->as<Product>();
+      for (std::size_t x = 0; x < a.factors().size(); ++x)
+        for (std::size_t y = 0; y < b.factors().size(); ++y) {
+          if (!a.factor(x)->is<Tensor>() || *a.factor(x) != *b.factor(y))
+            continue;
+          if (a.factors().size() < 2 || b.factors().size() < 2) continue;
+          std::vector<ExprPtr> factors{
+              a.factor(x)->clone(),
+              ex<Sum>(ExprPtrList{rest_of(a, x), rest_of(b, y)})};
+          result.push_back({{i, j},
+                            ex<Product>(1, factors.begin(), factors.end(),
+                                        Product::Flatten::No)});
+        }
+    }
+  return result;
+}
+}  // namespace
+
+TEST_CASE("objective function properties", "[optimize][global]") {
+  using namespace sequant;
+  STATIC_REQUIRE(properties(ObjectiveFunction::DenseFLOPs).additive);
+  STATIC_REQUIRE(properties(ObjectiveFunction::DenseSize).additive);
+  STATIC_REQUIRE(properties(ObjectiveFunction::DenseTimeSpace).additive);
+  STATIC_REQUIRE_FALSE(properties(ObjectiveFunction::DenseSpaceTime).additive);
+}
+
+TEST_CASE("global optimization", "[optimize][global]") {
+  using namespace sequant;
+
+  SECTION("non-additive objectives are rejected") {
+    std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};
+    OptimizeOptions opts = global_options();
+    opts.objective_function = ObjectiveFunction::DenseSpaceTime;
+    REQUIRE_THROWS_AS(optimize_jointly(roots, opts), sequant::Exception);
+  }
+
+  SECTION("forcing a block keeps the contraction order valid") {
+    const auto expr = deserialize(L"A{a1;a2} B{a2;a3} C{a3;a4} D{a4;i1}");
+    const auto extent = [](const Index&) -> std::size_t { return 10; };
+    opt::detail::SubnetPool pool;
+    opt::single_term_opt(expr.as<Product>(), extent, false, {}, nullptr, &pool);
+    const std::vector<std::size_t> nets(pool.seen_nets.begin(),
+                                        pool.seen_nets.end());
+    REQUIRE(!nets.empty());
+    for (std::size_t net : nets) {
+      pool.forced = {net};
+      const auto result = opt::single_term_opt(expr.as<Product>(), extent,
+                                               false, {}, nullptr, &pool);
+      REQUIRE(count_tensors(result) == 4);
+    }
+  }
+
+  SECTION("shared subnetworks never get more expensive") {
+    std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                               deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
+                               deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
+    std::vector<std::size_t> leaves;
+    for (const auto& r : roots) leaves.push_back(count_tensors(r));
+
+    opt::GlobalOptimizationReport report = optimize_jointly(roots);
+    REQUIRE(report.n_terms == 3);
+    REQUIRE(report.cost_global <= report.cost_standalone);
+    REQUIRE(report.cost_single_term_cse < report.cost_single_term);
+    REQUIRE(report.cost_global <= report.cost_single_term_cse);
+    REQUIRE(roots.size() == 3);
+    for (std::size_t i = 0; i < roots.size(); ++i)
+      REQUIRE(count_tensors(roots[i]) == leaves[i]);
+  }
+
+  SECTION("terms are independent of each other without sharing") {
+    const auto make = [] {
+      // The second term computes exactly what the first one does
+      return std::vector<ExprPtr>{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                                  deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};
+    };
+    const std::vector<opt::GlobalMethod> methods{opt::CoordinateDescent{},
+                                                 opt::ProgressiveFreeze{},
+                                                 opt::Genetic{.seed = 1}};
+    for (const opt::GlobalMethod& method : methods) {
+      CAPTURE(method.index());
+      OptimizeOptions opts = global_options();
+      opts.global->method = method;
+      auto shared_roots = make();
+      const auto shared = optimize_jointly(shared_roots, opts);
+
+      opts.global->share_subexpressions = false;
+      auto independent_roots = make();
+      const auto independent = optimize_jointly(independent_roots, opts);
+      REQUIRE(independent.cost_global > shared.cost_global);
+    }
+  }
+}
+
+namespace {
+/// Whether \p expr has a product with a sum of tensors of label \p label as a
+/// factor
+bool has_sum_of(const sequant::ExprPtr& expr, std::wstring_view label) {
+  using namespace sequant;
+  if (expr.is<Product>()) {
+    for (const auto& f : expr.as<Product>().factors())
+      if (f.is<Sum>() && f.as<Sum>().size() >= 2 &&
+          std::ranges::all_of(f.as<Sum>().summands(), [&](const ExprPtr& t) {
+            return (t.is<Product>() && t.as<Product>().factors().size() == 1 &&
+                    t.as<Product>().factors()[0].is<Tensor>() &&
+                    t.as<Product>().factors()[0].as<Tensor>().label() ==
+                        label) ||
+                   (t.is<Tensor>() && t.as<Tensor>().label() == label);
+          }))
+        return true;
+  }
+  if (expr.is<Product>() || expr.is<Sum>())
+    for (const auto& f : *expr)
+      if (has_sum_of(f, label)) return true;
+  return false;
+}
+
+/// The methods that support fusion
+const std::vector<sequant::opt::GlobalMethod>& fusion_methods() {
+  using namespace sequant::opt;
+  static const std::vector<GlobalMethod> methods{
+      CoordinateDescent{}, CoordinateDescent{.temperature = 10.0, .seed = 1},
+      ProgressiveFreeze{}, Genetic{.seed = 1}};
+  return methods;
+}
+}  // namespace
+
+TEST_CASE("fusion of permuted terms", "[optimize][global]") {
+  using namespace sequant;
+  const std::size_t method_index =
+      GENERATE(range(std::size_t{0}, fusion_methods().size()));
+  CAPTURE(method_index);
+
+  const auto input = [](std::initializer_list<const wchar_t*> terms) {
+    std::wstring text;
+    for (const wchar_t* t : terms) text += t;
+    return std::vector<ExprPtr>{deserialize(text)};
+  };
+  const wchar_t* t1 =
+      L" + 4 A{a3;a2}:N-N-N T1{a2;i2}:N-N-N g{i2,i1;a3,a1}:N-S-S";
+  const wchar_t* t2 =
+      L" - 2 A{a3;a2}:N-N-N T1{a2;i2}:N-N-N g{i1,i2;a3,a1}:N-S-S";
+  OptimizeOptions opts = global_options();
+  opts.global->method = fusion_methods()[method_index];
+  opts.global->fuse_permuted_terms = true;
+
+  SECTION("terms that share nothing are fused") {
+    auto roots = input({t1, t2});
+    opts.global->sum_element_cost = 0;
+    const auto report = optimize_jointly(roots, opts);
+    REQUIRE(report.n_fused_groups == 1);
+    REQUIRE(report.n_fusion_moves >= 1);
+    REQUIRE(has_sum_of(roots.front(), L"g"));
+    REQUIRE(report.cost_global < report.cost_standalone);
+  }
+
+  SECTION("the fused terms can be reordered") {
+    auto roots = input({t1, t2, L" + B{i1;a2} C{a2;a3} D{a3;a1}"});
+    opts.reorder = ReorderSum::Reorder;
+    opts.global->sum_element_cost = 0;
+    const auto report = optimize_jointly(roots, opts);
+    REQUIRE(report.n_fused_groups == 1);
+    REQUIRE(has_sum_of(roots.front(), L"g"));
+  }
+
+  SECTION("nothing is fused without the option") {
+    auto roots = input({t1, t2});
+    opts.global->fuse_permuted_terms = false;
+    const auto report = optimize_jointly(roots, opts);
+    REQUIRE(report.n_fused_groups == 0);
+    REQUIRE_FALSE(has_sum_of(roots.front(), L"g"));
+  }
+
+  SECTION("an expensive sum prevents the fusion") {
+    auto roots = input({t1, t2});
+    opts.global->sum_element_cost = 1000000;
+    const auto report = optimize_jointly(roots, opts);
+    REQUIRE(report.n_fused_groups == 0);
+    REQUIRE_FALSE(has_sum_of(roots.front(), L"g"));
+  }
+
+  SECTION("the genetic algorithm is not worse than the descent") {
+    opts.global->sum_element_cost = 0;
+    auto descent_roots = input({t1, t2});
+    opts.global->method = opt::CoordinateDescent{};
+    const auto descent = optimize_jointly(descent_roots, opts);
+    auto genetic_roots = input({t1, t2});
+    opts.global->method = opt::Genetic{.seed = 3};
+    const auto genetic = optimize_jointly(genetic_roots, opts);
+    REQUIRE(genetic.cost_global <= descent.cost_global);
+  }
+
+  SECTION("products that other expressions use as well are not given up") {
+    // T1 g in both orders is needed on its own as well
+    opts.global->sum_element_cost = 0;
+    std::vector<ExprPtr> roots{
+        deserialize(L" + 4 T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"
+                    L" - 2 T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S"),
+        deserialize(L"T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"),
+        deserialize(L"T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S")};
+    const auto report = optimize_jointly(roots, opts);
+    REQUIRE(report.n_fused_groups == 0);
+    REQUIRE_FALSE(has_sum_of(roots.front(), L"g"));
+  }
+}
+
+TEST_CASE("sums of permuted tensors in one product", "[optimize][global]") {
+  using namespace sequant;
+  const std::size_t method_index =
+      GENERATE(range(std::size_t{0}, fusion_methods().size()));
+  CAPTURE(method_index);
+  // Both sums have the same structure but different indices: they must not be
+  // mistaken for each other
+  const ExprPtr original = deserialize(
+      L"(g{i2,i1;a3,a1}:N-S-S - g{i1,i2;a3,a1}:N-S-S)"
+      L" (g{i4,i3;a4,a2}:N-S-S - g{i3,i4;a4,a2}:N-S-S)"
+      L" T1{a1;i3}:N-N-N T2{a2;i2}:N-N-N");
+  for (const bool fuse : {false, true}) {
+    CAPTURE(fuse);
+    std::vector<ExprPtr> roots{original->clone()};
+    OptimizeOptions opts = global_options();
+    opts.global->method = fusion_methods()[method_index];
+    opts.global->fuse_permuted_terms = fuse;
+    optimize_jointly(roots, opts);
+
+    ExprPtr diff = ex<Sum>(ExprPtrList{
+        roots.front()->clone(),
+        ex<Product>(Constant::scalar_type{-1}, ExprPtrList{original->clone()},
+                    Product::Flatten::No)});
+    expand(diff);
+    simplify(diff);
+    REQUIRE(((diff.is<Constant>() && diff.as<Constant>().value() == 0) ||
+             (diff.is<Sum>() && diff.as<Sum>().size() == 0)));
+  }
+}
+
+TEST_CASE("sums that differ by a coefficient are not one sum factor",
+          "[optimize][global]") {
+  using namespace sequant;
+  OptimizeOptions opts = global_options();
+  opts.global->fuse_permuted_terms = true;
+  const auto cost_of = [&](const wchar_t* second_sum) {
+    std::vector<ExprPtr> roots{
+        deserialize(L"(A{a1;a2} + B{a1;a2}) X{a2;i1} Y{i1;i2}"),
+        deserialize(std::wstring(second_sum) + L" X{a2;i1} Y{i1;i2}")};
+    return optimize_jointly(roots, opts).cost_global;
+  };
+  // A - B is as different from A + B as C + D is
+  REQUIRE(cost_of(L"(A{a1;a2} - B{a1;a2})") ==
+          cost_of(L"(C{a1;a2} + D{a1;a2})"));
+}
+
+TEST_CASE("a sum factor is volatile if a tensor in it is",
+          "[optimize][global]") {
+  using namespace sequant;
+  for (const bool fuse : {false, true}) {
+    CAPTURE(fuse);
+    const auto cost_with_volatile = [&](std::wstring_view label) {
+      OptimizeOptions opts = global_options();
+      opts.global->fuse_permuted_terms = fuse;
+      opts.volatile_weight = 10;
+      opts.batch_policy.is_volatile_leaf = [label](const Tensor& t) {
+        return t.label() == label;
+      };
+      std::vector<ExprPtr> roots{
+          deserialize(L"(A{a1;a2} + B{a1;a2}) X{a2;i1} Y{i1;i2}")};
+      return optimize_jointly(roots, opts).cost_global;
+    };
+    // the sum is formed (and contracted) again whenever A changes, and not
+    // when only a tensor outside of it does
+    REQUIRE(cost_with_volatile(L"A") > cost_with_volatile(L"Z"));
+    REQUIRE(cost_with_volatile(L"B") == cost_with_volatile(L"A"));
+  }
+}
+
+TEST_CASE("the sum factor of a fusion is sized by inner_pow",
+          "[optimize][global][osv]") {
+  using namespace sequant;
+  // the integer extent hook must never be asked for a composite index
+  OptimizeOptions opts = global_options();
+  opts.idx_to_extent = [](const Index& ix) -> std::size_t {
+    if (ix.has_proto_indices())
+      throw Exception("integer extent asked for a composite");
+    return 10;
+  };
+  opts.inner_pow = [](const Index&, std::size_t) -> double { return 7.0; };
+  opts.global->fuse_permuted_terms = true;
+  opts.global->sum_element_cost = 0;
+  std::vector<ExprPtr> roots{
+      deserialize(L" + 4 A{a3;a2} T1{a2;i2} g{i2,i1;a3,a1<i1,i2>}"
+                  L" - 2 A{a3;a2} T1{a2;i2} g{i1,i2;a3,a1<i1,i2>}")};
+  const auto report = optimize_jointly(roots, opts);
+  REQUIRE(report.n_terms >= 2);
+}
+
+TEST_CASE("fusion without sharing", "[optimize][global]") {
+  using namespace sequant;
+  const std::size_t method_index =
+      GENERATE(range(std::size_t{0}, fusion_methods().size()));
+  CAPTURE(method_index);
+  // The products T1 g are needed on their own as well, which is no reason to
+  // keep the terms apart if nothing is computed once for several terms
+  std::vector<ExprPtr> roots{
+      deserialize(L" + 4 T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"
+                  L" - 2 T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S"),
+      deserialize(L"T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"),
+      deserialize(L"T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S")};
+  OptimizeOptions opts = global_options();
+  opts.global->method = fusion_methods()[method_index];
+  opts.global->fuse_permuted_terms = true;
+  opts.global->sum_element_cost = 0;
+  opts.global->share_subexpressions = false;
+  const auto report = optimize_jointly(roots, opts);
+  REQUIRE(report.n_fused_groups == 1);
+  REQUIRE(has_sum_of(roots.front(), L"g"));
+}
+
+TEST_CASE("progressive freezing", "[optimize][global]") {
+  using namespace sequant;
+
+  // The example of Hartono et al.: v = c a d can be factorized as (c a) d or
+  // c (a d) at the same cost. Only (c a) is shared with w = c a e (which on its
+  // own prefers (a e)), so v (the more expensive term, fixed first) has to
+  // choose (c a), and w then uses it.
+  for (const bool reversed : {false, true}) {
+    std::vector<ExprPtr> roots;
+    if (!reversed) {
+      roots = {deserialize(L"C{i1;a1} A{a1;a2} D{a2;i2}"),
+               deserialize(L"C{i1;a1} A{a1;a2} E{a2;a3}")};
+    } else {
+      roots = {deserialize(L"E{a2;a3} A{a1;a2} C{i1;a1}"),
+               deserialize(L"D{a2;i2} A{a1;a2} C{i1;a1}")};
+    }
+    OptimizeOptions opts = global_options();
+    opts.idx_to_extent = [](const Index& ix) -> std::size_t {
+      const auto label = ix.label();
+      if (label == L"a3") return 5;
+      return label.front() == L'i' ? 10 : 50;
+    };
+    opts.global->method = opt::ProgressiveFreeze{};
+    const opt::GlobalOptimizationReport report = optimize_jointly(roots, opts);
+    REQUIRE(report.n_terms == 2);
+    REQUIRE(report.iterations == 2);
+    // both use the shared block; the cheap alternative (a d) is not taken
+    for (const auto& r : roots) REQUIRE(has_block(r, L"C", L"A"));
+    REQUIRE(!has_block(roots[reversed ? 1 : 0], L"A", L"D"));
+  }
+}
+
+TEST_CASE("block moves of subnetworks that no term computes",
+          "[optimize][global]") {
+  using namespace sequant;
+
+  // Alone, each term is cheapest as (A B) C and (D B) C, respectively
+  // (1600 against 1800 operations). Sharing B C costs 1000 + 800 + 800
+  // operations in total, less than the 3200 of the two terms on their own, but
+  // no single term gains by switching, and none computes B C to begin with.
+  const auto run = [](opt::BlockMoveOptions::Subnetworks subnetworks) {
+    std::vector<ExprPtr> roots{deserialize(L"A{i1;a1} B{a1;a2} C{a2;i2}"),
+                               deserialize(L"D{i3;a1} B{a1;a2} C{a2;i2}")};
+    OptimizeOptions opts = global_options();
+    opts.objective_function = ObjectiveFunction::DenseFLOPs;
+    opts.idx_to_extent = [](const Index& ix) -> std::size_t {
+      const auto label = ix.label();
+      return label == L"i1" || label == L"i3" ? 8 : 10;
+    };
+    opt::CoordinateDescent method;
+    method.block_move_options.subnetworks = subnetworks;
+    opts.global->method = method;
+    optimize_jointly(roots, opts);
+    return std::pair{has_block(roots[0], L"B", L"C"),
+                     has_block(roots[1], L"B", L"C")};
+  };
+
+  REQUIRE(run(opt::BlockMoveOptions::Subnetworks::AlreadyComputed) ==
+          std::pair{false, false});
+  REQUIRE(run(opt::BlockMoveOptions::Subnetworks::AllShared) ==
+          std::pair{true, true});
+}
+
+TEST_CASE("simulated annealing", "[optimize][global]") {
+  using namespace sequant;
+
+  const auto run = [](std::optional<std::uint64_t> seed) {
+    std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                               deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
+                               deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
+    OptimizeOptions opts = global_options();
+    opts.global->method =
+        opt::CoordinateDescent{.temperature = 10.0, .seed = seed};
+    return optimize_jointly(roots, opts);
+  };
+
+  const auto first = run(7);
+  const auto second = run(7);
+  REQUIRE(first.seed == 7);
+  REQUIRE(first.cost_global == second.cost_global);
+  REQUIRE(first.cost_global <= first.cost_standalone);
+  OptimizeOptions bad = global_options();
+  opt::CoordinateDescent cold;
+  cold.temperature = 0.0;
+  bad.global->method = cold;
+  std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};
+  REQUIRE_THROWS_AS(optimize_jointly(roots, bad), sequant::Exception);
+  opt::CoordinateDescent heating;
+  heating.temperature = 10.0;
+  heating.cooling = 1.5;
+  bad.global->method = heating;
+  REQUIRE_THROWS_AS(optimize_jointly(roots, bad), sequant::Exception);
+  // without a seed a random one is drawn (and reported)
+  REQUIRE(run(std::nullopt).seed != 0);
+}
+
+TEST_CASE("genetic algorithm", "[optimize][global]") {
+  using namespace sequant;
+
+  const auto run = [](std::uint64_t seed) {
+    std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                               deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
+                               deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
+    opt::Genetic method;
+    method.population = 6;
+    method.generations = 5;
+    method.seed = seed;
+    OptimizeOptions opts = global_options();
+    opts.global->method = method;
+    auto report = optimize_jointly(roots, opts);
+    REQUIRE(roots.size() == 3);
+    return report;
+  };
+  const auto first = run(3);
+  REQUIRE(first.seed == 3);
+  REQUIRE(first.cost_global <= first.cost_standalone);
+  REQUIRE(first.cost_global == run(3).cost_global);
+
+  // the best state survives even if all others are exchanged
+  for (std::uint64_t seed : {1, 2, 3}) {
+    std::vector<ExprPtr> exchanged{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                                   deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
+                                   deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
+    opt::Genetic all_exchanged;
+    all_exchanged.population = 4;
+    all_exchanged.generations = 4;
+    all_exchanged.exchange = 100;
+    all_exchanged.seed = seed;
+    OptimizeOptions options = global_options();
+    options.global->method = all_exchanged;
+    const auto report = optimize_jointly(exchanged, options);
+    REQUIRE(report.cost_global <= report.cost_standalone);
+  }
+
+  OptimizeOptions bad = global_options();
+  opt::Genetic method;
+  method.population = 1;
+  bad.global->method = method;
+  std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};
+  REQUIRE_THROWS_AS(optimize_jointly(roots, bad), sequant::Exception);
+}
+
+TEST_CASE("global optimization through optimize()", "[optimize][global]") {
+  using namespace sequant;
+
+  const std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                                   deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}")};
+  const auto inputs = as_results(roots);
+
+  SECTION("heads are kept and the input is left alone") {
+    auto copies = as_results(roots);
+    const auto results = optimize(copies, global_options());
+    REQUIRE(results.size() == inputs.size());
+    for (std::size_t i = 0; i < results.size(); ++i) {
+      REQUIRE(results[i].result_as_tensor() == inputs[i].result_as_tensor());
+      REQUIRE(*copies[i].expression() == *inputs[i].expression());
+      REQUIRE(results[i].expression().get() != copies[i].expression().get());
+    }
+  }
+
+  SECTION("without global, every expression is optimized on its own") {
+    const OptimizeOptions opts{};
+    const auto optimized = optimize_result(as_results(roots), opts);
+    REQUIRE_FALSE(optimized.global.has_value());
+    for (std::size_t i = 0; i < roots.size(); ++i)
+      REQUIRE(*optimized.results[i].expression() ==
+              *test::optimize_headless(roots[i]->clone(), opts));
+  }
+
+  SECTION("single expressions") {
+    const auto from_expr =
+        test::optimize_result_headless(roots[0], global_options());
+    REQUIRE(from_expr.global.value().n_terms == 1);
+    const auto from_result = optimize_result(inputs[0], global_options());
+    REQUIRE(from_result.global.value().n_terms == 1);
+    REQUIRE(*from_result.expr == *from_expr.expr);
+    REQUIRE_FALSE(optimize_result(inputs[0]).global.has_value());
+  }
+
+  SECTION("options that are not supported are rejected") {
+    OptimizeOptions opts = global_options();
+    opts.term_batch_axes =
+        std::make_shared<decltype(opts.term_batch_axes)::element_type>();
+    REQUIRE_THROWS_AS(optimize_result(as_results(roots), opts),
+                      sequant::Exception);
+    opts = global_options();
+    opt::schedule::RecordSession recording("R");
+    opts.recording = &recording;
+    REQUIRE_THROWS_AS(optimize_result(as_results(roots), opts),
+                      sequant::Exception);
+  }
+
+  SECTION("the summands are reordered on request") {
+    // the summands that share an intermediate are not adjacent in the input
+    const ExprPtr sum = deserialize(
+        L"A{a1;a2} B{a2;a3} C{a3;a4} + E{a1;a2} F{a2;a3} G{a3;a4}"
+        L" + D{a1;a2} B{a2;a3} C{a3;a4}");
+    OptimizeOptions opts = global_options();
+    const auto unordered = test::optimize_headless(sum->clone(), opts);
+    opts.reorder = ReorderSum::Reorder;
+    const auto ordered = test::optimize_headless(sum->clone(), opts);
+    REQUIRE(*ordered == *ex<Sum>(opt::reorder(unordered->as<Sum>())));
+    REQUIRE_FALSE(*ordered == *unordered);
+  }
+}
+
+TEST_CASE("sums that differ only in the order of their slots",
+          "[optimize][global]") {
+  using namespace sequant;
+  // The second sum is the first one with the opposite sign; both have the same
+  // placeholder indices up to the order of the slots
+  const ExprPtr original = deserialize(
+      L"C{i1;i2}:N-S-S (A{a1;a2}:N-S-S - A{a2;a1}:N-S-S)"
+      L" (A{a2;a1}:N-S-S - A{a1;a2}:N-S-S)");
+  std::vector<ExprPtr> roots{original->clone()};
+  optimize_jointly(roots);
+
+  const auto contains = [](const auto& self, const ExprPtr& expr,
+                           const ExprPtr& sought) -> bool {
+    if (*expr == *sought) return true;
+    if (expr.is<Product>() || expr.is<Sum>())
+      for (const auto& f : *expr)
+        if (self(self, f, sought)) return true;
+    return false;
+  };
+  for (const auto& sum : original.as<Product>().factors())
+    if (sum.is<Sum>()) REQUIRE(contains(contains, roots.front(), sum));
+}
+
+TEST_CASE("global optimization needs the external indices of every root",
+          "[optimize][global][externals]") {
+  using namespace sequant;
+  if (assert_behavior() == AssertBehavior::Abort) return;
+
+  std::vector<ExprPtr> roots{deserialize(L"A{a1;i1} B{i1;a2} C{a2;i2}")};
+  REQUIRE_THROWS_AS(opt::detail::global::optimize_jointly(
+                        roots, global_options(), /* externals = */ {}),
+                    Exception);
+}
+
+TEST_CASE("global optimization takes the external indices from the heads",
+          "[optimize][global][externals]") {
+  using namespace sequant;
+
+  // a_5 occurs on A and B, and the heads keep it (see test_optimize.cpp)
+  OptimizeOptions opts = global_options();
+  opts.idx_to_extent = [](const Index& ix) -> std::size_t {
+    return ix.label() == L"i_2" ? 3 : 30;
+  };
+  auto result = deserialize<ResultExpr>(
+      L"R{i1;i4;a5} = A{i1;i2;a5} B{i2;i3;a5} C{i3;i4}");
+  const auto first_pair_is = [](const ExprPtr& expr, std::wstring_view x,
+                                std::wstring_view y) {
+    for (const ExprPtr& f : expr.as<Product>().factors())
+      if (f.is<Product>()) {
+        const auto& pair = f.as<Product>().factors();
+        return pair.size() == 2 && pair[0].as<Tensor>().label() == x &&
+               pair[1].as<Tensor>().label() == y;
+      }
+    return false;
+  };
+
+  SECTION("a product") {
+    REQUIRE(first_pair_is(
+        test::optimize_result_headless(result.expression(), opts).expr, L"A",
+        L"B"));
+    const auto optimized = optimize_result({result, result}, opts);
+    for (const ResultExpr& r : optimized.results)
+      REQUIRE(first_pair_is(r.expression(), L"B", L"C"));
+  }
+
+  SECTION("a sum factor that uses the index twice in a summand") {
+    auto mixed = deserialize<ResultExpr>(
+        L"R{i1;i4;a5} = (A{i1;i2;a5} B{i2;i3;a5} + D{i1;i3;a5}) C{i3;i4}");
+    const auto optimized = optimize(mixed.clone(), opts).expression();
+    REQUIRE(count_tensors(optimized) == count_tensors(mixed.expression()));
+    REQUIRE(optimized.is<Product>());
+    REQUIRE(optimized.as<Product>().factors().size() == 2);
+  }
+
+  SECTION("a sum of permuted tensors that uses an external index twice") {
+    // i1 is open in the head and used twice by every summand
+    auto permuted = deserialize<ResultExpr>(
+        L"R{i1;a1} = (A{i1,i2;i1} + A{i2,i1;i1}) C{a1;i2}");
+    const auto optimized = optimize(permuted.clone(), opts).expression();
+    REQUIRE(count_tensors(optimized) == count_tensors(permuted.expression()));
+  }
+}
+
+namespace {
+
+/// A tree of a chain X0 X1 ... of matrices: what it computes, and the cost of
+/// its contractions by that
+struct ChainTree {
+  std::wstring id;
+  std::map<std::wstring, std::size_t> nodes;
+};
+
+/// All trees over the consecutive matrices [\p begin, \p end) of a chain
+/// without outer products. \p labels are those of the matrices, matrix k
+/// connects the dimensions \p dims[k] and \p dims[k+1]
+std::vector<ChainTree> chain_trees(const std::wstring& labels,
+                                   const std::vector<std::size_t>& dims,
+                                   std::size_t begin, std::size_t end) {
+  if (end - begin == 1) return {{labels.substr(begin, 1), {}}};
+  std::vector<ChainTree> result;
+  for (std::size_t mid = begin + 1; mid < end; ++mid)
+    for (const ChainTree& l : chain_trees(labels, dims, begin, mid))
+      for (const ChainTree& r : chain_trees(labels, dims, mid, end)) {
+        ChainTree tree{L"(" + l.id + r.id + L")", l.nodes};
+        tree.nodes.insert(r.nodes.begin(), r.nodes.end());
+        tree.nodes[tree.id] = dims[begin] * dims[mid] * dims[end];
+        result.push_back(std::move(tree));
+      }
+  return result;
+}
+
+/// The least cost of the distinct contractions of the chains \p terms
+std::size_t brute_force(const std::vector<std::wstring>& terms,
+                        const std::vector<std::size_t>& dims) {
+  std::vector<std::vector<ChainTree>> trees;
+  for (const auto& t : terms)
+    trees.push_back(chain_trees(t, dims, 0, t.size()));
+  std::size_t best = std::numeric_limits<std::size_t>::max();
+  std::map<std::wstring, std::size_t> nodes;
+  const std::function<void(std::size_t)> visit = [&](std::size_t k) {
+    if (k == trees.size()) {
+      std::size_t sum = 0;
+      for (const auto& [id, cost] : nodes) sum += cost;
+      best = std::min(best, sum);
+      return;
+    }
+    const auto saved = nodes;
+    for (const ChainTree& tree : trees[k]) {
+      nodes.insert(tree.nodes.begin(), tree.nodes.end());
+      visit(k + 1);
+      nodes = saved;
+    }
+  };
+  visit(0);
+  return best;
+}
+
+}  // namespace
+
+TEST_CASE("options of the genetic algorithm", "[optimize][global]") {
+  using namespace sequant;
+  using Genetic = opt::Genetic;
+
+  const auto run = [](const Genetic& method) {
+    std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
+                               deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
+                               deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
+    OptimizeOptions opts = global_options();
+    opts.global->method = method;
+    const auto report = optimize_jointly(roots, opts);
+    REQUIRE(report.cost_global <= report.cost_standalone);
+    return report;
+  };
+
+  Genetic method{.seed = 2};
+  method.crossover = Genetic::Crossover::Uniform;
+  for (const auto moves :
+       {Genetic::LocalSearchMoves::Terms, Genetic::LocalSearchMoves::Shared}) {
+    method.local_search_moves = moves;
+    method.local_search = 100;
+    method.block_mutation = 100;
+    method.min_mutation = 100;
+    method.tournament = 1;
+    run(method);
+  }
+
+  // without improvement the search stops after the restarts
+  method = {.generations = 1000, .seed = 2};
+  method.patience = 3;
+  method.restarts = 1;
+  REQUIRE(run(method).generations < 20);
+  method.patience = 0;
+  method.generations = 30;
+  REQUIRE(run(method).generations == 30);
+  method.time_limit = 1e-9;
+  REQUIRE(run(method).generations == 0);
+
+  const std::vector<Genetic> invalid{
+      Genetic{.tournament = 0}, Genetic{.local_search = 101},
+      Genetic{.time_limit = 0.0},
+      Genetic{.initial_states = {.sequential = false,
+                                 .coordinate_descent = false,
+                                 .progressive_freeze = false}}};
+  for (const Genetic& bad : invalid)
+    REQUIRE_THROWS_AS(run(bad), sequant::Exception);
+}
+
+TEST_CASE("candidate spaces of the genetic algorithm", "[optimize][global]") {
+  using namespace sequant;
+  using Candidates = opt::Genetic::Candidates;
+
+  SECTION("All holds every tree") {
+    const std::vector<std::pair<std::wstring, std::size_t>> cases{
+        {L"A{a1;a2} B{a2;a3} C{a3;i1}", 3},
+        {L"A{a1;a2} B{a2;a3} C{a3;a4} D{a4;i1}", 15},
+        {L"A{a1;a2} B{a2;a3} C{a3;a4} D{a4;a5} E{a5;i1}", 105}};
+    for (const auto& [input, n_trees] : cases) {
+      std::vector<ExprPtr> roots{deserialize(input)};
+      OptimizeOptions opts = global_options();
+      opts.prune_outer_products = false;
+      opts.global->method = opt::Genetic{
+          .candidates = Candidates::All, .generations = 1, .seed = 1};
+      REQUIRE(optimize_jointly(roots, opts).n_candidates == n_trees);
+    }
+  }
+
+  SECTION("an intermediate that one term computes twice is paid for once") {
+    // without sharing between terms, both occurrences of A B still are one
+    std::vector<ExprPtr> roots{
+        deserialize(L"A{i1;a1} B{a1;i2} A{i2;a2} B{a2;i3}")};
+    for (const auto space : {Candidates::Blocks, Candidates::Beam,
+                             Candidates::Dominant, Candidates::All}) {
+      std::vector<ExprPtr> descent{roots[0]->clone()};
+      std::vector<ExprPtr> genetic{roots[0]->clone()};
+      OptimizeOptions opts = global_options();
+      opts.global->share_subexpressions = false;
+      // small occupied and large virtual: (A B) (A B) is the optimum
+      opts.idx_to_extent = [](const Index& i) -> std::size_t {
+        return i.space() == Index(L"a1").space() ? 20 : 2;
+      };
+      const auto expected = optimize_jointly(descent, opts).cost_global;
+      opts.global->method = opt::Genetic{.candidates = space, .seed = 1};
+      REQUIRE(optimize_jointly(genetic, opts).cost_global <= expected);
+    }
+  }
+
+  SECTION("too many candidates") {
+    std::vector<ExprPtr> roots{
+        deserialize(L"A{a1;a2} B{a2;a3} C{a3;a4} D{a4;i1}")};
+    OptimizeOptions opts = global_options();
+    opts.global->method = opt::Genetic{.candidates = Candidates::All,
+                                       .max_candidates_per_term = 2};
+    REQUIRE_THROWS_AS(optimize_jointly(roots, opts), sequant::Exception);
+    opts.global->method = opt::Genetic{.candidates = Candidates::Beam,
+                                       .max_candidates_per_term = 2};
+    REQUIRE_NOTHROW(optimize_jointly(roots, opts));
+    // a candidate of each of two terms is one too many
+    roots.push_back(deserialize(L"A{a1;a2} B{a2;a3} E{a3;i1}"));
+    opts.global->method = opt::Genetic{.max_candidates_total = 1};
+    REQUIRE_THROWS_AS(optimize_jointly(roots, opts), sequant::Exception);
+  }
+
+  SECTION("the optimum of random matrix chains is found") {
+    // X{k} of chain position k is one of two tensors
+    const std::vector<std::wstring> positions{L"AE", L"BF", L"CG", L"DH"};
+    const std::vector<std::wstring> indices{L"a1", L"i2", L"a3", L"i4", L"a5"};
+    std::mt19937 rng(7);
+    const std::vector<std::size_t> sizes{2, 3, 5, 11, 17, 41};
+    // trials in which the coordinate descent does not find the optimum
+    int descent_missed = 0;
+    for (int trial = 0; trial < 20; ++trial) {
+      // distinct extents, so that contraction orders differ in cost
+      std::vector<std::size_t> dims;
+      for (std::size_t k = 0; k < indices.size(); ++k)
+        dims.push_back(sizes[rng() % sizes.size()]);
+      const auto extent = [&](const Index& i) -> std::size_t {
+        for (std::size_t k = 0; k < indices.size(); ++k)
+          if (Index(indices[k]) == i) return dims[k];
+        return 1;
+      };
+      std::vector<std::wstring> terms;
+      std::vector<std::wstring> inputs;
+      for (int t = 0; t < 5; ++t) {
+        std::wstring term, input;
+        for (std::size_t k = 0; k < positions.size(); ++k) {
+          term += positions[k][rng() % 2];
+          input += std::wstring(1, term.back()) + L"{" + indices[k] + L";" +
+                   indices[k + 1] + L"} ";
+        }
+        terms.push_back(term);
+        inputs.push_back(input);
+      }
+      CAPTURE(trial, inputs);
+      const std::size_t best = brute_force(terms, dims);
+      {
+        std::vector<ExprPtr> roots;
+        for (const auto& input : inputs) roots.push_back(deserialize(input));
+        OptimizeOptions opts = global_options();
+        opts.idx_to_extent = extent;
+        const auto report = optimize_jointly(roots, opts);
+        if (report.cost_global.convert_to<std::size_t>() > best)
+          ++descent_missed;
+      }
+      for (const Candidates space : {Candidates::Dominant, Candidates::All,
+                                     Candidates::Blocks, Candidates::Beam}) {
+        CAPTURE(static_cast<int>(space));
+        std::vector<ExprPtr> roots;
+        for (const auto& input : inputs) roots.push_back(deserialize(input));
+        OptimizeOptions opts = global_options();
+        opts.idx_to_extent = extent;
+        opts.global->method = opt::Genetic{.candidates = space, .seed = 1};
+        const auto report = optimize_jointly(roots, opts);
+        const auto cost = report.cost_global.convert_to<std::size_t>();
+        if (space == Candidates::Dominant || space == Candidates::All)
+          REQUIRE(cost == best);
+        else
+          REQUIRE(cost >= best);
+      }
+      // the search itself finds the optimum, without the help of the other
+      // optimizers
+      std::vector<ExprPtr> roots;
+      for (const auto& input : inputs) roots.push_back(deserialize(input));
+      OptimizeOptions opts = global_options();
+      opts.idx_to_extent = extent;
+      opts.global->method =
+          opt::Genetic{.initial_states = {.coordinate_descent = false,
+                                          .progressive_freeze = false},
+                       .polish = false,
+                       .seed = 1};
+      const auto report = optimize_jointly(roots, opts);
+      REQUIRE(report.cost_global.convert_to<std::size_t>() == best);
+    }
+    REQUIRE(descent_missed > 0);
+  }
+}
+
+TEST_CASE("alternatives from a sum rewriter", "[optimize][global]") {
+  using namespace sequant;
+  const std::vector<opt::GlobalMethod> methods{
+      opt::CoordinateDescent{}, opt::ProgressiveFreeze{},
+      opt::Genetic{.seed = 1},
+      // only the genetic operators can select anything here
+      opt::Genetic{.initial_states = {.coordinate_descent = false,
+                                      .progressive_freeze = false},
+                   .polish = false,
+                   .seed = 1}};
+  struct Case {
+    std::wstring input;
+    std::size_t n_selected;
+  };
+  const std::vector<Case> cases{
+      // one common factor
+      {L"A{a1;a3} B{a3;a2} + A{a1;a3} C{a3;a2}", 1},
+      // two factorizations of the first summand that exclude each other
+      {L"A{a1;a3} B{a3;a2} + A{a1;a3} C{a3;a2} + D{a1;a3} B{a3;a2}", 1},
+      // a common factor inside the sum of a factorization
+      {L"A{a1;a3} B{a3;a4} C{a4;a2} + A{a1;a3} B{a3;a4} D{a4;a2}", 2}};
+  for (const auto& [input, n_selected] : cases)
+    for (const auto& method : methods) {
+      CAPTURE(toUtf8(input), method.index());
+      const ExprPtr expr = deserialize(input);
+      std::vector<ExprPtr> without{expr->clone()}, with{expr->clone()};
+      OptimizeOptions opts = global_options();
+      opts.idx_to_extent = [](const Index&) -> std::size_t { return 100; };
+      opts.global->method = method;
+      opts.global->sum_element_cost = 1;
+      // a source without proposals: the same costs are counted as below
+      opts.global->rewrite_sum = [](const ExprPtr&, const IndexSet&) {
+        return std::vector<opt::SumAlternative>{};
+      };
+      const auto before = optimize_jointly(without, opts);
+      opts.global->rewrite_sum = factor_pairs;
+      const auto after = optimize_jointly(with, opts);
+      REQUIRE(after.cost_global < before.cost_global);
+      // the nested one may or may not be worth selecting with the outer one
+      REQUIRE(after.n_fused_groups >= 1);
+      REQUIRE(after.n_fused_groups <= n_selected);
+      ExprPtr difference = with[0] - expr->clone();
+      expand(difference);
+      simplify(difference);
+      REQUIRE(difference == ex<Constant>(0));
+    }
+}
+
+TEST_CASE("alternatives that cannot be applied are rejected",
+          "[optimize][global]") {
+  using namespace sequant;
+  const ExprPtr expr = deserialize(L"A{a1;a3} B{a3;a2} + C{a1;a2}");
+  const ExprPtr replacement = deserialize(L"A{a1;a3} B{a3;a2}");
+  // no summand, one that is not there, one that is a bare tensor, no product
+  for (const opt::SumAlternative& bad :
+       {opt::SumAlternative{{}, replacement},
+        opt::SumAlternative{{2}, replacement},
+        opt::SumAlternative{{1}, replacement},
+        opt::SumAlternative{{0}, deserialize(L"C{a1;a2}")}}) {
+    std::vector<ExprPtr> roots{expr->clone()};
+    OptimizeOptions opts = global_options();
+    opts.global->rewrite_sum = [&bad](const ExprPtr&, const IndexSet&) {
+      return std::vector<opt::SumAlternative>{bad};
+    };
+    REQUIRE_THROWS_AS(optimize_jointly(roots, opts), sequant::Exception);
+  }
+}
+
+TEST_CASE("a sum is charged for the summands that are formed",
+          "[optimize][global]") {
+  using namespace sequant;
+  const std::vector<opt::GlobalMethod> methods{opt::CoordinateDescent{},
+                                               opt::ProgressiveFreeze{},
+                                               opt::Genetic{.seed = 1}};
+  // with extents of 100 and the default sum_element_cost of 16
+  struct Case {
+    std::wstring input;
+    opt::SumRewriter rewrite;
+    sequant::intmax_t cost;
+  };
+  const std::vector<Case> cases{
+      // A (B (C + D)): two contractions and only the inner sum is formed
+      {L"A{a1;a3} B{a3;a4} C{a4;a2} + A{a1;a3} B{a3;a4} D{a4;a2}", factor_pairs,
+       2'640'000},
+      // a sum in a term that has nothing to re-factorize is formed too
+      {L"1/2 (A{a1;a3} B{a3;a2} + C{a1;a3} D{a3;a2})",
+       [](const ExprPtr&, const IndexSet&) {
+         return std::vector<opt::SumAlternative>{};
+       },
+       2'640'000}};
+  for (const auto& [input, rewrite, cost] : cases)
+    for (const auto& method : methods) {
+      CAPTURE(toUtf8(input), method.index());
+      std::vector<ExprPtr> roots{deserialize(input)};
+      OptimizeOptions opts = global_options();
+      opts.idx_to_extent = [](const Index&) -> std::size_t { return 100; };
+      opts.global->method = method;
+      opts.global->rewrite_sum = rewrite;
+      REQUIRE(optimize_jointly(roots, opts).cost_global == cost);
+    }
+}

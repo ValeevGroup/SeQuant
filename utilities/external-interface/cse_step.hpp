@@ -2,6 +2,7 @@
 #define SEQUANT_EXTERNAL_INTERFACE_CSESTEP_HPP
 
 #include "execution_context.hpp"
+#include "merge_inputs.hpp"
 #include "processing_data.hpp"
 #include "processing_step.hpp"
 
@@ -14,6 +15,13 @@
 #include <vector>
 
 namespace sequant::util::extint {
+
+/// Settings of the cse step that are independent of how inputs are grouped
+struct CSESettings {
+  std::size_t min_usage = 2;
+  /// Look for common subexpressions inside intermediates too
+  bool nested = true;
+};
 
 class CSEStep : public OneByOneProcessingStep<ExportTreeData, true,
                                               InputAccess::WorkingCopy> {
@@ -35,9 +43,8 @@ class CSEStep : public OneByOneProcessingStep<ExportTreeData, true,
   bool alias_unchanged_inputs() const override;
 
  private:
-  bool merge_all_ = false;
-  std::vector<std::vector<std::string>> merge_groups_;
-  std::size_t min_usage_ = 2;
+  MergeInputs merge_;
+  CSESettings settings_;
 };
 
 }  // namespace sequant::util::extint

@@ -89,7 +89,8 @@ Two different questions are easy to conflate here, and are handled in two differ
   ``FullBinaryNode``/``EvalExpr`` tree shape export uses, and is meant to run *before* a tree ever reaches ``export_groups()``.
   ``utilities/external-interface/cse_step.cpp`` is the reference driver, running CSE as its own pipeline step ahead of the export step,
   filtered to subexpressions worth materializing (at least two tensors, so trivial subexpressions such as symmetrization terms are left
-  alone).
+  alone). By default the search is repeated until nothing new is found (``CSEOptions::nested``), so that a subexpression that is shared by the
+  definitions of several intermediates becomes an intermediate itself; the definitions are ordered such that every one precedes its uses.
 
 This is the precise scope of the "intermediate-reuse logic ... handled once, centrally" statement in the user guide: bookkeeping around
 already-decided intermediates, not the decision of which intermediates to introduce in the first place.
@@ -147,3 +148,22 @@ every registered generator, each fixture pairing a SeQuant expression with one e
 ``tests/unit/test_export_python.cpp`` covers the Python/NumPy/PyTorch backends. For a full real-world example of assembling
 ``ExpressionGroup``\ s, a ``Context``, and a (possibly ``GenerationOptimizer``-wrapped) ``Generator`` end to end — including running CSE
 as a preceding pipeline step — see ``utilities/external-interface/export_step.cpp``.
+
+Sums as contraction operands
+----------------------------
+
+A generator that can write a sum of scaled tensors as an operand of a contraction reports the largest supported number of terms via
+``Generator::max_inline_sum_terms()`` (default 0: unsupported). If it is non-zero, ``GenerationOptimizer`` replaces an intermediate that merely
+accumulates such a sum and is consumed by exactly one contraction by the sum itself, avoiding the intermediate and its memory traffic. The ITF
+generator enables this via ``ItfContext::set_inline_sum_terms()``.
+
+Batching over contracted indices
+--------------------------------
+
+``ExportContext::contracted_batch_indices()`` names indices of an expression that are summed over inside its contractions. A backend that
+supports it (ITF) wraps the computation of such an expression into a loop over them: the result is allocated before and stored after the loop,
+and the contributions of the iterations are accumulated in it, so that intermediates that contain the index only exist in slices. Different
+slices of one tensor are distinguished by ``distinguish_tensor_uses_by`` in the export tree. Which expressions to batch over which index is a
+separate question that ``select_contracted_batch_indices()`` (``SeQuant/core/export/contracted_batching.hpp``) answers from an estimate of the peak
+memory of every expression, by one of three criteria (absolute intermediate size, size relative to the median or mean tensor, or the gap in the
+sorted peaks); the ``batch_contracted_indices`` step of the external interface is a thin wrapper around it.

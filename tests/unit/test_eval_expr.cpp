@@ -659,6 +659,21 @@ TEST_CASE("a Sum factor places the proto-indices of its slots",
         product(L"i2", L"i1")->hash_value());
 }
 
+TEST_CASE("a Sum factor of bra-ket symmetric tensors in a product",
+          "[eval][binarize]") {
+  using namespace sequant;
+
+  // g is bra-ket symmetric, so its leaf is stored in either orientation. The
+  // Sum factor must be orientable either way: i2 pairs its bra slot with the
+  // ket slot of T1 in one orientation
+  auto const expr = deserialize(
+      L"A{a3;a2}:N-N-N T1{a2;i2}:N-N-N"
+      L" (4 g{i2,i1;a3,a1}:N-S-S - 2 g{i1,i2;a3,a1}:N-S-S)");
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  REQUIRE_NOTHROW(binarize(expr));
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+}
+
 TEST_CASE("proto-index-liveness", "[eval]") {
   using namespace sequant;
 

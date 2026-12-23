@@ -1,7 +1,10 @@
 #include "optimization_step.hpp"
+#include "merge_inputs.hpp"
 #include "processing_data.hpp"
 #include "processing_step_factory.hpp"
 #include "utils.hpp"
+
+#include <range/v3/view/concat.hpp>
 
 #include <SeQuant/core/eval/eval_expr.hpp>
 #include <SeQuant/core/eval/eval_node_compare.hpp>
@@ -19,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <iostream>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -36,6 +40,119 @@ std::string OptimizationStep::kind() const { return "optimize"; }
 bool OptimizationStep::accepts_options() const { return true; }
 
 bool OptimizationStep::requires_options() const { return false; }
+
+namespace {
+
+/// The value of \p v that is named by \p names, the alternatives of the option
+/// \p what
+template <typename Enum, std::size_t N>
+Enum parse_enum(const nlohmann::json &v,
+                const std::pair<const char *, Enum> (&names)[N],
+                const std::string &what) {
+  std::string expected;
+  for (const auto &[text, value] : names) {
+    if (v.is_string() && v.get<std::string>() == text) return value;
+    expected += std::string(expected.empty() ? "'" : ", '") + text + "'";
+  }
+  throw Exception(what + " must be one of " + expected);
+}
+
+opt::Genetic parse_genetic(const nlohmann::json &options,
+                           const std::string &name) {
+  using Genetic = opt::Genetic;
+  static constexpr std::pair<const char *, std::size_t Genetic::*> counts[] = {
+      {"max_blocks", &Genetic::max_blocks},
+      {"max_candidates_per_term", &Genetic::max_candidates_per_term},
+      {"max_candidates_total", &Genetic::max_candidates_total},
+      {"genes_per_mutation", &Genetic::genes_per_mutation},
+      {"patience", &Genetic::patience},
+      {"restarts", &Genetic::restarts}};
+  static constexpr std::pair<const char *, std::size_t Genetic::*>
+      positive_counts[] = {{"beam_width", &Genetic::beam_width},
+                           {"population", &Genetic::population},
+                           {"generations", &Genetic::generations},
+                           {"reproduction", &Genetic::reproduction},
+                           {"tournament", &Genetic::tournament}};
+  static constexpr std::pair<const char *, double Genetic::*> percentages[] = {
+      {"mutation", &Genetic::mutation},
+      {"min_mutation", &Genetic::min_mutation},
+      {"exchange", &Genetic::exchange},
+      {"block_mutation", &Genetic::block_mutation},
+      {"local_search", &Genetic::local_search}};
+  static constexpr std::pair<const char *, Genetic::Candidates> spaces[] = {
+      {"blocks", Genetic::Candidates::Blocks},
+      {"beam", Genetic::Candidates::Beam},
+      {"dominant", Genetic::Candidates::Dominant},
+      {"all", Genetic::Candidates::All}};
+  static constexpr std::pair<const char *, Genetic::Crossover> crossovers[] = {
+      {"uniform", Genetic::Crossover::Uniform},
+      {"linked", Genetic::Crossover::Linked}};
+  static constexpr std::pair<const char *, Genetic::LocalSearchMoves> moves[] =
+      {{"terms", Genetic::LocalSearchMoves::Terms},
+       {"shared", Genetic::LocalSearchMoves::Shared},
+       {"both", Genetic::LocalSearchMoves::Both}};
+
+  Genetic method;
+  for (const auto &[k, v] : options.items()) {
+    const std::string what =
+        "Option '" + k + "' of method 'genetic' for " + name;
+    const auto named = [&k](const auto &option) { return k == option.first; };
+    if (auto it = std::ranges::find_if(counts, named); it != std::end(counts)) {
+      if (!v.is_number_unsigned())
+        throw Exception(what + " must be an unsigned integer");
+      method.*it->second = v.get<std::size_t>();
+    } else if (auto it = std::ranges::find_if(positive_counts, named);
+               it != std::end(positive_counts)) {
+      if (!v.is_number_unsigned() || v.get<std::size_t>() == 0)
+        throw Exception(what + " must be a positive integer");
+      method.*it->second = v.get<std::size_t>();
+      if (k == "population" && method.population < 2)
+        throw Exception(what + " must be at least 2");
+    } else if (auto it = std::ranges::find_if(percentages, named);
+               it != std::end(percentages)) {
+      if (!v.is_number() || v.get<double>() < 0 || v.get<double>() > 100)
+        throw Exception(what + " must be a percentage between 0 and 100");
+      method.*it->second = v.get<double>();
+    } else if (k == "candidates") {
+      method.candidates = parse_enum(v, spaces, what);
+    } else if (k == "crossover") {
+      method.crossover = parse_enum(v, crossovers, what);
+    } else if (k == "local_search_moves") {
+      method.local_search_moves = parse_enum(v, moves, what);
+    } else if (k == "initial_states") {
+      if (!v.is_array() || v.empty())
+        throw Exception(what + " must be a non-empty array");
+      method.initial_states = {.sequential = false,
+                               .coordinate_descent = false,
+                               .progressive_freeze = false};
+      static constexpr std::pair<const char *, bool Genetic::InitialStates::*>
+          states[] = {{"sequential", &Genetic::InitialStates::sequential},
+                      {"coordinate_descent",
+                       &Genetic::InitialStates::coordinate_descent},
+                      {"progressive_freeze",
+                       &Genetic::InitialStates::progressive_freeze}};
+      for (const auto &state : v)
+        method.initial_states.*parse_enum(state, states, what) = true;
+    } else if (k == "time_limit") {
+      if (!v.is_number() || !(v.get<double>() > 0))
+        throw Exception(what + " must be a positive number (of seconds)");
+      method.time_limit = v.get<double>();
+    } else if (k == "polish") {
+      if (!v.is_boolean()) throw Exception(what + " must be a boolean");
+      method.polish = v.get<bool>();
+    } else if (k == "seed") {
+      if (!v.is_number_unsigned())
+        throw Exception(what + " must be an unsigned integer");
+      method.seed = v.get<std::uint64_t>();
+    } else {
+      throw Exception("Unknown option '" + k + "' for method 'genetic' of " +
+                      name);
+    }
+  }
+  return method;
+}
+
+}  // namespace
 
 void OptimizationStep::set_options(const nlohmann::json &options) {
   if (!options.is_object()) {
@@ -95,6 +212,8 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
     } else if (key == "batch") {
       set_batch_options(value);
       batch_given = true;
+    } else if (key == "global") {
+      set_global_options(value);
     } else if (key == "prune_outer_products") {
       if (!value.is_boolean()) {
         throw Exception("Value for " + kind() + " option '" + key +
@@ -116,10 +235,17 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
                     " option 'intermediate_size_penalty' requires the "
                     "'DenseFLOPs' objective");
   }
-  if (options_.CSE.subnet && objective != ObjectiveFunction::DenseFLOPs) {
+  if (options_.CSE.subnet && objective != ObjectiveFunction::DenseFLOPs &&
+      objective != ObjectiveFunction::DenseTimeSpace) {
     throw Exception(kind() +
-                    " option 'cse' = 'subnet' requires the 'DenseFLOPs' "
-                    "objective");
+                    " option 'cse' = 'subnet' requires the 'DenseFLOPs' or "
+                    "'DenseTimeSpace' objective");
+  }
+  if (global_.has_value()) {
+    if (!properties(objective).additive) {
+      throw Exception(kind() +
+                      " option 'global' requires an additive objective");
+    }
   }
   if (options_.batch_policy.persistent_only && !replay_.has_value()) {
     throw Exception(kind() +
@@ -136,6 +262,152 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
                     " objective 'DenseTimeSpaceBatched' requires the 'batch' "
                     "option");
   }
+}
+
+void OptimizationStep::set_global_options(const nlohmann::json &options) {
+  const std::string name = kind() + ".global";
+  GlobalSettings settings;
+
+  if (options.is_boolean()) {
+    if (!options.get<bool>()) {
+      global_.reset();
+      return;
+    }
+    global_ = std::move(settings);
+    return;
+  }
+  if (!options.is_object()) {
+    throw Exception("Value for " + kind() +
+                    " option 'global' must be a boolean or an object");
+  }
+
+  for (const auto &[key, value] : options.items()) {
+    if (key == "merge_inputs") {
+      settings.merge.set(value, key, name);
+    } else if (key == "report") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a boolean");
+      }
+      settings.report = value.get<bool>();
+    } else if (key == "share_subexpressions") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a boolean");
+      }
+      settings.share_subexpressions = value.get<bool>();
+    } else if (key == "fuse_terms") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a boolean");
+      }
+      settings.fuse_permuted_terms = value.get<bool>();
+    } else if (key == "sum_element_cost") {
+      if (!value.is_number_unsigned()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be an unsigned integer");
+      }
+      settings.sum_element_cost = value.get<std::size_t>();
+    } else if (key == "method") {
+      std::string method_name;
+      nlohmann::json method_options = nlohmann::json::object();
+      if (value.is_string()) {
+        method_name = value.get<std::string>();
+      } else if (value.is_object() && value.contains("name") &&
+                 value.at("name").is_string()) {
+        method_name = value.at("name").get<std::string>();
+        method_options = value;
+        method_options.erase("name");
+      } else {
+        throw Exception("Value for option 'method' for " + name +
+                        " must be a string or an object with a string 'name'");
+      }
+
+      if (method_name == "coordinate_descent") {
+        opt::CoordinateDescent method;
+        for (const auto &[k, v] : method_options.items()) {
+          if (k == "max_iterations" && v.is_number_unsigned()) {
+            method.max_iterations = v.get<std::size_t>();
+          } else if (k == "max_iterations") {
+            throw Exception("Option 'max_iterations' of method '" +
+                            method_name + "' for " + name +
+                            " must be an unsigned integer");
+          } else if (k == "block_moves" && v.is_object()) {
+            // the options of the block moves, which are enabled by them
+            method.block_moves = true;
+            for (const auto &[bk, bv] : v.items()) {
+              if (bk != "subnetworks" || !bv.is_string() ||
+                  (bv.get<std::string>() != "already_computed" &&
+                   bv.get<std::string>() != "all_shared")) {
+                throw Exception(
+                    "Option 'block_moves' of method '" + method_name +
+                    "' for " + name +
+                    " must be a boolean or an object with the key "
+                    "'subnetworks' set to 'already_computed' or 'all_shared'");
+              }
+              method.block_move_options.subnetworks =
+                  bv.get<std::string>() == "all_shared"
+                      ? opt::BlockMoveOptions::Subnetworks::AllShared
+                      : opt::BlockMoveOptions::Subnetworks::AlreadyComputed;
+            }
+          } else if (k == "block_moves" || k == "monotone") {
+            if (!v.is_boolean()) {
+              throw Exception("Option '" + k + "' of method '" + method_name +
+                              "' for " + name +
+                              (k == "block_moves"
+                                   ? " must be a boolean or an object"
+                                   : " must be a boolean"));
+            }
+            (k == "block_moves" ? method.block_moves : method.monotone) =
+                v.get<bool>();
+          } else if (k == "temperature" || k == "cooling") {
+            if (!v.is_number() || !(v.get<double>() > 0)) {
+              throw Exception("Option '" + k + "' of method '" + method_name +
+                              "' for " + name + " must be a positive number");
+            }
+            if (k == "temperature") {
+              method.temperature = v.get<double>();
+            } else {
+              method.cooling = v.get<double>();
+            }
+          } else if (k == "seed") {
+            if (!v.is_number_unsigned()) {
+              throw Exception("Option 'seed' of method '" + method_name +
+                              "' for " + name + " must be an unsigned integer");
+            }
+            method.seed = v.get<std::uint64_t>();
+          } else {
+            throw Exception("Unknown option '" + k + "' for method '" +
+                            method_name + "' of " + name);
+          }
+        }
+        settings.method = method;
+      } else if (method_name == "genetic") {
+        settings.method = parse_genetic(method_options, name);
+      } else if (method_name == "progressive_freeze") {
+        opt::ProgressiveFreeze method;
+        for (const auto &[k, v] : method_options.items()) {
+          if (k == "max_candidates" && v.is_number_unsigned()) {
+            method.max_candidates = v.get<std::size_t>();
+          } else if (k == "max_candidates") {
+            throw Exception("Option 'max_candidates' of method '" +
+                            method_name + "' for " + name +
+                            " must be an unsigned integer");
+          } else {
+            throw Exception("Unknown option '" + k + "' for method '" +
+                            method_name + "' of " + name);
+          }
+        }
+        settings.method = method;
+      } else {
+        throw Exception("Unknown method '" + method_name + "' for " + name);
+      }
+    } else {
+      throw Exception("Unknown option key for " + name + ": '" + key + "'");
+    }
+  }
+
+  global_ = std::move(settings);
 }
 
 OptimizationStep::OptimizationStep() {
@@ -416,6 +688,9 @@ std::size_t OptimizationStep::run(std::string_view step_id,
                                   const std::vector<std::string_view> &inputs) {
   check_batch_spaces();
 
+  if (global_.has_value() && !replay_.has_value())
+    return run_global(step_id, ctx, inputs);
+
   if (!replay_.has_value()) {
     return OneByOneProcessingStep<ExpressionData, true,
                                   InputAccess::WorkingCopy>::run(step_id, ctx,
@@ -441,27 +716,33 @@ std::size_t OptimizationStep::run(std::string_view step_id,
   std::vector<std::optional<ExprPtr>> symmetrizers;
   // The inputs, which may have been consumed by now (their IDs are still valid)
   std::vector<ExecutionContext::Data<ProcessingData>> input_data;
+  std::vector<WorkingCopy<ExpressionData>> working;
   for (std::string_view input : inputs) {
     for (const ExecutionContext::Data<ProcessingData> &current :
          ctx.get_data(input)) {
-      SEQUANT_ASSERT(!current.associated_ids.empty());
-
       try {
-        WorkingCopy<ExpressionData> working =
-            ctx.working_copy<ExpressionData>(current);
+        working.push_back(ctx.working_copy<ExpressionData>(current));
 
-        for (ResultExpr &expr : working.data.expressions) {
+        for (ResultExpr &expr : working.back().data.expressions) {
           symmetrizers.push_back(optimize_unsymmetrized(expr, options_));
-          trees.push_back(to_tree(expr));
-          tree_to_input.push_back(input_data.size());
         }
       } catch (const std::exception &e) {
         throw Exception("Error in " + kind() + " on input " +
-                        std::string(current.associated_ids.front()) + ": " +
-                        e.what());
+                        std::string(current.display_id()) + ": " + e.what());
       }
 
       input_data.push_back(current);
+    }
+  }
+
+  if (global_.has_value()) {
+    apply_global(step_id, input_data, working);
+  }
+
+  for (std::size_t i = 0; i < working.size(); ++i) {
+    for (ResultExpr &expr : working[i].data.expressions) {
+      trees.push_back(to_tree(expr));
+      tree_to_input.push_back(i);
     }
   }
   const std::size_t n_inputs = input_data.size();
@@ -564,6 +845,125 @@ std::size_t OptimizationStep::run(std::string_view step_id,
   }
 
   return n_outputs;
+}
+
+void OptimizationStep::apply_global(
+    std::string_view step_id,
+    const std::vector<ExecutionContext::Data<ProcessingData>> &datasets,
+    std::vector<WorkingCopy<ExpressionData>> &working) {
+  const GlobalSettings &settings = *global_;
+
+  // The scope (pool) of each dataset. Datasets in no group are a scope of
+  // their own, like in the cse step.
+  std::size_t n_pools = settings.merge.size();
+  std::vector<std::size_t> pool_of =
+      settings.merge.assign(datasets, kind() + ".global");
+  for (std::size_t &pool : pool_of) {
+    if (pool == settings.merge.size()) pool = n_pools++;
+  }
+
+  OptimizeOptions options = options_;
+  options.global = opt::GlobalOptimizationOptions{
+      .method = settings.method,
+      .sum_element_cost = settings.sum_element_cost,
+      .share_subexpressions = settings.share_subexpressions,
+      .fuse_permuted_terms = settings.fuse_permuted_terms};
+  // the summands have been reordered by the optimization of each expression
+  options.reorder = ReorderSum::NoReorder;
+
+  for (std::size_t pool = 0; pool < n_pools; ++pool) {
+    std::vector<ResultExpr> exprs;
+    std::vector<ResultExpr *> targets;
+    for (std::size_t i = 0; i < datasets.size(); ++i) {
+      if (pool_of[i] != pool) continue;
+      for (ResultExpr &expr : working[i].data.expressions) {
+        exprs.push_back(expr);
+        targets.push_back(&expr);
+      }
+    }
+    if (exprs.empty()) continue;
+
+    OptimizeResults optimized = optimize_result(std::move(exprs), options);
+    const opt::GlobalOptimizationReport &report = optimized.global.value();
+    for (std::size_t k = 0; k < targets.size(); ++k) {
+      *targets[k] = std::move(optimized.results[k]);
+    }
+
+    if (settings.report) {
+      std::cerr << "[" << kind() << " " << step_id << " global] pool " << pool
+                << ": " << report.n_refactored << "/" << report.n_terms
+                << " terms, " << report.iterations << " sweeps, "
+                << report.n_changed << " changes (" << report.n_block_moves
+                << " block moves, " << report.n_fusion_moves
+                << " fusion moves, " << report.n_fused_groups
+                << " fused groups), single-term cost "
+                << report.cost_single_term << " ("
+                << report.cost_single_term_cse << " with reuse), unique cost "
+                << report.cost_standalone << " -> " << report.cost_global
+                << "; " << report.n_shared_nets
+                << " subnetworks in >= 2 terms, " << report.n_shared_nets_split
+                << " of them factored in more than one way"
+                << (report.n_candidates
+                        ? ", " + std::to_string(report.n_candidates) +
+                              " candidates, " +
+                              std::to_string(report.generations) +
+                              " generations"
+                        : "")
+                << (report.seed ? ", seed " + std::to_string(report.seed) : "")
+                << "\n";
+    }
+  }
+}
+
+std::size_t OptimizationStep::run_global(
+    std::string_view step_id, ExecutionContext &ctx,
+    const std::vector<std::string_view> &inputs) {
+  SEQUANT_ASSERT(global_.has_value());
+
+  std::vector<ExecutionContext::Data<ProcessingData>> datasets;
+  for (std::string_view input : inputs) {
+    for (const ExecutionContext::Data<ProcessingData> &current :
+         ctx.get_data(input)) {
+      datasets.push_back(current);
+    }
+  }
+
+  std::vector<WorkingCopy<ExpressionData>> working;
+  working.reserve(datasets.size());
+  for (const auto &current : datasets) {
+    working.push_back(ctx.working_copy<ExpressionData>(current));
+  }
+
+  // Stage 1 is the regular optimization
+  std::vector<std::vector<std::optional<ExprPtr>>> symmetrizers(
+      datasets.size());
+  for (std::size_t i = 0; i < datasets.size(); ++i) {
+    try {
+      for (ResultExpr &expr : working[i].data.expressions) {
+        symmetrizers[i].push_back(optimize_unsymmetrized(expr, options_));
+      }
+    } catch (const std::exception &e) {
+      throw Exception("Error in " + kind() + " on input " +
+                      std::string(datasets[i].display_id()) + ": " + e.what());
+    }
+  }
+
+  apply_global(step_id, datasets, working);
+
+  detail::AliasPropagator propagator(ctx, step_id);
+  for (std::size_t i = 0; i < datasets.size(); ++i) {
+    for (std::size_t k = 0; k < working[i].data.expressions.size(); ++k) {
+      push_symmetrizer(working[i].data.expressions[k],
+                       std::move(symmetrizers[i][k]));
+    }
+    ctx.set_data(step_id, i, std::move(working[i].data));
+    propagator.record(datasets[i].associated_ids,
+                      datasets[i].associated_group_ids, i, 1,
+                      /* alias_source = */ false);
+  }
+  propagator.flush();
+
+  return datasets.size();
 }
 
 std::size_t OptimizationStep::process(std::string_view id_prefix,

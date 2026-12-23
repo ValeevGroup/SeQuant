@@ -1,0 +1,461 @@
+#include <SeQuant/core/optimize/global/detail.hpp>
+#include <SeQuant/core/optimize/single_term.hpp>
+#include <SeQuant/core/utility/exception.hpp>
+
+#include <limits>
+
+namespace sequant::opt::detail::global {
+
+SearchState::SearchState(Structure& s, const OptimizeOptions& opts, bool share,
+                         GlobalOptimizationReport& report)
+    : s_(s),
+      report_(report),
+      opts_(opts),
+      cost_(global_cost_params(s, opts)),
+      share_(share) {
+  update_sums();
+}
+
+namespace {
+
+/// Calls \p f with the objective function \p metric as a constant
+template <typename F>
+auto with_objective(ObjectiveFunction metric, F&& f) {
+  using enum ObjectiveFunction;
+  switch (metric) {
+    case DenseFLOPs:
+      return f(std::integral_constant<ObjectiveFunction, DenseFLOPs>{});
+    case DenseSize:
+      return f(std::integral_constant<ObjectiveFunction, DenseSize>{});
+    case DenseTimeSpace:
+      return f(std::integral_constant<ObjectiveFunction, DenseTimeSpace>{});
+    default:
+      throw Exception("optimize: unsupported objective function");
+  }
+}
+
+/// Lets the single-term optimizer use the context of \p t while in scope (it
+/// may throw, and t may not outlive that)
+struct Lend {
+  std::shared_ptr<void>*& slot;
+  Lend(SubnetPool& pool, Term& t) : slot(pool.context) { slot = &t.dp_context; }
+  ~Lend() { slot = nullptr; }
+};
+
+}  // namespace
+
+void SearchState::optimize_term(Term& t) {
+  pool_.used.clear();
+  {
+    Lend const lend{pool_, t};
+    t.result = with_objective(opts_.objective_function, [&](auto metric) {
+      return opt::single_term_opt<decltype(metric)::value>(
+          t.flat->as<Product>(), opts_.idx_to_extent, opts_.CSE.subnet, cost_,
+          nullptr, &pool_, &t.externals);
+    });
+  }
+  t.nodes = pool_.used;
+  // The sum factors have to be formed (each sum once, however often it is
+  // used)
+  for (const auto& [key, cost_of_sum] : t.sum_costs)
+    t.nodes.push_back({key, cost_of_sum, -1, key});
+}
+
+TermLattice SearchState::lattice(Term& t) {
+  container::svector<ExprPtr> tensors;
+  for (const ExprPtr& f : t.flat->as<Product>().factors())
+    if (is_tensor_factor(*f)) tensors.push_back(f);
+  TermLattice result;
+  {
+    Lend const lend{pool_, t};
+    struct Request {
+      TermLattice*& slot;
+      ~Request() { slot = nullptr; }
+    } const request{pool_.lattice = &result};
+    with_objective(opts_.objective_function, [&](auto metric) {
+      return opt::detail::single_term_opt<decltype(metric)::value>(
+          TensorNetwork{tensors}, opts_.idx_to_extent, opts_.CSE.subnet, cost_,
+          nullptr, &pool_, &t.externals);
+    });
+  }
+  return result;
+}
+
+bool SearchState::optimize_term_with_block(Term& t, std::size_t net) {
+  pool_.forced.clear();
+  pool_.forced.insert(net);
+  bool ok = true;
+  try {
+    optimize_term(t);
+  } catch (const std::exception&) {
+    ok = false;
+  }
+  pool_.forced.clear();
+  return ok;
+}
+
+// A node that is available is free, and so is everything below it. The root
+// is always evaluated. Each key counts once.
+std::vector<std::size_t> SearchState::charged(const Term& t) const {
+  std::vector<char> free_below(t.nodes.size(), 0);
+  std::vector<std::size_t> result;
+  std::vector<Key> seen;
+  for (std::size_t i = 0; i < t.nodes.size(); ++i) {
+    const auto& n = t.nodes[i];
+    const bool has_parent = n.parent >= 0;
+    free_below[i] = (has_parent &&
+                     (free_below[n.parent] || pool_.available.contains(n.sid)))
+                        ? 1
+                        : 0;
+    if (!free_below[i] &&
+        std::find(seen.begin(), seen.end(), n.sid) == seen.end()) {
+      seen.push_back(n.sid);
+      result.push_back(i);
+    }
+  }
+  return result;
+}
+
+cost_t SearchState::marginal(const Term& t) const {
+  cost_t sum = 0;
+  for (std::size_t i : charged(t)) sum += t.nodes[i].cost;
+  return sum;
+}
+
+Key SearchState::own_key(const Term& t, Key sid) {
+  if (share_) return sid;
+  // Keys of the nodes of different terms must not collide
+  return own_keys_.try_emplace({sid, index_of(t)}, own_keys_.size() + 1)
+      .first->second;
+}
+
+void SearchState::touch(const Key& k) {
+  if (!journaling_ || usage_journal_.contains(k)) return;
+  auto it = usage_.find(k);
+  usage_journal_.emplace(
+      k, it == usage_.end() ? std::nullopt : std::optional<Usage>(it->second));
+}
+
+void SearchState::note(const Term& t) {
+  if (!journaling_) return;
+  const std::size_t ti = index_of(t);
+  if (journaled_.insert(ti).second)
+    journal_.push_back({ti, t.owned, t.owned_cost});
+}
+
+void SearchState::pay(const Term& t) {
+  for (std::size_t k = 0; k < t.owned.size(); ++k) {
+    touch(t.owned[k]);
+    Usage& u = usage_[t.owned[k]];
+    if (u.count++ == 0) {
+      u.cost = t.owned_cost[k];
+      total_ += u.cost;
+      require_representable(total_);
+      if (share_) pool_.available.insert(t.owned[k]);
+    }
+  }
+}
+
+void SearchState::claim(Term& t) {
+  note(t);
+  t.owned.clear();
+  t.owned_cost.clear();
+  for (std::size_t i : charged(t)) {
+    t.owned.push_back(own_key(t, t.nodes[i].sid));
+    t.owned_cost.push_back(t.nodes[i].cost);
+  }
+  pay(t);
+}
+
+std::vector<Key> SearchState::release(Term& t) {
+  note(t);
+  std::vector<Key> dropped;
+  for (const Key& k : t.owned) {
+    touch(k);
+    auto it = usage_.find(k);
+    SEQUANT_ASSERT(it != usage_.end() && it->second.count > 0);
+    if (--it->second.count == 0) {
+      total_ -= it->second.cost;
+      usage_.erase(it);
+      pool_.available.erase(k);
+      dropped.push_back(k);
+    }
+  }
+  t.owned.clear();
+  t.owned_cost.clear();
+  return dropped;
+}
+
+void SearchState::set_owned(Term& t, std::vector<Key> keys,
+                            std::vector<cost_t> costs) {
+  release(t);
+  t.owned = std::move(keys);
+  t.owned_cost = std::move(costs);
+  pay(t);
+}
+
+std::vector<Key> SearchState::unavailable(const std::vector<Key>& keys) const {
+  std::vector<Key> result;
+  for (const Key& k : keys)
+    if (!pool_.available.contains(k)) result.push_back(k);
+  return result;
+}
+
+void SearchState::repair(std::vector<Key> worklist, std::size_t exclude) {
+  std::size_t guard = 0;
+  while (!worklist.empty() && ++guard <= 1000000) {
+    const Key x = worklist.back();
+    worklist.pop_back();
+    auto uit = users_.find(x);
+    if (uit == users_.end()) continue;
+    const std::vector<std::size_t> affected = uit->second;
+    for (std::size_t ui : affected) {
+      if (ui == exclude) continue;
+      Term& u = s_.terms[ui];
+      std::vector<Key> before = u.owned;
+      const std::vector<Key> dropped = release(u);
+      claim(u);
+      if (u.owned != before) {
+        for (const Key& k : dropped)
+          if (!pool_.available.contains(k)) worklist.push_back(k);
+      }
+    }
+  }
+}
+
+void SearchState::index_term(std::size_t ti) {
+  for (const auto& n : s_.terms[ti].nodes) {
+    auto& v = users_[n.sid];
+    if (std::find(v.begin(), v.end(), ti) == v.end()) v.push_back(ti);
+  }
+}
+
+void SearchState::unindex_term(std::size_t ti) {
+  for (const auto& n : s_.terms[ti].nodes) {
+    auto it = users_.find(n.sid);
+    if (it == users_.end()) continue;
+    auto& v = it->second;
+    v.erase(std::remove(v.begin(), v.end(), ti), v.end());
+    if (v.empty()) users_.erase(it);
+  }
+}
+
+void SearchState::replace_term(std::size_t ti, Term&& t) {
+  unindex_term(ti);
+  s_.terms[ti] = std::move(t);
+  index_term(ti);
+}
+
+void SearchState::adopt_factorization(std::size_t ti, Term&& from) {
+  Term& t = s_.terms[ti];
+  unindex_term(ti);
+  t.nodes = std::move(from.nodes);
+  t.result = std::move(from.result);
+  index_term(ti);
+}
+
+void SearchState::start_journal(bool record) {
+  journaling_ = record;
+  journal_.clear();
+  journaled_.clear();
+  usage_journal_.clear();
+}
+
+void SearchState::rollback(const cost_t& old_total) {
+  for (auto& [k, state] : usage_journal_) {
+    if (state) {
+      usage_[k] = *state;
+      if (share_) pool_.available.insert(k);
+    } else {
+      usage_.erase(k);
+      pool_.available.erase(k);
+    }
+  }
+  for (Saved& saved : journal_) {
+    Term& t = s_.terms[saved.term];
+    t.owned = std::move(saved.owned);
+    t.owned_cost = std::move(saved.owned_cost);
+  }
+  total_ = old_total - sums_;
+}
+
+bool SearchState::alternative_move(std::size_t a) {
+  const bool give_up = selected(a);
+  std::vector<std::size_t> flips{a};
+  if (!give_up)
+    for (std::size_t other : s_.alternatives[a].conflicts)
+      if (selected(other)) flips.push_back(other);
+  std::vector<std::size_t> affected;
+  for (std::size_t f : flips) {
+    const auto& terms = s_.alternatives[f].affects;
+    affected.insert(affected.end(), terms.begin(), terms.end());
+  }
+  sort_unique(affected);
+  const auto chosen = [&](std::size_t b) {
+    return selected(b) != (std::ranges::find(flips, b) != flips.end());
+  };
+  std::vector<std::size_t> from, to;
+  for (std::size_t ti : affected)
+    if (const Term& t = s_.terms[ti]; t.active != is_live(t, chosen))
+      (t.active ? from : to).push_back(ti);
+  // nothing changes if the alternative is inside one that is not selected
+  if (from.empty() && to.empty()) return false;
+
+  const cost_t old_total = total();
+  start_journal();
+  struct Old {
+    std::size_t term;
+    ExprPtr flat, flat_saved, result;
+    bool active;
+    std::vector<SubnetPool::Entry> nodes;
+  };
+  std::vector<Old> old_terms;
+  for (const auto& side : {from, to})
+    for (std::size_t ti : side) {
+      const Term& t = s_.terms[ti];
+      old_terms.push_back(
+          {ti, t.flat, t.flat_saved, t.result, t.active, t.nodes});
+    }
+  std::vector<Key> worklist;
+  bool ok = true;
+  try {
+    for (std::size_t ti : from) {
+      Term& t = s_.terms[ti];
+      for (const Key& k : release(t)) worklist.push_back(k);
+      unindex_term(ti);
+      set_active(t, false);
+    }
+    for (std::size_t ti : to) {
+      Term& t = s_.terms[ti];
+      set_active(t, true);
+      if (!t.flat) continue;
+      optimize_term(t);
+      index_term(ti);
+      claim(t);
+    }
+  } catch (const std::exception&) {
+    ok = false;
+  }
+  if (ok)
+    repair(unavailable(worklist), std::numeric_limits<std::size_t>::max());
+  stop_journal();
+  update_sums();
+
+  if (ok && total() < old_total) return true;
+
+  // Undo
+  for (const Old& old : old_terms) {
+    Term& t = s_.terms[old.term];
+    unindex_term(old.term);
+    t.flat = old.flat;
+    t.flat_saved = old.flat_saved;
+    t.result = old.result;
+    t.active = old.active;
+    t.nodes = old.nodes;
+    index_term(old.term);
+  }
+  update_sums();
+  rollback(old_total);
+  return false;
+}
+
+void SearchState::report_single_term() {
+  SEQUANT_ASSERT(pool_.available.empty());
+  cost_t each = 0, distinct = 0;
+  std::unordered_set<Key> seen;
+  for (Term& t : s_.terms) {
+    if (!t.flat) continue;
+    optimize_term(t);
+    for (const auto& n : t.nodes) {
+      each += n.cost;
+      if (seen.insert(n.sid).second) distinct += n.cost;
+    }
+  }
+  const auto chosen = [this](std::size_t a) { return selected(a); };
+  each += charge_sums(s_, chosen, false);
+  distinct += charge_sums(s_, chosen, true);
+  require_representable(each);
+  report_.cost_single_term = each.convert_to<sequant::intmax_t>();
+  report_.cost_single_term_cse = distinct.convert_to<sequant::intmax_t>();
+}
+
+void SearchState::optimize_sequentially() {
+  for (std::size_t ti = 0; ti < s_.terms.size(); ++ti) {
+    Term& t = s_.terms[ti];
+    if (!t.flat) continue;
+    optimize_term(t);
+    t.nets = pool_.seen_nets;
+    sort_unique(t.nets);
+    index_term(ti);
+    claim(t);
+  }
+}
+
+void SearchState::find_shared_nets() {
+  // Only subnetworks of at least two terms can be shared
+  for (std::size_t ti = 0; ti < s_.terms.size(); ++ti)
+    for (std::size_t net : s_.terms[ti].nets) net_terms_[net].push_back(ti);
+  std::erase_if(net_terms_,
+                [](const auto& entry) { return entry.second.size() < 2; });
+  for (Term& t : s_.terms)
+    std::erase_if(t.nets,
+                  [&](std::size_t net) { return !net_terms_.contains(net); });
+}
+
+void SearchState::report_split_nets() {
+  struct NetInfo {
+    std::size_t occurrences = 0;
+    std::unordered_map<Key, cost_t> sids;
+  };
+  std::unordered_map<std::size_t, NetInfo> nets;
+  for (const Term& t : s_.terms)
+    for (const auto& e : t.nodes) {
+      NetInfo& ni = nets[e.net];
+      ++ni.occurrences;
+      ni.sids.emplace(e.sid, e.cost);
+    }
+  for (const auto& [net, ni] : nets) {
+    if (ni.occurrences < 2) continue;
+    ++report_.n_shared_nets;
+    if (ni.sids.size() > 1) ++report_.n_shared_nets_split;
+    cost_t sum = 0, best = 0;
+    bool first = true;
+    for (const auto& [sid, c] : ni.sids) {
+      sum += c;
+      if (first || c < best) best = c;
+      first = false;
+    }
+    report_.cost_split_distinct += sum.convert_to<sequant::intmax_t>();
+    report_.cost_split_best += best.convert_to<sequant::intmax_t>();
+  }
+}
+
+void SearchState::reclaim() {
+  journaling_ = false;
+  usage_.clear();
+  users_.clear();
+  pool_.available.clear();
+  total_ = 0;
+  for (std::size_t ti = 0; ti < s_.terms.size(); ++ti) {
+    Term& t = s_.terms[ti];
+    t.owned.clear();
+    t.owned_cost.clear();
+    if (!t.flat) continue;
+    index_term(ti);
+    claim(t);
+  }
+  update_sums();
+}
+
+void SearchState::update_sums() {
+  sums_ = charge_sums(
+      s_, [this](std::size_t a) { return selected(a); }, share_);
+  require_representable(sums_);
+}
+
+void SearchState::save_as_best() {
+  best_total_ = total();
+  best_terms_ = s_.terms;
+}
+
+}  // namespace sequant::opt::detail::global

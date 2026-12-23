@@ -25,6 +25,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
@@ -1495,6 +1496,20 @@ TEST_CASE("expr", "[elements]") {
     REQUIRE(prod->hash_value() != hash_before);
   }
 
+  SECTION("hash invalidation on canonicalizing nested products") {
+    // a Product with non-tensor factors changes its factors in place
+    auto prod = ex<Product>(
+        1, ExprPtrList{deserialize(L"A{a1;a7} B{a7;a2}"), ex<Variable>(L"x")},
+        Product::Flatten::No);
+    const auto hash_before = prod->hash_value();
+
+    prod->canonicalize(CanonicalizeOptions::default_options());
+
+    // the dummy index of the nested product has been renamed
+    REQUIRE(prod->hash_value() != hash_before);
+    REQUIRE(prod->hash_value() == prod->clone()->hash_value());
+  }
+
   SECTION("commutativity") {
     const auto ex1 = std::make_shared<VecExpr<std::shared_ptr<Constant>>>(
         std::initializer_list<std::shared_ptr<Constant>>{
@@ -2339,5 +2354,111 @@ TEST_CASE("canonical_mark", "[elements]") {
     e->mark_canonical(opts);
     Product moved(std::move(e->as<Product>()));
     REQUIRE(!e->is_canonical(opts));
+  }
+}
+
+TEST_CASE("equality_hash", "[elements][hash]") {
+  using namespace sequant;
+
+  // every entry makes a fresh object, so that two entries can be equal
+  // without being the same object
+  using Maker = std::function<ExprPtr()>;
+  const auto parse = [](const wchar_t *text) -> Maker {
+    return [text] { return deserialize(text); };
+  };
+  const std::vector<Maker> corpus{
+      parse(L"A{a1;i1}:N-N-N"),
+      parse(L"A{a1;i1}:A-N-S"),
+      parse(L"A{a1;i1}:N-S-N"),
+      parse(L"A{i1;a1}:N-N-N"),
+      parse(L"A{a2;i1}:N-N-N"),
+      parse(L"A{a1;i2}:N-N-N"),
+      parse(L"B{a1;i1}:N-N-N"),
+      parse(L"A{a1,a2;i1,i2}:N-N-N"),
+      parse(L"A{a2,a1;i1,i2}:N-N-N"),
+      parse(L"A{a1;i1}:N-N-N B{a2;i2}:N-N-N"),
+      parse(L"B{a2;i2}:N-N-N A{a1;i1}:N-N-N"),
+      parse(L"2 A{a1;i1}:N-N-N B{a2;i2}:N-N-N"),
+      parse(L"-A{a1;i1}:N-N-N B{a2;i2}:N-N-N"),
+      parse(L"A{a1;i1}:N-N-N B{a2;i2}:N-N-N C{a3;i3}:N-N-N"),
+      parse(L"A{a1;i1}:N-N-N + B{a2;i2}:N-N-N"),
+      parse(L"A{a1;i1}:N-N-N - B{a2;i2}:N-N-N"),
+      parse(L"2 A{a1;i1}:N-N-N + B{a2;i2}:N-N-N"),
+      parse(L"A{a1;i1}:N-N-N + 2 B{a2;i2}:N-N-N"),
+      parse(L"(A{a1;i1}:N-N-N + B{a1;i1}:N-N-N) C{a2;i2}:N-N-N"),
+      parse(L"(A{a1;i1}:N-N-N - B{a1;i1}:N-N-N) C{a2;i2}:N-N-N"),
+      parse(L"C{a2;i2}:N-N-N (A{a1;i1}:N-N-N - B{a1;i1}:N-N-N)"),
+      [] { return ex<Constant>(1); },
+      [] { return ex<Constant>(2); },
+      [] { return ex<Constant>(-1); },
+      [] {
+        return ex<Constant>(rational{1, 2});
+      },
+      [] {
+        return ex<Constant>(Complex<rational>{0, 1});
+      },
+      [] { return ex<Variable>(L"x"); },
+      [] { return ex<Variable>(L"y"); },
+      [] {
+        auto x = ex<Variable>(L"x");
+        x->adjoint();
+        return x;
+      },
+      [] { return ex<Power>(ex<Variable>(L"x"), rational{1}); },
+      [] { return ex<Power>(ex<Variable>(L"x"), rational{2}); },
+      [] {
+        return ex<Power>(ex<Variable>(L"x"), rational{1, 2});
+      },
+      [] { return ex<Power>(ex<Variable>(L"y"), rational{2}); },
+      [] {
+        return ex<Sum>(ExprPtrList{ex<Variable>(L"x"), ex<Variable>(L"y")});
+      },
+      [] { return ex<Sum>(ExprPtrList{ex<Variable>(L"x")}); },
+      [] { return ex<Product>(ExprPtrList{ex<Variable>(L"x")}); },
+      [] {
+        return ex<Product>(rational{2}, ExprPtrList{ex<Variable>(L"x")},
+                           Product::Flatten::No);
+      },
+      [] {
+        return ex<Product>(rational{2}, ExprPtrList{ex<Variable>(L"x")},
+                           Product::Flatten::No);
+      },
+      [] { return ex<Sum>(ExprPtrList{}); },
+      [] { return ex<Product>(ExprPtrList{}); },
+      [] {
+        return ex<TensorPower>(ex<Tensor>(L"D", bra{L"a_1"}, ket{L"i_1"}),
+                               rational{2});
+      },
+      [] {
+        return ex<TensorPower>(ex<Tensor>(L"D", bra{L"a_1"}, ket{L"i_1"}),
+                               rational{3});
+      },
+  };
+
+  std::vector<ExprPtr> first, second;
+  for (const auto &make : corpus) {
+    first.push_back(make());
+    second.push_back(make());
+  }
+
+  for (std::size_t i = 0; i != corpus.size(); ++i) {
+    for (std::size_t j = 0; j != corpus.size(); ++j) {
+      CAPTURE(i, j, to_latex(first[i]), to_latex(second[j]));
+      const bool equal = *first[i] == *second[j];
+      REQUIRE((first[i]->equality_hash() == second[j]->equality_hash()) ==
+              equal);
+    }
+  }
+
+  SECTION("hash_value does not separate scalar multiples") {
+    const ExprPtr a = deserialize(L"A{a1;i1}:N-N-N");
+    const ExprPtr twice = deserialize(L"2 A{a1;i1}:N-N-N");
+    REQUIRE(a->hash_value() == twice->hash_value());
+    REQUIRE(a->equality_hash() != twice->equality_hash());
+
+    const ExprPtr plus = deserialize(L"A{a1;i1}:N-N-N + B{a2;i2}:N-N-N");
+    const ExprPtr minus = deserialize(L"A{a1;i1}:N-N-N - B{a2;i2}:N-N-N");
+    REQUIRE(plus->hash_value() == minus->hash_value());
+    REQUIRE(plus->equality_hash() != minus->equality_hash());
   }
 }

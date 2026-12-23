@@ -27,6 +27,7 @@
 #include <SeQuant/domain/mbpt/convention.hpp>
 #include <SeQuant/domain/mbpt/space_qns.hpp>
 #include "csv_size_fixtures.hpp"
+#include "optimize_utils.hpp"
 #include "tensor_power_fixtures.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -531,7 +532,7 @@ pin_optimize(sequant::ExprPtr const& canon) {
   opts.idx_to_extent = pin_extent;
   opts.batch_policy = policy;
   opts.term_batch_axes = axes_map;
-  auto optimized = sequant::optimize(canon, opts);
+  auto optimized = sequant::test::optimize_headless(canon, opts);
   sequant::container::vector<sequant::NodeBatchAnnotation> annotations;
   if (auto it = axes_map->find(optimized.get()); it != axes_map->end())
     annotations = it->second;
@@ -748,6 +749,24 @@ TEST_CASE("record-term-inner-annotations", "[schedule-document]") {
     REQUIRE(pinned.nodes[k].axes == annotations[k].axes);
 }
 
+TEST_CASE("canonical-term-declared-externals", "[schedule-document]") {
+  using namespace sequant::opt::schedule;
+  // i_5 occurs on X and Y only: unless the head keeps it, it is a dummy
+  auto term = pin_parse(L"X{;;i_5} * Y{;;i_5} * Z{a_1;i_1}");
+  auto const key_inferred = term_key(canonical_term(term));
+  REQUIRE(key_inferred.find("i_5") == std::string::npos);
+
+  sequant::IndexSet externals;
+  for (auto&& ix : sequant::get_used_indices<sequant::IndexSet>(*term))
+    externals.emplace(ix);
+  auto const key_declared = term_key(canonical_term(term, &externals));
+  REQUIRE(key_declared.find("i_5") != std::string::npos);
+  REQUIRE(key_declared.find("a_1") != std::string::npos);
+  // an index that the term does not use is irrelevant
+  externals.emplace(sequant::Index(L"i_9"));
+  REQUIRE(term_key(canonical_term(term, &externals)) == key_declared);
+}
+
 TEST_CASE("record_term accepts an empty annotation vector",
           "[schedule-document]") {
   using namespace sequant::opt::schedule;
@@ -760,7 +779,7 @@ TEST_CASE("record_term accepts an empty annotation vector",
   opts.objective_function = sequant::ObjectiveFunction::DenseFLOPs;
   opts.idx_to_extent = pin_extent;
   opts.term_batch_axes = axes_map;
-  auto optimized = sequant::optimize(canon, opts);
+  auto optimized = sequant::test::optimize_headless(canon, opts);
   sequant::container::vector<sequant::NodeBatchAnnotation> annotations;
   if (auto it = axes_map->find(optimized.get()); it != axes_map->end())
     annotations = it->second;
@@ -900,6 +919,26 @@ std::vector<std::string> record_keys(RootRecord const& r) {
 
 }  // namespace
 
+TEST_CASE("a root recorded with its head is pinned through the head",
+          "[schedule-document]") {
+  using namespace sequant::opt::schedule;
+  // a_5 occurs on several tensors and is kept by the head, so it is not a
+  // dummy in the keys
+  auto root = sequant::deserialize<sequant::ResultExpr>(
+      L"R{i1;i4;a5} = A{i1;i2;a5} B{i2;i3;a5} C{i3;i4}"
+      L" + A{i1;i2;a5} D{i2;i3;a5} C{i3;i4}");
+  sequant::OptimizeOptions opts;
+  auto rr = record_root("R", root, opts);
+  REQUIRE(rr.record.terms.size() == 2);
+  for (auto const& term : rr.record.terms)
+    REQUIRE(term.key.find("a_5") != std::string::npos);
+
+  PinSession session(rr.record);
+  opts.pinned = &session;
+  auto pinned = sequant::optimize(root.clone(), opts);
+  REQUIRE(*pinned.expression() == *rr.optimized);
+}
+
 TEST_CASE("record_root then pin reproduces the optimized Sum and annotations",
           "[schedule-document]") {
   using namespace sequant::opt::schedule;
@@ -917,7 +956,7 @@ TEST_CASE("record_root then pin reproduces the optimized Sum and annotations",
   auto opts2 = opts;
   opts2.pinned = &session;
   opts2.term_batch_axes = std::make_shared<AxesMap>();
-  auto pinned = sequant::optimize_result(sum, opts2).expr;
+  auto pinned = sequant::test::optimize_result_headless(sum, opts2).expr;
   REQUIRE(*pinned == *rr.optimized);  // same trees, same order, same labels
   require_same_annotations((*opts2.term_batch_axes)[pinned.get()],
                            recorded_axes);
@@ -938,7 +977,7 @@ TEST_CASE("record-root-tensor-power", "[schedule-document][tensor-power]") {
   auto opts2 = opts;
   opts2.pinned = &session;
   opts2.term_batch_axes = std::make_shared<AxesMap>();
-  auto pinned = sequant::optimize_result(sum, opts2).expr;
+  auto pinned = sequant::test::optimize_result_headless(sum, opts2).expr;
   REQUIRE(*pinned == *rr.optimized);
   require_same_annotations((*opts2.term_batch_axes)[pinned.get()],
                            recorded_axes);
@@ -1054,7 +1093,7 @@ TEST_CASE("pinning is strict", "[schedule-document]") {
     auto opts2 = opts;
     opts2.pinned = &session;
     REQUIRE_THROWS_WITH(
-        sequant::optimize_result(sum, opts2),
+        sequant::test::optimize_result_headless(sum, opts2),
         ContainsSubstring("missing") && ContainsSubstring(dropped));
   }
 
@@ -1069,10 +1108,10 @@ TEST_CASE("pinning is strict", "[schedule-document]") {
     PinSession session(rr.record);
     auto opts2 = opts;
     opts2.pinned = &session;
-    REQUIRE_THROWS_WITH(sequant::optimize_result(relabeled, opts2),
-                        ContainsSubstring("missing") &&
-                            ContainsSubstring("no term matched") &&
-                            ContainsSubstring("external indices"));
+    REQUIRE_THROWS_WITH(
+        sequant::test::optimize_result_headless(relabeled, opts2),
+        ContainsSubstring("missing") && ContainsSubstring("no term matched") &&
+            ContainsSubstring("external indices"));
   }
 
   SECTION("an unused record") {
@@ -1083,7 +1122,7 @@ TEST_CASE("pinning is strict", "[schedule-document]") {
     PinSession session(doc);
     auto opts2 = opts;
     opts2.pinned = &session;
-    REQUIRE_THROWS_WITH(sequant::optimize_result(sum, opts2),
+    REQUIRE_THROWS_WITH(sequant::test::optimize_result_headless(sum, opts2),
                         ContainsSubstring("unused") &&
                             ContainsSubstring(other.record.terms[0].key));
   }
@@ -1097,7 +1136,7 @@ TEST_CASE("pinning is strict", "[schedule-document]") {
     PinSession session(once.record);
     auto opts2 = opts;
     opts2.pinned = &session;
-    REQUIRE_THROWS_WITH(sequant::optimize_result(twice, opts2),
+    REQUIRE_THROWS_WITH(sequant::test::optimize_result_headless(twice, opts2),
                         ContainsSubstring("duplicate") &&
                             ContainsSubstring(once.record.terms[0].key));
   }
@@ -1109,14 +1148,15 @@ TEST_CASE("pinning is strict", "[schedule-document]") {
     PinSession session(RootRecord{"M", {}});
     auto opts2 = opts;
     opts2.pinned = &session;
-    REQUIRE_THROWS_WITH(sequant::optimize_result(mixed, opts2),
+    REQUIRE_THROWS_WITH(sequant::test::optimize_result_headless(mixed, opts2),
                         ContainsSubstring("only tensor products"));
     // a recording optimizes the mixed product as usual and lists it as not
     // pinnable (no tree, no nodes), so the root's term set stays complete
     auto opts3 = opts;
     RecordSession recording("M");
     opts3.recording = &recording;
-    auto const optimized = sequant::optimize_result(mixed, opts3).expr;
+    auto const optimized =
+        sequant::test::optimize_result_headless(mixed, opts3).expr;
     REQUIRE(optimized->is<sequant::Sum>());
     REQUIRE(optimized->as<sequant::Sum>().size() == 2);
     auto const record = recording.finish();
@@ -1144,7 +1184,7 @@ TEST_CASE("pinning is strict", "[schedule-document]") {
     PinSession session2(loaded.roots[0]);
     auto opts4 = opts;
     opts4.pinned = &session2;
-    REQUIRE_THROWS_WITH(sequant::optimize_result(mixed, opts4),
+    REQUIRE_THROWS_WITH(sequant::test::optimize_result_headless(mixed, opts4),
                         ContainsSubstring("only tensor products"));
   }
 
@@ -1158,7 +1198,7 @@ TEST_CASE("pinning is strict", "[schedule-document]") {
     PinSession session(doc);
     auto opts2 = opts;
     opts2.pinned = &session;
-    REQUIRE_THROWS_WITH(sequant::optimize_result(sum, opts2),
+    REQUIRE_THROWS_WITH(sequant::test::optimize_result_headless(sum, opts2),
                         ContainsSubstring("missing") &&
                             ContainsSubstring(dropped) &&
                             ContainsSubstring("unused") &&
@@ -1178,7 +1218,8 @@ TEST_CASE("per-summand pinning through one session", "[schedule-document]") {
   PinSession whole_session(rr.record);
   auto opts_whole = opts;
   opts_whole.pinned = &whole_session;
-  auto pinned_whole = sequant::optimize_result(sum, opts_whole).expr;
+  auto pinned_whole =
+      sequant::test::optimize_result_headless(sum, opts_whole).expr;
 
   PinSession session(rr.record);
   auto opts2 = opts;
@@ -1186,7 +1227,7 @@ TEST_CASE("per-summand pinning through one session", "[schedule-document]") {
   opts2.term_batch_axes = std::make_shared<AxesMap>();
   std::vector<sequant::ExprPtr> by_position(rr.record.terms.size());
   for (auto const& s : sum->as<sequant::Sum>().summands()) {
-    auto optimized = sequant::optimize_result(s, opts2).expr;
+    auto optimized = sequant::test::optimize_result_headless(s, opts2).expr;
     auto const pos = session.document_position(term_key(canonical_term(s)));
     REQUIRE(pos.has_value());
     REQUIRE(!by_position[*pos]);
@@ -1194,7 +1235,7 @@ TEST_CASE("per-summand pinning through one session", "[schedule-document]") {
   }
   REQUIRE_NOTHROW(session.finish());
   // a finished session is single-use: a further run through it is refused
-  REQUIRE_THROWS_WITH(sequant::optimize_result(sum, opts2),
+  REQUIRE_THROWS_WITH(sequant::test::optimize_result_headless(sum, opts2),
                       ContainsSubstring("single-use"));
   for (std::size_t k = 0; k < by_position.size(); ++k) {
     REQUIRE(*by_position[k] == *whole.summand(k));
@@ -1206,7 +1247,8 @@ TEST_CASE("per-summand pinning through one session", "[schedule-document]") {
   PinSession partial(rr.record);
   auto opts3 = opts;
   opts3.pinned = &partial;
-  sequant::optimize_result(sum->as<sequant::Sum>().summand(0), opts3);
+  sequant::test::optimize_result_headless(sum->as<sequant::Sum>().summand(0),
+                                          opts3);
   REQUIRE_THROWS_WITH(partial.finish(), ContainsSubstring("unused"));
 
   // per-summand recording: records in call order
@@ -1216,7 +1258,7 @@ TEST_CASE("per-summand pinning through one session", "[schedule-document]") {
   // each result is dropped right away (a realistic caller): its address may be
   // reused by the next result, and no record may be lost
   for (auto const& s : sum->as<sequant::Sum>().summands())
-    sequant::optimize_result(s, opts4);
+    sequant::test::optimize_result_headless(s, opts4);
   auto per_summand = recording.finish();
   REQUIRE(per_summand.terms.size() == sum->as<sequant::Sum>().size());
   REQUIRE(per_summand.label == "R");
@@ -1250,7 +1292,7 @@ TEST_CASE("pinned order is the document order, not the clustered order",
   auto opts2 = opts;
   opts2.pinned = &session;
   opts2.term_batch_axes = std::make_shared<AxesMap>();
-  auto pinned = sequant::optimize_result(sum, opts2).expr;
+  auto pinned = sequant::test::optimize_result_headless(sum, opts2).expr;
   REQUIRE(pinned->is<sequant::Sum>());
   auto const& ps = pinned->as<sequant::Sum>();
   REQUIRE(ps.size() == 4);
@@ -1265,7 +1307,7 @@ TEST_CASE("pinned order is the document order, not the clustered order",
   opts3.term_batch_axes = std::make_shared<AxesMap>();
   PinSession session2(doc);
   opts3.pinned = &session2;
-  auto pinned2 = sequant::optimize_result(sum, opts3).expr;
+  auto pinned2 = sequant::test::optimize_result_headless(sum, opts3).expr;
   std::vector<sequant::Expr const*> order;
   for (auto const& s : pinned2->as<sequant::Sum>().summands())
     order.push_back(s.get());
@@ -1285,7 +1327,7 @@ std::vector<sequant::eval::dryrun::EvalNodeDryRun> fingerprint_forest(
   for (auto s : {L"g{i_1,i_2;a_3,a_4} * t{a_3;i_3} * t{a_4;i_4}",
                  L"f{i_1;a_3} * t{a_3,a_4;i_3,i_4} * f{i_2;a_4}"}) {
     auto canon = sequant::opt::schedule::canonical_term(pin_parse(s));
-    auto optimized = sequant::optimize(canon, opts);
+    auto optimized = sequant::test::optimize_headless(canon, opts);
     sequant::BinarizationOptions bopts;
     if (auto it = opts.term_batch_axes->find(optimized.get());
         it != opts.term_batch_axes->end())
@@ -1356,7 +1398,8 @@ TEST_CASE("fingerprint-tensor-power-base",
   opts.batch_policy.is_volatile_leaf = [](sequant::Tensor const& t) {
     return t.label() == L"D";
   };
-  auto optimized = sequant::optimize(canonical_term(power_term()), opts);
+  auto optimized =
+      sequant::test::optimize_headless(canonical_term(power_term()), opts);
   sequant::BinarizationOptions bopts;
   if (auto it = opts.term_batch_axes->find(optimized.get());
       it != opts.term_batch_axes->end())

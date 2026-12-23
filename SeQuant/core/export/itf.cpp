@@ -266,4 +266,28 @@ std::span<const Index> ItfContext::batch_indices(
   return it->second;
 }
 
+void ItfContext::set_contracted_batch_indices(std::span<const Index> indices,
+                                              std::optional<std::size_t> id) {
+  std::vector<Index> copy(indices.begin(), indices.end());
+  // Loop over the largest index first (outermost)
+  std::ranges::stable_sort(copy, std::greater<>{}, [](const Index &idx) {
+    return idx.basis().extent();
+  });
+  m_contracted_batch_indices[id.value_or(ID_GLOBAL)] = std::move(copy);
+}
+
+std::span<const Index> ItfContext::contracted_batch_indices(
+    std::optional<std::size_t> id) const {
+  auto it = m_contracted_batch_indices.find(id.value_or(ID_GLOBAL));
+
+  if (it == m_contracted_batch_indices.end() && id.has_value()) {
+    it = m_contracted_batch_indices.find(ID_GLOBAL);
+  }
+
+  if (it == m_contracted_batch_indices.end()) {
+    return {};
+  }
+  return it->second;
+}
+
 }  // namespace sequant

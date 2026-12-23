@@ -10,6 +10,17 @@ cost objective — and the roofline and connectivity refinements shipped on top 
 </user/guide/optimize>` and the :doc:`batched-evaluation architecture page <batched_evaluation>`, neither of which go into this level of
 detail.
 
+.. _cost-integers:
+
+Exact costs
+----------------
+
+Except for the batched objectives, which use ``double``, costs are exact integers (``cost_t``): equal costs compare equal however they were summed.
+Fractional contributions (weights, the roofline estimate, composite extents) are rounded up. Where the compiler has a 128-bit integer, ``cost_t``
+saturates at its largest value instead of overflowing. Searches cost many candidates that they reject, so a saturated candidate is not an error: it
+ranks behind every representable one. Only a result whose cost is not representable makes the optimizer throw.
+``SEQUANT_OPTIMIZE_ARBITRARY_PRECISION_COSTS`` selects an arbitrary precision integer instead.
+
 The ``CostModel`` concept and driver
 ----------------------------------------
 
@@ -43,7 +54,11 @@ baseline that matches the literature's operation-count metric. ``DenseSize``, ``
 - ``PeakModel`` implements ``DenseTimeSpace``: an "all-co-resident" pebble-game DP that tracks, at each step, the total size of every
   tensor simultaneously resident (the currently-forming result plus whatever its sibling subtree's inputs still occupy), maintaining a
   `Pareto frontier <https://en.wikipedia.org/wiki/Pareto_front>`_ of ``(peak, flops)`` points per subset so the lexicographic optimum can be
-  read off at the end.
+  read off at the end. With subnet CSE every frontier point also carries its contraction tree. If two combined points have
+  intermediates in common (identified as in :doc:`global_optimization`), the child that comes second is re-evaluated
+  given the ones the first computes: a repeated one costs no flops and is as large as a loaded input. Its residency
+  between the two uses is not tracked, and a point only dominates one whose intermediates it also computes. The
+  frontiers are capped, so the search remains a heuristic.
 - ``PeakBatchedModel`` implements ``DenseTimeSpaceBatched``: the same pebble-game idea, extended with a second
   dimension — for each subset, a DP cell per enclosing *ordered batch nest* over the batchable indices (see :doc:`the user-facing batching guide
   </user/guide/batching>` for what "batchable," "contracted," and "peak" mean) — so slicing a mode is just one more move the DP can make
@@ -174,3 +189,27 @@ Protoindices do not create edges: two composites sharing only their protoindices
 
 The connectivity mask also restricts the per-subset tables built before the search, not just the search itself; in the
 batched model those tables are replicated per sliced context and would otherwise dominate the run time.
+
+Cost capping
+----------------
+
+Larger searches use *cost capping*, introduced by R. N. C. Pfeifer, J. Haegeman and F. Verstraete, *Faster identification
+of optimal contraction sequences for tensor networks*, `Phys. Rev. E 90, 033315 (2014)
+<https://doi.org/10.1103/PhysRevE.90.033315>`_, Sec. II.B.1. Instead of visiting every subset,
+:func:`sequant::opt::detail::solve_capped` builds subsets of increasing size from pairs of already built ones, rejecting
+trees that cost more than a cap, and raises the cap until the whole network has been built. No subset is built that
+costs more than the optimum (beyond the last raise of the cap), which pays off the more, the more subsets the search
+would otherwise visit, in particular with outer products allowed. The result is that of the exhaustive DP, ties included.
+
+It requires costs that only accumulate, so it is not used where a subset may cost less than its parts, i.e. with subnet
+CSE or a cross-term pool. It applies to ``DenseFLOPs``, ``DenseSize`` and ``DenseTimeSpace`` (where the cap is on the
+performance cost) from the number of tensors at which it is faster, see :func:`sequant::opt::detail::capping_pays`.
+
+With outer products not pruned (``prune_outer_products = false``), the capped search also leaves out contractions that
+the same paper (Sec. II.B.2) shows are never needed for the fewest operations: an outer product is contracted with a
+tensor only if that tensor takes all of its indices and keeps more than either factor of the outer product, successive
+outer products go in non-decreasing size, and two outer products are not contracted with each other. The proofs assume
+plain operation counts on a connected network without hyperindices or composite indices, hence
+:func:`sequant::opt::detail::SubsetFlops::is_simple_network`, ``DenseFLOPs`` only, and no weights or penalties; otherwise
+everything is searched. The cost is that of the exhaustive search, but among trees of equal cost another one may be
+chosen.

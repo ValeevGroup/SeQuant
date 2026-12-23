@@ -238,6 +238,12 @@ Expr::hash_type TensorPower::memoizing_hash() const {
   return *hash_value_;
 }
 
+Expr::hash_type TensorPower::static_equality_hash() const {
+  auto val = base_->equality_hash();
+  hash::combine(val, hash::value(exponent_));
+  return val;
+}
+
 bool TensorPower::static_equal(const Expr& that) const {
   const auto& other = static_cast<const TensorPower&>(that);
   return exponent_ == other.exponent_ && *base_ == *other.base_;

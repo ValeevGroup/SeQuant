@@ -25,6 +25,7 @@
 #include <SeQuant/core/eval/backends/dryrun/size_regime.hpp>
 
 #include "csv_size_fixtures.hpp"
+#include "optimize_utils.hpp"
 
 #include <SeQuant/core/batch_policy.hpp>
 #include <SeQuant/core/eval/eval.hpp>
@@ -144,7 +145,7 @@ TEST_CASE("dot-dump-residual", "[.][dot-dump]") {
       line = line.substr(0, nl);
     auto sum = deserialize<ExprPtr>(line);
     REQUIRE(sum);
-    auto res = optimize_result(sum, opts);
+    auto res = test::optimize_result_headless(sum, opts);
     REQUIRE(res.expr);
     ResultExpr rexpr{make_head(eq.rank), res.expr};
     if (latex_path) {

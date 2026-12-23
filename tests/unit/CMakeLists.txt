@@ -21,6 +21,7 @@ set(symb_test_sources
     "test_meta.cpp"
     "test_op.cpp"
     "test_parse.cpp"
+    "test_permuted_factoring.cpp"
     "test_runtime.cpp"
     "test_space.cpp"
     "test_tensor.cpp"
@@ -71,6 +72,7 @@ set(optimize_test_sources
     "test_extract_subtrees.cpp"
     "test_fusion.cpp"
     "test_name_recycling.cpp"
+    "test_global_optimization.cpp"
     "test_optimize.cpp"
 )
 add_library(unit_tests-sequant-optimize-obj OBJECT ${optimize_test_sources})
@@ -88,6 +90,7 @@ target_compile_definitions(unit_tests-sequant-optimize-obj PRIVATE
 # OBJECT library: Export tests (SeQuant-export)
 ##########################
 set(export_test_sources
+    "test_contracted_batching.cpp"
     "test_export.cpp"
     "test_export.hpp"
     "test_export_python.cpp"

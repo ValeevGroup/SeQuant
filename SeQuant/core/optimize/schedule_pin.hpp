@@ -31,8 +31,11 @@
 namespace sequant::opt::schedule {
 
 /// canonicalize(flatten(term->clone())); the object every other function here
-/// works on. \p term itself is not modified.
-ExprPtr canonical_term(ExprPtr const& term);
+/// works on. \p term itself is not modified. \p externals, if given, are the
+/// indices that stay named (not renamed like dummies), instead of those used
+/// once.
+ExprPtr canonical_term(ExprPtr const& term,
+                       IndexSet const* externals = nullptr);
 
 /// toUtf8(v1::to_string(canonical)) -- the identity of a term in the document.
 /// Canonicalization renames the dummy (contracted) indices only: the external
@@ -185,6 +188,13 @@ struct RecordedRoot {
 /// simplified: no two summands may have the same canonical key.
 /// \throws sequant::Exception listing the duplicate keys otherwise
 RecordedRoot record_root(std::string label, ExprPtr const& root_sum,
+                         OptimizeOptions opts);
+
+/// Like the overload for an expression, but the indices of the head of \p root
+/// are the external ones, as when the \p root is optimized: its right-hand side
+/// is then recorded under the same keys as a pin through the ResultExpr
+/// overloads of optimize() expects.
+RecordedRoot record_root(std::string label, ResultExpr const& root,
                          OptimizeOptions opts);
 
 namespace detail {
