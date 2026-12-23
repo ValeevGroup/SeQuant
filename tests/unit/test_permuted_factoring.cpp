@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "catch2_sequant.hpp"
+#include "equal_after_expansion.hpp"
 
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
@@ -13,17 +14,6 @@ using namespace sequant;
 namespace {
 
 ExprPtr parse(std::wstring_view str) { return deserialize(str); }
-
-bool equal_after_expansion(const ExprPtr &lhs, const ExprPtr &rhs) {
-  ExprPtr diff =
-      ex<Sum>(ExprPtrList{lhs->clone(), ex<Product>(Constant::scalar_type{-1},
-                                                    ExprPtrList{rhs->clone()},
-                                                    Product::Flatten::No)});
-  expand(diff);
-  simplify(diff);
-  return (diff->is<Constant>() && diff->as<Constant>().value() == 0) ||
-         (diff->is<Sum>() && diff->as<Sum>().size() == 0);
-}
 
 std::size_t count_sum_factors(const Product &prod) {
   return std::ranges::count_if(prod.factors(),
