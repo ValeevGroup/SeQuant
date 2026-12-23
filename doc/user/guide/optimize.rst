@@ -181,6 +181,9 @@ The following is what was measured on coupled-cluster residuals up to CCSDTQP an
   ``Blocks`` is within a fraction of a percent of them and much smaller.
 - ``ProgressiveFreeze`` is the fastest, and usually somewhat worse than the others.
 
+With density fitting the number of factorizations grows quickly: on 90 000 summands ``Dominant`` (and ``All``) exceeded the default
+``max_candidates_total`` of 20 million, and the optimization fails with an exception rather than truncating the set.
+
 For very large inputs (tens of thousands of summands and more) use ``Genetic`` with ``candidates = Blocks``, only the ``sequential`` initial
 state and ``polish = false``: on 90 000 summands this took about as long as the default descent (some 80 s on one core) and 4 GB, for a result
 9 percent cheaper than that of the default descent on the summands that have a choice, and about as good as that of ``AllShared``, which took
