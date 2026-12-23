@@ -601,6 +601,8 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/single_term_detail.hpp
         SeQuant/core/optimize/sum.cpp
         SeQuant/core/optimize/sum.hpp
+        SeQuant/core/optimize/sum_cost.cpp
+        SeQuant/core/optimize/sum_cost.hpp
 )
 
 # Export sources (depends on eval)

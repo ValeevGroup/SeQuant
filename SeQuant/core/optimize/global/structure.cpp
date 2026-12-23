@@ -3,6 +3,7 @@
 #include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/permuted_factoring.hpp>
+#include <SeQuant/core/optimize/sum_cost.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 
@@ -17,6 +18,9 @@ namespace sequant::opt::detail::global {
 
 namespace {
 
+using opt::detail::sum_operations;
+using opt::detail::tensor_key;
+
 /// Label prefix of the placeholder tensors that stand in for the sum factors
 /// of a product during the optimization of its tensor factors. The label
 /// carries the equality hash of the sum, so equal sums have equal (and
@@ -24,16 +28,6 @@ namespace {
 inline constexpr std::wstring_view placeholder_prefix = L"@__global_";
 
 /// The label of \p t and its indices regardless of their order
-std::wstring tensor_key(const Tensor& t) {
-  std::vector<std::wstring> labels;
-  for (const Index& i : t.braketaux())
-    labels.push_back(std::wstring(i.full_label()));
-  std::ranges::sort(labels);
-  std::wstring key(t.label());
-  for (const auto& l : labels) key += L"," + l;
-  return key;
-}
-
 /// The label of \p t and its slots in their order
 std::wstring slot_key(const Tensor& t) {
   std::wstring key(t.label());
@@ -378,25 +372,6 @@ cost_t sum_unit(const Tensor& placeholder, const OptimizeOptions& opts,
   const cost_t size = inner_aware_volume<cost_t>(
       tot_indices<IndexSet>(slots), opts.idx_to_extent, opts.inner_pow);
   return size * static_cast<cost_t>(sum_element_cost);
-}
-
-/// The number of summands of \p terms plus that of the distinct tensors among
-/// them
-template <typename Range>
-std::size_t sum_operations(const Range& terms) {
-  std::unordered_set<std::wstring> tensors;
-  std::size_t summands = 0;
-  for (const ExprPtr& term : terms) {
-    const Tensor* t =
-        term->is<Tensor>() ? &term->as<Tensor>()
-        : (term->is<Product>() && term->as<Product>().factors().size() == 1 &&
-           term->as<Product>().factors()[0]->is<Tensor>())
-            ? &term->as<Product>().factors()[0]->as<Tensor>()
-            : nullptr;
-    tensors.insert(t ? tensor_key(*t) : L"#" + std::to_wstring(summands));
-    ++summands;
-  }
-  return summands + tensors.size();
 }
 
 }  // namespace
