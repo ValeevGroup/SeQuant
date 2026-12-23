@@ -163,6 +163,30 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
     of the candidates and initial states and the ``polish`` are not limited.
   - ``polish`` (true): finish with a coordinate descent.
 
+Choosing a method
+~~~~~~~~~~~~~~~~~
+
+The following is what was measured on coupled-cluster residuals up to CCSDTQP and on internally contracted multireference equations of 5 000 to
+90 000 summands; other expressions may behave differently.
+
+- With closed-shell coupled cluster the choice hardly matters: all methods give the same cost up to a few parts in a thousand (without
+  fusion) of that of optimizing every summand on its own with reuse. Fusion is what pays there (about 20 percent from CCSDT on).
+- On the multireference equations the default ``CoordinateDescent`` is several percent above the best result. ``CoordinateDescent`` with
+  ``block_move_options.subnetworks = AllShared`` closes most or all of that gap, at a few times the run time on large inputs; it is the first
+  thing to try.
+- ``Genetic`` is at least as good, and on some inputs (with density fitting) about one percent better than that. What it gains over the default
+  descent comes from switching shared subexpressions in all summands at once (``local_search_moves`` ``Shared`` or ``Both``), not from the
+  evolution of the population, so there is little reason to raise ``population`` or ``generations``.
+- ``Genetic`` with ``candidates = Dominant``, ``Beam`` and ``All`` gives nearly the same result, at increasing cost in time and memory;
+  ``Blocks`` is within a fraction of a percent of them and much smaller.
+- ``ProgressiveFreeze`` is the fastest, and usually somewhat worse than the others.
+
+For very large inputs (tens of thousands of summands and more) use ``Genetic`` with ``candidates = Blocks``, only the ``sequential`` initial
+state and ``polish = false``: on 90 000 summands this took about as long as the default descent (some 80 s on one core) and 4 GB, for a result
+9 percent cheaper than that of the default descent on the summands that have a choice, and about as good as that of ``AllShared``, which took
+five times as long. ``time_limit`` bounds the evolution, not the setup of the candidates and initial states. A candidate takes a few hundred
+bytes (4.6 million candidates of 90 000 summands: under 2 GB on top of what the other methods need).
+
 .. _optimize-global-fusion:
 
 Fusing permuted terms

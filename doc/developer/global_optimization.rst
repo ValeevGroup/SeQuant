@@ -51,6 +51,13 @@ Data structures
 ``FusionGroup``
   ``members`` (terms that can be replaced) and ``fused`` (the term that replaces them). A group is fused exactly if ``fused`` is active.
 
+``TermLattice``, ``Candidate``, ``SharedTable``, ``SharedNets``
+  The data of the genetic algorithm (see below). The *lattice* of a term holds, for every subset of its tensors (a bit mask), the splits into two
+  parts that a contraction tree may form it from, with the cost of each contraction, and the net id of the subset. A *candidate* is one
+  factorization of a term reduced to what the search needs: its private cost and the sorted numbers of the shared nodes it computes, together with
+  either its tree (as an evaluation sequence) or its result and nodes. ``SharedTable`` numbers the shared nodes densely and holds their costs, so
+  that use counts are plain vectors. ``SharedNets`` is, per net that at least two places can compute, how many places there are.
+
 Keys
   Two kinds of identities appear. A node's *structural id* (``sid``) identifies a computed subexpression: the canonical subnetwork of the node
   combined commutatively with the ids of its two children, so two nodes have the same ``sid`` iff common-subexpression elimination would merge
