@@ -173,6 +173,10 @@ one source of alternatives, ``GlobalOptimizationOptions::rewrite_sum`` the other
 three) because a replacement can consist of just one tensor and a sum. The sum factor of a replacement is a placeholder like any other nested sum; its formation cost is charged per element, summand and distinct
 tensor as described in the user guide, appended to the term's nodes under the key of its label.
 
+A sum whose summands depend on alternatives cannot be a fixed node: which summands are formed changes with the selection, and a single one is not
+formed as a sum at all. Its cost (``Structure::sum_charges``, also used for terms that have nothing to re-factorize and hence no nodes) is added
+to the total from the current selection (``charge_sums``), in ``SearchState`` as well as for every genome of the genetic algorithm.
+
 *Alternative move*: the alternative is selected (giving up the selected ones in conflict) or given up; the affected terms that are no longer
 active are released, those that become active are optimized and claimed. Terms that relied on released nodes are repaired. The move is kept only
 if the total dropped; otherwise everything is restored (terms and usage) from the journal.

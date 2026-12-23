@@ -12,7 +12,9 @@ SearchState::SearchState(Structure& s, const OptimizeOptions& opts, bool share,
       report_(report),
       opts_(opts),
       cost_(global_cost_params(s, opts)),
-      share_(share) {}
+      share_(share) {
+  update_sums();
+}
 
 namespace {
 
@@ -274,7 +276,7 @@ void SearchState::rollback(const cost_t& old_total) {
     t.owned = std::move(saved.owned);
     t.owned_cost = std::move(saved.owned_cost);
   }
-  total_ = old_total;
+  total_ = old_total - sums_;
 }
 
 bool SearchState::alternative_move(std::size_t a) {
@@ -299,7 +301,7 @@ bool SearchState::alternative_move(std::size_t a) {
   // nothing changes if the alternative is inside one that is not selected
   if (from.empty() && to.empty()) return false;
 
-  const cost_t old_total = total_;
+  const cost_t old_total = total();
   start_journal();
   struct Old {
     std::size_t term;
@@ -337,8 +339,9 @@ bool SearchState::alternative_move(std::size_t a) {
   if (ok)
     repair(unavailable(worklist), std::numeric_limits<std::size_t>::max());
   stop_journal();
+  update_sums();
 
-  if (ok && total_ < old_total) return true;
+  if (ok && total() < old_total) return true;
 
   // Undo
   for (const Old& old : old_terms) {
@@ -351,6 +354,7 @@ bool SearchState::alternative_move(std::size_t a) {
     t.nodes = old.nodes;
     index_term(old.term);
   }
+  update_sums();
   rollback(old_total);
   return false;
 }
@@ -367,6 +371,9 @@ void SearchState::report_single_term() {
       if (seen.insert(n.sid).second) distinct += n.cost;
     }
   }
+  const auto chosen = [this](std::size_t a) { return selected(a); };
+  each += charge_sums(s_, chosen, false);
+  distinct += charge_sums(s_, chosen, true);
   require_representable(each);
   report_.cost_single_term = each.convert_to<sequant::intmax_t>();
   report_.cost_single_term_cse = distinct.convert_to<sequant::intmax_t>();
@@ -437,10 +444,17 @@ void SearchState::reclaim() {
     index_term(ti);
     claim(t);
   }
+  update_sums();
+}
+
+void SearchState::update_sums() {
+  sums_ = charge_sums(
+      s_, [this](std::size_t a) { return selected(a); }, share_);
+  require_representable(sums_);
 }
 
 void SearchState::save_as_best() {
-  best_total_ = total_;
+  best_total_ = total();
   best_terms_ = s_.terms;
 }
 

@@ -30,7 +30,8 @@ class Freezing {
   void start() {
     for (Term& t : s_.terms)
       if (t.flat) state_.release(t);
-    SEQUANT_ASSERT(state_.total() == 0 && state_.pool().available.empty());
+    SEQUANT_ASSERT(state_.total() == state_.sums() &&
+                   state_.pool().available.empty());
 
     base_.assign(s_.terms.size(), 0);
     for (std::size_t ti = 0; ti < s_.terms.size(); ++ti) {

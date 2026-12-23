@@ -339,7 +339,10 @@ class Evolution {
     for (std::size_t k = 0; k < n_; ++k)
       if (!in_state(g, k)) g[k] = own_[terms_[k]];
     count(g);
-    return {std::move(g), tally_.total()};
+    const cost_t sums = charge_sums(
+        s_, [&](std::size_t a) { return g[n_ + a] != 0; }, state_.share());
+    const cost_t total = tally_.total() + sums;
+    return {std::move(g), total};
   }
 
   std::size_t pick(std::size_t bound) {

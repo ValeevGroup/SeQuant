@@ -368,18 +368,25 @@ std::function<bool(const Tensor&)> volatile_with_sums(
   };
 }
 
-/// Forming a sum factor: every element of the result is touched once per
+/// What it takes per element to form a sum factor, which is done once per
 /// summand and once more per distinct tensor among the summands
-cost_t sum_cost(const ExprPtr& sum, const Tensor& placeholder,
-                const OptimizeOptions& opts, std::size_t sum_element_cost) {
+cost_t sum_unit(const Tensor& placeholder, const OptimizeOptions& opts,
+                std::size_t sum_element_cost) {
   container::svector<Index> slots;
   for (const Index& idx : placeholder.braketaux())
     if (idx.nonnull()) slots.push_back(idx);
   const cost_t size = inner_aware_volume<cost_t>(
       tot_indices<IndexSet>(slots), opts.idx_to_extent, opts.inner_pow);
+  return size * static_cast<cost_t>(sum_element_cost);
+}
+
+/// The number of summands of \p terms plus that of the distinct tensors among
+/// them
+template <typename Range>
+std::size_t sum_operations(const Range& terms) {
   std::unordered_set<std::wstring> tensors;
   std::size_t summands = 0;
-  for (const ExprPtr& term : sum->as<Sum>().summands()) {
+  for (const ExprPtr& term : terms) {
     const Tensor* t =
         term->is<Tensor>() ? &term->as<Tensor>()
         : (term->is<Product>() && term->as<Product>().factors().size() == 1 &&
@@ -389,8 +396,7 @@ cost_t sum_cost(const ExprPtr& sum, const Tensor& placeholder,
     tensors.insert(t ? tensor_key(*t) : L"#" + std::to_wstring(summands));
     ++summands;
   }
-  return size * static_cast<cost_t>(sum_element_cost) *
-         static_cast<cost_t>(summands + tensors.size());
+  return summands + tensors.size();
 }
 
 }  // namespace
@@ -424,17 +430,76 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts,
                        std::size_t sum_element_cost) {
   const auto is_volatile =
       volatile_with_sums(s, opts.batch_policy.is_volatile_leaf);
-  for (Term& t : s.terms)
+  for (const Node& node : s.nodes) {
+    if (node.kind != Node::Kind::Term) continue;
+    Term& t = s.terms[node.term];
+    // whether an alternative can take a summand out of (or into) a sum of t
+    const auto varies = [&s, &t](std::size_t n) {
+      const Node& child = s.nodes[n];
+      return child.kind == Node::Kind::Term &&
+             (s.terms[child.term].needs != t.needs ||
+              s.terms[child.term].unless != t.unless);
+    };
     for (std::size_t i = 0; i < t.sub_exprs.size(); ++i) {
       const Tensor& placeholder = t.sub_placeholders[i]->as<Tensor>();
-      cost_t cost =
-          sum_cost(t.sub_exprs[i], placeholder, opts, sum_element_cost);
+      const cost_t unit = sum_unit(placeholder, opts, sum_element_cost);
       // a volatile sum is formed again whenever its value changes
+      std::optional<double> weight;
       if (is_volatile && is_volatile(placeholder))
-        cost = cost_scaled(cost, opts.volatile_weight);
-      t.sum_costs.emplace_back(
-          std::hash<std::wstring>{}(t.sub_labels[i]) | (Key{1} << 63), cost);
+        weight = opts.volatile_weight;
+      const Key key =
+          std::hash<std::wstring>{}(t.sub_labels[i]) | (Key{1} << 63);
+      const auto& summands = t.sub_exprs[i]->as<Sum>().summands();
+      if ((t.flat || t.flat_saved) &&
+          std::ranges::none_of(s.nodes[node.children[i]].children, varies)) {
+        cost_t cost = unit * static_cast<cost_t>(sum_operations(summands));
+        if (weight) cost = cost_scaled(cost, *weight);
+        t.sum_costs.emplace_back(key, cost);
+      } else {
+        s.sum_charges.push_back({.term = node.term,
+                                 .node = node.children[i],
+                                 .key = key,
+                                 .summands = {summands.begin(), summands.end()},
+                                 .unit = unit,
+                                 .volatile_weight = weight});
+      }
     }
+  }
+}
+
+cost_t charge_sums(const Structure& s,
+                   const std::function<bool(std::size_t)>& selected,
+                   bool share) {
+  cost_t total = 0;
+  // key -> the cheapest way in which this sum is formed
+  std::unordered_map<Key, cost_t> distinct;
+  for (const SumCharge& charge : s.sum_charges) {
+    if (!is_live(s.terms[charge.term], selected)) continue;
+    const std::vector<std::size_t>& children = s.nodes[charge.node].children;
+    std::vector<ExprPtr> formed;
+    for (std::size_t k = 0; k < children.size(); ++k) {
+      const Node& child = s.nodes[children[k]];
+      if (child.kind == Node::Kind::Term &&
+          !is_live(s.terms[child.term], selected))
+        continue;
+      // the replacement of an alternative is a tensor of its own
+      formed.push_back(k < charge.summands.size() ? charge.summands[k]
+                                                  : s.terms[child.term].result);
+    }
+    // a single summand is not a sum
+    if (formed.size() < 2) continue;
+    cost_t cost = charge.unit * static_cast<cost_t>(sum_operations(formed));
+    if (charge.volatile_weight)
+      cost = cost_scaled(cost, *charge.volatile_weight);
+    if (!share) {
+      total += cost;
+      continue;
+    }
+    const auto [it, inserted] = distinct.try_emplace(charge.key, cost);
+    if (!inserted && cost < it->second) it->second = cost;
+  }
+  for (const auto& [key, cost] : distinct) total += cost;
+  return total;
 }
 
 ExprPtr rebuild(const Structure& s, std::size_t n) {

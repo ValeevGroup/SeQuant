@@ -1016,3 +1016,37 @@ TEST_CASE("alternatives that cannot be applied are rejected",
     REQUIRE_THROWS_AS(optimize_jointly(roots, opts), sequant::Exception);
   }
 }
+
+TEST_CASE("a sum is charged for the summands that are formed",
+          "[optimize][global]") {
+  using namespace sequant;
+  const std::vector<opt::GlobalMethod> methods{opt::CoordinateDescent{},
+                                               opt::ProgressiveFreeze{},
+                                               opt::Genetic{.seed = 1}};
+  // with extents of 100 and the default sum_element_cost of 16
+  struct Case {
+    std::wstring input;
+    opt::SumRewriter rewrite;
+    sequant::intmax_t cost;
+  };
+  const std::vector<Case> cases{
+      // A (B (C + D)): two contractions and only the inner sum is formed
+      {L"A{a1;a3} B{a3;a4} C{a4;a2} + A{a1;a3} B{a3;a4} D{a4;a2}", factor_pairs,
+       2'640'000},
+      // a sum in a term that has nothing to re-factorize is formed too
+      {L"1/2 (A{a1;a3} B{a3;a2} + C{a1;a3} D{a3;a2})",
+       [](const ExprPtr&, const IndexSet&) {
+         return std::vector<opt::SumAlternative>{};
+       },
+       2'640'000}};
+  for (const auto& [input, rewrite, cost] : cases)
+    for (const auto& method : methods) {
+      CAPTURE(toUtf8(input), method.index());
+      std::vector<ExprPtr> roots{deserialize(input)};
+      OptimizeOptions opts = global_options();
+      opts.idx_to_extent = [](const Index&) -> std::size_t { return 100; };
+      opts.global->method = method;
+      opts.global->rewrite_sum = rewrite;
+      REQUIRE(optimize_jointly(roots, opts).cost_global == cost);
+    }
+}

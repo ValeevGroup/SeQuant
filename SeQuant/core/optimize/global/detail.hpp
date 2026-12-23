@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -80,10 +81,26 @@ struct Alternative {
   std::vector<std::size_t> affects = {};
 };
 
+/// A sum factor whose cost is not among the nodes of its term: which of its
+/// summands are formed depends on the selected alternatives, or the term has
+/// no factorization to carry the cost
+struct SumCharge {
+  /// The term that has the factor and the node of the sum
+  std::size_t term = 0, node = 0;
+  /// Equal sums have equal keys
+  Key key = 0;
+  /// The summands of the input (those of alternatives are not among them)
+  std::vector<ExprPtr> summands;
+  /// The cost per summand and distinct tensor, and its weight if volatile
+  cost_t unit = 0;
+  std::optional<double> volatile_weight;
+};
+
 struct Structure {
   std::vector<Node> nodes;
   std::vector<Term> terms;
   std::vector<Alternative> alternatives;
+  std::vector<SumCharge> sum_charges;
 };
 
 /// Whether \p t is part of the result if \p selected tells which alternatives
@@ -130,6 +147,12 @@ CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts);
 void price_sum_factors(Structure& s, const OptimizeOptions& opts,
                        std::size_t sum_element_cost);
 
+/// What forming the sums of Structure::sum_charges costs if \p selected tells
+/// which alternatives are. With \p share equal sums are formed once
+cost_t charge_sums(const Structure& s,
+                   const std::function<bool(std::size_t)>& selected,
+                   bool share);
+
 /// Rebuilds the expression of node \p n from the (optimized) terms
 ExprPtr rebuild(const Structure& s, std::size_t n);
 
@@ -146,7 +169,9 @@ class SearchState {
   GlobalOptimizationReport& report() { return report_; }
   SubnetPool& pool() { return pool_; }
   bool share() const { return share_; }
-  const cost_t& total() const { return total_; }
+  cost_t total() const { return total_ + sums_; }
+  /// The part of total() that no term pays for, see SumCharge
+  const cost_t& sums() const { return sums_; }
   /// Subnetwork -> the (at least two) terms that have it
   const std::unordered_map<std::size_t, std::vector<std::size_t>>& net_terms()
       const {
@@ -219,7 +244,7 @@ class SearchState {
   /// Remembers the current state as the best one
   void save_as_best();
   void save_if_best() {
-    if (total_ < best_total_) save_as_best();
+    if (total() < best_total_) save_as_best();
   }
   /// Sets the terms to the best state (without restoring the ownership)
   void restore_best() { s_.terms = std::move(best_terms_); }
@@ -240,6 +265,8 @@ class SearchState {
   std::size_t index_of(const Term& t) const {
     return static_cast<std::size_t>(&t - s_.terms.data());
   }
+  /// Determines sums_ from the alternatives that are selected
+  void update_sums();
   void touch(const Key& k);
   void note(const Term& t);
   /// Adds what \p t owns to the usage
@@ -258,6 +285,7 @@ class SearchState {
   // is always the set of the keys with a non-zero count.
   std::unordered_map<Key, Usage> usage_;
   cost_t total_ = 0;
+  cost_t sums_ = 0;
   // Without sharing every term pays for all its nodes (a node of another term
   // is no help), so the keys under which a term owns nodes are its own
   std::map<std::pair<Key, std::size_t>, Key> own_keys_;

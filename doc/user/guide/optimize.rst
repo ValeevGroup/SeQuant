@@ -230,7 +230,8 @@ and :math:`c_{\mathrm{sum}}` = ``GlobalOptimizationOptions::sum_element_cost`` (
 operation of the objective. Index orders of one tensor count once, so symmetrizing one tensor is cheaper than adding different tensors. Equal
 sums are paid for once, whatever their indices are called. The default is an estimate from a single measurement (throughput of a matrix
 multiplication against that of a permuted accumulation) and depends on the hardware and the objective function; adjust it if the cost of
-additions is under- or overestimated. The charge only applies if fusion is enabled or ``rewrite_sum`` is set.
+additions is under- or overestimated. The charge only applies if fusion is enabled or ``rewrite_sum`` is set. A sum of which only one summand is
+formed, because an alternative took the others, is not charged.
 
 Other alternatives for the summands
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
