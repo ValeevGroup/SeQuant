@@ -209,10 +209,9 @@ class Evolution {
     if (users_.size() < table_.size()) users_.resize(table_.size());
     for (const auto id : c.shared) {
       auto& v = users_[id];
-      if (v.empty() || v.back() != k) {
-        if (std::ranges::find(v, k) == v.end())
-          v.push_back(static_cast<std::uint32_t>(k));
-      }
+      const auto pos = std::ranges::lower_bound(v, k);
+      if (pos == v.end() || *pos != k)
+        v.insert(pos, static_cast<std::uint32_t>(k));
     }
   }
 
@@ -416,10 +415,15 @@ class Evolution {
     return c.shared[pick(c.shared.size())];
   }
 
+  /// The expected number of changes of a mutation
+  double mutation_strength() const {
+    return method_.genes_per_mutation
+               ? static_cast<double>(method_.genes_per_mutation)
+               : std::max(2.0, static_cast<double>(n_) / 1000.0);
+  }
+
   void mutate(Genome& g) {
-    const double mean = method_.genes_per_mutation
-                            ? static_cast<double>(method_.genes_per_mutation)
-                            : std::max(2.0, static_cast<double>(n_) / 1000.0);
+    const double mean = mutation_strength();
     const std::size_t n_events =
         1 +
         (mean > 1 ? std::poisson_distribution<std::size_t>(mean - 1)(rng_) : 0);
@@ -492,7 +496,9 @@ class Evolution {
   Genome perturbed(const Genome& from) {
     Genome g = from;
     count(g);
-    for (std::size_t i = 0; i <= n_ / 20; ++i) mutate(g);
+    const auto n_mutations =
+        static_cast<std::size_t>(n_ / (10 * mutation_strength()));
+    for (std::size_t i = 0; i <= n_mutations; ++i) mutate(g);
     return g;
   }
 
@@ -627,8 +633,8 @@ class Evolution {
   std::vector<std::uint32_t> own_;
   SharedTable table_;
   SharedNets nets_;
-  /// shared subexpression -> the terms (positions in terms_) that have a
-  /// candidate with it
+  /// shared subexpression -> the terms (positions in terms_, ascending) that
+  /// have a candidate with it
   std::vector<std::vector<std::uint32_t>> users_;
   Tally tally_;
   std::vector<Individual> initial_;
