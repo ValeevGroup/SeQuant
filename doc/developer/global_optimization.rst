@@ -185,6 +185,12 @@ alternatives can change (``Alternative::charges``).
 different index orders, and those of ``rewrite_sum``, are ``primary``. Coordinate descent and progressive freezing run with these alone until
 nothing changes, then with all of them; the best state seen is kept, so the second stage cannot lose what the first one found.
 
+Fusion is by far the most expensive kind of move, as every candidate tried re-optimizes the terms it touches. For random
+sums of products of three tensors, with factors shared by a number of terms that grows with the sum, coordinate descent
+took 3 s for 2,000, 22 s for 8,000 and 140 s for 32,000 terms, against 0.1 s, 0.4 s and 1.9 s without fusion, and lowered
+the cost by 6 to 10% (one thread of a 2026 workstation, ``RelWithDebInfo``). For much larger sums
+:func:`sequant::opt::fuse` alone, which keeps the orders of contraction, is the cheaper choice (:doc:`fusion`).
+
 The journal
 -----------
 
