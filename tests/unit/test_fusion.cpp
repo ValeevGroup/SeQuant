@@ -264,6 +264,44 @@ TEST_CASE("fusion", "[optimize][fusion]") {
     }
   }
 
+  SECTION("squares") {
+    // the cross terms are split between the two factors
+    for (const wchar_t *input :
+         {L"K{;;x1} K{;;x1} + 2 K{;;x1} M{;;x1} + M{;;x1} M{;;x1}",
+          L"-1/2 K{;;x1} K{;;x1} + K{;;x1} M{;;x1} - 1/2 M{;;x1} M{;;x1}",
+          L"K{;;x1} K{;;x1} + 4 K{;;x1} M{;;x1} + 4 M{;;x1} M{;;x1}",
+          L"K{;;x1} K{;;x1} + M{;;x1} M{;;x1} + N{;;x1} N{;;x1} "
+          L"+ 2 K{;;x1} M{;;x1} - 2 K{;;x1} N{;;x1} - 2 N{;;x1} M{;;x1}",
+          // factors with several open indices, whose canonical orders differ
+          L"g{a1;a2} g{a2;a1} + 2 g{a1;a2} h{a2;a1} + h{a1;a2} h{a2;a1}",
+          L"K{;;x1,x2} K{;;x1,x2} + 2 K{;;x1,x2} B{;;x1,x2} "
+          L"+ B{;;x1,x2} B{;;x1,x2}",
+          // antisymmetric factors wired with a sign
+          L"g{a1,a2;a3,a4}:A g{a3,a4;a1,a2}:A "
+          L"+ 2 g{a1,a2;a3,a4}:A h{a4,a3;a1,a2}:A "
+          L"+ h{a1,a2;a3,a4}:A h{a3,a4;a1,a2}:A",
+          L"(B{a1;i1;x1} t{i1;a1}) (B{a2;i2;x1} t{i2;a2}) "
+          L"+ 2 (B{a1;i1;x1} t{i1;a1}) (C{a2;i2;x1} t{i2;a2}) "
+          L"+ (C{a1;i1;x1} t{i1;a1}) (C{a2;i2;x1} t{i2;a2})"}) {
+      const auto stats = check(input);
+      CAPTURE(toUtf8(std::wstring(input)));
+      REQUIRE(stats.groups == 1);
+      REQUIRE(opt::fuse(deserialize(input),
+                        {.roofline = {.flops_per_element_access = 1}})
+                  ->is<Product>());
+    }
+    // not squares
+    for (const wchar_t *input :
+         {L"K{;;x1} K{;;x1} + K{;;x1} M{;;x1} + M{;;x1} M{;;x1}",
+          L"K{;;x1} K{;;x1} + 2 K{;;x1} M{;;x1} - M{;;x1} M{;;x1}"}) {
+      const ExprPtr fused = opt::fuse(
+          deserialize(input), {.roofline = {.flops_per_element_access = 1}});
+      CAPTURE(toUtf8(serialize(fused)));
+      REQUIRE_FALSE(fused->is<Product>());
+      (void)check(input);
+    }
+  }
+
   SECTION("a product of sums") {
     const auto stats = check(
         L"A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2} "

@@ -6,6 +6,7 @@
 #include <SeQuant/core/optimize/fusion/sum_pool.hpp>
 #include <SeQuant/core/optimize/single_term_detail.hpp>
 #include <SeQuant/core/optimize/sum_cost.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
@@ -37,6 +38,10 @@ IndexSet indices_of(const container::svector<ExprPtr> &tensors) {
   }
   return result;
 }
+
+/// Squares are only looked for among this many factors: checking one takes a
+/// quadratic number of products
+constexpr std::size_t max_square_factors = 16;
 
 using NodePtr = std::shared_ptr<const fusion::Node>;
 
@@ -283,8 +288,10 @@ class Fuser {
   /// @returns false if there is none
   bool round(Solved &sum, const container::set<Index> &externals,
              std::size_t lookahead, bool top_level) {
-    const fusion::FusionGraph graph =
-        fusion::make_fusion_graph(sum.terms, externals);
+    fusion::FusionGraph graph = fusion::make_fusion_graph(sum.terms, externals);
+    // first, as the other choices would take a square apart
+    const bool squared = take_squares(sum, externals, graph);
+    if (squared) graph = fusion::make_fusion_graph(sum.terms, externals);
 
     std::vector<cost_t> vertex_cost(graph.num_vertices, cost_t{0});
     std::vector<fusion::CutEdge> edges;
@@ -312,12 +319,234 @@ class Fuser {
     if (top_level) stats_.inexact_components = choice.inexact_components;
 
     if (lookahead > 0)
-      return look_ahead(sum, externals, lookahead, choice, edges, origin);
+      return look_ahead(sum, externals, lookahead, choice, edges, origin) ||
+             squared;
 
     std::vector<std::size_t> all(edges.size());
     std::iota(all.begin(), all.end(), std::size_t{0});
     return apply(sum, groups_of(choice.side, all, edges, origin), externals,
-                 /*only_profitable=*/true);
+                 /*only_profitable=*/true) ||
+           squared;
+  }
+
+  /// replaces every connected component of the graph that is the square of a
+  /// sum, `X X + 2 X Y + Y Y -> (X + Y)(X + Y)`, by that. This splits the
+  /// cross terms between the two factors, which the distributive law alone does
+  /// not do.
+  /// @returns false if there is none
+  bool take_squares(Solved &sum, const container::set<Index> &externals,
+                    const fusion::FusionGraph &graph) {
+    // a square has a term X X for each of its factors X
+    std::vector<char> has_square_term(graph.num_vertices, 0);
+    bool any_loop = false;
+    for (const fusion::Edge &edge : graph.edges)
+      if (edge.side[0].vertex == edge.side[1].vertex)
+        any_loop = has_square_term[edge.side[0].vertex] = 1;
+    if (!any_loop) return false;
+
+    std::vector<std::size_t> parent(graph.num_vertices);
+    std::iota(parent.begin(), parent.end(), std::size_t{0});
+    auto find = [&parent](std::size_t v) {
+      while (parent[v] != v) v = parent[v] = parent[parent[v]];
+      return v;
+    };
+    for (const fusion::Edge &edge : graph.edges)
+      parent[find(edge.side[0].vertex)] = find(edge.side[1].vertex);
+    std::map<std::size_t, std::vector<const fusion::Edge *>> components;
+    for (const fusion::Edge &edge : graph.edges)
+      components[find(edge.side[0].vertex)].push_back(&edge);
+
+    std::vector<std::optional<fusion::Term>> fused(sum.terms.size());
+    std::vector<char> gone(sum.terms.size(), 0);
+    bool any = false;
+    for (const auto &[root, edges] : components) {
+      // one term X X per factor
+      std::map<std::size_t, const fusion::Edge *> diagonal;
+      bool possible = true;
+      for (const fusion::Edge *edge : edges) {
+        const fusion::Term &term = sum.terms[edge->term];
+        possible &= term.scalars.empty() && !term.symmetrizer &&
+                    has_square_term[edge->side[0].vertex] &&
+                    has_square_term[edge->side[1].vertex];
+        if (edge->side[0].vertex == edge->side[1].vertex)
+          possible &= diagonal.emplace(edge->side[0].vertex, edge).second;
+      }
+      const std::size_t n = diagonal.size();
+      if (!possible || n < 2 || n > max_square_factors ||
+          edges.size() < n * (n + 1) / 2)
+        continue;
+      if (take_square(sum.terms, sum, externals, edges, diagonal, fused, gone))
+        any = true;
+    }
+    if (any) replace(sum, fused, gone);
+    return any;
+  }
+
+  /// @param edges the terms of one component of the fusion graph
+  /// @param diagonal per factor X the term X X
+  bool take_square(const std::vector<fusion::Term> &terms, Solved &solved_sum,
+                   const container::set<Index> &externals,
+                   const std::vector<const fusion::Edge *> &edges,
+                   const std::map<std::size_t, const fusion::Edge *> &diagonal,
+                   std::vector<std::optional<fusion::Term>> &fused,
+                   std::vector<char> &gone) {
+    // With X the first factor, lambda S S' has lambda X X and 2 lambda X b Y
+    // for every other factor Y, so that S is read off the terms of X: they
+    // share a factor, whose slots thereby correspond. Whether the other terms
+    // fit is checked by expanding.
+    const auto &[vertex, first] = *diagonal.begin();
+    const Constant::scalar_type lambda = terms[first->term].coefficient;
+    if (lambda == Constant::scalar_type{0}) return false;
+
+    const Member rep{first, 0};
+    const IndexSet open(externals.begin(), externals.end());
+    std::vector<fusion::Term> summands;
+    std::set<std::size_t> found;
+    for (const fusion::Edge *edge : edges) {
+      const int side = edge->side[0].vertex == vertex ? 0 : 1;
+      if (edge->side[side].vertex != vertex) continue;
+      const fusion::Term &term = terms[edge->term];
+      fusion::Term summand;
+      summand.coefficient =
+          term.coefficient *
+          static_cast<int>(edge->side[side].phase * first->side[0].phase);
+      if (edge != first)
+        summand.coefficient =
+            summand.coefficient / (Constant::scalar_type{2} * lambda);
+      else
+        summand.coefficient = 1;
+      summand.root = residual_of({edge, side}, rep, terms, open);
+      summands.push_back(std::move(summand));
+      found.insert(edge->side[1 - side].vertex);
+    }
+    if (found.size() != diagonal.size()) return false;
+
+    // S has the open indices of the right factor of the first term, the other
+    // copy those of the left one
+    const fusion::Occurrence &left = first->side[0], &right = first->side[1];
+    SEQUANT_ASSERT(left.slots.size() == right.slots.size());
+    IndexMap to_left;
+    for (std::size_t i = 0; i < left.slots.size(); ++i)
+      if (left.slots[i] != right.slots[i])
+        to_left.emplace(right.slots[i], left.slots[i]);
+
+    if (!is_square(terms, edges, summands, to_left, left.slots, lambda))
+      return false;
+
+    const auto sum = sums_.intern(std::move(summands), right.slots);
+    if (!sum) return false;
+    const auto *entry = sums_.find(sum->placeholder->as<Tensor>());
+    SEQUANT_ASSERT(entry);
+    std::vector<ExprPtr> summed;
+    for (const fusion::Term &summand : entry->summands)
+      summed.push_back(product_of(summand.root->tensors));
+    const cost_t formed =
+        detail::sum_cost(volume(right.slots), summed, options_.roofline);
+
+    ExprPtr other = sum->placeholder->clone();
+    other->as<Tensor>().transform_indices(to_left);
+    fusion::Term term;
+    term.coefficient = lambda * sum->scale * sum->scale;
+    term.root = fusion::make_node(fusion::make_node(other),
+                                  fusion::make_node(sum->placeholder));
+
+    double separate = 0;
+    for (const fusion::Edge *edge : edges) {
+      const fusion::Node &root = *terms[edge->term].root;
+      separate +=
+          contraction_cost(root, root, externals).template convert_to<double>();
+    }
+    const double change =
+        (contraction_cost(*term.root, *term.root, externals) + formed)
+            .template convert_to<double>() -
+        separate;
+    if (!(change < 0)) return false;
+
+    formed_.try_emplace(entry, formed.convert_to<double>());
+    ++solved_sum.groups;
+    solved_sum.terms_fused += edges.size();
+    solved_sum.change += change;
+    for (const fusion::Edge *edge : edges) gone[edge->term] = 1;
+    fused[first->term] = std::move(term);
+    return true;
+  }
+
+  /// whether `scale S' S` expands to the terms of @p edges, S being the sum of
+  /// @p summands and S' the same with its open indices renamed by @p to_other
+  static bool is_square(const std::vector<fusion::Term> &terms,
+                        const std::vector<const fusion::Edge *> &edges,
+                        const std::vector<fusion::Term> &summands,
+                        const IndexMap &to_other,
+                        const container::svector<Index> &other_slots,
+                        const Constant::scalar_type &scale) {
+    IndexSet taken;
+    for (const fusion::Term &summand : summands)
+      for (const Index &idx : indices_of(summand.root->tensors))
+        taken.insert(idx);
+
+    ExprPtr difference = ex<Constant>(0);
+    for (const fusion::Term &right : summands) {
+      IndexMap map = to_other;
+      IndexSet kept;
+      for (const Index &idx : other_slots) kept.insert(idx);
+      // the dummies of the copy, without the open indices under their old names
+      IndexSet dummies = indices_of(right.root->tensors);
+      for (const auto &[from, to] : to_other) dummies.erase(from);
+      const IndexMap fresh = fresh_names(dummies, taken, kept);
+      map.insert(fresh.begin(), fresh.end());
+      const NodePtr renamed_right =
+          renamed(*right.root, replace_proto_indices_of_images(map));
+      for (const fusion::Term &left : summands) {
+        auto tensors = left.root->tensors;
+        tensors.insert(tensors.end(), renamed_right->tensors.begin(),
+                       renamed_right->tensors.end());
+        difference = difference + ex<Constant>(scale * left.coefficient *
+                                               right.coefficient) *
+                                      product_of(tensors);
+      }
+    }
+    for (const fusion::Edge *edge : edges) {
+      const fusion::Term &term = terms[edge->term];
+      difference = difference - ex<Constant>(term.coefficient) *
+                                    product_of(term.root->tensors);
+    }
+    try {
+      expand(difference);
+      simplify(difference);
+    } catch (const Exception &) {
+      // the copy does not go with the other factor: an index of a product
+      // ends up in two bra or two ket slots
+      return false;
+    }
+    return difference->is<Constant>() &&
+           difference->as<Constant>().value() == Constant::scalar_type{0};
+  }
+
+  static ExprPtr product_of(const container::svector<ExprPtr> &tensors) {
+    auto product = std::make_shared<Product>();
+    for (const ExprPtr &t : tensors)
+      product->append(1, t->clone(), Product::Flatten::No);
+    return product;
+  }
+
+  /// puts the fused terms where the first of their members were
+  static void replace(Solved &sum,
+                      std::vector<std::optional<fusion::Term>> &fused,
+                      const std::vector<char> &gone) {
+    std::vector<fusion::Term> terms;
+    std::vector<ExprPtr> originals;
+    for (std::size_t t = 0; t < sum.terms.size(); ++t) {
+      if (fused[t]) {
+        terms.push_back(std::move(*fused[t]));
+        originals.emplace_back();
+      } else if (!gone[t]) {
+        terms.push_back(std::move(sum.terms[t]));
+        originals.push_back(std::move(sum.originals[t]));
+      }
+    }
+    sum.terms = std::move(terms);
+    sum.originals = std::move(originals);
+    sum.fused = true;
   }
 
   /// picks for every connected component of the fusion graph the choice that
@@ -421,23 +650,8 @@ class Fuser {
       if (members.size() < 2) continue;
       any |= fuse_group(members, sum, externals, fused, gone, only_profitable);
     }
-    if (!any) return false;
-
-    std::vector<fusion::Term> terms;
-    std::vector<ExprPtr> originals;
-    for (std::size_t t = 0; t < sum.terms.size(); ++t) {
-      if (fused[t]) {
-        terms.push_back(std::move(*fused[t]));
-        originals.emplace_back();
-      } else if (!gone[t]) {
-        terms.push_back(std::move(sum.terms[t]));
-        originals.push_back(std::move(sum.originals[t]));
-      }
-    }
-    sum.terms = std::move(terms);
-    sum.originals = std::move(originals);
-    sum.fused = true;
-    return true;
+    if (any) replace(sum, fused, gone);
+    return any;
   }
 
   cost_t volume(const container::svector<Index> &indices) const {

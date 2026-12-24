@@ -166,6 +166,21 @@ in each of them. On the coupled-cluster residuals up to CC4 and on the random su
 of the benchmark it gained next to nothing, hence it is off by default. It does not price that a sum formed by several
 terms would be computed once by common-subexpression elimination.
 
+Squares
+---------
+
+:math:`XX + 2XY + YY = (X+Y)^2` cannot be reached with the distributive law alone: it splits :math:`2XY` between the two
+factors. Each round therefore first looks for components of the fusion graph that are a square. That requires a term
+:math:`XX` for every factor of the component (a loop in the graph). With :math:`\lambda` the coefficient of one of them,
+:math:`S` is read off the terms that contain :math:`X`: they share that factor, so that the slots of their other factors
+correspond, and every other factor :math:`Y` enters :math:`S` with its coefficient in :math:`XY` divided by
+:math:`2\lambda`. The candidate is accepted only if :math:`\lambda S S'`, expanded, reproduces the terms of the component,
+which covers the remaining coefficients, the wiring of the factors and their phases. Only components of at most 16
+factors are checked, as the expansion is quadratic in their number.
+
+Such squares are rare. They arise where the two operands of a contraction can trade places, as in the density-fitted
+:math:`\sum_x (\sum B^x t)^2`.
+
 Writing out the result
 ------------------------
 
@@ -188,9 +203,9 @@ Known limitations
 - Without look-ahead (the default) the choice of one round does not account for what can be fused afterwards. In
   particular a product of sums is missed if taking out one side alone does not pay. With look-ahead only the choices
   listed above are tried, component by component.
-- No term is split. :math:`XX + 2XY + YY = (X+Y)^2` needs :math:`2XY = XY + XY`, which pays off only in the following
-  round, and there are in general many ways to split a coefficient, of which only particular ones make residuals equal.
-  A square that stands on its own could be recognized (its symmetrized coefficient matrix has rank 1); this is not
-  implemented yet.
+- Terms are only split for squares that make up a component of their own. A square among further terms of the same
+  factors is not found, since there are in general many ways to split a coefficient, of which only particular ones make
+  residuals equal. A square is also not found if its terms carry scalar variables or a symmetrizer, or if two of them
+  are equal and have not been added up.
 - Volatile tensors (see :doc:`cost_model`) are not weighted, and a term whose value is also needed as an intermediate
   elsewhere is priced as if fusing it saved its contraction.
