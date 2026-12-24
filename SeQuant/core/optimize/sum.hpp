@@ -5,6 +5,10 @@
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
 #include <SeQuant/core/expr_fwd.hpp>
+#include <SeQuant/core/index.hpp>
+
+#include <cstddef>
+#include <utility>
 
 namespace sequant::opt {
 
@@ -37,6 +41,14 @@ Sum reorder(Sum const& sum);
 /// summands. \p nodes[i] must be the binarized form of \c sum.at(i).
 Sum reorder(Sum const& sum,
             container::vector<FullBinaryNode<EvalExpr>> const& nodes);
+
+namespace detail {
+/// \p sum with its summands reordered to cluster those that share
+/// intermediates, and the clusters (positions in \p sum) in emission order.
+/// \p externals are the indices that the result keeps (null: those used once)
+std::pair<ExprPtr, container::vector<container::vector<std::size_t>>>
+reorder_summands(Sum const& sum, IndexSet const* externals);
+}  // namespace detail
 
 }  // namespace sequant::opt
 

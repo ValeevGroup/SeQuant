@@ -41,6 +41,14 @@
 
 namespace sequant {
 
+opt::FusionOptions opt::detail::fusion_options(OptimizeOptions const& opts) {
+  return {.idx_to_extent = opts.idx_to_extent,
+          .inner_pow = opts.inner_pow,
+          .roofline = opts.roofline,
+          .is_volatile_leaf = opts.batch_policy.is_volatile_leaf,
+          .volatile_weight = opts.volatile_weight};
+}
+
 namespace {
 
 index_to_extent_t default_idx_to_size() {
@@ -341,11 +349,10 @@ void relocate_records(
   session.relocate(moves);
 }
 
-/// \p sum with its summands reordered to cluster those that share
-/// intermediates, and the clusters (positions in \p sum) in emission order.
-/// \p externals are the indices that the result keeps (null: those used once)
+}  // namespace
+
 std::pair<ExprPtr, container::vector<container::vector<std::size_t>>>
-reorder_summands(Sum const& sum, IndexSet const* externals) {
+opt::detail::reorder_summands(Sum const& sum, IndexSet const* externals) {
   // Binarize once per summand and hand the nodes to reorder() so they aren't
   // re-built inside clusters()
   container::vector<FullBinaryNode<EvalExpr>> nodes;
@@ -367,6 +374,8 @@ reorder_summands(Sum const& sum, IndexSet const* externals) {
   auto order = opt::clusters(sum, nodes);
   return {ex<Sum>(opt::reorder(sum, nodes)), std::move(order)};
 }
+
+namespace {
 
 /// Recursive workhorse. \p parallel_outer controls whether the (single)
 /// outermost Sum's summands are processed in parallel; nested recursive
@@ -518,7 +527,8 @@ ExprPtr optimize_impl(ExprPtr const& expr, OptimizeOptions const& opts,
     }
 
     // NOTE: this runs sequentially by design -- see invariant (2) above.
-    auto const [result, order] = reorder_summands(new_sum, externals);
+    auto const [result, order] =
+        opt::detail::reorder_summands(new_sum, externals);
     if (opts.recording)
       relocate_records(*opts.recording, new_sum, order, result->as<Sum>());
     rekey_onto(result, new_sum, order);
@@ -544,7 +554,9 @@ opt::GlobalOptimizationReport optimize_jointly(
   if (opts.reorder == ReorderSum::Reorder)
     for (std::size_t i = 0; i < roots.size(); ++i)
       if (roots[i]->is<Sum>())
-        roots[i] = reorder_summands(roots[i]->as<Sum>(), &externals[i]).first;
+        roots[i] =
+            opt::detail::reorder_summands(roots[i]->as<Sum>(), &externals[i])
+                .first;
   return report;
 }
 
@@ -567,12 +579,7 @@ OptimizeResult optimize_root(ExprPtr const& expr, OptimizeOptions const& opts,
       optimize_impl(expr, opts, opts.reorder == ReorderSum::Reorder,
                     /*parallel_outer=*/true, externals);
   if (opts.fuse) {
-    const opt::FusionOptions options{
-        .idx_to_extent = opts.idx_to_extent,
-        .inner_pow = opts.inner_pow,
-        .roofline = opts.roofline,
-        .is_volatile_leaf = opts.batch_policy.is_volatile_leaf,
-        .volatile_weight = opts.volatile_weight};
+    const opt::FusionOptions options = opt::detail::fusion_options(opts);
     result = externals
                  ? opt::detail::fuse_with_externals(result, *externals, options)
                  : opt::fuse(result, options);

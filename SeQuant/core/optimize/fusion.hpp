@@ -76,6 +76,9 @@ struct FusionStats {
                               FusionStats *stats = nullptr);
 
 namespace detail {
+/// @return the FusionOptions that match @p opts
+[[nodiscard]] FusionOptions fusion_options(const OptimizeOptions &opts);
+
 /// fuse() with the externals of @p expr given
 [[nodiscard]] ExprPtr fuse_with_externals(const ExprPtr &expr,
                                           const IndexSet &externals,
