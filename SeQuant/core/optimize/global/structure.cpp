@@ -438,6 +438,45 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts) {
       }
     }
   }
+
+  // the alternatives that decide whether a charge is paid and for what
+  for (std::size_t c = 0; c < s.sum_charges.size(); ++c) {
+    const SumCharge& charge = s.sum_charges[c];
+    std::vector<std::size_t> on;
+    const auto add = [&s, &on](std::size_t term) {
+      const Term& t = s.terms[term];
+      on.insert(on.end(), t.needs.begin(), t.needs.end());
+      on.insert(on.end(), t.unless.begin(), t.unless.end());
+    };
+    add(charge.term);
+    for (std::size_t child : s.nodes[charge.node].children)
+      if (s.nodes[child].kind == Node::Kind::Term) add(s.nodes[child].term);
+    sort_unique(on);
+    for (std::size_t a : on) s.alternatives[a].charges.push_back(c);
+  }
+}
+
+std::optional<cost_t> charge_cost(
+    const Structure& s, const SumCharge& charge,
+    const std::function<bool(std::size_t)>& selected,
+    const RooflineParams& roofline) {
+  if (!is_live(s.terms[charge.term], selected)) return std::nullopt;
+  const std::vector<std::size_t>& children = s.nodes[charge.node].children;
+  std::vector<ExprPtr> formed;
+  for (std::size_t k = 0; k < children.size(); ++k) {
+    const Node& child = s.nodes[children[k]];
+    if (child.kind == Node::Kind::Term &&
+        !is_live(s.terms[child.term], selected))
+      continue;
+    // the replacement of an alternative is a tensor of its own
+    formed.push_back(k < charge.summands.size() ? charge.summands[k]
+                                                : s.terms[child.term].result);
+  }
+  // a single summand is not a sum
+  if (formed.size() < 2) return std::nullopt;
+  cost_t cost = sum_cost(charge.size, formed, roofline);
+  if (charge.volatile_weight) cost = cost_scaled(cost, *charge.volatile_weight);
+  return cost;
 }
 
 cost_t charge_sums(const Structure& s,
@@ -447,29 +486,15 @@ cost_t charge_sums(const Structure& s,
   // key -> the cheapest way in which this sum is formed
   std::unordered_map<Key, cost_t> distinct;
   for (const SumCharge& charge : s.sum_charges) {
-    if (!is_live(s.terms[charge.term], selected)) continue;
-    const std::vector<std::size_t>& children = s.nodes[charge.node].children;
-    std::vector<ExprPtr> formed;
-    for (std::size_t k = 0; k < children.size(); ++k) {
-      const Node& child = s.nodes[children[k]];
-      if (child.kind == Node::Kind::Term &&
-          !is_live(s.terms[child.term], selected))
-        continue;
-      // the replacement of an alternative is a tensor of its own
-      formed.push_back(k < charge.summands.size() ? charge.summands[k]
-                                                  : s.terms[child.term].result);
-    }
-    // a single summand is not a sum
-    if (formed.size() < 2) continue;
-    cost_t cost = sum_cost(charge.size, formed, roofline);
-    if (charge.volatile_weight)
-      cost = cost_scaled(cost, *charge.volatile_weight);
+    const std::optional<cost_t> cost =
+        charge_cost(s, charge, selected, roofline);
+    if (!cost) continue;
     if (!share) {
-      total += cost;
+      total += *cost;
       continue;
     }
-    const auto [it, inserted] = distinct.try_emplace(charge.key, cost);
-    if (!inserted && cost < it->second) it->second = cost;
+    const auto [it, inserted] = distinct.try_emplace(charge.key, *cost);
+    if (!inserted && *cost < it->second) it->second = *cost;
   }
   for (const auto& [key, cost] : distinct) total += cost;
   return total;

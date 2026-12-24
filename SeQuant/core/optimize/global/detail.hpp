@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -79,6 +80,8 @@ struct Alternative {
   std::vector<std::size_t> conflicts = {};
   /// The terms that selecting it or giving it up activates or deactivates
   std::vector<std::size_t> affects = {};
+  /// The SumCharge entries whose cost can depend on whether it is selected
+  std::vector<std::size_t> charges = {};
 };
 
 /// A sum factor whose cost is not among the nodes of its term: which of its
@@ -145,6 +148,13 @@ CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts);
 
 /// Sets the cost of forming every sum factor of the terms
 void price_sum_factors(Structure& s, const OptimizeOptions& opts);
+
+/// What forming the sum of \p charge costs if \p selected tells which
+/// alternatives are; nothing if it is not part of the result
+std::optional<cost_t> charge_cost(
+    const Structure& s, const SumCharge& charge,
+    const std::function<bool(std::size_t)>& selected,
+    const RooflineParams& roofline);
 
 /// What forming the sums of Structure::sum_charges costs if \p selected tells
 /// which alternatives are. With \p share equal sums are formed once
@@ -267,6 +277,8 @@ class SearchState {
   }
   /// Determines sums_ from the alternatives that are selected
   void update_sums();
+  /// Updates sums_ for the SumCharge entries \p charges only
+  void update_sums(const std::vector<std::size_t>& charges);
   void touch(const Key& k);
   void note(const Term& t);
   /// Adds what \p t owns to the usage
@@ -286,6 +298,10 @@ class SearchState {
   std::unordered_map<Key, Usage> usage_;
   cost_t total_ = 0;
   cost_t sums_ = 0;
+  // What sums_ is made of: the cost of every SumCharge entry, and with sharing
+  // the costs of the entries of each key, of which the smallest is paid
+  std::vector<std::optional<cost_t>> charged_;
+  std::unordered_map<Key, std::multiset<cost_t>> formed_sums_;
   // Without sharing every term pays for all its nodes (a node of another term
   // is no help), so the keys under which a term owns nodes are its own
   std::map<std::pair<Key, std::size_t>, Key> own_keys_;

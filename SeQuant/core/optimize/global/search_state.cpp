@@ -3,6 +3,7 @@
 #include <SeQuant/core/utility/exception.hpp>
 
 #include <limits>
+#include <numeric>
 
 namespace sequant::opt::detail::global {
 
@@ -257,8 +258,9 @@ void SearchState::adopt_factorization(std::size_t ti, Term&& from) {
 void SearchState::start_journal(bool record) {
   journaling_ = record;
   journal_.clear();
-  journaled_.clear();
-  usage_journal_.clear();
+  // clear() is as expensive as the largest these have ever been
+  journaled_ = decltype(journaled_){};
+  usage_journal_ = decltype(usage_journal_){};
 }
 
 void SearchState::rollback(const cost_t& old_total) {
@@ -285,12 +287,15 @@ bool SearchState::alternative_move(std::size_t a) {
   if (!give_up)
     for (std::size_t other : s_.alternatives[a].conflicts)
       if (selected(other)) flips.push_back(other);
-  std::vector<std::size_t> affected;
+  std::vector<std::size_t> affected, charges;
   for (std::size_t f : flips) {
     const auto& terms = s_.alternatives[f].affects;
     affected.insert(affected.end(), terms.begin(), terms.end());
+    const auto& sums = s_.alternatives[f].charges;
+    charges.insert(charges.end(), sums.begin(), sums.end());
   }
   sort_unique(affected);
+  sort_unique(charges);
   const auto chosen = [&](std::size_t b) {
     return selected(b) != (std::ranges::find(flips, b) != flips.end());
   };
@@ -339,7 +344,7 @@ bool SearchState::alternative_move(std::size_t a) {
   if (ok)
     repair(unavailable(worklist), std::numeric_limits<std::size_t>::max());
   stop_journal();
-  update_sums();
+  update_sums(charges);
 
   if (ok && total() < old_total) return true;
 
@@ -354,7 +359,7 @@ bool SearchState::alternative_move(std::size_t a) {
     t.nodes = old.nodes;
     index_term(old.term);
   }
-  update_sums();
+  update_sums(charges);
   rollback(old_total);
   return false;
 }
@@ -448,9 +453,34 @@ void SearchState::reclaim() {
 }
 
 void SearchState::update_sums() {
-  sums_ = charge_sums(
-      s_, [this](std::size_t a) { return selected(a); }, share_,
-      cost_.roofline);
+  sums_ = 0;
+  charged_.assign(s_.sum_charges.size(), std::nullopt);
+  formed_sums_.clear();
+  std::vector<std::size_t> all(s_.sum_charges.size());
+  std::iota(all.begin(), all.end(), std::size_t{0});
+  update_sums(all);
+}
+
+void SearchState::update_sums(const std::vector<std::size_t>& charges) {
+  for (std::size_t c : charges) {
+    const SumCharge& charge = s_.sum_charges[c];
+    std::optional<cost_t> cost = charge_cost(
+        s_, charge, [this](std::size_t a) { return selected(a); },
+        cost_.roofline);
+    if (cost == charged_[c]) continue;
+    if (share_) {
+      // equal sums are formed once, in the cheapest way
+      auto& costs = formed_sums_[charge.key];
+      if (!costs.empty()) sums_ -= *costs.begin();
+      if (charged_[c]) costs.erase(costs.find(*charged_[c]));
+      if (cost) costs.insert(*cost);
+      if (!costs.empty()) sums_ += *costs.begin();
+    } else {
+      if (charged_[c]) sums_ -= *charged_[c];
+      if (cost) sums_ += *cost;
+    }
+    charged_[c] = std::move(cost);
+  }
   require_representable(sums_);
 }
 
