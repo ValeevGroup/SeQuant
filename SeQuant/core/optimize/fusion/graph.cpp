@@ -286,7 +286,11 @@ container::map<Index, Index> residual_renaming(
   // the other dummies of the residual must avoid those of the factor
   IndexSet taken = indices_of(factor);
   taken.insert(theirs.slots.begin(), theirs.slots.end());
-  const auto fresh = fresh_names(indices_of(residual), taken, kept);
+  // the names of the slots are free for other dummies once they are renamed
+  IndexSet others = indices_of(residual);
+  for (const Index &slot : mine.slots) others.erase(slot);
+  const auto fresh =
+      fresh_names(others, taken, IndexSet(externals.begin(), externals.end()));
   map.insert(fresh.begin(), fresh.end());
   return replace_proto_indices_of_images(map);
 }
