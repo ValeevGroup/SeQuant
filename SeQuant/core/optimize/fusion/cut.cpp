@@ -148,7 +148,7 @@ class Solver {
         open_(vertex_cost.size(), 0),
         incident_(vertex_cost.size()) {
     for (std::size_t e = 0; e < edges.size(); ++e) {
-      for (std::size_t v : edges[e].vertex)
+      for ([[maybe_unused]] std::size_t v : edges[e].vertex)
         SEQUANT_ASSERT(edges[e].alone <= vertex_cost[v]);
       incident_[edges[e].vertex[0]].push_back(e);
       if (edges[e].vertex[1] != edges[e].vertex[0])
