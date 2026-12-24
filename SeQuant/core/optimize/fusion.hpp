@@ -98,6 +98,11 @@ struct FusionCandidateOptions {
   /// different tensors of the same label), `R T[p1] + R T[p2] ->
   /// R (T[p1] + T[p2])`
   bool permutations_only = false;
+  /// Also propose every common factor with the sum it leaves factored further,
+  /// as in a Horner scheme: the factor most terms have in common is taken out
+  /// first, and so on within the sum and among the terms that are left. Such a
+  /// proposal can pay off although none of its steps does on its own.
+  bool horner = false;
 };
 
 /// Proposes common factors of the summands of @p sum, whatever order their

@@ -91,6 +91,19 @@ TEST_CASE("fusion_candidates", "[optimize][fusion]") {
     REQUIRE(std::ranges::all_of(uses, [](std::size_t n) { return n <= 1; }));
   }
 
+  SECTION("Horner schemes") {
+    // A (B (C + D) + E F), all of it in one proposal
+    const ExprPtr sum = deserialize(
+        L"A{i1;a1} B{a1;a2} C{a2;i2} + A{i1;a3} B{a3;a4} D{a4;i2}"
+        L" + A{i1;a5} E{a5;a6} F{a6;i2}");
+    const auto found = candidates(sum, {.horner = true});
+    REQUIRE(found.size() > candidates(sum).size());
+    REQUIRE(std::ranges::any_of(found, [](const opt::SumAlternative &a) {
+      const auto &rest = a.replacement->as<Product>().factors().back();
+      return a.summands.size() == 3 && rest->as<Sum>().size() == 2;
+    }));
+  }
+
   SECTION("nothing to propose") {
     REQUIRE(candidates(deserialize(L"f{a1;i1} + h{a1;i1}")).empty());
     REQUIRE(candidates(deserialize(L"f{a1;a2} t{a2;i1} + g{a1;a3} u{a3;i1}"))

@@ -61,6 +61,31 @@ struct Group {
   double saving = 0;
 };
 
+/// @returns @p sum with common factors taken out greedily, over and over, or
+/// @p sum itself if there is none
+ExprPtr horner_scheme(const ExprPtr &sum, const IndexSet &externals,
+                      const FusionCandidateOptions &options);
+
+/// @returns the indices of the summands of @p sum that @p factor or the
+/// externals use as well
+IndexSet open_indices(const std::vector<ExprPtr> &summands,
+                      const container::svector<ExprPtr> &factor,
+                      const IndexSet &externals) {
+  const IndexSet outside = fusion::indices_of(factor);
+  IndexSet result;
+  for (const ExprPtr &summand : summands) {
+    container::svector<ExprPtr> tensors;
+    summand->visit(
+        [&tensors](const ExprPtr &atom) {
+          if (atom->is<Tensor>()) tensors.push_back(atom);
+        },
+        /*atoms_only=*/true);
+    for (const Index &idx : fusion::indices_of(tensors))
+      if (outside.contains(idx) || externals.contains(idx)) result.insert(idx);
+  }
+  return result;
+}
+
 }  // namespace
 
 std::vector<SumAlternative> fusion_candidates(
@@ -207,15 +232,68 @@ std::vector<SumAlternative> fusion_candidates(
     key.push_back(factor.vertex);
     if (!proposed.insert(key).second) continue;
 
-    auto replacement = std::make_shared<Product>();
-    for (const ExprPtr &tensor : factor_tensors)
-      replacement->append(1, tensor->clone(), Product::Flatten::No);
-    replacement->append(1, ex<Sum>(residuals.begin(), residuals.end()),
-                        Product::Flatten::No);
+    const auto times_factor = [&factor_tensors](const ExprPtr &rest) {
+      auto product = std::make_shared<Product>();
+      for (const ExprPtr &tensor : factor_tensors)
+        product->append(1, tensor->clone(), Product::Flatten::No);
+      product->append(1, rest, Product::Flatten::No);
+      return product;
+    };
     for (std::size_t s : positions) ++used[s];
-    result.push_back({std::move(positions), std::move(replacement)});
+    const ExprPtr rest = ex<Sum>(residuals.begin(), residuals.end());
+    if (options.horner) {
+      const ExprPtr factored = horner_scheme(
+          rest, open_indices(residuals, factor_tensors, externals), options);
+      if (factored != rest)
+        result.push_back({positions, times_factor(factored)});
+    }
+    result.push_back({std::move(positions), times_factor(rest)});
   }
   return result;
 }
+
+namespace {
+
+ExprPtr horner_scheme(const ExprPtr &sum, const IndexSet &externals,
+                      const FusionCandidateOptions &options) {
+  if (!sum->is<Sum>()) return sum;
+  FusionCandidateOptions flat = options;
+  flat.horner = false;
+  flat.max_per_term = 0;
+  const std::vector<SumAlternative> found =
+      fusion_candidates(sum, externals, flat);
+
+  const auto &summands = sum->as<Sum>().summands();
+  std::vector<bool> used(summands.size(), false);
+  std::vector<ExprPtr> result;
+  for (const SumAlternative &alternative : found) {
+    if (std::ranges::any_of(alternative.summands,
+                            [&](std::size_t s) { return used[s]; }))
+      continue;
+    for (std::size_t s : alternative.summands) used[s] = true;
+
+    // factor the sum the replacement has as its last factor further
+    const auto &factors = alternative.replacement->as<Product>().factors();
+    container::svector<ExprPtr> factor(factors.begin(), factors.end() - 1);
+    const ExprPtr rest = factors.back();
+    const auto &terms = rest->as<Sum>().summands();
+    auto product = std::make_shared<Product>();
+    for (const ExprPtr &f : factor) product->append(1, f, Product::Flatten::No);
+    product->append(
+        1,
+        horner_scheme(
+            rest, open_indices({terms.begin(), terms.end()}, factor, externals),
+            options),
+        Product::Flatten::No);
+    result.push_back(std::move(product));
+  }
+  if (result.empty()) return sum;
+  for (std::size_t s = 0; s < summands.size(); ++s)
+    if (!used[s]) result.push_back(summands[s]);
+  if (result.size() == 1) return result.front();
+  return ex<Sum>(result.begin(), result.end());
+}
+
+}  // namespace
 
 }  // namespace sequant::opt
