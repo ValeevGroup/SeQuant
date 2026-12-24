@@ -238,6 +238,35 @@ Two points matter:
 - The search is not exact and every move fuses the whole sum, so its run time grows with the square of the number of
   terms.
 
+Factorization without a fixed order
+-------------------------------------
+
+:func:`sequant::opt::fuse` and the global optimization start from one order per term and repair it. ``factorize.cpp``
+does not fix any order before the factors are chosen (operation minimization as studied by A. Hartono et al., see above).
+For a sum:
+
+- Every subset of the tensors of every term, and of every permuted form of a term under a symmetrizer, is a candidate
+  factor. Candidates are grouped by their value (the value table of the fusion graph) together with the way the rest of
+  the term is connected to it.
+- A group is worth the cost of its terms evaluated on their own, each in its cheapest order, minus the cost of forming
+  the factor once, adding up the residuals and contracting the two. The group worth most is taken, its terms are removed,
+  and the next one is chosen, as in the greedy method for set cover.
+- The residuals of a group form a sum of their own, which is factorized in the same way. Equal residuals are added up
+  first, which is where permuted forms cancel or merge.
+
+This greedy choice is repeated with random weights on the groups, and the cheapest result is kept, where the cost of a
+result counts every distinct intermediate once. That the search restarts instead of backtracking keeps its run time
+linear in the number of trials.
+
+Intermediates shared between terms can not be seen by a choice made one factor at a time. Therefore the search runs in
+rounds: the expensive binary contractions of all results of the previous round count as free in the next one, which makes
+factors and contraction orders that build on them attractive. A round may make a result drop an intermediate that another
+one counted on, hence the best set of all results seen between rounds is returned, starting with that of
+:func:`sequant::opt::fuse` after single-term optimization.
+
+The work per term grows as :math:`3^n` with its number of tensors :math:`n`, terms with more than ten tensors are left
+out. The candidates and the open indices of all subsets are kept for all trials; they dominate the memory use.
+
 Changing the order to fuse more
 ---------------------------------
 

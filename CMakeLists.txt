@@ -574,6 +574,8 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/external_indices.cpp
         SeQuant/core/optimize/external_indices.hpp
         SeQuant/core/optimize/extract_subtrees.hpp
+        SeQuant/core/optimize/factorize.cpp
+        SeQuant/core/optimize/factorize.hpp
         SeQuant/core/optimize/fusion.hpp
         SeQuant/core/optimize/fusion/candidates.cpp
         SeQuant/core/optimize/fusion/cut.cpp

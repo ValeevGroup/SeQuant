@@ -1,0 +1,68 @@
+#ifndef SEQUANT_CORE_OPTIMIZE_FACTORIZE_HPP
+#define SEQUANT_CORE_OPTIMIZE_FACTORIZE_HPP
+
+#include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/optimize/options.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace sequant::opt {
+
+/// Controls how long factorize() searches
+struct FactorizationOptions {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Greedy factorizations tried per result and round; all but the first ones
+  /// rank the factors with random weights. Run time is proportional to it.
+  std::size_t trials = 32;
+  /// Each round after the first treats the expensive intermediates of the
+  /// previous one as computed already, which favors the factors that build on
+  /// them. The search stops early once a round brings no noticeable gain.
+  std::size_t rounds = 6;
+  /// Runs with equal seeds give equal results
+  std::uint64_t seed = 0;
+};
+
+/// The costs of all results together, with intermediates computed once
+struct FactorizationStats {
+  /// with every term evaluated on its own, in its cheapest order
+  double cost_single_term = 0;
+  /// as returned
+  double cost = 0;
+};
+
+/// Factorizes sums, choosing the order of contraction of every term together
+/// with the factors it shares with other terms.
+///
+/// The terms must be products of tensors, not yet optimized. A factor shared by
+/// several terms is taken out of them, `F R1 + F R2 -> F (R1 + R2)`, where `F`
+/// is any part of each term, not just an operand of its cheapest contraction
+/// order; the sums formed are factorized in turn. Terms under a symmetrizer
+/// (`Ŝ` or `Â`, multiplying the sum or each of its terms) are also tried in
+/// their permuted forms. Summands that are not products of tensors without
+/// proto indices are optimized as optimize() does.
+///
+/// @param results the results, such as the residuals of all amplitude equations
+/// @param opts the extents and roofline of the cost, and how the other summands
+/// are optimized
+/// @return the results, factorized. Together they cost no more than after
+/// optimize() with OptimizeOptions::fuse, as measured by the roofline cost of
+/// their distinct intermediates.
+/// @note runs on num_threads() threads
+/// @note the search is greedy, hence the result is not necessarily the best one
+[[nodiscard]] std::vector<ResultExpr> factorize(
+    std::vector<ResultExpr> results, const OptimizeOptions &opts = {},
+    const FactorizationOptions &search = {},
+    FactorizationStats *stats = nullptr);
+
+namespace detail {
+/// @returns the roofline cost of evaluating @p results as written, every
+/// distinct intermediate once and symmetrizers not counted
+[[nodiscard]] double factorized_cost(const std::vector<ResultExpr> &results,
+                                     const OptimizeOptions &opts);
+}  // namespace detail
+
+}  // namespace sequant::opt
+
+#endif  // SEQUANT_CORE_OPTIMIZE_FACTORIZE_HPP

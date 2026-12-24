@@ -106,6 +106,34 @@ and Â its bra and ket indices independently, and only indices of the same space
 The search tries many choices and fuses the whole sum for each, so it takes far longer than :func:`sequant::opt::fuse`:
 minutes for CCSD. :class:`sequant::opt::RepresentativeOptions` controls it.
 
+Choosing order and factors together
+-------------------------------------
+
+The functions above start from a given order of contraction of every term, or change it step by step.
+:func:`sequant::opt::factorize` instead takes the terms as derived, without single-term optimization, and chooses the
+order of each term together with the factors that it shares with others. Any part of a term can be that factor. It takes
+all results at once, such as the residuals of all amplitude equations, and reuses intermediates between them:
+
+.. literalinclude:: /examples/user/fusion.cpp
+   :language: cpp
+   :start-after: start-snippet-6
+   :end-before: end-snippet-6
+   :dedent: 4
+
+Unlike the functions above, it keeps the symmetrizers on the results and tries the permuted forms of every term by
+itself. It usually finds far cheaper evaluations than :func:`sequant::optimize`, at a much higher cost of searching:
+seconds for coupled-cluster residuals, minutes for multireference equations with :math:`10^4` to :math:`10^5` terms.
+The latter need memory in the gigabytes.
+
+:class:`sequant::opt::FactorizationOptions` trades run time for the quality of the result:
+
+- ``trials`` is the number of factorizations tried per result and round. It is the first to lower for a quick run.
+- ``rounds`` is the number of passes over all results. Every pass after the first can build on the expensive
+  intermediates of the previous one, which gains much more than additional trials.
+
+The work is spread over :func:`sequant::num_threads` threads. Results only depend on ``seed``, not on the number of
+threads.
+
 Which terms take part
 -----------------------
 
@@ -120,6 +148,9 @@ To take a *given* factor out of an expression, whatever the order of contraction
 
 Limitations
 -------------
+
+These concern :func:`sequant::opt::fuse`; :func:`sequant::opt::factorize` is greedy as well and factorizes only terms
+that are products of up to ten tensors, without proto or hyperindices.
 
 - The result is not necessarily the best possible one. By default factors are chosen one level at a time, without
   looking ahead to what can be fused within the sums formed (see ``FusionOptions::lookahead``).

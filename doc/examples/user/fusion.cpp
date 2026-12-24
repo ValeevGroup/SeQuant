@@ -1,5 +1,6 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
+#include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/representatives.hpp>
@@ -101,6 +102,24 @@ int main() {
 
     SEQUANT_ASSERT(selected.expression()->is<Product>());
     SEQUANT_ASSERT(selected.expression()->as<Product>().factors().size() == 2);
+  }
+
+  {
+    // start-snippet-6
+    // A (B C) + A (B D): taken on its own, a term may be cheapest in another
+    // order than (A B) C, factorize() finds the factor A B nevertheless
+    const auto result = deserialize<ResultExpr>(
+        L"R{i1;i2} = A{i1;a1} B{a1;a2} C{a2;i2} + A{i1;a1} B{a1;a2} D{a2;i2}");
+
+    opt::FactorizationStats stats;
+    const std::vector<ResultExpr> factorized =
+        opt::factorize({result}, /* options */ {}, {.trials = 8}, &stats);
+    // (A B) (C + D)
+    std::wcout << serialize(factorized.front().expression()) << std::endl;
+    // end-snippet-6
+
+    SEQUANT_ASSERT(factorized.front().expression()->is<Product>());
+    SEQUANT_ASSERT(stats.cost < stats.cost_single_term);
   }
 
   return 0;

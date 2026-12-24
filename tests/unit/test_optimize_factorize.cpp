@@ -1,0 +1,314 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include "catch2_sequant.hpp"
+#include "equal_after_expansion.hpp"
+
+#include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/io/shorthands.hpp>
+#include <SeQuant/core/optimize/factorize.hpp>
+#include <SeQuant/core/optimize/optimize.hpp>
+#include <SeQuant/core/optimize/permutations.hpp>
+#include <SeQuant/core/utility/expr.hpp>
+
+#include <string>
+#include <vector>
+
+using namespace sequant;
+
+namespace {
+
+OptimizeOptions options() {
+  return {.idx_to_extent = [](const Index &idx) -> std::size_t {
+    return idx.space().base_key() == L"i" ? 80 : 600;
+  }};
+}
+
+std::vector<ResultExpr> parse(const std::vector<std::wstring> &inputs) {
+  std::vector<ResultExpr> results;
+  for (const std::wstring &input : inputs)
+    results.push_back(deserialize<ResultExpr>(input));
+  return results;
+}
+
+/// @returns whether @p after equals @p before, both taken under the symmetrizer
+/// of @p before, if it has one
+bool same_value(const ResultExpr &before, const ResultExpr &after) {
+  ResultExpr a = before.clone(), b = after.clone();
+  const std::optional<ExprPtr> symmetrizer = pop_symmetrizer(a);
+  pop_symmetrizer(b);
+  std::vector<opt::detail::Image> images{{.map = {}, .sign = 1}};
+  if (symmetrizer)
+    images = opt::detail::images_of((*symmetrizer)->as<Tensor>());
+  const auto sum_of_images = [&images](const ExprPtr &expr) {
+    ExprPtr expanded = expr->clone();
+    expand(expanded);
+    std::vector<ExprPtr> summands;
+    for (const opt::detail::Image &image : images)
+      summands.push_back(ex<Constant>(image.sign) *
+                         opt::detail::permuted(expanded, image));
+    return ex<Sum>(summands.begin(), summands.end());
+  };
+  return equal_after_expansion(sum_of_images(a.expression()),
+                               sum_of_images(b.expression()));
+}
+
+/// factorizes @p inputs and checks that no value changed
+std::vector<ResultExpr> check(const std::vector<std::wstring> &inputs,
+                              opt::FactorizationStats *stats = nullptr) {
+  const std::vector<ResultExpr> before = parse(inputs);
+  const std::vector<ResultExpr> after =
+      opt::factorize(parse(inputs), options(), {.trials = 8}, stats);
+  REQUIRE(after.size() == before.size());
+  for (std::size_t i = 0; i < before.size(); ++i) {
+    CAPTURE(toUtf8(serialize(after[i].expression())));
+    REQUIRE(same_value(before[i], after[i]));
+  }
+  return after;
+}
+
+/// the closed-shell CCSD residuals as derived, without single-term
+/// optimization
+const std::vector<std::wstring> ccsd{
+    L"R{a_1;i_1}:N-N-N = Ŝ{i_1;a_1}:N-N-S * (-2 g{i_2,i_3;a_2,a_3}:N-C-S "
+    L"* t{a_3;i_1}:N-N-S * t{a_1,a_2;i_3,i_2}:N-N-S + "
+    L"g{i_2,i_3;a_2,a_3}:N-C-S * t{a_1;i_2}:N-N-S * t{a_2;i_3}:N-N-S * "
+    L"t{a_3;i_1}:N-N-S + 2 g{i_2,a_1;a_2,i_1}:N-C-S * t{a_2;i_2}:N-N-S - "
+    L"1 g{i_2,a_1;i_1,a_2}:N-C-S * t{a_2;i_2}:N-N-S - 2 "
+    L"g{i_2,i_3;a_2,a_3}:N-C-S * t{a_2;i_3}:N-N-S * "
+    L"t{a_1,a_3;i_1,i_2}:N-N-S - 2 g{i_2,i_3;a_2,a_3}:N-C-S * "
+    L"t{a_1;i_3}:N-N-S * t{a_2,a_3;i_2,i_1}:N-N-S + f{a_1;i_1}:N-C-S + "
+    L"g{i_2,i_3;a_2,a_3}:N-C-S * t{a_2;i_1}:N-N-S * "
+    L"t{a_1,a_3;i_3,i_2}:N-N-S + g{i_2,i_3;i_1,a_2}:N-C-S * "
+    L"t{a_1,a_2;i_3,i_2}:N-N-S - 2 g{i_2,i_3;i_1,a_2}:N-C-S * "
+    L"t{a_1;i_2}:N-N-S * t{a_2;i_3}:N-N-S - 1 f{i_2;a_2}:N-C-S * "
+    L"t{a_1;i_2}:N-N-S * t{a_2;i_1}:N-N-S - 2 g{i_2,i_3;i_1,a_2}:N-C-S * "
+    L"t{a_1,a_2;i_2,i_3}:N-N-S + g{i_2,i_3;a_2,a_3}:N-C-S * "
+    L"t{a_2;i_3}:N-N-S * t{a_1,a_3;i_2,i_1}:N-N-S + 4 "
+    L"g{i_2,i_3;a_2,a_3}:N-C-S * t{a_3;i_3}:N-N-S * "
+    L"t{a_1,a_2;i_1,i_2}:N-N-S - 1 f{i_2;i_1}:N-C-S * t{a_1;i_2}:N-N-S - "
+    L"2 g{i_2,i_3;a_2,a_3}:N-C-S * t{a_1;i_3}:N-N-S * t{a_2;i_2}:N-N-S * "
+    L"t{a_3;i_1}:N-N-S - 1 g{i_2,a_1;a_2,a_3}:N-C-S * t{a_2;i_1}:N-N-S * "
+    L"t{a_3;i_2}:N-N-S - 1 f{i_2;a_2}:N-C-S * t{a_1,a_2;i_2,i_1}:N-N-S + "
+    L"2 f{i_2;a_2}:N-C-S * t{a_1,a_2;i_1,i_2}:N-N-S + "
+    L"g{i_2,i_3;i_1,a_2}:N-C-S * t{a_1;i_3}:N-N-S * t{a_2;i_2}:N-N-S + "
+    L"g{i_2,i_3;a_2,a_3}:N-C-S * t{a_1;i_2}:N-N-S * "
+    L"t{a_2,a_3;i_3,i_1}:N-N-S + 2 g{i_2,a_1;a_2,a_3}:N-C-S * "
+    L"t{a_2,a_3;i_2,i_1}:N-N-S + f{a_1;a_2}:N-C-S * t{a_2;i_1}:N-N-S - 2 "
+    L"g{i_2,i_3;a_2,a_3}:N-C-S * t{a_2;i_2}:N-N-S * "
+    L"t{a_1,a_3;i_3,i_1}:N-N-S - 1 g{i_2,a_1;a_2,a_3}:N-C-S * "
+    L"t{a_2,a_3;i_1,i_2}:N-N-S + 2 g{i_2,a_1;a_2,a_3}:N-C-S * "
+    L"t{a_2;i_2}:N-N-S * t{a_3;i_1}:N-N-S)",
+    L"R{a_1,a_2;i_1,i_2}:N-N-N = Ŝ{i_1,i_2;a_1,a_2}:N-N-S * "
+    L"(g{i_3,i_4;a_3,a_4}:N-C-S * t{a_1;i_3}:N-N-S * t{a_2;i_4}:N-N-S * "
+    L"t{a_3,a_4;i_1,i_2}:N-N-S - 4 g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_1,a_3;i_4,i_3}:N-N-S * t{a_2,a_4;i_2,i_1}:N-N-S + 2 "
+    L"g{i_3,i_4;i_2,a_3}:N-C-S * t{a_2;i_3}:N-N-S * "
+    L"t{a_1,a_3;i_4,i_1}:N-N-S - 2 g{i_3,a_1;i_1,a_3}:N-C-S * "
+    L"t{a_2,a_3;i_2,i_3}:N-N-S + 2 g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_1;i_3}:N-N-S * t{a_3;i_4}:N-N-S * t{a_2,a_4;i_2,i_1}:N-N-S + "
+    L"g{a_1,a_2;a_3,a_4}:N-C-S * t{a_3,a_4;i_1,i_2}:N-N-S - 4 "
+    L"g{i_3,i_4;a_3,a_4}:N-C-S * t{a_1,a_2;i_1,i_4}:N-N-S * "
+    L"t{a_3,a_4;i_3,i_2}:N-N-S + 2 g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_1;i_3}:N-N-S * t{a_4;i_2}:N-N-S * t{a_2,a_3;i_4,i_1}:N-N-S - 2 "
+    L"g{i_3,a_2;i_1,a_3}:N-C-S * t{a_1;i_3}:N-N-S * t{a_3;i_2}:N-N-S - 2 "
+    L"g{i_3,a_1;i_2,i_1}:N-C-S * t{a_2;i_3}:N-N-S - 4 "
+    L"g{i_3,i_4;i_2,a_3}:N-C-S * t{a_3;i_4}:N-N-S * "
+    L"t{a_1,a_2;i_1,i_3}:N-N-S - 2 f{i_3;a_3}:N-C-S * t{a_3;i_2}:N-N-S * "
+    L"t{a_1,a_2;i_1,i_3}:N-N-S + g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_1,a_2;i_3,i_4}:N-N-S * t{a_3,a_4;i_1,i_2}:N-N-S - 2 "
+    L"g{i_3,a_1;a_3,a_4}:N-C-S * t{a_3;i_2}:N-N-S * "
+    L"t{a_2,a_4;i_3,i_1}:N-N-S - 4 g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_1,a_3;i_1,i_3}:N-N-S * t{a_2,a_4;i_4,i_2}:N-N-S - 2 "
+    L"g{i_3,a_1;a_3,i_1}:N-C-S * t{a_2;i_3}:N-N-S * t{a_3;i_2}:N-N-S + 4 "
+    L"g{i_3,a_1;a_3,i_1}:N-C-S * t{a_2,a_3;i_2,i_3}:N-N-S + 2 "
+    L"f{a_2;a_3}:N-C-S * t{a_1,a_3;i_1,i_2}:N-N-S + "
+    L"g{i_3,i_4;a_3,a_4}:N-C-S * t{a_1,a_3;i_3,i_1}:N-N-S * "
+    L"t{a_2,a_4;i_4,i_2}:N-N-S + 2 g{a_1,a_2;i_1,a_3}:N-C-S * "
+    L"t{a_3;i_2}:N-N-S - 4 g{i_3,i_4;a_3,a_4}:N-C-S * t{a_1;i_4}:N-N-S * "
+    L"t{a_3;i_3}:N-N-S * t{a_2,a_4;i_2,i_1}:N-N-S + 2 "
+    L"g{i_3,i_4;i_2,a_3}:N-C-S * t{a_3;i_3}:N-N-S * "
+    L"t{a_1,a_2;i_1,i_4}:N-N-S + 2 g{i_3,i_4;i_1,a_3}:N-C-S * "
+    L"t{a_1;i_3}:N-N-S * t{a_2;i_4}:N-N-S * t{a_3;i_2}:N-N-S - 2 "
+    L"f{i_3;a_3}:N-C-S * t{a_2;i_3}:N-N-S * t{a_1,a_3;i_1,i_2}:N-N-S - 2 "
+    L"f{i_3;i_2}:N-C-S * t{a_1,a_2;i_1,i_3}:N-N-S - 2 "
+    L"g{i_3,i_4;a_3,a_4}:N-C-S * t{a_1,a_4;i_1,i_3}:N-N-S * "
+    L"t{a_2,a_3;i_2,i_4}:N-N-S + 2 g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_1,a_2;i_1,i_3}:N-N-S * t{a_3,a_4;i_4,i_2}:N-N-S + "
+    L"g{i_3,i_4;a_3,a_4}:N-C-S * t{a_1,a_3;i_4,i_2}:N-N-S * "
+    L"t{a_2,a_4;i_3,i_1}:N-N-S - 2 g{i_3,a_2;a_3,a_4}:N-C-S * "
+    L"t{a_4;i_3}:N-N-S * t{a_1,a_3;i_1,i_2}:N-N-S + "
+    L"g{a_1,a_2;i_1,i_2}:N-C-S + 2 g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_1;i_4}:N-N-S * t{a_3;i_1}:N-N-S * t{a_2,a_4;i_2,i_3}:N-N-S - 4 "
+    L"g{i_3,i_4;i_2,a_3}:N-C-S * t{a_2;i_3}:N-N-S * "
+    L"t{a_1,a_3;i_1,i_4}:N-N-S + 2 g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_1;i_3}:N-N-S * t{a_3;i_1}:N-N-S * t{a_2,a_4;i_4,i_2}:N-N-S + 2 "
+    L"g{i_3,i_4;i_1,a_3}:N-C-S * t{a_3;i_2}:N-N-S * "
+    L"t{a_1,a_2;i_3,i_4}:N-N-S - 2 g{i_3,a_1;a_3,a_4}:N-C-S * "
+    L"t{a_2;i_3}:N-N-S * t{a_3,a_4;i_2,i_1}:N-N-S + "
+    L"g{i_3,i_4;a_3,a_4}:N-C-S * t{a_1;i_3}:N-N-S * t{a_2;i_4}:N-N-S * "
+    L"t{a_3;i_1}:N-N-S * t{a_4;i_2}:N-N-S - 2 g{i_3,a_2;a_3,a_4}:N-C-S * "
+    L"t{a_3;i_2}:N-N-S * t{a_1,a_4;i_1,i_3}:N-N-S + 2 "
+    L"g{i_3,i_4;a_3,a_4}:N-C-S * t{a_3;i_2}:N-N-S * t{a_4;i_3}:N-N-S * "
+    L"t{a_1,a_2;i_1,i_4}:N-N-S - 4 g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_3;i_3}:N-N-S * t{a_4;i_2}:N-N-S * t{a_1,a_2;i_1,i_4}:N-N-S - 2 "
+    L"g{i_3,a_2;a_3,a_4}:N-C-S * t{a_4;i_2}:N-N-S * "
+    L"t{a_1,a_3;i_3,i_1}:N-N-S + g{a_1,a_2;a_3,a_4}:N-C-S * "
+    L"t{a_3;i_1}:N-N-S * t{a_4;i_2}:N-N-S - 2 g{i_3,a_1;a_3,a_4}:N-C-S * "
+    L"t{a_2;i_3}:N-N-S * t{a_3;i_2}:N-N-S * t{a_4;i_1}:N-N-S + 4 "
+    L"g{i_3,a_1;a_3,a_4}:N-C-S * t{a_3;i_3}:N-N-S * "
+    L"t{a_2,a_4;i_2,i_1}:N-N-S + 2 g{i_3,i_4;i_2,a_3}:N-C-S * "
+    L"t{a_2;i_4}:N-N-S * t{a_1,a_3;i_1,i_3}:N-N-S + "
+    L"g{i_3,i_4;i_1,i_2}:N-C-S * t{a_1;i_3}:N-N-S * t{a_2;i_4}:N-N-S + 4 "
+    L"g{i_3,a_2;a_3,a_4}:N-C-S * t{a_4;i_2}:N-N-S * "
+    L"t{a_1,a_3;i_1,i_3}:N-N-S + 2 g{i_3,i_4;i_1,a_3}:N-C-S * "
+    L"t{a_2;i_4}:N-N-S * t{a_1,a_3;i_3,i_2}:N-N-S - 4 "
+    L"g{i_3,i_4;a_3,a_4}:N-C-S * t{a_1;i_3}:N-N-S * t{a_3;i_1}:N-N-S * "
+    L"t{a_2,a_4;i_2,i_4}:N-N-S + 2 g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_1,a_3;i_3,i_4}:N-N-S * t{a_2,a_4;i_2,i_1}:N-N-S - 2 "
+    L"g{i_3,a_1;a_3,i_1}:N-C-S * t{a_2,a_3;i_3,i_2}:N-N-S + 4 "
+    L"g{i_3,i_4;a_3,a_4}:N-C-S * t{a_1,a_3;i_1,i_3}:N-N-S * "
+    L"t{a_2,a_4;i_2,i_4}:N-N-S + 2 g{i_3,i_4;a_3,a_4}:N-C-S * "
+    L"t{a_1,a_3;i_1,i_4}:N-N-S * t{a_2,a_4;i_3,i_2}:N-N-S + "
+    L"g{i_3,i_4;a_3,a_4}:N-C-S * t{a_3;i_1}:N-N-S * t{a_4;i_2}:N-N-S * "
+    L"t{a_1,a_2;i_3,i_4}:N-N-S - 2 g{i_3,a_1;i_2,a_3}:N-C-S * "
+    L"t{a_2,a_3;i_3,i_1}:N-N-S + g{i_3,i_4;i_1,i_2}:N-C-S * "
+    L"t{a_1,a_2;i_3,i_4}:N-N-S)"};
+
+/// the same as factorized by hand, with its intermediates: PySCF's
+/// cc/rccsd.py and cc/rintermediates.py (Apache-2.0), after Hirata et al.,
+/// doi:10.1063/1.1637577. R2 is to be symmetrized.
+const std::vector<std::wstring> ccsd_by_hand{
+    L"Foo{i1;i2} = 2 g{i1,i4;a3,a5}:N-S-S t{a3,a5;i2,i4}:N-N-S - "
+    L"g{i1,i4;a3,a5}:N-S-S t{a5,a3;i2,i4}:N-N-S + 2 g{i1,i4;a3,a5}:N-S-S "
+    L"t{a3;i2}:N-N-S t{a5;i4}:N-N-S - g{i1,i4;a3,a5}:N-S-S "
+    L"t{a5;i2}:N-N-S t{a3;i4}:N-N-S + f{i1;i2}:N-S-S",
+    L"Fvv{a1;a2} = - 2 g{i3,i4;a2,a5}:N-S-S t{a1,a5;i3,i4}:N-N-S + "
+    L"g{i3,i5;a4,a2}:N-S-S t{a1,a4;i3,i5}:N-N-S - 2 g{i3,i4;a2,a5}:N-S-S "
+    L"t{a1;i3}:N-N-S t{a5;i4}:N-N-S + g{i3,i5;a4,a2}:N-S-S "
+    L"t{a1;i3}:N-N-S t{a4;i5}:N-N-S + f{a1;a2}:N-S-S",
+    L"Fov{i1;a2} = 2 g{i1,i3;a2,a4}:N-S-S t{a4;i3}:N-N-S - "
+    L"g{i1,i4;a3,a2}:N-S-S t{a3;i4}:N-N-S + f{i1;a2}:N-S-S",
+    L"Loo{i1;i2} = Foo{i1;i2}:N-S-N + f{i1;a3}:N-S-S t{a3;i2}:N-N-S + 2 "
+    L"g{i3,i1;a4,i2}:N-S-S t{a4;i3}:N-N-S - g{i1,i4;a3,i2}:N-S-S "
+    L"t{a3;i4}:N-N-S",
+    L"Lvv{a1;a2} = Fvv{a1;a2}:N-S-N - f{i3;a2}:N-S-S t{a1;i3}:N-N-S + 2 "
+    L"g{i3,a1;a4,a2}:N-S-S t{a4;i3}:N-N-S - g{i3,a1;a2,a4}:N-S-S "
+    L"t{a4;i3}:N-N-S",
+    L"Woooo{i1,i2;i3,i4} = g{i2,i1;a5,i3}:N-S-S t{a5;i4}:N-N-S + "
+    L"g{i1,i2;a5,i4}:N-S-S t{a5;i3}:N-N-S + g{i1,i2;a5,a6}:N-S-S "
+    L"t{a5,a6;i3,i4}:N-N-S + g{i1,i2;a5,a6}:N-S-S t{a5;i3}:N-N-S "
+    L"t{a6;i4}:N-N-S + g{i1,i2;i3,i4}:N-S-S",
+    L"Wvvvv{a1,a2;a3,a4} = - g{i5,a1;a4,a3}:N-S-S t{a2;i5}:N-N-S - "
+    L"g{i5,a2;a3,a4}:N-S-S t{a1;i5}:N-N-S + g{a1,a2;a3,a4}:N-S-S",
+    L"Wvoov{a1,i2;i3,a4} = g{i2,a1;a4,a5}:N-S-S t{a5;i3}:N-N-S - "
+    L"g{i2,i5;a4,i3}:N-S-S t{a1;i5}:N-N-S + g{i2,a1;a4,i3}:N-S-S - 1/2 "
+    L"g{i5,i2;a6,a4}:N-S-S t{a6,a1;i3,i5}:N-N-S - 1/2 "
+    L"g{i5,i2;a4,a6}:N-S-S t{a1,a6;i3,i5}:N-N-S - g{i5,i2;a6,a4}:N-S-S "
+    L"t{a6;i3}:N-N-S t{a1;i5}:N-N-S + g{i5,i2;a6,a4}:N-S-S "
+    L"t{a1,a6;i3,i5}:N-N-S",
+    L"Wvovo{a1,i2;a3,i4} = g{i2,a1;a5,a3}:N-S-S t{a5;i4}:N-N-S - "
+    L"g{i5,i2;a3,i4}:N-S-S t{a1;i5}:N-N-S + g{i2,a1;i4,a3}:N-S-S - 1/2 "
+    L"g{i5,i2;a3,a6}:N-S-S t{a6,a1;i4,i5}:N-N-S - g{i5,i2;a3,a6}:N-S-S "
+    L"t{a6;i4}:N-N-S t{a1;i5}:N-N-S",
+    L"tau{i1,i2;a3,a4} = t{a3,a4;i1,i2}:N-N-S + t{a3;i1}:N-N-S "
+    L"t{a4;i2}:N-N-S",
+    L"tmpa{a1,a2;i3,a4} = - g{i5,a2;i3,a4}:N-S-S t{a1;i5}:N-N-S + "
+    L"g{i3,a4;a1,a2}:N-S-S",
+    L"tmpb{a1,i2;i3,i4} = g{i2,a1;a5,i3}:N-S-S t{a5;i4}:N-N-S + "
+    L"g{i3,i4;a1,i2}:N-S-S",
+    L"R1{a1;i2} = - 2 f{i3;a4}:N-S-S t{a1;i3}:N-N-S t{a4;i2}:N-N-S + "
+    L"Fvv{a1;a3}:N-S-N t{a3;i2}:N-N-S - Foo{i3;i2}:N-S-N t{a1;i3}:N-N-S "
+    L"+ 2 Fov{i3;a4}:N-S-N t{a4,a1;i3,i2}:N-N-S - Fov{i3;a4}:N-S-N "
+    L"t{a4,a1;i2,i3}:N-N-S + Fov{i3;a4}:N-S-N t{a4;i2}:N-N-S "
+    L"t{a1;i3}:N-N-S + f{a1;i2}:N-S-S + 2 g{i3,a1;a4,i2}:N-S-S "
+    L"t{a4;i3}:N-N-S - g{i3,a1;i2,a4}:N-S-S t{a4;i3}:N-N-S + 2 "
+    L"g{i3,a1;a4,a5}:N-S-S t{a5,a4;i2,i3}:N-N-S - g{i3,a1;a4,a5}:N-S-S "
+    L"t{a4,a5;i2,i3}:N-N-S + 2 g{i3,a1;a4,a5}:N-S-S t{a4;i3}:N-N-S "
+    L"t{a5;i2}:N-N-S - g{i3,a1;a4,a5}:N-S-S t{a5;i3}:N-N-S "
+    L"t{a4;i2}:N-N-S - 2 g{i3,i5;a4,i2}:N-S-S t{a1,a4;i5,i3}:N-N-S + "
+    L"g{i3,i5;a4,i2}:N-S-S t{a1,a4;i3,i5}:N-N-S - 2 g{i3,i5;a4,i2}:N-S-S "
+    L"t{a4;i3}:N-N-S t{a1;i5}:N-N-S + g{i3,i5;a4,i2}:N-S-S "
+    L"t{a4;i5}:N-N-S t{a1;i3}:N-N-S",
+    L"R2{a1,a2;i3,i4} = tmpa{a1,a2;i3,a5}:N-S-N t{a5;i4}:N-N-S - "
+    L"tmpb{a1,i5;i3,i4}:N-S-N t{a2;i5}:N-N-S + 1/2 g{i3,i4;a1,a2}:N-S-S "
+    L"+ 1/2 Woooo{i5,i6;i3,i4}:N-S-N tau{i5,i6;a1,a2}:N-S-N + 1/2 "
+    L"Wvvvv{a1,a2;a5,a6}:N-S-N tau{i3,i4;a5,a6}:N-S-N + Lvv{a1;a5}:N-S-N "
+    L"t{a5,a2;i3,i4}:N-N-S - Loo{i5;i3}:N-S-N t{a1,a2;i5,i4}:N-N-S + 2 "
+    L"Wvoov{a1,i5;i3,a6}:N-S-N t{a6,a2;i5,i4}:N-N-S - "
+    L"Wvovo{a1,i5;a6,i3}:N-S-N t{a6,a2;i5,i4}:N-N-S - "
+    L"Wvoov{a1,i5;i3,a6}:N-S-N t{a2,a6;i5,i4}:N-N-S - "
+    L"Wvovo{a2,i5;a6,i3}:N-S-N t{a1,a6;i5,i4}:N-N-S"};
+
+}  // namespace
+
+TEST_CASE("factorize", "[optimize]") {
+  SECTION("a factor of a more expensive contraction order") {
+    // A (B C) + A (B D) -> (A B) (C + D), but B C alone is cheapest as B (A C)
+    const auto after =
+        check({L"R{i1;i2} = A{i1;a1} B{a1;a2} C{a2;i2} + "
+               L"A{i1;a1} B{a1;a2} D{a2;i2}"});
+    REQUIRE(after[0].expression()->is<Product>());
+  }
+
+  SECTION("a product of sums") {
+    const auto after =
+        check({L"R{i1;i2} = A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2} + D{i1;a1} "
+               L"B{a1;i2} + D{i1;a1} C{a1;i2}"});
+    REQUIRE(after[0].expression()->is<Product>());
+    REQUIRE(after[0].expression()->as<Product>().factors().size() == 2);
+  }
+
+  SECTION("a permuted form under a symmetrizer") {
+    const auto after = check(
+        {L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} (f{a1;a3} t{a3,a2;i1,i2}:N-N-S + "
+         L"h{a2;a3} t{a1,a3;i1,i2}:N-N-S)"});
+    REQUIRE(has_symmetrizer(after[0].expression()));
+  }
+
+  SECTION("antisymmetrizer") {
+    check(
+        {L"R{a1,a2;i1,i2} = Â{i1,i2;a1,a2} (f{a1;a3} t{a3,a2;i1,i2}:A + "
+         L"f{a2;a3} t{a1,a3;i1,i2}:A)"});
+  }
+
+  SECTION("other summands are kept") {
+    check(
+        {L"R{i1;i2} = f{i1;i2} + x A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2} + "
+         L"D{i1;a1} (B{a1;i2} + C{a1;i2})"});
+    check({L"R{i1;i2} = A{i1;a1} B{a1;i2}"});
+  }
+
+  SECTION("externals used twice keep their names") {
+    check({L"R{i1;i2;x5} = A{i1;a1;x5} B{a1;i2;x5} + A{i1;a1;x5} C{a1;i2;x5}"});
+  }
+
+  SECTION("the input is not changed") {
+    const std::vector<ResultExpr> input = parse(ccsd);
+    const std::vector<std::wstring> before{serialize(input[0].expression()),
+                                           serialize(input[1].expression())};
+    (void)opt::factorize(input, options(), {.trials = 2, .rounds = 1});
+    REQUIRE(serialize(input[0].expression()) == before[0]);
+    REQUIRE(serialize(input[1].expression()) == before[1]);
+  }
+
+  SECTION("equal seeds give equal results") {
+    const auto run = [] {
+      std::vector<std::wstring> written;
+      for (const ResultExpr &r :
+           opt::factorize(parse(ccsd), options(), {.trials = 8, .seed = 3}))
+        written.push_back(serialize(r.expression()));
+      return written;
+    };
+    REQUIRE(run() == run());
+  }
+
+  SECTION("CCSD is no more expensive than by hand") {
+    opt::FactorizationStats stats;
+    check(ccsd, &stats);
+    const double by_hand =
+        opt::detail::factorized_cost(parse(ccsd_by_hand), options());
+    CAPTURE(stats.cost, by_hand, stats.cost_single_term);
+    REQUIRE(stats.cost < by_hand);
+    REQUIRE(by_hand < stats.cost_single_term);
+  }
+}
