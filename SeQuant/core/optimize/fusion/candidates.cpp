@@ -100,7 +100,7 @@ std::vector<SumAlternative> fusion_candidates(
   std::vector<Splittable> splittable;
   for (std::size_t s = 0; s < summands.size(); ++s) {
     fusion::Term term = fusion::make_term(summands[s]);
-    if (!term.root || term.symmetrizer || !term.root->left ||
+    if (!term.root || !term.root->left ||
         term.root->tensors.size() > max_tensors)
       continue;
     splittable.push_back({s, std::move(term)});
@@ -120,7 +120,13 @@ std::vector<SumAlternative> fusion_candidates(
       terms.push_back(std::move(term));
     }
   }
-  const container::set<Index> open(externals.begin(), externals.end());
+  // the indices a symmetrizer acts on are open in the term it applies to
+  IndexSet all_externals = externals;
+  for (const Splittable &s : splittable)
+    if (s.term.symmetrizer)
+      for (const Index &idx : s.term.symmetrizer->as<Tensor>().braketaux())
+        if (idx.nonnull()) all_externals.insert(idx);
+  const container::set<Index> open(all_externals.begin(), all_externals.end());
   const fusion::FusionGraph graph = fusion::make_fusion_graph(terms, open);
 
   const auto operand = [&terms](const fusion::Edge &edge,
@@ -206,6 +212,8 @@ std::vector<SumAlternative> fusion_candidates(
     const fusion::Edge &rep = *edge_of[rep_split];
     const fusion::Occurrence &factor = rep.side[rep_side];
     const auto &factor_tensors = operand(rep, rep_side).tensors;
+    // terms are only grouped if they have the same symmetrizer, if any
+    const ExprPtr &symmetrizer = terms[rep_split].symmetrizer;
 
     std::vector<ExprPtr> residuals;
     for (const auto &[split, side] : members) {
@@ -213,7 +221,7 @@ std::vector<SumAlternative> fusion_candidates(
       const fusion::Occurrence &mine = edge.side[side];
       const auto &tensors = operand(edge, 1 - side).tensors;
       const auto map = fusion::residual_renaming(mine, factor, tensors,
-                                                 factor_tensors, externals);
+                                                 factor_tensors, all_externals);
       const fusion::Term &term = terms[split];
       auto residual = std::make_shared<Product>();
       residual->scale(term.coefficient *
@@ -232,8 +240,10 @@ std::vector<SumAlternative> fusion_candidates(
     key.push_back(factor.vertex);
     if (!proposed.insert(key).second) continue;
 
-    const auto times_factor = [&factor_tensors](const ExprPtr &rest) {
+    const auto times_factor = [&](const ExprPtr &rest) {
       auto product = std::make_shared<Product>();
+      if (symmetrizer)
+        product->append(1, symmetrizer->clone(), Product::Flatten::No);
       for (const ExprPtr &tensor : factor_tensors)
         product->append(1, tensor->clone(), Product::Flatten::No);
       product->append(1, rest, Product::Flatten::No);
@@ -243,7 +253,8 @@ std::vector<SumAlternative> fusion_candidates(
     const ExprPtr rest = ex<Sum>(residuals.begin(), residuals.end());
     if (options.horner) {
       const ExprPtr factored = horner_scheme(
-          rest, open_indices(residuals, factor_tensors, externals), options);
+          rest, open_indices(residuals, factor_tensors, all_externals),
+          options);
       if (factored != rest)
         result.push_back({positions, times_factor(factored)});
     }

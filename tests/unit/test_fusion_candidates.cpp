@@ -104,6 +104,16 @@ TEST_CASE("fusion_candidates", "[optimize][fusion]") {
     }));
   }
 
+  SECTION("terms under a symmetrizer") {
+    const ExprPtr sum = deserialize(
+        L"Ŝ{i1,i2;a1,a2} g{i3,i4;a3,a4} t{a1,a3;i1,i3} t{a2,a4;i2,i4}"
+        L" + Ŝ{i1,i2;a1,a2} g{i3,i4;a3,a4} t{a1,a3;i1,i3} t{a2,a4;i4,i2}");
+    const auto found = candidates(sum, {.permutations_only = true});
+    REQUIRE(!found.empty());
+    const auto &factors = found.front().replacement->as<Product>().factors();
+    REQUIRE(factors.front()->as<Tensor>().label() == L"Ŝ");
+  }
+
   SECTION("nothing to propose") {
     REQUIRE(candidates(deserialize(L"f{a1;i1} + h{a1;i1}")).empty());
     REQUIRE(candidates(deserialize(L"f{a1;a2} t{a2;i1} + g{a1;a3} u{a3;i1}"))
