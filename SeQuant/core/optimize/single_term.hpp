@@ -41,7 +41,7 @@ namespace detail {
 ///        footprint_weight applies to DenseFLOPs only; volatile_weight applies
 ///        to DenseFLOPs and the peak objectives (primary mode for the
 ///        time-first ones, tie-break for the space-first ones); roofline
-///        applies to the peak objectives only; peak_flops_tolerance applies to
+///        applies wherever FLOPs are counted; peak_flops_tolerance applies to
 ///        DenseSpaceTime only (DenseSpaceTimeBatched's final selection is
 ///        instead threshold-gated by peak_threshold, which under the time-first
 ///        batched objective gates only external-mode emission, not root
@@ -126,15 +126,8 @@ EvalSequence single_term_opt(
     // costs are exact integers, so that candidates compare exactly
     auto const run = [&]<bool CSE>() {
       PeakModel<std::remove_cvref_t<IdxToSz>, cost_t, CSE> model{
-          idxsz,
-          inner_pow,
-          is_volatile_leaf,
-          volatile_weight,
-          roofline.flops_per_element_access,
-          roofline.fast_mem_elems,
-          roofline.block_tiles,
-          roofline.block_prefactor,
-          peak_flops_tolerance};
+          idxsz,           inner_pow, is_volatile_leaf,
+          volatile_weight, roofline,  peak_flops_tolerance};
       model.perf_first = (Metric == ObjectiveFunction::DenseTimeSpace);
       model.prune_outer_products = prune_outer_products;
       model.pool = pool;
@@ -160,10 +153,7 @@ EvalSequence single_term_opt(
                            is_volatile_leaf,
                            inner_pow,
                            volatile_weight,
-                           roofline.flops_per_element_access,
-                           roofline.fast_mem_elems,
-                           roofline.block_tiles,
-                           roofline.block_prefactor,
+                           roofline,
                            batch_persistent_only,
                            peak_flops_tolerance,
                            accumulation_factor,
@@ -206,6 +196,7 @@ EvalSequence single_term_opt(
                         footprint_weight,
                         subnet_cse};
     model.prune_outer_products = prune_outer_products;
+    model.roofline = roofline;
     model.pool = pool;
     return run_single_term_opt(model, network, tidxs);
   } else {

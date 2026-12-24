@@ -129,25 +129,42 @@ budget is described in :doc:`/user/guide/batching`. The chosen nests are recorde
 Roofline performance cost
 --------------------------
 
-:class:`sequant::RooflineParams` (the ``OptimizeOptions::roofline`` field) switches the peak objectives' performance cost
-from flop count to a wall-time `roofline <https://en.wikipedia.org/wiki/Roofline_model>`_ proxy that distinguishes
-compute-bound from bandwidth-bound contractions, which raw flop count cannot do on its own:
+Every FLOP-based cost (the contractions of ``DenseFLOPs``, the performance cost of the peak objectives, the sums of
+global optimization and :func:`sequant::opt::fuse`) is a wall-time
+`roofline <https://en.wikipedia.org/wiki/Roofline_model>`_ proxy, which distinguishes compute-bound from bandwidth-bound
+operations. A raw FLOP count cannot do that. Its parameters are in :class:`sequant::RooflineParams` (the
+``OptimizeOptions::roofline`` field):
 
 .. math::
    \mathrm{cost} = \max(\mathrm{flops},\ \beta \cdot Q), \qquad
-   Q = \max\!\left(\mathrm{traffic},\ \kappa \cdot \frac{\mathrm{flops}}{\sqrt{M / c_0}}\right)
+   (\beta,\ Q) = \begin{cases}
+     (\beta_c,\ \mathrm{traffic}) & \text{if } \mathrm{footprint} \le M \\
+     \left(\beta_m,\ \max\!\left(\mathrm{traffic},\ \kappa \cdot \mathrm{flops}/\sqrt{M / c_0}\right)\right) & \text{otherwise}
+   \end{cases}
 
-where :math:`\beta` (``flops_per_element_access``) is the machine's FLOPs-per-element-of-traffic ratio, :math:`\mathrm{traffic}` is the contraction's
-operand-plus-result footprint (elements), :math:`M` (``fast_mem_elems``) is the capacity of the relevant fast-memory level, :math:`c_0`
-(``block_tiles``) is the number of resident tiles a blocked implementation needs (roughly 3, for the two operands and the result of a
-blocked GEMM), and :math:`\kappa` (``block_prefactor``) folds in backend-specific constants (FMA width, packing overhead, ...). With
-:math:`\beta \le 0` (the default) this reduces exactly to :math:`\mathrm{cost} = \mathrm{flops}`, the plain tie-break.
+where :math:`\beta` is the number of FLOPs the machine performs in the time of one element access, :math:`\beta_m`
+(``flops_per_element_access``) for data in main memory and :math:`\beta_c` (``flops_per_cached_element_access``,
+never more than :math:`\beta_m`) for data in the cache; :math:`\mathrm{footprint}` is the number of elements of the
+operands and the result (for a sum, which is formed
+one addition at a time, two arrays of its size); :math:`\mathrm{traffic}` is the number of elements accessed, which for a contraction equals
+the footprint; :math:`M` (``fast_mem_elems``) is the capacity of the cache; :math:`c_0` (``block_tiles``) is the number
+of resident tiles a blocked implementation needs (roughly 3, for the two operands and the result of a blocked GEMM),
+and :math:`\kappa` (``block_prefactor``) folds in backend-specific constants (FMA width, packing overhead, ...). With
+:math:`\beta_m \le 0` this reduces exactly to :math:`\mathrm{cost} = \mathrm{flops}`. A FLOP is counted once per
+combination of index values, i.e. as one multiply-add. With :math:`M = 0` there is no cache: all data is charged with
+:math:`\beta_m`, and there is no re-read bound.
+
+The defaults are :math:`\beta_m = 16`, :math:`\beta_c = 4` and :math:`M = 4\cdot 10^6` elements (32 MB). On a 12-core
+desktop CPU a matrix multiplication ran at :math:`7\cdot 10^{10}` multiply-adds per second on one core, and adding
+arrays larger than the cache at :math:`2\cdot 10^9` elements (three accesses each) per second, i.e.
+:math:`\beta_m \approx 10` on one core and :math:`\approx 100` on all of them; permuted additions are slower still.
+:math:`\beta_c` is an estimate rather than a measurement: a last-level cache is several times faster than main memory.
 
 For double-precision data, convert a compute rate :math:`F` (operations/second) and bandwidth :math:`B` (bytes/second)
-to :math:`\beta=8F/B`; convert the fast-memory capacity from bytes to elements too. Use the same operation-count
+to :math:`\beta=8F/B`, with the bandwidth of the respective memory level; convert the fast-memory capacity from bytes to elements too. Use the same operation-count
 convention as the cost counter. For a distributed calculation, the same formula can be instantiated one memory level
 up: node memory becomes the fast level (``fast_mem_elems`` is the per-node resident element count) and the
-interconnect the slow level, so :math:`\beta=8F_\mathrm{agg}/B_\mathrm{net}` from the aggregate compute rate and network
+interconnect the slow level, so :math:`\beta_m=8F_\mathrm{agg}/B_\mathrm{net}` from the aggregate compute rate and network
 bandwidth. Traffic is computed from unsliced operands, so the proxy does not credit slicing with a smaller working
 set.
 

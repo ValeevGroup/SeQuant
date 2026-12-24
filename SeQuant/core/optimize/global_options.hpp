@@ -259,17 +259,6 @@ using SumRewriter = std::function<std::vector<SumAlternative>(
 struct GlobalOptimizationOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
   GlobalMethod method = CoordinateDescent{};
-  /// Cost of touching one element of a tensor in a memory-bound operation, in
-  /// units of the objective function (for FLOPs: an operation counts as one
-  /// FLOP, a dgemm of 20 GFlop/s versus about 10^9 elements per second for
-  /// permuted accumulation or loading is a factor of 20). Forming a sum of
-  /// tensors with the shape of the result touches every element of the result
-  /// once per summand (permuted accumulation) and once more for every
-  /// distinct tensor among the summands (loading it), so symmetrizing a
-  /// single tensor is cheaper than adding different ones. A sum that appears
-  /// in several terms is paid for once. Applies to the sum factors of products
-  /// that are optimized.
-  std::size_t sum_element_cost = 16;
   /// Whether a subexpression that several terms have in common is computed
   /// once, i.e. is free for all but the first term (what a subsequent common
   /// subexpression elimination achieves). If false, the terms are independent
@@ -282,9 +271,9 @@ struct GlobalOptimizationOptions {
   /// find_permuted_term_groups) may be fused into one product with a sum of
   /// these tensors as a factor, `R T[p1] + R T[p2] -> R (T[p1] + T[p2])`. The
   /// fusion of a group is kept only if the total cost decreases. Since the sum
-  /// is paid for (see sum_element_cost) and a fused term cannot use the
-  /// products of the individual tensors that other terms compute, a group is
-  /// fused only if this pays off. Products of two tensors are taken into
+  /// is paid for (see OptimizeOptions::roofline) and a fused term cannot use
+  /// the products of the individual tensors that other terms compute, a group
+  /// is fused only if this pays off. Products of two tensors are taken into
   /// account for the cost of the terms (otherwise they are left untouched like
   /// single tensors).
   bool fuse_permuted_terms = false;

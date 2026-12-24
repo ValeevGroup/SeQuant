@@ -249,16 +249,16 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
     return std::vector<ExprPtr>{deserialize(text)};
   };
   const wchar_t* t1 =
-      L" + 4 A{a3;a2}:N-N-N T1{a2;i2}:N-N-N g{i2,i1;a3,a1}:N-S-S";
+      L" + 4 A{a3,a4;a2}:N-N-N T1{a2;i2}:N-N-N g{i2,i1;a3,a1}:N-S-S";
   const wchar_t* t2 =
-      L" - 2 A{a3;a2}:N-N-N T1{a2;i2}:N-N-N g{i1,i2;a3,a1}:N-S-S";
+      L" - 2 A{a3,a4;a2}:N-N-N T1{a2;i2}:N-N-N g{i1,i2;a3,a1}:N-S-S";
   OptimizeOptions opts = global_options();
   opts.global->method = fusion_methods()[method_index];
   opts.global->fuse_permuted_terms = true;
 
   SECTION("terms that share nothing are fused") {
     auto roots = input({t1, t2});
-    opts.global->sum_element_cost = 0;
+    opts.roofline.flops_per_element_access = 0;
     const auto report = optimize_jointly(roots, opts);
     REQUIRE(report.n_fused_groups == 1);
     REQUIRE(report.n_fusion_moves >= 1);
@@ -267,9 +267,9 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
   }
 
   SECTION("the fused terms can be reordered") {
-    auto roots = input({t1, t2, L" + B{i1;a2} C{a2;a3} D{a3;a1}"});
+    auto roots = input({t1, t2, L" + B{i1;a2} C{a2,a4;a3} D{a3;a1}"});
     opts.reorder = ReorderSum::Reorder;
-    opts.global->sum_element_cost = 0;
+    opts.roofline.flops_per_element_access = 0;
     const auto report = optimize_jointly(roots, opts);
     REQUIRE(report.n_fused_groups == 1);
     REQUIRE(has_sum_of(roots.front(), L"g"));
@@ -285,14 +285,15 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
 
   SECTION("an expensive sum prevents the fusion") {
     auto roots = input({t1, t2});
-    opts.global->sum_element_cost = 1000000;
+    opts.roofline.flops_per_element_access = 1000000;
+    opts.roofline.fast_mem_elems = 0;
     const auto report = optimize_jointly(roots, opts);
     REQUIRE(report.n_fused_groups == 0);
     REQUIRE_FALSE(has_sum_of(roots.front(), L"g"));
   }
 
   SECTION("the genetic algorithm is not worse than the descent") {
-    opts.global->sum_element_cost = 0;
+    opts.roofline.flops_per_element_access = 0;
     auto descent_roots = input({t1, t2});
     opts.global->method = opt::CoordinateDescent{};
     const auto descent = optimize_jointly(descent_roots, opts);
@@ -304,7 +305,7 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
 
   SECTION("products that other expressions use as well are not given up") {
     // T1 g in both orders is needed on its own as well
-    opts.global->sum_element_cost = 0;
+    opts.roofline.flops_per_element_access = 0;
     std::vector<ExprPtr> roots{
         deserialize(L" + 4 T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"
                     L" - 2 T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S"),
@@ -397,7 +398,7 @@ TEST_CASE("the sum factor of a fusion is sized by inner_pow",
   };
   opts.inner_pow = [](const Index&, std::size_t) -> double { return 7.0; };
   opts.global->fuse_permuted_terms = true;
-  opts.global->sum_element_cost = 0;
+  opts.roofline.flops_per_element_access = 0;
   std::vector<ExprPtr> roots{
       deserialize(L" + 4 A{a3;a2} T1{a2;i2} g{i2,i1;a3,a1<i1,i2>}"
                   L" - 2 A{a3;a2} T1{a2;i2} g{i1,i2;a3,a1<i1,i2>}")};
@@ -413,14 +414,14 @@ TEST_CASE("fusion without sharing", "[optimize][global]") {
   // The products T1 g are needed on their own as well, which is no reason to
   // keep the terms apart if nothing is computed once for several terms
   std::vector<ExprPtr> roots{
-      deserialize(L" + 4 T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"
-                  L" - 2 T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S"),
-      deserialize(L"T1{a2;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"),
-      deserialize(L"T1{a2;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S")};
+      deserialize(L" + 4 T1{a2,a3;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"
+                  L" - 2 T1{a2,a3;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S"),
+      deserialize(L"T1{a2,a3;i2}:N-N-N g{i2,i1;a2,a1}:N-S-S"),
+      deserialize(L"T1{a2,a3;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S")};
   OptimizeOptions opts = global_options();
   opts.global->method = fusion_methods()[method_index];
   opts.global->fuse_permuted_terms = true;
-  opts.global->sum_element_cost = 0;
+  opts.roofline.flops_per_element_access = 0;
   opts.global->share_subexpressions = false;
   const auto report = optimize_jointly(roots, opts);
   REQUIRE(report.n_fused_groups == 1);
@@ -911,6 +912,7 @@ TEST_CASE("candidate spaces of the genetic algorithm", "[optimize][global]") {
         std::vector<ExprPtr> roots;
         for (const auto& input : inputs) roots.push_back(deserialize(input));
         OptimizeOptions opts = global_options();
+        opts.roofline.flops_per_element_access = 0;
         opts.idx_to_extent = extent;
         const auto report = optimize_jointly(roots, opts);
         if (report.cost_global.convert_to<std::size_t>() > best)
@@ -922,6 +924,7 @@ TEST_CASE("candidate spaces of the genetic algorithm", "[optimize][global]") {
         std::vector<ExprPtr> roots;
         for (const auto& input : inputs) roots.push_back(deserialize(input));
         OptimizeOptions opts = global_options();
+        opts.roofline.flops_per_element_access = 0;
         opts.idx_to_extent = extent;
         opts.global->method = opt::Genetic{.candidates = space, .seed = 1};
         const auto report = optimize_jointly(roots, opts);
@@ -936,6 +939,7 @@ TEST_CASE("candidate spaces of the genetic algorithm", "[optimize][global]") {
       std::vector<ExprPtr> roots;
       for (const auto& input : inputs) roots.push_back(deserialize(input));
       OptimizeOptions opts = global_options();
+      opts.roofline.flops_per_element_access = 0;
       opts.idx_to_extent = extent;
       opts.global->method =
           opt::Genetic{.initial_states = {.coordinate_descent = false,
@@ -978,7 +982,7 @@ TEST_CASE("alternatives from a sum rewriter", "[optimize][global]") {
       OptimizeOptions opts = global_options();
       opts.idx_to_extent = [](const Index&) -> std::size_t { return 100; };
       opts.global->method = method;
-      opts.global->sum_element_cost = 1;
+      opts.roofline.flops_per_element_access = 1;
       // a source without proposals: the same costs are counted as below
       opts.global->rewrite_sum = [](const ExprPtr&, const IndexSet&) {
         return std::vector<opt::SumAlternative>{};
@@ -1023,7 +1027,8 @@ TEST_CASE("a sum is charged for the summands that are formed",
   const std::vector<opt::GlobalMethod> methods{opt::CoordinateDescent{},
                                                opt::ProgressiveFreeze{},
                                                opt::Genetic{.seed = 1}};
-  // with extents of 100 and the default sum_element_cost of 16
+  // with extents of 100 and all data charged as in main memory, at the default
+  // flops_per_element_access of 16
   struct Case {
     std::wstring input;
     opt::SumRewriter rewrite;
@@ -1047,6 +1052,7 @@ TEST_CASE("a sum is charged for the summands that are formed",
       opts.idx_to_extent = [](const Index&) -> std::size_t { return 100; };
       opts.global->method = method;
       opts.global->rewrite_sum = rewrite;
+      opts.roofline.fast_mem_elems = 0;
       REQUIRE(optimize_jointly(roots, opts).cost_global == cost);
     }
 }

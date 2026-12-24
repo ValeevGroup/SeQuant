@@ -366,6 +366,13 @@ class SubsetFlops {
   /// the largest number of outer, and of inner, atoms that can be tabulated
   static constexpr std::size_t max_atoms = 64;
 
+ private:
+  struct Masks {
+    std::uint64_t outer = 0;
+    std::uint64_t inner = 0;
+  };
+
+ public:
   /// \param n_tensors The number of tensors of the network
   /// \param open Maps a subset (a bitmask of tensors) to its open indices; only
   /// the singletons, which must keep all of their slots, and the full network
@@ -469,8 +476,18 @@ class SubsetFlops {
   /// the volume of the union of their open indices (which includes those of
   /// the result), 0 for a scalar contraction
   Cost operator()(std::size_t lp, std::size_t rp) const {
-    Cost v = dimension(masks_[lp].outer | masks_[rp].outer);
-    auto const inner = masks_[lp].inner | masks_[rp].inner;
+    return volume({masks_[lp].outer | masks_[rp].outer,
+                   masks_[lp].inner | masks_[rp].inner});
+  }
+
+  /// \returns the number of elements of the result of subset \p n, 0 for a
+  /// scalar
+  Cost size(std::size_t n) const { return volume(masks_[n]); }
+
+ private:
+  Cost volume(Masks const& m_) const {
+    Cost v = dimension(m_.outer);
+    auto const inner = m_.inner;
     for (auto m = inner; m; m &= m - 1) {
       auto const i = std::countr_zero(m);
       double const d =
@@ -483,6 +500,7 @@ class SubsetFlops {
     return v == Cost(1) ? Cost(0) : v;
   }
 
+ public:
   /// \returns the smallest extent of the network's outer indices, at least 2
   std::size_t min_extent() const {
     std::size_t result = 0;
@@ -554,10 +572,6 @@ class SubsetFlops {
   bool has_composites(std::size_t n) const { return masks_[n].inner != 0; }
 
  private:
-  struct Masks {
-    std::uint64_t outer = 0;
-    std::uint64_t inner = 0;
-  };
   container::vector<Masks> masks_;
   /// outer atom -> extent
   container::vector<std::size_t> extents_;

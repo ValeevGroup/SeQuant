@@ -13,7 +13,9 @@ the two as the common *factor* :math:`F` and replaces all terms that picked the 
 :math:`F (R_1 + R_2 + \dots)`. The tree below each operand stays as it is.
 
 With :math:`C_t` the cost of the root contraction of term :math:`t`, :math:`C_F = C_t` that of contracting :math:`F`
-with the sum, and :math:`a_{t}` the cost of adding the other operand of :math:`t` to that sum, the cost to minimize is
+with the sum, and :math:`a_{t}` the cost of adding the other operand of :math:`t` to that sum, the cost to minimize is (:math:`a_t` does
+not depend on the other summands: a sum is formed one addition at a time, so whether it runs in cache is independent of
+their number)
 
 .. math::
 

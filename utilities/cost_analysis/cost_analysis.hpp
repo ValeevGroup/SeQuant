@@ -12,6 +12,7 @@
 #include <SeQuant/core/eval/eval_node_compare.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/result_expr.hpp>
+#include <SeQuant/core/optimize/options.hpp>
 
 #include <cstddef>
 #include <map>
@@ -26,8 +27,12 @@ struct OptSpec {
   std::string objective = "dense_flops";
   bool reorder = true, cse_subnet = false;
   std::string volatile_leaf = "R";
-  double volatile_weight = 10.0, flops_per_element_access = 0.0,
-         fast_mem_elems = 0.0;
+  double volatile_weight = 10.0,
+         flops_per_element_access =
+             sequant::RooflineParams{}.flops_per_element_access,
+         flops_per_cached_element_access =
+             sequant::RooflineParams{}.flops_per_cached_element_access,
+         fast_mem_elems = sequant::RooflineParams{}.fast_mem_elems;
 };
 
 /// `cache` driver block: parameters of the gated cache-reuse simulation.

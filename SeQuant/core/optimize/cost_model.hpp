@@ -2,6 +2,7 @@
 #define SEQUANT_CORE_OPTIMIZE_COST_MODEL_HPP
 
 #include <SeQuant/core/eval/node_batch_annotation.hpp>
+#include <SeQuant/core/optimize/options.hpp>
 #include <SeQuant/core/optimize/single_term_detail.hpp>  // helpers + EvalSequence + OptRes
 #include <SeQuant/core/utility/exception.hpp>
 
@@ -336,6 +337,58 @@ run_single_term_opt_axes(Model const& m, TensorNetwork const& network,
   return m.reconstruct_batched_modes(ctx, st);
 }
 
+/// \brief Roofline cost of an operation, a wall-time proxy.
+///
+/// Returns \c max(flops, beta * Q), see \ref RooflineParams. \c traffic is the
+/// number of elements accessed and \c footprint the number of distinct ones,
+/// operands and result, which decides whether the operation runs in cache. See
+/// doc/developer/cost_model.rst ("Roofline performance cost").
+inline double roofline_op_cost(double flops, double traffic, double footprint,
+                               RooflineParams const& p) noexcept {
+  if (p.flops_per_element_access <= 0.0) return flops;
+  if (footprint <= p.fast_mem_elems)
+    return std::max(flops, std::min(p.flops_per_cached_element_access,
+                                    p.flops_per_element_access) *
+                               traffic);
+  double Q = traffic;
+  if (p.fast_mem_elems > 0.0 && p.block_tiles > 0.0)
+    Q = std::max(Q, p.block_prefactor * flops /
+                        std::sqrt(p.fast_mem_elems / p.block_tiles));
+  return std::max(flops, p.flops_per_element_access * Q);
+}
+
+/// \brief \ref roofline_op_cost for an arbitrary cost type. For an exact
+/// (integer) \p Cost the (floating-point) roofline estimate is rounded up to an
+/// integer per contraction; with flops_per_element_access <= 0 it is exactly \p
+/// flops.
+template <typename Cost>
+Cost roofline_op_cost_as(Cost const& flops, Cost const& traffic,
+                         Cost const& footprint, RooflineParams const& params) {
+  if constexpr (std::is_floating_point_v<Cost>) {
+    return roofline_op_cost(flops, traffic, footprint, params);
+  } else {
+    if (params.flops_per_element_access <= 0.0) return flops;
+    // an estimate from a saturated operand could come out below the true cost
+    if (!is_representable(flops)) return flops;
+    if (!is_representable(traffic)) return traffic;
+    double const approx_flops = flops.template convert_to<double>();
+    double const est =
+        roofline_op_cost(approx_flops, traffic.template convert_to<double>(),
+                         footprint.template convert_to<double>(), params);
+    // keep a compute-bound cost exact
+    if (est <= approx_flops) return flops;
+    return std::max(flops, cost_ceil<Cost>(est));
+  }
+}
+
+/// \brief \ref roofline_op_cost_as for a contraction, whose traffic is its
+/// footprint
+template <typename Cost>
+Cost roofline_op_cost_as(Cost const& flops, Cost const& traffic,
+                         RooflineParams const& params) {
+  return roofline_op_cost_as<Cost>(flops, traffic, traffic, params);
+}
+
 /// \brief Additive single-term cost model (FLOPs or operand storage size).
 ///
 /// Implements the additive single-term DP, factored into the CostModel hooks
@@ -360,6 +413,9 @@ struct AdditiveModel {
   /// Prune disconnected (outer-product) subsets from the DP (see
   /// OptimizeOptions::prune_outer_products). Default true.
   bool prune_outer_products = true;
+  /// How data movement is charged, see RooflineParams; only meaningful if
+  /// cost_fn counts FLOPs, hence off unless given
+  RooflineParams roofline = {.flops_per_element_access = 0.0};
   /// Optional cross-term CSE context, see \ref SubnetPool and PeakModel::pool.
   /// A non-root node whose structural id is in pool->available costs nothing
   /// (and neither does anything below it); after the DP pool->used lists the
@@ -471,11 +527,23 @@ struct AdditiveModel {
     // Per-intermediate memory-footprint penalty (storage of THIS result),
     // added once and NOT scaled by the replay weight w (peak footprint is a
     // one-time materialization cost). Zero when footprint_weight == 0.
-    Cost result = cost_scaled<Cost>(ctx.costs(cost_fn, ctx.open(), lp, rp), w);
+    Cost own = ctx.costs(cost_fn, ctx.open(), lp, rp);
+    if (roofline.flops_per_element_access > 0.0)
+      own = roofline_op_cost_as<Cost>(
+          own, size_of(ctx, lp) + size_of(ctx, rp) + size_of(ctx, n), roofline);
+    Cost result = cost_scaled<Cost>(own, w);
     if (footprint_weight != 0.0)
       result += cost_scaled<Cost>(footprint_fn(ctx.results[n].indices),
                                   footprint_weight);
     return result;
+  }
+
+  /// The number of elements of the result of subset \p n
+  Cost size_of(Context const& ctx, size_t n) const {
+    if constexpr (requires { ctx.costs.tabulated; }) {
+      if (ctx.costs.tabulated) return ctx.costs.flops.size(n);
+    }
+    return footprint_fn(ctx.results[n].indices);
   }
 
   /// Whether run_single_term_opt may use solve_capped: not if a subset may
@@ -501,7 +569,7 @@ struct AdditiveModel {
     // they are proven for plain flop counts only
     if constexpr (requires { ctx.costs.tabulated; }) {
       if (!prune_outer_products && ctx.costs.tabulated &&
-          footprint_weight == 0.0 &&
+          footprint_weight == 0.0 && roofline.flops_per_element_access <= 0.0 &&
           (volatile_mask == 0 || volatile_weight == 1.0) &&
           ctx.costs.flops.is_simple_network())
         rules.emplace(ctx.costs.flops, ctx.results.size());
@@ -686,52 +754,6 @@ int pareto_best(container::vector<FP> const& f) {
   return best;
 }
 
-/// \brief Per-contraction roofline secondary cost (tie-break wall-time proxy).
-///
-/// Returns \c max(flops, beta * Q), with data movement
-/// \c Q = max(traffic, kappa * flops / sqrt(M / c0)) combining compulsory
-/// single-pass traffic with the finite-cache (Hong-Kung) re-read bound. With
-/// \c beta (flops_per_element_access) <= 0 this is exactly \c flops (pure-flop
-/// tie-break, no behavior change). \c traffic is the operand+result footprint
-/// (elements), \c M is fast_mem_elems, \c c0 is block_tiles, \c kappa is
-/// block_prefactor. See doc/developer/cost_model.rst ("Roofline
-/// performance cost").
-inline double roofline_op_cost(double flops, double traffic,
-                               double flops_per_element_access,
-                               double fast_mem_elems, double block_tiles,
-                               double block_prefactor) noexcept {
-  if (flops_per_element_access <= 0.0) return flops;
-  double Q = traffic;
-  if (fast_mem_elems > 0.0 && block_tiles > 0.0)
-    Q = std::max(
-        Q, block_prefactor * flops / std::sqrt(fast_mem_elems / block_tiles));
-  return std::max(flops, flops_per_element_access * Q);
-}
-
-/// \brief \ref roofline_op_cost for an arbitrary cost type. For an exact
-/// (integer) \p Cost the (floating-point) roofline estimate is rounded up to an
-/// integer per contraction; with flops_per_element_access <= 0 it is exactly \p
-/// flops.
-template <typename Cost>
-Cost roofline_op_cost_as(Cost const& flops, Cost const& traffic,
-                         double flops_per_element_access, double fast_mem_elems,
-                         double block_tiles, double block_prefactor) {
-  if constexpr (std::is_floating_point_v<Cost>) {
-    return roofline_op_cost(flops, traffic, flops_per_element_access,
-                            fast_mem_elems, block_tiles, block_prefactor);
-  } else {
-    if (flops_per_element_access <= 0.0) return flops;
-    // an estimate from a saturated operand could come out below the true cost
-    if (!is_representable(flops)) return flops;
-    if (!is_representable(traffic)) return traffic;
-    double const est = roofline_op_cost(
-        flops.template convert_to<double>(),
-        traffic.template convert_to<double>(), flops_per_element_access,
-        fast_mem_elems, block_tiles, block_prefactor);
-    return std::max(flops, cost_ceil<Cost>(est));
-  }
-}
-
 /// \brief Peak-memory single-term cost model (DenseSpaceTime objective).
 ///
 /// Implements the all-co-resident pebble-game DP, factored into the CostModel
@@ -768,12 +790,10 @@ struct PeakModel {
   /// Replay weight applied to volatile contractions in the flop tie-break.
   double volatile_weight = 1.0;
   /// Roofline parameters for the secondary (tie-break) cost; see
-  /// \ref RooflineParams and \ref roofline_op_cost. flops_per_element_access ==
-  /// 0 (default) => pure-flop tie-break (no behavior change).
-  double flops_per_element_access = 0.0;
-  double fast_mem_elems = 0.0;
-  double block_tiles = 3.0;
-  double block_prefactor = 1.0;
+  /// \ref RooflineParams and \ref roofline_op_cost.
+  /// roofline.flops_per_element_access == 0 (default) => pure-flop tie-break
+  /// (no behavior change).
+  RooflineParams roofline = {.flops_per_element_access = 0.0};
   /// Relative peak tolerance for the final (root) selection: among frontier
   /// points whose peak is within (1 + peak_flops_tolerance) of the minimum
   /// peak, pick the one with the fewest flops. 0 (default) = strict peak-min
@@ -980,10 +1000,9 @@ struct PeakModel {
     size_t const n = lp | rp;
     double const w = (ctx.volatile_mask & n) ? volatile_weight : 1.0;
     Cost cost = ctx.flops_of(lp, rp);
-    if (flops_per_element_access > 0.0)
+    if (roofline.flops_per_element_access > 0.0)
       cost = roofline_op_cost_as<Cost>(cost, ctx.S[lp] + ctx.S[rp] + ctx.S[n],
-                                       flops_per_element_access, fast_mem_elems,
-                                       block_tiles, block_prefactor);
+                                       roofline);
     return w == 1.0 ? cost : cost_scaled<Cost>(cost, w);
   }
 
@@ -1272,14 +1291,11 @@ struct PeakBatchedModel {
   /// Replay weight applied to volatile contractions in the flop tie-break.
   double volatile_weight = 1.0;
   /// Roofline parameters for the secondary (tie-break) cost; see
-  /// \ref RooflineParams and \ref roofline_op_cost. flops_per_element_access ==
-  /// 0 (default) => pure-flop tie-break (no behavior change). Uses full
-  /// (unsliced) operand+result footprints (total per-replay traffic; slicing
-  /// reduces peak, not total work).
-  double flops_per_element_access = 0.0;
-  double fast_mem_elems = 0.0;
-  double block_tiles = 3.0;
-  double block_prefactor = 1.0;
+  /// \ref RooflineParams and \ref roofline_op_cost.
+  /// roofline.flops_per_element_access == 0 (default) => pure-flop tie-break
+  /// (no behavior change). Uses full (unsliced) operand+result footprints
+  /// (total per-replay traffic; slicing reduces peak, not total work).
+  RooflineParams roofline = {.flops_per_element_access = 0.0};
   /// If true, batch only persistent subtrees (decline any subset containing a
   /// volatile leaf). Default false = batch across the board. See
   /// BatchPolicy::persistent_only.
@@ -1830,14 +1846,13 @@ struct PeakBatchedModel {
     // => flops.
     bool const is_volatile = (ctx.volatile_mask & n) != 0;
     double const w = is_volatile ? volatile_weight : 1.0;
+    double const elements = ctx.sz(lp, 0) + ctx.sz(rp, 0) + ctx.sz(n, 0);
     double const cflops =
         w * roofline_op_cost(
                 ctx.use_fast_flops
                     ? ctx.fast_flops(lp, rp)
                     : ctx.flops_of(ctx.idx[lp], ctx.idx[rp], ctx.idx[n]),
-                ctx.sz(lp, 0) + ctx.sz(rp, 0) + ctx.sz(n, 0),
-                flops_per_element_access, fast_mem_elems, block_tiles,
-                block_prefactor);
+                elements, elements, roofline);
     // Perf-first ceiling gate: under a finite budget, peak below the budget is
     // free, so flops-neutral contracted slicing must not be applied merely to
     // lower a sub-budget peak. Enabling nsl as a third Pareto objective keeps
@@ -2445,10 +2460,7 @@ double peak_cost_batched(
       is_volatile_leaf,
       /* inner_pow */ {},
       /* volatile_weight */ 1.0,
-      /* flops_per_element_access */ 0.0,
-      /* fast_mem_elems */ 0.0,
-      /* block_tiles */ 3.0,
-      /* block_prefactor */ 1.0,
+      /* roofline */ {.flops_per_element_access = 0.0},
       /* batch_persistent_only */ false,
       /* peak_flops_tolerance */ 0.0,
       accumulation_factor};
@@ -2479,10 +2491,7 @@ double reconstructed_batched_peak(
       is_volatile_leaf,
       /* inner_pow */ {},
       /* volatile_weight */ 1.0,
-      /* flops_per_element_access */ 0.0,
-      /* fast_mem_elems */ 0.0,
-      /* block_tiles */ 3.0,
-      /* block_prefactor */ 1.0,
+      /* roofline */ {.flops_per_element_access = 0.0},
       /* batch_persistent_only */ false,
       /* peak_flops_tolerance */ 0.0,
       accumulation_factor};

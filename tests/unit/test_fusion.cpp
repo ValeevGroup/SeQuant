@@ -44,7 +44,8 @@ bool dummies_are_distinct(const ExprPtr &expr) {
 opt::FusionStats check(std::wstring_view input) {
   const ExprPtr expr = deserialize(input);
   opt::FusionStats stats;
-  const ExprPtr fused = opt::fuse(expr, {.sum_element_cost = 1}, &stats);
+  const ExprPtr fused =
+      opt::fuse(expr, {.roofline = {.flops_per_element_access = 1}}, &stats);
   CAPTURE(toUtf8(std::wstring(input)));
   CAPTURE(toUtf8(serialize(fused)));
   REQUIRE(equal_after_expansion(expr, fused));
@@ -170,7 +171,7 @@ TEST_CASE("fusion", "[optimize][fusion]") {
     const ExprPtr expr = deserialize(
         L"g{i1,i2;a1<i1,i2>,a2<i1,i2>} t{a1<i1,i2>;i3} "
         L"+ g{i1,i2;a3<i1,i2>,a2<i1,i2>} u{a3<i1,i2>;i3}");
-    opt::FusionOptions options{.sum_element_cost = 1};
+    opt::FusionOptions options{.roofline = {.flops_per_element_access = 1}};
     options.inner_pow = [](const Index &, std::size_t k) {
       return std::pow(20.0, static_cast<double>(k));
     };
@@ -183,10 +184,24 @@ TEST_CASE("fusion", "[optimize][fusion]") {
   SECTION("a result keeps its indices") {
     const auto result = deserialize<ResultExpr>(
         L"R{i1;i2} = A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2}");
-    const ResultExpr fused = opt::fuse(result, {.sum_element_cost = 1});
+    const ResultExpr fused =
+        opt::fuse(result, {.roofline = {.flops_per_element_access = 1}});
     REQUIRE(fused.bra() == result.bra());
     REQUIRE(fused.ket() == result.ket());
     REQUIRE(fused.expression()->is<Product>());
+  }
+
+  SECTION("data movement does not depend on the number of summands") {
+    // one sum of 10^6 elements fits in the cache twice, but not five times
+    opt::FusionOptions options;
+    options.idx_to_extent = [](const Index &i) -> std::size_t {
+      return i.space().base_key() == L"i" ? 20 : 1000;
+    };
+    opt::FusionStats stats;
+    (void)opt::fuse(deserialize(L"A{i1;a1} B{a1;a2} + A{i1;a1} C{a1;a2} "
+                                L"+ A{i1;a1} D{a1;a2} + A{i1;a1} E{a1;a2}"),
+                    options, &stats);
+    REQUIRE(stats.terms_fused == 4);
   }
 
   SECTION("a product of sums") {
@@ -197,7 +212,7 @@ TEST_CASE("fusion", "[optimize][fusion]") {
     const ExprPtr fused =
         opt::fuse(deserialize(L"A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2} "
                               L"+ D{i1;a1} B{a1;i2} + D{i1;a1} C{a1;i2}"),
-                  {.sum_element_cost = 1});
+                  {.roofline = {.flops_per_element_access = 1}});
     REQUIRE(fused->is<Product>());
     REQUIRE(fused->as<Product>().factors().size() == 2);
   }
@@ -208,8 +223,9 @@ TEST_CASE("fusion", "[optimize][fusion]") {
         L"A{i1;a1} B{a1;i2} + A{i1;a2} C{a2;i2} "
         L"- D{i1;a3} B{a3;i2} - D{i1;a1} C{a1;i2}";
     check(input);
-    REQUIRE(
-        opt::fuse(deserialize(input), {.sum_element_cost = 1})->is<Product>());
+    REQUIRE(opt::fuse(deserialize(input),
+                      {.roofline = {.flops_per_element_access = 1}})
+                ->is<Product>());
   }
 
   SECTION("sums with the open indices in different slots") {
@@ -217,8 +233,9 @@ TEST_CASE("fusion", "[optimize][fusion]") {
         L"A{i1,i2;a1,a2} B{a1,a2;i3,i4} + A{i1,i2;a1,a2} C{a1,a2;i3,i4} "
         L"+ D{i1,i2;a2,a1} B{a1,a2;i3,i4} + D{i1,i2;a2,a1} C{a1,a2;i3,i4}";
     check(input);
-    REQUIRE(
-        opt::fuse(deserialize(input), {.sum_element_cost = 1})->is<Product>());
+    REQUIRE(opt::fuse(deserialize(input),
+                      {.roofline = {.flops_per_element_access = 1}})
+                ->is<Product>());
   }
 
   SECTION("fusion inside a residual sum") {
@@ -282,7 +299,8 @@ TEST_CASE("fusion", "[optimize][fusion]") {
     const ExprPtr expr = deserialize(L"A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2}");
     // one contraction is saved, at the price of adding two small matrices
     REQUIRE(opt::fuse(expr) == expr);
-    REQUIRE(opt::fuse(expr, {.sum_element_cost = 1})->is<Product>());
+    REQUIRE(opt::fuse(expr, {.roofline = {.flops_per_element_access = 1}})
+                ->is<Product>());
   }
 
   SECTION("nothing to do") {

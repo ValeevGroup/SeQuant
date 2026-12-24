@@ -372,8 +372,8 @@ void SearchState::report_single_term() {
     }
   }
   const auto chosen = [this](std::size_t a) { return selected(a); };
-  each += charge_sums(s_, chosen, false);
-  distinct += charge_sums(s_, chosen, true);
+  each += charge_sums(s_, chosen, false, cost_.roofline);
+  distinct += charge_sums(s_, chosen, true, cost_.roofline);
   require_representable(each);
   report_.cost_single_term = each.convert_to<sequant::intmax_t>();
   report_.cost_single_term_cse = distinct.convert_to<sequant::intmax_t>();
@@ -449,7 +449,8 @@ void SearchState::reclaim() {
 
 void SearchState::update_sums() {
   sums_ = charge_sums(
-      s_, [this](std::size_t a) { return selected(a); }, share_);
+      s_, [this](std::size_t a) { return selected(a); }, share_,
+      cost_.roofline);
   require_representable(sums_);
 }
 

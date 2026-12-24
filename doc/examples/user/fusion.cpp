@@ -16,7 +16,8 @@ int main() {
     const ExprPtr expr = deserialize(L"A{i1;a1} B{a1;i2} + A{i1;a2} C{a2;i2}");
 
     opt::FusionStats stats;
-    const ExprPtr fused = opt::fuse(expr, {.sum_element_cost = 1}, &stats);
+    const ExprPtr fused =
+        opt::fuse(expr, {.roofline = {.flops_per_element_access = 1}}, &stats);
     // A{i1;a1} (B{a1;i2} + C{a1;i2})
     std::wcout << serialize(fused) << std::endl;
     // end-snippet-1
@@ -36,8 +37,10 @@ int main() {
     const ExprPtr nested = deserialize(
         L"g{a1,a2;a3,a4} t{a3,a4;i1,i2} + g{a1,a2;a3,a4} (t{a3;i1} t{a4;i2})");
 
-    const ExprPtr kept = opt::fuse(flat, {.sum_element_cost = 1});
-    const ExprPtr fused = opt::fuse(nested, {.sum_element_cost = 1});
+    const ExprPtr kept =
+        opt::fuse(flat, {.roofline = {.flops_per_element_access = 1}});
+    const ExprPtr fused =
+        opt::fuse(nested, {.roofline = {.flops_per_element_access = 1}});
     // end-snippet-2
 
     SEQUANT_ASSERT(kept == flat);
@@ -51,7 +54,8 @@ int main() {
         L"A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2} "
         L"+ D{i1;a1} B{a1;i2} + D{i1;a1} C{a1;i2}");
     // (A + D) (B + C)
-    const ExprPtr fused = opt::fuse(expr, {.sum_element_cost = 1});
+    const ExprPtr fused =
+        opt::fuse(expr, {.roofline = {.flops_per_element_access = 1}});
     // end-snippet-3
 
     SEQUANT_ASSERT(fused->is<Product>());
@@ -68,7 +72,7 @@ int main() {
         result, {.idx_to_extent = [](const Index &idx) -> std::size_t {
                    return idx.space().base_key() == L"i" ? 100 : 1000;
                  },
-                 .sum_element_cost = 16});
+                 .roofline = {.flops_per_element_access = 16}});
     // end-snippet-4
 
     SEQUANT_ASSERT(fused.expression()->is<Product>());

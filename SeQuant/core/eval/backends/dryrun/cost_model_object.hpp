@@ -189,10 +189,8 @@ class CostModel {
     double const traffic_elems =
         static_cast<double>(left_bytes + right_bytes + result_bytes) /
         numeric_size_;
-    return sequant::opt::detail::roofline_op_cost(
-        flops_count, traffic_elems, roofline_.flops_per_element_access,
-        roofline_.fast_mem_elems, roofline_.block_tiles,
-        roofline_.block_prefactor);
+    return sequant::opt::detail::roofline_op_cost(flops_count, traffic_elems,
+                                                  traffic_elems, roofline_);
   }
 
   [[nodiscard]] SizeRegime const& regime() const noexcept { return regime_; }

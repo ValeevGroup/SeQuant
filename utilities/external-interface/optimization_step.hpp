@@ -61,8 +61,7 @@ class OptimizationStep
     bool report = false;
     bool share_subexpressions = true;
     bool fuse_permuted_terms = false;
-    std::size_t sum_element_cost =
-        opt::GlobalOptimizationOptions{}.sum_element_cost;
+    double flops_per_element_access = RooflineParams{}.flops_per_element_access;
   };
   std::optional<GlobalSettings> global_;
 

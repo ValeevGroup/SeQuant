@@ -16,9 +16,9 @@ struct FusionOptions {
   /// Extents of CSV/PNO composite indices, see OptimizeOptions::inner_pow;
   /// required if there are any
   std::function<double(Index const &, std::size_t)> inner_pow = {};
-  /// The cost, in units of those of a contraction, of forming a sum: per
-  /// element, once per summand and once more per distinct tensor among them
-  std::size_t sum_element_cost = 16;
+  /// How contractions and sums are charged for the data they move, see
+  /// OptimizeOptions::roofline
+  RooflineParams roofline = {};
 };
 
 /// What fuse() did

@@ -941,10 +941,10 @@ labels given in :code:`index_spaces`:
      - Optimize several inputs together (as for the :code:`cse` step).
      - false
      - No
-   * - :code:`sum_element_cost`
-     - Cost of touching one element of a tensor in a memory-bound operation, relative to one operation of the objective function. Forming a sum
-       factor of a product touches every element of the result once per summand and once more per distinct tensor in it, so a sum of
-       permutations of one tensor is cheaper than a sum of different tensors. A sum that is used in several terms is paid for once.
+   * - :code:`flops_per_element_access`
+     - How many FLOPs the machine performs in the time of one element access in main memory. Contractions and the sums that form factors of
+       products are charged for the data they move with it, or with a smaller value if the data fits in the cache, see
+       :code:`OptimizeOptions::roofline`. 0 counts FLOPs only.
      - 16
      - No
    * - :code:`fuse_terms`

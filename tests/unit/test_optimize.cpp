@@ -395,6 +395,7 @@ TEST_CASE("optimize", "[optimize]") {
 
       OptimizeOptions base;
       base.idx_to_extent = idxsz;
+      base.roofline.flops_per_element_access = 0;
 
       // baseline: predicate set but n_replay==1 => weight is 1 everywhere =>
       // reverts to current behavior. (The empty-predicate no-op is checked
@@ -460,16 +461,18 @@ TEST_CASE("optimize", "[optimize]") {
           deserialize(L"A{i1;x1} B{x1;i2} C{i2;a1}")->as<Product>();
 
       // footprint_weight == 0 reproduces the pure-FLOPs choice ...
-      auto res0 = test::optimize_headless(ex<Product>(prod), OptimizeOptions{});
-      auto res0_explicit = test::optimize_headless(
-          ex<Product>(prod),
-          OptimizeOptions{.inner_pow = {}, .footprint_weight = 0.0});
+      OptimizeOptions flops_only;
+      flops_only.roofline.flops_per_element_access = 0;
+      auto res0 = test::optimize_headless(ex<Product>(prod), flops_only);
+      auto opts0 = flops_only;
+      opts0.footprint_weight = 0.0;
+      auto res0_explicit = test::optimize_headless(ex<Product>(prod), opts0);
       REQUIRE(res0 == res0_explicit);  // weight 0 is a no-op
 
       // ... a large footprint_weight changes the chosen factorization.
-      auto resF = test::optimize_headless(
-          ex<Product>(prod),
-          OptimizeOptions{.inner_pow = {}, .footprint_weight = 100.});
+      auto optsF = flops_only;
+      optsF.footprint_weight = 100.;
+      auto resF = test::optimize_headless(ex<Product>(prod), optsF);
       REQUIRE(res0 != resF);
     }
 
@@ -1537,7 +1540,9 @@ TEST_CASE("optimize", "[optimize]") {
       auto const time_space = [&](Product const& prod, bool cse,
                                   opt::detail::SubnetPool* pool = nullptr) {
         return opt::single_term_opt<ObjectiveFunction::DenseTimeSpace>(
-            prod, idxsz, cse, {}, nullptr, pool);
+            prod, idxsz, cse,
+            CostParams{.roofline = {.flops_per_element_access = 0}}, nullptr,
+            pool);
       };
 
       auto const prod =
@@ -2268,21 +2273,28 @@ TEST_CASE("OSV deferral reproducer (tetramer term 3)", "[optimize][osv]") {
                << render_tree(res) << L"\n";
     return mx;
   };
-  double flops_mx =
-      report(L"FLOPs:        ",
-             opt::single_term_opt<ObjectiveFunction::DenseFLOPs>(
-                 prod, idxsz, false,
-                 CostParams{.volatile_weight = 1.0, .inner_pow = ip}));
-  double peak_mx =
-      report(L"PeakSize:     ",
-             opt::single_term_opt<ObjectiveFunction::DensePeakSize>(
-                 prod, idxsz, false,
-                 CostParams{.volatile_weight = 1.0, .inner_pow = ip}));
+  // The guard is about the FLOP tie-break. With data movement charged, the
+  // batched objective at volatile_weight=100 defers both amplitudes to read
+  // less in every replay.
+  RooflineParams const flop_tie_break{.flops_per_element_access = 0};
+  double flops_mx = report(L"FLOPs:        ",
+                           opt::single_term_opt<ObjectiveFunction::DenseFLOPs>(
+                               prod, idxsz, false,
+                               CostParams{.volatile_weight = 1.0,
+                                          .roofline = flop_tie_break,
+                                          .inner_pow = ip}));
+  double peak_mx = report(
+      L"PeakSize:     ", opt::single_term_opt<ObjectiveFunction::DensePeakSize>(
+                             prod, idxsz, false,
+                             CostParams{.volatile_weight = 1.0,
+                                        .roofline = flop_tie_break,
+                                        .inner_pow = ip}));
   double pbat_mx =
       report(L"PeakBatched:  ",
              opt::single_term_opt<ObjectiveFunction::DensePeakSizeBatched>(
                  prod, idxsz, false,
                  CostParams{.volatile_weight = 1.0,
+                            .roofline = flop_tie_break,
                             .is_batchable_contracted_index = is_batch,
                             .batch_target_size = bts,
                             .inner_pow = ip}));
@@ -2295,6 +2307,7 @@ TEST_CASE("OSV deferral reproducer (tetramer term 3)", "[optimize][osv]") {
                              prod, idxsz, false,
                              CostParams{.is_volatile_leaf = is_t,
                                         .volatile_weight = 1.0,
+                                        .roofline = flop_tie_break,
                                         .inner_pow = ip}));
   double peak_v100 =
       report(L"PeakSize/is_t,vw100: ",
@@ -2302,6 +2315,7 @@ TEST_CASE("OSV deferral reproducer (tetramer term 3)", "[optimize][osv]") {
                  prod, idxsz, false,
                  CostParams{.is_volatile_leaf = is_t,
                             .volatile_weight = 100.0,
+                            .roofline = flop_tie_break,
                             .inner_pow = ip}));
   double pbat_v =
       report(L"PeakBatch/is_t,vw1:  ",
@@ -2309,6 +2323,7 @@ TEST_CASE("OSV deferral reproducer (tetramer term 3)", "[optimize][osv]") {
                  prod, idxsz, false,
                  CostParams{.is_volatile_leaf = is_t,
                             .volatile_weight = 1.0,
+                            .roofline = flop_tie_break,
                             .is_batchable_contracted_index = is_batch,
                             .batch_target_size = bts,
                             .inner_pow = ip}));
@@ -2318,6 +2333,7 @@ TEST_CASE("OSV deferral reproducer (tetramer term 3)", "[optimize][osv]") {
                  prod, idxsz, false,
                  CostParams{.is_volatile_leaf = is_t,
                             .volatile_weight = 100.0,
+                            .roofline = flop_tie_break,
                             .is_batchable_contracted_index = is_batch,
                             .batch_target_size = bts,
                             .inner_pow = ip}));
@@ -5081,6 +5097,7 @@ TEST_CASE("pure protoindex is declared external", "[optimize][csv]") {
   REQUIRE(summed != open);
   CostParams cost;
   cost.inner_pow = inner_pow;
+  cost.roofline.flops_per_element_access = 0;
   CHECK(opt::detail::single_term_opt<ObjectiveFunction::DenseSpaceTime>(
             net, idxsz, false, cost) == open);
 }

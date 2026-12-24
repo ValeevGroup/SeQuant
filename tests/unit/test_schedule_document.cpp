@@ -1384,6 +1384,7 @@ TEST_CASE("fingerprint captures DAG-shaping inputs and nothing size-dependent",
   REQUIRE(planner.count("peak_flops_tolerance") == 1);
   REQUIRE(planner.count("prune_outer_products") == 1);
   REQUIRE(planner.count("roofline.flops_per_element_access") == 1);
+  REQUIRE(planner.count("roofline.flops_per_cached_element_access") == 1);
   REQUIRE(planner.count("roofline.fast_mem_elems") == 1);
   REQUIRE(planner.count("roofline.block_tiles") == 1);
   REQUIRE(planner.count("roofline.block_prefactor") == 1);

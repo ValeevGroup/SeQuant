@@ -18,7 +18,7 @@ namespace sequant::opt::detail::global {
 
 namespace {
 
-using opt::detail::sum_operations;
+using opt::detail::sum_cost;
 using opt::detail::tensor_key;
 
 /// Label prefix of the placeholder tensors that stand in for the sum factors
@@ -362,16 +362,13 @@ std::function<bool(const Tensor&)> volatile_with_sums(
   };
 }
 
-/// What it takes per element to form a sum factor, which is done once per
-/// summand and once more per distinct tensor among the summands
-cost_t sum_unit(const Tensor& placeholder, const OptimizeOptions& opts,
-                std::size_t sum_element_cost) {
+/// The number of elements of a sum factor
+cost_t sum_size(const Tensor& placeholder, const OptimizeOptions& opts) {
   container::svector<Index> slots;
   for (const Index& idx : placeholder.braketaux())
     if (idx.nonnull()) slots.push_back(idx);
-  const cost_t size = inner_aware_volume<cost_t>(
-      tot_indices<IndexSet>(slots), opts.idx_to_extent, opts.inner_pow);
-  return size * static_cast<cost_t>(sum_element_cost);
+  return inner_aware_volume<cost_t>(tot_indices<IndexSet>(slots),
+                                    opts.idx_to_extent, opts.inner_pow);
 }
 
 }  // namespace
@@ -401,8 +398,9 @@ CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts) {
   return cost;
 }
 
-void price_sum_factors(Structure& s, const OptimizeOptions& opts,
-                       std::size_t sum_element_cost) {
+void price_sum_factors(Structure& s, const OptimizeOptions& opts) {
+  // sum_cost() is a time estimate, which does not add to memory sizes
+  if (opts.objective_function == ObjectiveFunction::DenseSize) return;
   const auto is_volatile =
       volatile_with_sums(s, opts.batch_policy.is_volatile_leaf);
   for (const Node& node : s.nodes) {
@@ -417,7 +415,7 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts,
     };
     for (std::size_t i = 0; i < t.sub_exprs.size(); ++i) {
       const Tensor& placeholder = t.sub_placeholders[i]->as<Tensor>();
-      const cost_t unit = sum_unit(placeholder, opts, sum_element_cost);
+      const cost_t size = sum_size(placeholder, opts);
       // a volatile sum is formed again whenever its value changes
       std::optional<double> weight;
       if (is_volatile && is_volatile(placeholder))
@@ -427,7 +425,7 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts,
       const auto& summands = t.sub_exprs[i]->as<Sum>().summands();
       if ((t.flat || t.flat_saved) &&
           std::ranges::none_of(s.nodes[node.children[i]].children, varies)) {
-        cost_t cost = unit * static_cast<cost_t>(sum_operations(summands));
+        cost_t cost = sum_cost(size, summands, opts.roofline);
         if (weight) cost = cost_scaled(cost, *weight);
         t.sum_costs.emplace_back(key, cost);
       } else {
@@ -435,7 +433,7 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts,
                                  .node = node.children[i],
                                  .key = key,
                                  .summands = {summands.begin(), summands.end()},
-                                 .unit = unit,
+                                 .size = size,
                                  .volatile_weight = weight});
       }
     }
@@ -443,8 +441,8 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts,
 }
 
 cost_t charge_sums(const Structure& s,
-                   const std::function<bool(std::size_t)>& selected,
-                   bool share) {
+                   const std::function<bool(std::size_t)>& selected, bool share,
+                   const RooflineParams& roofline) {
   cost_t total = 0;
   // key -> the cheapest way in which this sum is formed
   std::unordered_map<Key, cost_t> distinct;
@@ -463,7 +461,7 @@ cost_t charge_sums(const Structure& s,
     }
     // a single summand is not a sum
     if (formed.size() < 2) continue;
-    cost_t cost = charge.unit * static_cast<cost_t>(sum_operations(formed));
+    cost_t cost = sum_cost(charge.size, formed, roofline);
     if (charge.volatile_weight)
       cost = cost_scaled(cost, *charge.volatile_weight);
     if (!share) {

@@ -1,3 +1,4 @@
+#include <SeQuant/core/optimize/cost_model.hpp>
 #include <SeQuant/core/optimize/sum_cost.hpp>
 
 #include <algorithm>
@@ -13,6 +14,14 @@ std::wstring tensor_key(const Tensor& t) {
   std::wstring key(t.label());
   for (const auto& l : labels) key += L"," + l;
   return key;
+}
+
+cost_t sum_cost(const cost_t& size, std::size_t summands, std::size_t tensors,
+                const RooflineParams& roofline) {
+  return roofline_op_cost_as<cost_t>(
+      size * static_cast<cost_t>(summands),
+      size * static_cast<cost_t>(summands + tensors), size * cost_t{2},
+      roofline);
 }
 
 }  // namespace sequant::opt::detail

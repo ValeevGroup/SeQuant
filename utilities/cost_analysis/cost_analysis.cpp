@@ -80,9 +80,13 @@ Config load_config(const json& d) {
     // be positive
     if (c.optimize.volatile_weight <= 0.0)
       throw Exception("optimize.volatile_weight must be > 0");
-    c.optimize.flops_per_element_access =
-        o.value("flops_per_element_access", 0.0);
-    c.optimize.fast_mem_elems = o.value("fast_mem_elems", 0.0);
+    c.optimize.flops_per_element_access = o.value(
+        "flops_per_element_access", c.optimize.flops_per_element_access);
+    c.optimize.flops_per_cached_element_access =
+        o.value("flops_per_cached_element_access",
+                c.optimize.flops_per_cached_element_access);
+    c.optimize.fast_mem_elems =
+        o.value("fast_mem_elems", c.optimize.fast_mem_elems);
   }
   if (d.contains("cache")) {
     const auto& ca = d.at("cache");
@@ -257,12 +261,11 @@ OptimizeOptions make_opts(const Config& cfg) {
     };
     // MPQC: volatile_weight pinned to 1.0 when caching is off.
     o.volatile_weight = cfg.cache.enabled ? cfg.optimize.volatile_weight : 1.0;
-    if (cfg.cache.enabled) {
-      o.roofline.flops_per_element_access =
-          cfg.optimize.flops_per_element_access;
-      o.roofline.fast_mem_elems = cfg.optimize.fast_mem_elems;
-    }
   }
+  o.roofline.flops_per_element_access = cfg.optimize.flops_per_element_access;
+  o.roofline.flops_per_cached_element_access =
+      cfg.optimize.flops_per_cached_element_access;
+  o.roofline.fast_mem_elems = cfg.optimize.fast_mem_elems;
   return o;
 }
 

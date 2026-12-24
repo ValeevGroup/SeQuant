@@ -56,11 +56,13 @@ Costs and options
    :end-before: end-snippet-4
    :dedent: 4
 
-The cost of a contraction is the product of the extents of the indices involved. Forming a sum costs
-:member:`sequant::opt::FusionOptions::sum_element_cost` per element of the result, once per summand and once more for every
-distinct tensor among the summands, as in the global optimization (see :doc:`optimize`). A factor is only taken out if this
-price is paid back. For the default price this requires the indices that the factor contracts away to be large compared
-to it; with small model spaces nothing may be fused, as in the first three examples, which lower the price.
+Contractions and sums are charged as in :func:`sequant::optimize`: their FLOPs, or
+:math:`\beta` times the number of elements they move if that is more, with :math:`\beta` given by
+:member:`sequant::opt::FusionOptions::roofline`: smaller for data that fits in the cache than for data in main memory
+(see :ref:`cost-model-roofline`).
+A factor is only taken out if forming the sum is paid back. This requires the indices that the factor contracts away to be
+large compared to :math:`\beta`; with small model spaces nothing may be fused, as in the first three examples, which
+lower it.
 
 For CSV/PNO composite indices :member:`sequant::opt::FusionOptions::inner_pow` has to be set, see
 :member:`sequant::OptimizeOptions::inner_pow`.

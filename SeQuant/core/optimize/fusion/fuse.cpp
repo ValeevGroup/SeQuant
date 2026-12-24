@@ -1,5 +1,6 @@
 #include <SeQuant/core/optimize/fusion.hpp>
 
+#include <SeQuant/core/optimize/cost_model.hpp>
 #include <SeQuant/core/optimize/fusion/cut.hpp>
 #include <SeQuant/core/optimize/fusion/graph.hpp>
 #include <SeQuant/core/optimize/fusion/sum_pool.hpp>
@@ -135,7 +136,8 @@ class Fuser {
       input.originals.push_back(summand);
     }
     for (const fusion::Term &term : input.terms) {
-      if (term.root) stats_.cost_before += tree_cost(*term.root, *term.root);
+      if (term.root)
+        stats_.cost_before += tree_cost(*term.root, *term.root, externals_);
     }
     stats_.cost_after = stats_.cost_before;
     const Solved result =
@@ -162,26 +164,40 @@ class Fuser {
     return sum;
   }
 
-  /// @returns the cost of all contractions of @p node, a value of @p term
-  double tree_cost(const fusion::Node &node, const fusion::Node &term) const {
-    if (!node.left) return 0;
-    const IndexSet inside = indices_of(node.tensors);
-    // open in an operand: external, or not summed within the operand alone
-    container::svector<Index> indices;
-    for (const fusion::Node *operand : {node.left.get(), node.right.get()}) {
-      for (const Index &idx : indices_of(operand->tensors)) {
+  /// @returns the cost of the contraction forming @p node, a value of @p term
+  cost_t contraction_cost(const fusion::Node &node, const fusion::Node &term,
+                          const container::set<Index> &externals) const {
+    // open in a value: external, or also on a tensor outside of it
+    auto open = [&](const fusion::Node &value) {
+      container::svector<Index> result;
+      for (const Index &idx : indices_of(value.tensors)) {
         auto uses = [&idx](const ExprPtr &t) {
           return indices_of({t}).contains(idx);
         };
-        if (externals_.contains(idx) ||
+        if (externals.contains(idx) ||
             std::ranges::count_if(term.tensors, uses) >
-                std::ranges::count_if(operand->tensors, uses))
-          indices.push_back(idx);
+                std::ranges::count_if(value.tensors, uses))
+          result.push_back(idx);
       }
-    }
-    const cost_t cost = volume(indices);
+      return result;
+    };
+    const auto left = open(*node.left);
+    const auto right = open(*node.right);
+    auto both = left;
+    both.insert(both.end(), right.begin(), right.end());
+    return detail::roofline_op_cost_as<cost_t>(
+        volume(both), volume(left) + volume(right) + volume(open(node)),
+        options_.roofline);
+  }
+
+  /// @returns the cost of all contractions of @p node, a value of @p term
+  double tree_cost(const fusion::Node &node, const fusion::Node &term,
+                   const container::set<Index> &externals) const {
+    if (!node.left) return 0;
+    const cost_t cost = contraction_cost(node, term, externals);
     return (cost.is_representable() ? cost.convert_to<double>() : 0.) +
-           tree_cost(*node.left, term) + tree_cost(*node.right, term);
+           tree_cost(*node.left, term, externals) +
+           tree_cost(*node.right, term, externals);
   }
 
   /// takes out the factors that pay off
@@ -195,16 +211,17 @@ class Fuser {
     std::vector<fusion::CutEdge> edges;
     std::vector<const fusion::Edge *> origin;
     for (const fusion::Edge &edge : graph.edges) {
-      const cost_t alone = contraction_cost(edge);
+      const fusion::Node &root = *sum.terms[edge.term].root;
+      const cost_t alone = contraction_cost(root, root, externals);
       if (!alone.is_representable()) continue;
       fusion::CutEdge cut{.vertex = {}, .alone = alone, .summand = {}};
       for (int s = 0; s < 2; ++s) {
         cut.vertex[s] = edge.side[s].vertex;
         // a bare tensor is loaded once however often it is added
-        const std::size_t operations =
-            operand(sum.terms[edge.term], 1 - s)->left ? 2 : 1;
-        cut.summand[s] =
-            sum_unit(edge.side[1 - s]) * static_cast<cost_t>(operations);
+        const std::size_t tensors =
+            operand(sum.terms[edge.term], 1 - s)->left ? 1 : 0;
+        cut.summand[s] = detail::sum_cost(volume(edge.side[1 - s].slots), 1,
+                                          tensors, options_.roofline);
         vertex_cost[cut.vertex[s]] = alone;
       }
       edges.push_back(cut);
@@ -251,19 +268,6 @@ class Fuser {
         tot_indices<sequant::IndexSet>(set), extent_, options_.inner_pow);
   }
 
-  cost_t contraction_cost(const fusion::Edge &edge) const {
-    container::svector<Index> indices = edge.side[0].slots;
-    indices.insert(indices.end(), edge.side[1].slots.begin(),
-                   edge.side[1].slots.end());
-    return volume(indices);
-  }
-
-  /// what one operation of forming a sum of residuals like @p residual costs
-  cost_t sum_unit(const fusion::Occurrence &residual) const {
-    return volume(residual.slots) *
-           static_cast<cost_t>(options_.sum_element_cost);
-  }
-
   /// replaces the members by the product of their common factor with the sum
   /// of their residuals, if that is cheaper
   bool fuse_group(const std::vector<Member> &members,
@@ -293,11 +297,11 @@ class Fuser {
       summands.push_back(std::move(summand));
     }
 
-    const cost_t alone = contraction_cost(*rep.edge);
+    const cost_t alone = contraction_cost(*first.root, *first.root, externals);
     const cost_t separate = alone * static_cast<cost_t>(members.size());
-    const cost_t together =
-        alone + sum_unit(residual) *
-                    static_cast<cost_t>(detail::sum_operations(summed));
+    // the fused contraction moves what the one of a single term does
+    const cost_t together = alone + detail::sum_cost(volume(residual.slots),
+                                                     summed, options_.roofline);
     if (!(together < separate)) return false;
 
     const auto sum = sums_.intern(std::move(summands), residual.slots);

@@ -91,8 +91,8 @@ struct SumCharge {
   Key key = 0;
   /// The summands of the input (those of alternatives are not among them)
   std::vector<ExprPtr> summands;
-  /// The cost per summand and distinct tensor, and its weight if volatile
-  cost_t unit = 0;
+  /// The number of elements of the sum, and its weight if volatile
+  cost_t size = 0;
   std::optional<double> volatile_weight;
 };
 
@@ -144,14 +144,13 @@ std::vector<std::size_t> collect_structure(
 CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts);
 
 /// Sets the cost of forming every sum factor of the terms
-void price_sum_factors(Structure& s, const OptimizeOptions& opts,
-                       std::size_t sum_element_cost);
+void price_sum_factors(Structure& s, const OptimizeOptions& opts);
 
 /// What forming the sums of Structure::sum_charges costs if \p selected tells
 /// which alternatives are. With \p share equal sums are formed once
 cost_t charge_sums(const Structure& s,
-                   const std::function<bool(std::size_t)>& selected,
-                   bool share);
+                   const std::function<bool(std::size_t)>& selected, bool share,
+                   const RooflineParams& roofline);
 
 /// Rebuilds the expression of node \p n from the (optimized) terms
 ExprPtr rebuild(const Structure& s, std::size_t n);
@@ -168,6 +167,7 @@ class SearchState {
   Structure& structure() { return s_; }
   GlobalOptimizationReport& report() { return report_; }
   SubnetPool& pool() { return pool_; }
+  const RooflineParams& roofline() const { return cost_.roofline; }
   bool share() const { return share_; }
   cost_t total() const { return total_ + sums_; }
   /// The part of total() that no term pays for, see SumCharge

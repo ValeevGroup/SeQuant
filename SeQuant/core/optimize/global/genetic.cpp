@@ -340,7 +340,8 @@ class Evolution {
       if (!in_state(g, k)) g[k] = own_[terms_[k]];
     count(g);
     const cost_t sums = charge_sums(
-        s_, [&](std::size_t a) { return g[n_ + a] != 0; }, state_.share());
+        s_, [&](std::size_t a) { return g[n_ + a] != 0; }, state_.share(),
+        state_.roofline());
     const cost_t total = tally_.total() + sums;
     return {std::move(g), total};
   }

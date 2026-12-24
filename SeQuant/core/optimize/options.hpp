@@ -40,8 +40,8 @@ bool is_tensor_factor(Expr const& e);
 /// - `DenseFLOPs` (the default) counts floating-point operations, the metric
 ///   used throughout the contraction-ordering literature.
 /// - `DenseTimeSpace` is the objective intended for production. It is
-///   perf-first, peak-second: it minimizes a performance cost -- the flop
-///   count, or the roofline wall-time proxy when \ref RooflineParams is set --
+///   perf-first, peak-second: it minimizes a performance cost -- the roofline
+///   wall-time proxy of \ref RooflineParams --
 ///   and breaks ties by peak memory, the maximum over the evaluation schedule
 ///   of the combined size of all simultaneously-live tensors (intermediates and
 ///   resident input leaves, the all-co-resident model). With
@@ -140,25 +140,28 @@ struct CSEOptions {
   bool subnet = false;
 };
 
-/// Roofline parameters for the peak objectives' secondary (tie-break) cost.
-/// When \c flops_per_element_access > 0, the per-contraction tie-break cost
-/// becomes the roofline wall-time proxy \c max(flops, flops_per_element_access
-/// * Q), where the data movement \c Q = max(operand+result footprint,
-/// block_prefactor * flops / sqrt(fast_mem_elems / block_tiles)) combines the
-/// compulsory single-pass traffic with the finite-cache (Hong-Kung) re-read
-/// bound. This charges bandwidth-bound contractions (e.g. single-PNO-index
-/// ones) their true memory traffic while leaving compute-bound (dense)
-/// contractions at \c flops, so it is inert in the dense case. \c
-/// flops_per_element_access == 0 (default) recovers the pure-flop tie-break.
-/// See doc/developer/cost_model.rst ("Roofline performance cost").
+/// Parameters of the roofline cost, with which every FLOP-based cost charges
+/// data movement: an operation costs \c max(flops, beta * Q). Data whose
+/// operands and result fit in the cache (\c fast_mem_elems) is charged \c beta
+/// = \c flops_per_cached_element_access, anything larger \c
+/// flops_per_element_access, with \c Q = max(traffic, block_prefactor * flops /
+/// sqrt(fast_mem_elems / block_tiles)): the compulsory single-pass traffic and
+/// the finite-cache (Hong-Kung) re-read bound. Contractions and sums are
+/// charged alike. \c flops_per_element_access == 0 gives pure FLOP counts. See
+/// doc/developer/cost_model.rst ("Roofline performance cost").
 struct RooflineParams {
   SEQUANT_DESIGNATED_INIT_ONLY;
-  /// beta: how many FLOPs the machine performs in the time it takes to access
-  /// one element in memory, i.e. FLOP rate over element rate. 0 = data
-  /// movement is free.
-  double flops_per_element_access = 0.0;
-  /// Capacity M of the binding fast memory level, in elements (e.g. LLC/8).
-  double fast_mem_elems = 0.0;
+  /// beta for data in main memory: how many FLOPs the machine performs in the
+  /// time it takes to access one element, i.e. FLOP rate over element rate.
+  /// 0 = data movement is free. The default is on the low side of current CPUs,
+  /// where the value grows with the number of cores.
+  double flops_per_element_access = 16.0;
+  /// beta for data in the cache; never exceeds flops_per_element_access
+  double flops_per_cached_element_access = 4.0;
+  /// Capacity M of the binding fast memory level, in elements. The default is
+  /// 32 MB of doubles. 0 = no cache: all data is charged as in main memory,
+  /// and there is no re-read bound.
+  double fast_mem_elems = 4e6;
   /// Resident-tile count c0 in the blocking bound (b ~ sqrt(M/c0)); ~3 for the
   /// A,B,C tiles of a blocked GEMM. Calibratable.
   double block_tiles = 3.0;
@@ -169,9 +172,8 @@ struct RooflineParams {
 /// Cost-model tuning knobs consumed by \ref opt::single_term_opt and forwarded
 /// to the objective models. Bundled so callers (and \ref sequant::optimize via
 /// \ref OptimizeOptions) pass one object rather than five positional arguments.
-/// All have neutral defaults: an empty \c is_volatile_leaf disables replay
-/// weighting, and \c roofline.flops_per_element_access == 0 keeps the pure-flop
-/// tie-break.
+/// An empty \c is_volatile_leaf disables replay weighting; \c
+/// roofline.flops_per_element_access == 0 counts FLOPs only.
 struct CostParams {
   SEQUANT_DESIGNATED_INIT_ONLY;
   /// Marks a LEAF tensor as volatile (amplitude-dependent), so the contraction
@@ -188,8 +190,7 @@ struct CostParams {
   /// OptimizeOptions::peak_flops_tolerance. Unused by DenseSpaceTimeBatched,
   /// whose final selection is instead threshold-gated by \c peak_threshold.
   double peak_flops_tolerance = 0.10;
-  /// Roofline parameters for the peak objectives' secondary cost; see
-  /// \ref RooflineParams. flops_per_element_access == 0 => pure-flop tie-break.
+  /// Prices of data movement in every FLOP cost; see \ref RooflineParams.
   RooflineParams roofline = {};
   /// In-flight batch-contribution footprint multiplier for the batched
   /// objectives; see BatchPolicy::accumulation_factor. 0 (default) = no
@@ -360,10 +361,8 @@ struct OptimizeOptions {
   /// offending intermediate would otherwise leave free.
   double footprint_weight = 0.0;
 
-  /// Roofline parameters for the peak objectives' secondary (tie-break) cost;
-  /// see \ref RooflineParams. flops_per_element_access == 0 (default) =>
-  /// pure-flop tie-break (no behavior change). Consulted only by the peak
-  /// objectives (DenseSpaceTime*, DenseTimeSpace*).
+  /// Prices of data movement in every FLOP cost; see \ref RooflineParams. Not
+  /// used by \c DenseSize.
   RooflineParams roofline = {};
 
   /// Optional out-channel: when non-null, optimize() records for each

@@ -302,12 +302,12 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a boolean");
       }
       settings.fuse_permuted_terms = value.get<bool>();
-    } else if (key == "sum_element_cost") {
-      if (!value.is_number_unsigned()) {
+    } else if (key == "flops_per_element_access") {
+      if (!value.is_number() || value.get<double>() < 0) {
         throw Exception("Value for option '" + key + "' for " + name +
-                        " must be an unsigned integer");
+                        " must be a non-negative number");
       }
-      settings.sum_element_cost = value.get<std::size_t>();
+      settings.flops_per_element_access = value.get<double>();
     } else if (key == "method") {
       std::string method_name;
       nlohmann::json method_options = nlohmann::json::object();
@@ -688,6 +688,11 @@ std::size_t OptimizationStep::run(std::string_view step_id,
                                   const std::vector<std::string_view> &inputs) {
   check_batch_spaces();
 
+  // also applies to the optimization of each expression on its own
+  if (global_.has_value())
+    options_.roofline.flops_per_element_access =
+        global_->flops_per_element_access;
+
   if (global_.has_value() && !replay_.has_value())
     return run_global(step_id, ctx, inputs);
 
@@ -865,7 +870,6 @@ void OptimizationStep::apply_global(
   OptimizeOptions options = options_;
   options.global = opt::GlobalOptimizationOptions{
       .method = settings.method,
-      .sum_element_cost = settings.sum_element_cost,
       .share_subexpressions = settings.share_subexpressions,
       .fuse_permuted_terms = settings.fuse_permuted_terms};
   // the summands have been reordered by the optimization of each expression

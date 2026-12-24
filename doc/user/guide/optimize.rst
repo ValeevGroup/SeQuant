@@ -56,7 +56,7 @@ list is API-reference material (see :class:`sequant::OptimizeOptions`), but a fe
   own page: see :doc:`batching`.
 - ``volatile_weight`` makes operations that must be rebuilt every iteration (those depending on a leaf marked by
   ``BatchPolicy::is_volatile_leaf``) count more than ones whose results can be cached.
-- The optional ``roofline`` parameters make the performance cost account for data movement as well as arithmetic;
+- Wherever FLOPs are counted, the cost also accounts for data movement, controlled by the ``roofline`` parameters;
   see :ref:`cost-model-roofline`.
 - Common-subexpression elimination during the contraction search (``CSEOptions::subnet``) counts a subexpression that
   occurs several times in a term only once. It is supported by ``DenseFLOPs`` and ``DenseTimeSpace``. With
@@ -219,19 +219,20 @@ Fusion is enabled with ``GlobalOptimizationOptions::fuse_permuted_terms`` and de
   group at a time until none lowers the total cost any more. Fusion is therefore decided given the frozen factorizations of the other terms
   (the terms a move touches are re-optimized), not as part of the freezing order.
 
-Forming the sum is not seen by the objective function (it is a memory-bound operation, not a contraction), so it is charged separately:
+Forming the sum is not a contraction, so it is charged separately, with the same roofline cost as contractions (see
+:ref:`cost-model-roofline`): it takes :math:`\mathrm{size}(S)\cdot n_{\mathrm{summands}}` additions and moves
+:math:`Q = \mathrm{size}(S)\cdot(n_{\mathrm{summands}} + n_{\mathrm{distinct}})` elements,
 
 .. math::
 
-   \mathrm{size}(S)\cdot c_{\mathrm{sum}}\cdot\bigl(n_{\mathrm{summands}} + n_{\mathrm{distinct}}\bigr),
+   \mathrm{cost} = \max\bigl(\mathrm{size}(S)\cdot n_{\mathrm{summands}},\ \beta\cdot Q\bigr),
 
-with :math:`\mathrm{size}(S)` the number of elements of the sum, :math:`n_{\mathrm{distinct}}` the number of distinct tensors among the summands
-and :math:`c_{\mathrm{sum}}` = ``GlobalOptimizationOptions::sum_element_cost`` (default 16), the cost of touching one element relative to one
-operation of the objective. Index orders of one tensor count once, so symmetrizing one tensor is cheaper than adding different tensors. Equal
-sums are paid for once, whatever their indices are called. The default is an estimate from a single measurement (throughput of a matrix
-multiplication against that of a permuted accumulation) and depends on the hardware and the objective function; adjust it if the cost of
-additions is under- or overestimated. The charge only applies if fusion is enabled or ``rewrite_sum`` is set. A sum of which only one summand is
-formed, because an alternative took the others, is not charged.
+with :math:`\mathrm{size}(S)` the number of elements of the sum, :math:`n_{\mathrm{distinct}}` the number of distinct tensors among the
+summands and :math:`\beta` given by ``OptimizeOptions::roofline`` according to whether :math:`2\,\mathrm{size}(S)` elements fit in the cache, since the
+sum is formed one addition at a time. Index orders of one tensor count once, so
+symmetrizing one tensor is cheaper than adding different tensors. Equal sums are paid for once, whatever their indices are called. The
+charge only applies if fusion is enabled or ``rewrite_sum`` is set. A sum of which only one summand is formed, because an alternative took
+the others, is not charged.
 
 Other alternatives for the summands
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

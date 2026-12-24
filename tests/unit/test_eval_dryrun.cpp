@@ -1323,6 +1323,7 @@ TEST_CASE("roofline-exec-charges", "[dryrun-costmodel][roofline]") {
   // 4000-vs-100-element operands used below, swapping the operand order moved
   // `exec` by the whole ratio of the two footprints.
   sequant::RooflineParams rp{.flops_per_element_access = 200.0,
+                             .flops_per_cached_element_access = 200.0,
                              .fast_mem_elems = 1000000.0};
   auto const regime = backend_test_regime();
   auto cm = std::make_shared<CostModel const>(regime, rp);
@@ -1387,8 +1388,7 @@ TEST_CASE("roofline-exec-charges", "[dryrun-costmodel][roofline]") {
 
   // (b) and it is exactly the roofline cost at the operand+result footprint.
   double const expected = sequant::opt::detail::roofline_op_cost(
-      flops_lr, traffic_elems, rp.flops_per_element_access, rp.fast_mem_elems,
-      rp.block_tiles, rp.block_prefactor);
+      flops_lr, traffic_elems, traffic_elems, rp);
   CHECK(exec_lr == Catch::Approx(expected));
   // Guard against the check being vacuous (flops_per_element_access high enough
   // that the op really is bandwidth-bound, so `traffic` is what is being
@@ -2625,10 +2625,8 @@ TEST_CASE("external-seeding-lowers-peak", "[dryrun-extmode]") {
              [](Tensor const& t) { return t.label() == L"t"; },
              regime.inner_pow_fn(),
              /*volatile_weight=*/20.0,
-             /*flops_per_element_access=*/200.0,
-             /*fast_mem_elems=*/1000000.0,
-             /*block_tiles=*/3.0,
-             /*block_prefactor=*/1.0,
+             /*roofline=*/
+             {.flops_per_element_access = 200.0, .fast_mem_elems = 1000000.0},
              /*batch_persistent_only=*/false,
              /*peak_flops_tolerance=*/0.0,
              /*accumulation_factor=*/1.0,
