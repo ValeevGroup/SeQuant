@@ -55,9 +55,9 @@ std::wstring decorate_label(std::wstring label, bool up);
 /// @brief add fermionic spin spaces to registry
 void add_fermi_spin(IndexBasisRegistry& ibr);
 
-/// the basis instance add_ao_basis registers the AO bases as: above every CSV
-/// instance, below the PAO one, so an AO basis sorts after every other basis
-/// of its space (IndexBasis orders by space, then instance)
+/// the basis instance add_ao_basis registers the OBS AO basis as: above every
+/// CSV instance, below the PAO one, so an AO basis sorts after every other
+/// basis of its space (IndexBasis orders by space, then instance)
 inline constexpr IndexBasis::instance_type default_ao_basis_instance =
     std::numeric_limits<IndexBasis::instance_type>::max() - 1;
 
@@ -81,9 +81,10 @@ inline constexpr IndexBasis::instance_type default_ao_basis_instance =
 /// @param spin_any the quantum numbers of the spin-agnostic orbital spaces
 ///        in the target convention (Spin::null for SpinConvention::Legacy,
 ///        else Spin::any)
-/// @throw Exception if `μ` is already registered, the instance of the space
-///        is named, or the space is not registered; the registry is then
-///        left untouched
+/// @throw Exception if `μ` is already registered, the instance is named over
+///        the space, a space that includes it or one it includes (`μ` and that
+///        basis would be a basis and its part), or the space is not
+///        registered; the registry is then left untouched
 void add_ao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
                   IndexSpace::QuantumNumbers spin_any);
 
@@ -94,12 +95,24 @@ void add_ao_basis(std::shared_ptr<IndexBasisRegistry>& ibr,
 /// and `Γ` = `μ` + `Α` spans their union; with \p abs the ABS AO basis `σ`
 /// spans `α'`, `ρ` = `μ` + `σ` spans the union of the OBS and `α'`, and with
 /// \p vbs also `Ρ` = `Γ` + `σ` spans the union of all three. Every space a
-/// basis spans must be registered. An integer third argument still selects
-/// this overload (`add_ao_basis(ibr, spin_any, 1)` is \p vbs); an instance
-/// cannot be given to add_ao_basis(ibr, spin_any).
+/// basis spans must be registered. Each basis is an instance of its own,
+/// counting down from \p instance in the order above: one AO basis is not the
+/// part of another in a subspace, since the other AOs of a union overlap with
+/// that subspace. The instances so taken (up to six, \p instance down to
+/// \p instance - 5) can no longer serve as unnamed instances of these spaces
+/// or their subspaces: an index given one over a subspace is taken as the part
+/// of the AO basis there, and is rejected unless that part is registered (see
+/// IndexBasisRegistry::resolve()). Keep \p instance clear of the instance
+/// numbers the program uses otherwise (e.g. for CSVs); the default is. A
+/// basis whose instance is already named over the space, a space that
+/// includes it or one it includes is rejected, as by
+/// add_ao_basis(ibr, spin_any). An integer third argument still selects this
+/// overload
+/// (`add_ao_basis(ibr, spin_any, 1)` is \p vbs); an instance cannot be given
+/// to add_ao_basis(ibr, spin_any).
 /// @param vbs if true, have separate virtual basis
 /// @param abs if true, have an auxiliary (F12) basis
-/// @param instance the basis instance of the AO bases
+/// @param instance the basis instance of `μ`
 [[deprecated(
     "the VBS and ABS AO bases are the program's basis-registry layout; "
     "register them there, and the OBS AO basis with add_ao_basis(ibr, "
@@ -149,9 +162,14 @@ struct PAOBasisSpec {
 };
 
 /// @brief registers the PAO basis as a named instance of the particle space
+/// less the part of it that the reference occupies
 
 /// expects \p ibr to have a defined particle space. The PAOs are the AOs
-/// projected on the particle space, so the entry follows the AO basis they
+/// with the orbitals that the reference occupies projected out, so they span
+/// the particle space less its reference-occupied part: all of it in a
+/// single-reference convention, the virtual space (without the active
+/// orbitals) in a multireference one; "particle space" stands for that space
+/// below. The entry follows the AO basis they
 /// are projected from (IndexBasisRegistry::follow()), `spec.ao_basis`: the
 /// OBS AO basis `μ` by default, which add_ao_basis() registers first if
 /// \p ibr has no `μ`; any other AO basis (e.g. the OBS+VBS one of a program
@@ -169,7 +187,9 @@ struct PAOBasisSpec {
 ///        name (see PAOBasisSpec), e.g. `{.ao_basis = L"Γ"}`
 /// @throw Exception if the label is that of the AO basis or it or a
 ///        spin-annotated version of it is already registered, if the
-///        instance of a particle space is already named, if the AO basis is
+///        instance is already named over a particle space, a space that
+///        includes it or one it includes (as that of the AO basis is: the
+///        PAOs are not a part of it), if the AO basis is
 ///        missing and is not `μ` or `μ` cannot be registered (see
 ///        add_ao_basis()), or if it is registered but is a space, follows an
 ///        entry itself or does not span the particle space; the registry is

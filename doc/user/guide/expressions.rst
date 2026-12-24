@@ -23,6 +23,9 @@ Leaves: ``Tensor``, ``Constant``, ``Variable``
 indices), carrying its own permutational and particle symmetry. Registering the :doc:`index spaces <context>` those indices belong to is
 covered separately.
 
+The slots of a tensor, the variance that a slot has over a basis that is not orthonormal, the symmetries of a tensor and what makes two
+tensors the same are described in :doc:`tensors`.
+
 Scalar quantities are represented by two different leaf types, depending on whether their value is known while building the expression:
 
 - :class:`sequant::Constant` holds a fixed complex-rational number, e.g. the :math:`\frac{1}{2}` prefactor of a commutator expansion.

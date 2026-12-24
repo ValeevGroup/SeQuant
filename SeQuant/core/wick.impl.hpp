@@ -109,9 +109,10 @@ class index_repl_dst_t {
 /// A basis instance (IndexBasis) is reduced like a subspace: an index without
 /// one is in its space's own basis, which includes every instance of the
 /// space, and a delta or overlap between two different instances yields no
-/// rule. With a basis instance present the deltas are applied first, then the
-/// overlaps, those between two indices without one last, so that the rules do
-/// not depend on the order of the factors.
+/// rule, nor does an overlap between a named instance and a subspace in
+/// which its part is not registered. With a basis instance present the deltas
+/// are applied first, then the overlaps, those between two indices without one
+/// last, so that the rules do not depend on the order of the factors.
 /// @return index replacement map + whether found any kronecker tensors or
 /// overlaps equivalent to them; the
 /// former may be empty even if the latter is true, if, e.g., contain trivial
@@ -444,6 +445,12 @@ compute_index_replacement_rules(
     const auto &bra = tensor.bra().at(0);
     const auto &ket = tensor.ket().at(0);
 
+    const SlotVariance bra_variance = tensor.slot_variances().bra[0];
+    const SlotVariance ket_variance = tensor.slot_variances().ket[0];
+    // one covariant and one contravariant slot
+    const bool mixed_variance = bra_variance != SlotVariance::Unspecified &&
+                                ket_variance == opposite(bra_variance);
+
     // skip if
     // - self-kronecker (fold_deltas decides whether it is 1 or a standing sum)
     bool do_skip = bra == ket;
@@ -453,7 +460,8 @@ compute_index_replacement_rules(
       // to match the basis of the other. An overlap equivalent to a
       // Kronecker delta (its indices in one basis) is one, whatever makes
       // its indices noncovariant, so only unpaired indices keep it
-      const bool kronecker_equivalent = is_kronecker_equivalent(bra, ket);
+      const bool kronecker_equivalent =
+          is_kronecker_equivalent(bra, ket, bra_variance, ket_variance);
       auto keeps_overlap = [&](const Index &idx) {
         return kronecker_equivalent ? unpaired_indices.contains(idx)
                                     : noncovariant_indices.contains(idx);
@@ -481,13 +489,26 @@ compute_index_replacement_rules(
     }
     // - overlap inside a non-orthonormal basis: the metric, not an identity,
     //   so it stands (zero if the spaces are disjoint); a Kronecker delta in
-    //   it is still an identity between basis functions
-    if (is_overlap && !do_skip &&
+    //   it, or an overlap whose slots differ in variance, is still an
+    //   identity between basis functions
+    if (is_overlap && !do_skip && !mixed_variance &&
         (resolved_metric(bra) != IndexBasisMetric::Unit ||
          resolved_metric(ket) != IndexBasisMetric::Unit)) {
       if (!ibr->intersection(resolved_space(bra), resolved_space(ket)))
         return Outcome::Zero;
       do_skip = true;
+    }
+    // - overlap between a named basis and a subspace in which its part is not
+    //   registered: the basis has no part there to identify the other index
+    //   with, so the overlap stands
+    if (is_overlap && !do_skip &&
+        (bra_basis.has_basis_instance() || ket_basis.has_basis_instance())) {
+      const auto &common =
+          ibr->intersection(resolved_space(bra), resolved_space(ket));
+      if (!common) return Outcome::Zero;
+      do_skip = ibr->is_unregistered_part(IndexBasis(
+          common, bra_basis.has_basis_instance() ? bra_basis.basis_instance()
+                                                 : ket_basis.basis_instance()));
     }
     if (do_skip) return Outcome::Done;
     if (defer_generic_overlaps && is_overlap &&
@@ -580,6 +601,97 @@ compute_index_replacement_rules(
 #undef SEQUANT_WICK_IMPL_HPP_CIRR_EARLY_RETURN_VOID_IF_ZERO_RESULT
 }
 
+/// A slot without a variance whose index is summed with a slot of a Kronecker
+/// delta or an overlap that has one is given the opposite variance, the only
+/// one for which the sum does not depend on the basis. This is how a slot
+/// whose index has no basis yet (e.g. a slot of the integrals of an operator
+/// that is written over a whole space) gets its variance when a contraction
+/// ties it to a basis. A Kronecker delta without variances that is summed so
+/// is an identity all the same: it gets the opposite variance in that slot
+/// and the other one in its other slot, and hence passes the variance on to
+/// the slot that its other index is summed with. The slots of the
+/// (anti)symmetrizers, which are not summed with the indices in them, are
+/// left alone, as are those of overlaps and of Kronecker deltas with a
+/// variance.
+/// @return true if made any changes
+inline bool complete_slot_variances(std::shared_ptr<Product> &product) {
+  using sequant::reserved::antisymm_label;
+  using sequant::reserved::kronecker_label;
+  using sequant::reserved::overlap_label;
+  using sequant::reserved::symm_label;
+
+  struct Use {
+    Tensor *tensor;  // null if the slot cannot be given a variance
+    SlotType type;
+    std::size_t ordinal;
+    SlotVariance variance;
+    bool of_metric;
+  };
+  auto is_metric = [](const AbstractTensor &t) {
+    return t._label() == kronecker_label() || t._label() == overlap_label();
+  };
+  auto is_unmarked_delta = [](const AbstractTensor &t) {
+    return t._label() == kronecker_label() && t._bra_rank() == 1 &&
+           t._ket_rank() == 1 && !t._slot_variances().specified();
+  };
+  expr_range exrng(product);
+
+  bool mutated = false;
+  // a variance travels one delta per pass
+  for (bool pass_mutated = true; pass_mutated;) {
+    pass_mutated = false;
+    // nothing to do unless a delta or an overlap has a variance
+    bool have_marked_metric = false;
+    for (auto it = ranges::begin(exrng);
+         it != ranges::end(exrng) && !have_marked_metric; ++it) {
+      if (!(*it)->is<AbstractTensor>()) continue;
+      const auto &t = (*it)->as<AbstractTensor>();
+      have_marked_metric = is_metric(t) && t._slot_variances().specified();
+    }
+    if (!have_marked_metric) return mutated;
+
+    container::map<Index, container::svector<Use, 2>> uses;
+    for (auto it = ranges::begin(exrng); it != ranges::end(exrng); ++it) {
+      if (!(*it)->is<AbstractTensor>()) continue;
+      auto &t = (*it)->as<AbstractTensor>();
+      const bool of_metric = is_metric(t);
+      const bool can_take_variance =
+          (*it)->is<Tensor>() && (of_metric ? is_unmarked_delta(t)
+                                            : t._label() != antisymm_label() &&
+                                                  t._label() != symm_label());
+      Tensor *tensor = can_take_variance ? &(*it)->as<Tensor>() : nullptr;
+      for (const IndexSlot slot : t._slots()) {
+        if (!slot.index().nonnull()) continue;
+        uses[slot.index()].push_back(
+            {tensor, slot.type(), slot.ordinal(), slot.variance(), of_metric});
+      }
+    }
+
+    for (auto &[idx, slots] : uses) {
+      if (slots.size() != 2) continue;
+      for (std::size_t i = 0; i != 2; ++i) {
+        const Use &from = slots[i];
+        const Use &to = slots[1 - i];
+        if (!from.of_metric || from.variance == SlotVariance::Unspecified ||
+            to.variance != SlotVariance::Unspecified || !to.tensor)
+          continue;
+        // a delta may have been given its variances through its other index
+        // earlier in this pass
+        if (to.of_metric && to.tensor->slot_variances().specified()) continue;
+        to.tensor->set_slot_variance(to.type, to.ordinal,
+                                     opposite(from.variance));
+        if (to.of_metric)
+          to.tensor->set_slot_variance(
+              to.type == SlotType::Bra ? SlotType::Ket : SlotType::Bra, 0,
+              from.variance);
+        pass_mutated = true;
+      }
+    }
+    mutated |= pass_mutated;
+  }
+  return mutated;
+}
+
 /// applies the replacement rules to every tensor of @p product and updates
 /// @p all_indices accordingly
 inline void apply_index_replacement_rules(
@@ -634,8 +746,11 @@ inline bool fold_deltas(std::shared_ptr<Product> &product,
     if (t._label() != kronecker_label() && t._label() != overlap_label())
       return nullptr;
     SEQUANT_ASSERT(t._bra_rank() == 1 && t._ket_rank() == 1);
-    const bool is_kronecker = t._label() == kronecker_label() ||
-                              is_kronecker_equivalent(t._bra()[0], t._ket()[0]);
+    const SlotVariances variances = t._slot_variances();
+    const bool is_kronecker =
+        t._label() == kronecker_label() ||
+        is_kronecker_equivalent(t._bra()[0], t._ket()[0], variances.bra[0],
+                                variances.ket[0]);
     return is_kronecker ? &t : nullptr;
   };
   // the index of a self-delta factor, null for any other factor
@@ -694,7 +809,8 @@ inline bool fold_deltas(std::shared_ptr<Product> &product,
     } else if (t._label() != kronecker_label()) {
       auto bra = t._bra();
       auto ket = t._ket();
-      *it = make_kronecker(bra[0], ket[0]);
+      const SlotVariances variances = t._slot_variances();
+      *it = make_kronecker(bra[0], ket[0], variances.bra[0], variances.ket[0]);
       mutated = true;
     }
   }
@@ -731,6 +847,9 @@ bool reduce_wick_impl(std::shared_ptr<Product> &expr,
   do {
     pass_mutated = false;
     ++pass;
+
+    // before a delta that states the variance of a slot is applied
+    complete_slot_variances(expr);
 
     // extract current indices
     auto idx_counter = get_used_indices_with_counts(expr);
@@ -771,14 +890,16 @@ bool reduce_wick_impl(std::shared_ptr<Product> &expr,
       expr->visit([&all_noncovariant_indices](const ExprPtr &ex) {
         if (ex.is<AbstractTensor>()) {
           auto &t = ex.template as<AbstractTensor>();
-          for (auto &idx : slots(t)) {
+          for (const Index &idx : slots(t)) {
             if (idx.has_proto_indices()) all_noncovariant_indices.emplace(idx);
           }
           const auto tlabel = t._label();
+          const SlotVariances variances = t._slot_variances();
           const auto is_kronecker =
               tlabel == kronecker_label() ||
               (tlabel == overlap_label() &&
-               is_kronecker_equivalent(t._bra()[0], t._ket()[0]));
+               is_kronecker_equivalent(t._bra()[0], t._ket()[0],
+                                       variances.bra[0], variances.ket[0]));
           if (is_kronecker) {
             SEQUANT_ASSERT(t._bra_rank() == 1);
             Index b = t._bra()[0];
@@ -1375,6 +1496,13 @@ ExprPtr WickTheorem<S>::compute(const bool count_only,
   // of this call
   const auto contexts_in_effect = pin_default_contexts();
 
+  // the terms must agree on the bases of the indices that they share (see
+  // pin_symmetrizer_bases())
+  auto with_shared_bases = [](ExprPtr result) {
+    pin_symmetrizer_bases(result);
+    return result;
+  };
+
   if (get_default_context(S).vacuum() == Vacuum::MultiProduct) {
     if (count_only)
       throw Exception(
@@ -1385,7 +1513,7 @@ ExprPtr WickTheorem<S>::compute(const bool count_only,
           "WickTheorem<S>::compute: spin-free operators are not supported "
           "under a MultiProduct vacuum");
     if constexpr (S == Statistics::FermiDirac) {
-      return detail::extended_wick<S>(
+      return with_shared_bases(detail::extended_wick<S>(
           expr_input_ ? expr_input_ : ExprPtr(input_),
           {.full_contractions = full_contractions_,
            .max_cumulant_rank = max_cumulant_rank_,
@@ -1395,14 +1523,15 @@ ExprPtr WickTheorem<S>::compute(const bool count_only,
                nop_pairs(nop_connections_, nop_connections_input_),
            .nop_avoided_connections = nop_pairs(
                nop_avoided_connections_, nop_avoided_connections_input_)},
-          *this);
+          *this));
     } else {
       throw Exception(
           "WickTheorem<S>::compute: bosons are not supported under a "
           "MultiProduct vacuum");
     }
   }
-  return compute_contractions(count_only, skip_input_canonicalization);
+  return with_shared_bases(
+      compute_contractions(count_only, skip_input_canonicalization));
 }
 
 template <Statistics S>

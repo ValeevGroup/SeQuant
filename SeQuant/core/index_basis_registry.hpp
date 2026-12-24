@@ -308,12 +308,14 @@ class IndexBasisRegistry {
   /// bases() of another registry), spaces and named basis instances alike
   /// @note the table is taken as given, it is not validated against the
   /// invariants that add() enforces, except that each label is a valid base
-  /// key (the null space's empty key aside) and each named basis instance
-  /// carries the label it is registered under. The table does not record
+  /// key (the null space's empty key aside), each named basis instance
+  /// carries the label it is registered under, and no two of them name one
+  /// instance of one space. The table does not record
   /// which entries follow which (see follow()), so none does here: a former
   /// follower keeps the values it mirrored as its own
   /// @throw Exception if a label is not a valid base key (see
-  /// io::serialization::v1::is_base_key())
+  /// io::serialization::v1::is_base_key()), or if two labels name the same
+  /// basis instance of the same space
   explicit IndexBasisRegistry(table_type bases)
       : bases_(std::move(bases)),
         named_count_(ranges::count_if(
@@ -324,6 +326,17 @@ class IndexBasisRegistry {
         basis = IndexBasis(basis.space(), basis.basis_instance(), label,
                            basis.extent_, basis.metric_, basis.field_);
     }
+    const auto& named = named_bases();
+    const auto twice = std::ranges::adjacent_find(
+        named, [](const IndexBasis* b1, const IndexBasis* b2) {
+          return same_instance(*b1, *b2);
+        });
+    if (twice != named.end())
+      throw Exception("IndexBasisRegistry(table): '" +
+                      toUtf8((*twice)->name()) + "' and '" +
+                      toUtf8((*std::next(twice))->name()) +
+                      "' name the same basis instance of the space '" +
+                      toUtf8((*twice)->space().base_key()) + "'");
   }
 
   /// copy constructor
@@ -436,12 +449,39 @@ class IndexBasisRegistry {
 
   /// @return the named entry of the space and instance of @p b (see
   /// same_instance()), which carries the entry's name, extent, metric and
-  /// field, if they are registered under a name; otherwise @p b unchanged
+  /// field, if they are registered under a name; else @p b unchanged
+  /// @throw Exception if they are not, but the instance is named over a space
+  /// that includes that of @p b : the part of a named basis in a subspace is
+  /// a basis only if registered, since the named one need not decompose into
+  /// the subspaces (the AOs have no part in the virtual space)
   IndexBasis resolve(const IndexBasis& b) const {
-    if (!b.has_basis_instance() || named_count_ == 0) return b;
-    for (auto const& [label, basis] : bases_)
-      if (same_instance(basis, b)) return basis;
-    return b;
+    const auto [entry, whole] = named_entry_or_whole(b);
+    if (entry) return *entry;
+    if (!whole) return b;
+    throw Exception("IndexBasisRegistry::resolve: the part of '" +
+                    toUtf8(whole->name()) + "' in the space '" +
+                    toUtf8(b.space().base_key()) + "' is not registered");
+  }
+
+  /// @return whether @p b is the part of a named basis in a subspace that is
+  /// not registered, hence not a basis: resolve() throws for it
+  bool is_unregistered_part(const IndexBasis& b) const {
+    const auto [entry, whole] = named_entry_or_whole(b);
+    return !entry && whole;
+  }
+
+  /// @return whether one of @p b1 and @p b2 is the own basis of its space
+  /// (it has no basis instance) and the other a basis instance whose part in
+  /// that space is_unregistered_part(): the latter does not decompose into
+  /// that space, so the former is not a rotation of a part of it and their
+  /// overlap is not an identity
+  bool is_projection_on_own_basis(const IndexBasis& b1,
+                                  const IndexBasis& b2) const {
+    if (b1.has_basis_instance() == b2.has_basis_instance()) return false;
+    const auto& [named, own] =
+        b1.has_basis_instance() ? std::tie(b1, b2) : std::tie(b2, b1);
+    return is_unregistered_part(
+        IndexBasis(own.space(), named.basis_instance()));
   }
 
   /// @brief sets the extent of the entry registered under a label: the
@@ -1986,6 +2026,54 @@ class IndexBasisRegistry {
     return !e.second.has_basis_instance();
   }
 
+  /// @return the named entry of the space and instance of @p b, if any, and,
+  /// if there is none, a named entry of that instance over a space that
+  /// includes that of @p b, if any
+  std::pair<const IndexBasis*, const IndexBasis*> named_entry_or_whole(
+      const IndexBasis& b) const {
+    // every space includes the null space, which has no basis to be part of
+    if (!b.has_basis_instance() || !b.space() || named_count_ == 0)
+      return {nullptr, nullptr};
+    const auto& named = named_bases();
+    const IndexBasis* whole = nullptr;
+    for (auto it = std::ranges::lower_bound(named, b.basis_instance(), {},
+                                            &IndexBasis::basis_instance);
+         it != named.end() && (*it)->basis_instance() == b.basis_instance();
+         ++it) {
+      const IndexBasis& basis = **it;
+      if (basis.space() == b.space()) return {&basis, nullptr};
+      if (includes(basis.space(), b.space())) whole = &basis;
+    }
+    return {nullptr, whole};
+  }
+
+  /// @return (memoized) the named basis instances, sorted by instance, then
+  /// by space, so that those of one instance are found without a pass over
+  /// every entry
+  /// @note read without locking, under the conditions of base_spaces()
+  const std::vector<const IndexBasis*>& named_bases() const {
+    if (const auto* cached =
+            named_bases_published_.load(std::memory_order_acquire))
+      return *cached;
+    std::scoped_lock guard{mtx_memoized_};
+    if (!named_bases_) {
+      std::vector<const IndexBasis*> named;
+      named.reserve(named_count_);
+      for (const auto& e : bases_)
+        if (!is_space(e)) named.push_back(&e.second);
+      ranges::sort(named, [](const IndexBasis* b1, const IndexBasis* b2) {
+        return b1->basis_instance() != b2->basis_instance()
+                   ? b1->basis_instance() < b2->basis_instance()
+                   : b1->space() < b2->space();
+      });
+      named_bases_ =
+          std::make_shared<std::vector<const IndexBasis*>>(std::move(named));
+      named_bases_published_.store(named_bases_.get(),
+                                   std::memory_order_release);
+    }
+    return *named_bases_;
+  }
+
   /// the IndexSpace of a non-const table element, for metadata writes (the
   /// element is not const, so the cast is well-defined; metadata is excluded
   /// from IndexBasis equality and from the table key)
@@ -2063,10 +2151,16 @@ class IndexBasisRegistry {
   // like destruction, requires callers to exclude concurrent readers.
   mutable std::atomic<const std::vector<IndexSpace>*> base_spaces_published_{
       nullptr};
+  // the named basis instances in bases_, see named_bases()
+  mutable std::shared_ptr<std::vector<const IndexBasis*>> named_bases_;
+  mutable std::atomic<const std::vector<const IndexBasis*>*>
+      named_bases_published_{nullptr};
   mutable std::recursive_mutex
       mtx_memoized_;  // guards cache initialization and invalidation
   IndexBasisRegistry& clear_memoized_data_and_return_this() {
     std::scoped_lock guard{mtx_memoized_};
+    named_bases_published_.store(nullptr, std::memory_order_release);
+    named_bases_.reset();
     base_space_types_.reset();
     base_spaces_published_.store(nullptr, std::memory_order_release);
     base_spaces_.reset();

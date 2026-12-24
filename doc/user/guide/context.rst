@@ -126,7 +126,9 @@ The ``CSV`` field (default ``CSV::No``), when set to ``CSV::Yes``, makes operato
 operator's occupied indices as proto-indices — instead of plain, independent virtual indices. :func:`sequant::mbpt::csv_transform`
 expands such CSV-dependent tensors into an explicit basis (standard unoccupieds, PAOs, or AOs) when needed downstream; the
 basis is given as an :class:`sequant::IndexSpace` (its own, orthonormal basis), or as an :class:`sequant::IndexBasis`
-registered under a name, whose registry entry says whether it is orthonormal (:func:`sequant::IndexBasis::metric`).
+registered under a name, whose registry entry says whether it is orthonormal (:func:`sequant::IndexBasis::metric`). Over a basis that
+is not, the slots of the expanded tensors that hold its indices are covariant unless ``csv_transform`` is told otherwise, and those of
+the coefficient tensors that they are summed with contravariant (see :doc:`tensors`).
 
 .. literalinclude:: /examples/user/context.cpp
    :language: cpp
@@ -142,17 +144,16 @@ the cluster-specific virtuals of the ground-state and of the perturbed amplitude
 can therefore carry an optional *basis instance*, an opaque integer written after its proto indices, ``a_1<i_1,i_2;1>``
 (``a_1<;1>`` without proto indices), unless the instance is registered under a name, which is then printed in place of
 the space's label (:doc:`../getting_started/index_spaces`); an index without one is in its space's own basis, as before.
-The name is part of the basis (:func:`sequant::IndexBasis::name`), as a space's label is of the space: an index parsed
-from it or minted by SeQuant carries it, and so does one given the instance by number, which is resolved through the
-registry. An index built from an :class:`sequant::IndexBasis` with a bare instance number is in an unnamed basis of its
-own, which is not the named one (the two indices are different), unless that basis is first looked up with
-:func:`sequant::default_registry_resolved`.
+A basis is its space and its instance; the name (:func:`sequant::IndexBasis::name`) is notation, by which the basis is
+written and read, and is not part of its identity. An index holds its basis as the registry knows it, with the name and the metadata, whether
+it was parsed from the name, minted by SeQuant, or given the instance by number or as a bare :class:`sequant::IndexBasis`.
 :func:`sequant::mbpt::add_ao_basis` registers the OBS AOs this way, as the named instance ``μ`` of the space they
 span with a general metric (the other AO bases of a computation, a VBS, an ABS and their unions, are the layout of the
 program's basis registry, which registers them itself); :func:`sequant::mbpt::add_pao_basis` registers the PAOs as the named instance ``μ̃`` of the
 particle space (an index in it prints as ``μ̃_1``), together with its α- and β-spin counterparts ``μ̃↑`` and ``μ̃↓``
-of the spin-cased particle spaces, so that a PAO index can be spin-cased. The PAOs are the AOs projected on the particle
-space, so the three follow the AO basis they are projected from, the OBS AO basis ``μ`` unless another is named, for
+of the spin-cased particle spaces, so that a PAO index can be spin-cased. The PAOs are the AOs with the orbitals that the
+reference occupies projected out: in a multireference convention, whose particle space includes the active orbitals, they span
+the particle space less the active orbitals. The three follow the AO basis they are projected from, the OBS AO basis ``μ`` unless another is named, for
 their extent, metric and field, which are set through that basis's label; if ``μ`` is absent it is registered first, so
 a program that registers its own AO layout does so before the PAOs.
 Instances are granted per operator label and leg space with :func:`sequant::mbpt::OpRegistry::grant_basis`,
@@ -211,7 +212,8 @@ reference. Code that keeps the context beyond a brief read, as the canonicalizer
 copy made by :func:`sequant::get_default_context_snapshot` instead. The copy reflects every change of the process-wide default
 completed before the call and is cheap: it shares the index basis registry and the canonicalizer configuration with its source, and
 takes the lock that guards the process-wide default only if that changed since the previous snapshot on the same thread.
-:func:`sequant::get_default_index_basis_registry` reads only the index basis registry in the same way, without copying the context.
+:func:`sequant::get_default_index_basis_registry` and :func:`sequant::get_default_first_dummy_index_ordinal` read only the index
+basis registry and the first dummy index ordinal, respectively, in the same way, without copying the context.
 
 Code that reads the contexts at several points of one operation, as :func:`sequant::canonicalize`, :func:`sequant::simplify` and
 ``WickTheorem::compute()`` do, pins them instead with :func:`sequant::pin_default_contexts`: on a thread without scoped contexts the

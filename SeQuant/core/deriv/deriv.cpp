@@ -232,7 +232,7 @@ void rename_apart(container::svector<Term>& terms, const ExprPtr& x) {
 
 /// the position of @p p among the slots of @p t , or -1 if it is not a slot
 std::ptrdiff_t slot_of(const Tensor& t, const Index& p) {
-  const auto slots = t.slots();
+  const auto slots = t.braketaux();
   const auto it = std::ranges::find(slots, p);
   return it == slots.end() ? -1 : it - slots.begin();
 }
@@ -240,7 +240,7 @@ std::ptrdiff_t slot_of(const Tensor& t, const Index& p) {
 /// the position of the first slot of @p t that carries the protoindices
 /// @p list
 std::size_t first_with(const Tensor& t, const Index::index_vector& list) {
-  const auto slots = t.slots();
+  const auto slots = t.braketaux();
   return std::ranges::find(slots, list, &Index::proto_indices) - slots.begin();
 }
 
@@ -277,7 +277,7 @@ bool leaf_of(const ExprPtr& f, const Tensor& y) {
   const auto& t = f->as<Tensor>();
   return t.label() == y.label() && t.bra_rank() == y.bra_rank() &&
          t.ket_rank() == y.ket_rank() && t.aux_rank() == y.aux_rank() &&
-         std::ranges::equal(t.slots(), y.slots(), matches);
+         std::ranges::equal(t.braketaux(), y.braketaux(), matches);
 }
 
 /// the derivative of @p leaf by @p y : the Kronecker delta of each label of
@@ -381,7 +381,7 @@ ExprPtr instantiate(const ResultExpr& def, const Tensor& leaf,
   map_slots(def.aux(), leaf.aux());
   const auto used = get_used_indices(def.expression());
   for (const auto& i : used) taken.emplace(i.label());
-  for (const auto& i : leaf.slots()) taken.emplace(i.label());
+  for (const auto& i : leaf.braketaux()) taken.emplace(i.label());
   const auto unused = unused_label_validator(std::move(taken));
   for (const auto& i : used)
     if (!renames.contains(i)) renames.emplace(i, temporary(i, unused));
@@ -454,11 +454,11 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
       }
       const auto* def = definition_of(leaf, defs);
       if (!def) continue;
-      if (std::ranges::any_of(leaf.slots(), &Index::has_proto_indices))
+      if (std::ranges::any_of(leaf.braketaux(), &Index::has_proto_indices))
         throw Exception(
             "deriv::differentiate: a leaf with a definition has protoindices");
       container::set<Index> leaf_slots;
-      for (const auto& i : leaf.slots()) leaf_slots.insert(i);
+      for (const auto& i : leaf.braketaux()) leaf_slots.insert(i);
       const auto inner_terms =
           split_terms(instantiate(*def, leaf, labels_of(factors, y)),
                       /*with_externals=*/y->is<Tensor>(), leaf_slots);
@@ -521,7 +521,7 @@ bool adjoint_holds_elements(const Tensor& y) {
 /// or neither
 bool interchangeable(const Tensor& y, const Index& l, const Index& r) {
   return l.basis() == r.basis() && l.proto_indices() == r.proto_indices() &&
-         std::ranges::all_of(y.slots(), [&](const Index& i) {
+         std::ranges::all_of(y.braketaux(), [&](const Index& i) {
            return std::ranges::count(i.proto_indices(), l) ==
                   std::ranges::count(i.proto_indices(), r);
          });
@@ -562,7 +562,7 @@ container::svector<std::pair<std::size_t, std::size_t>> related_slots(
 /// interchangeable too
 std::pair<container::svector<Index>, container::svector<Index>>
 interchangeable_slots(const Tensor& y) {
-  const auto slots = y.slots();
+  const auto slots = y.braketaux();
   const auto nb = y.bra_rank();
   const auto partner = [nb](std::size_t k) { return k < nb ? nb + k : k - nb; };
   container::svector<bool> is_interchangeable(y.num_slots(), false);
@@ -602,7 +602,7 @@ ExprPtr block_sum(const ExprPtr& G, const Tensor& y) {
 auto proto_pattern(const Tensor& t) {
   container::svector<container::svector<std::ptrdiff_t>> positions;
   container::svector<std::size_t> first;
-  for (const auto& i : t.slots()) {
+  for (const auto& i : t.braketaux()) {
     auto& at = positions.emplace_back();
     for (const auto& p : i.proto_indices()) at.push_back(slot_of(t, p));
     std::ranges::sort(at);
@@ -653,9 +653,9 @@ void check_symmetries(const Tensor& leaf, const Tensor& x,
                       const std::string& name = "differentiation variable") {
   // whether each slot of l overlaps some slot of r
   const auto covers = [](const Tensor& l, const Tensor& r) {
-    return std::ranges::all_of(l.slots(), [&r](const Index& i) {
+    return std::ranges::all_of(l.braketaux(), [&r](const Index& i) {
       return std::ranges::any_of(
-          r.slots(), [&i](const Index& j) { return overlap(i, j); });
+          r.braketaux(), [&i](const Index& j) { return overlap(i, j); });
     });
   };
   if (leaf.label() == x.label() && leaf.aux_rank() == x.aux_rank() &&
@@ -713,7 +713,7 @@ container::svector<EquivalentForm> equivalent_forms(const EquivalentForm& y) {
   const auto [interchangeable_B, interchangeable_K] = interchangeable_slots(t);
   const auto key = [&](const Tensor& s) {
     container::svector<Index> result;
-    for (const auto& i : s.slots())
+    for (const auto& i : s.braketaux())
       result.push_back(
           std::ranges::count(interchangeable_B, i)   ? interchangeable_B.front()
           : std::ranges::count(interchangeable_K, i) ? interchangeable_K.front()
@@ -787,11 +787,11 @@ void check(const container::svector<Term>& terms, const ExprPtr& x,
   };
   const auto counts = get_used_indices_with_counts(x);
   const auto& t = x->as<Tensor>();
-  for (const auto& i : t.slots())
+  for (const auto& i : t.braketaux())
     if (i.has_proto_indices() && !i.symmetric_proto_indices())
       reject("ordered protoindices are not supported");
   // a protoindex that is not a slot stands in just the slots with its list
-  const auto slots = t.slots();
+  const auto slots = t.braketaux();
   const auto first_slot = proto_pattern(t).second;
   for (std::size_t k = 0; k != first_slot.size(); ++k)
     for (const auto& p : slots[k].proto_indices())
@@ -874,7 +874,7 @@ void check_definitions(const Definitions& defs, const ExprPtr& x,
       reject("a definition holds operators");
     const auto head = d.result_as_tensor();
     container::set<Index> head_slots;
-    for (const auto& i : head.slots())
+    for (const auto& i : head.braketaux())
       if (!head_slots.insert(i).second)
         reject("a definition's head repeats an index");
     if (x->is<Tensor>() && x->as<Tensor>().label() == head.label())
@@ -944,10 +944,11 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
       for (const auto& i : get_used_indices(x)) taken.emplace(i.label());
       for (const auto& i : get_used_indices(d.expression()))
         taken.emplace(i.label());
-      for (const auto& i : head.slots()) taken.emplace(i.label());
+      for (const auto& i : head.braketaux()) taken.emplace(i.label());
       const auto unused = unused_label_validator(taken);
       container::map<Index, Index> fresh;
-      for (const auto& i : head.slots()) fresh.emplace(i, temporary(i, unused));
+      for (const auto& i : head.braketaux())
+        fresh.emplace(i, temporary(i, unused));
       head.transform_indices(fresh);
       auto d_terms = split_terms(instantiate(d, head, std::move(taken)), true);
       rename_apart(d_terms, x);
@@ -1033,11 +1034,12 @@ ExprPtr at_zero(const ExprPtr& E,
       if (!leaf_of(base, y->as<Tensor>())) continue;
       check_layout(base->as<Tensor>(), y->as<Tensor>(), where, "zeroed tensor");
       matched = true;
-      held = held || std::ranges::equal(
-                         y->as<Tensor>().slots(), base->as<Tensor>().slots(),
-                         [](const Index& y_l, const Index& l) {
-                           return includes(y_l.basis(), l.basis());
-                         });
+      held =
+          held || std::ranges::equal(y->as<Tensor>().braketaux(),
+                                     base->as<Tensor>().braketaux(),
+                                     [](const Index& y_l, const Index& l) {
+                                       return includes(y_l.basis(), l.basis());
+                                     });
     }
     if (matched && !held)
       throw Exception(where +

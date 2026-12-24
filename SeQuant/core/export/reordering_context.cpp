@@ -1,5 +1,7 @@
 #include <SeQuant/core/export/reordering_context.hpp>
 
+#include <SeQuant/core/attr.hpp>
+#include <SeQuant/core/container.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 
 #include <algorithm>
@@ -218,9 +220,13 @@ bool ReorderingContext::rewrite(Tensor &tensor) const {
     std::stable_sort(aux_begin, indices.end(), comparator);
   }
 
+  const container::svector<Index> none;
+  const SlotVariances variances = tensor.slot_variances_of(none, none, indices);
   tensor = Tensor(tensor.label(), bra(), ket(), aux(std::move(indices)),
-                  Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
-                  ColumnSymmetry::Nonsymm);
+                  TensorSymmetries{.perm = Symmetry::Nonsymm,
+                                   .braket = BraKetSymmetry::Nonsymm,
+                                   .column = ColumnSymmetry::Nonsymm,
+                                   .variance = variances});
 
   return true;
 }

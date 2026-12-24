@@ -3,8 +3,11 @@
 
 #include <SeQuant/core/expressions/tensor.hpp>
 #include <SeQuant/core/index.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/space.hpp>
 #include <SeQuant/core/utility/macros.hpp>
+
+#include <range/v3/view/filter.hpp>
 
 #include <functional>
 #include <vector>
@@ -12,8 +15,9 @@
 namespace sequant {
 
 /// Comparator template that compares tensor blocks (slots). This means that it
-/// takes only the spaces (and basis instances) of indices into account but not
-/// their concrete labeling (i.e. i1 and i2 are considered equal).
+/// takes only the spaces (and basis instances) of indices and the variances of
+/// their slots into account but not their concrete labeling (i.e. i1 and i2
+/// are considered equal).
 /// Note that the comparison will NOT take the exact location in bra/ket/aux
 /// into consideration explicitly. It compares the sequence of all indices which
 /// will lead to t{a1,i1} comparing equal to e.g. t{;a1,i1;}. The assumption
@@ -53,6 +57,22 @@ struct TensorBlockComparator {
 
       if (selector(left, right)) {
         return cmp(left, right);
+      }
+    }
+
+    const SlotVariances lhs_variances = lhs.slot_variances();
+    const SlotVariances rhs_variances = rhs.slot_variances();
+    if (lhs_variances.specified() || rhs_variances.specified()) {
+      auto nonnull = [](const IndexSlot &slot) {
+        return slot.index().nonnull();
+      };
+      auto &&lhs_slots = lhs.slots() | ranges::views::filter(nonnull);
+      auto &&rhs_slots = rhs.slots() | ranges::views::filter(nonnull);
+      for (auto lhs_it = lhs_slots.begin(), rhs_it = rhs_slots.begin();
+           lhs_it != lhs_slots.end(); ++lhs_it, ++rhs_it) {
+        const SlotVariance left = (*lhs_it).variance();
+        const SlotVariance right = (*rhs_it).variance();
+        if (left != right) return Comparator<SlotVariance>{}(left, right);
       }
     }
 

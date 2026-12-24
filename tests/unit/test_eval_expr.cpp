@@ -1170,7 +1170,88 @@ TEST_CASE("binarize-system", "[EvalExpr][inline]") {
     // a head without bra-ket symmetry read swapped is another object
     auto const nonsymm = binarize(k_system(BraKetSymmetry::Nonsymm));
     REQUIRE(nonsymm.consumed == Flags{false, false});
+
+    // a leaf names a head only if its slots have the head's variances; one
+    // that differs in a variance, or has none, is another block of the tensor
+    auto v_system = [](SlotVariances head, SlotVariances leaf) {
+      return System{
+          ResultExpr(Tensor(L"K", bra{L"i_1"}, ket{L"a_1"},
+                            TensorSymmetries{.variance = head}),
+                     ex<Tensor>(L"t", bra{L"i_1"}, ket{L"a_1"})),
+          ResultExpr(Tensor(L"R", bra{L"i_1"}, ket{L"a_1"}),
+                     ex<Constant>(2) *
+                         ex<Tensor>(L"K", bra{L"i_1"}, ket{L"a_1"},
+                                    TensorSymmetries{.variance = leaf}))};
+    };
+    const SlotVariances xc{.bra = SlotVariance::Contravariant,
+                           .ket = SlotVariance::Covariant};
+    REQUIRE(binarize(v_system(xc, xc)).consumed == Flags{true, false});
+    for (const auto& leaf :
+         {SlotVariances{}, SlotVariances{.bra = SlotVariance::Covariant,
+                           .ket = SlotVariance::Covariant}})
+      REQUIRE(binarize(v_system(xc, leaf)).consumed == Flags{false, false});
+
+    // a bra-ket symmetric head read swapped: the variances swap with the slots
+    auto swapped_v_system = [](SlotVariances head, SlotVariances leaf) {
+      auto syms = [](SlotVariances v) {
+        return TensorSymmetries{.perm = Symmetry::Nonsymm,
+                                .braket = BraKetSymmetry::Symm,
+                                .variance = v};
+      };
+      return System{
+          ResultExpr(Tensor(L"K", bra{L"i_1"}, ket{L"a_1"}, syms(head)),
+                     ex<Tensor>(L"t", bra{L"i_1"}, ket{L"a_1"})),
+          ResultExpr(Tensor(L"R", bra{L"i_1"}, ket{L"a_1"}),
+                     ex<Constant>(2) * ex<Tensor>(L"K", bra{L"a_1"},
+                                                  ket{L"i_1"}, syms(leaf)))};
+    };
+    const SlotVariances cx{.bra = SlotVariance::Covariant,
+                           .ket = SlotVariance::Contravariant};
+    REQUIRE(binarize(swapped_v_system(xc, cx)).consumed == Flags{true, false});
+    REQUIRE(binarize(swapped_v_system(xc, xc)).consumed == Flags{false, false});
+    // with bra and ket in one space the variances alone tell the swapped
+    // spelling
+    auto same_space_system = [](SlotVariances leaf) {
+      auto syms = [](SlotVariances v) {
+        return TensorSymmetries{.perm = Symmetry::Nonsymm,
+                                .braket = BraKetSymmetry::Symm,
+                                .variance = v};
+      };
+      const SlotVariances head{.bra = SlotVariance::Contravariant,
+                               .ket = SlotVariance::Covariant};
+      return System{
+          ResultExpr(Tensor(L"K", bra{L"i_1"}, ket{L"i_2"}, syms(head)),
+                     ex<Tensor>(L"t", bra{L"i_1"}, ket{L"i_2"})),
+          ResultExpr(Tensor(L"R", bra{L"i_1"}, ket{L"i_2"}),
+                     ex<Constant>(2) * ex<Tensor>(L"K", bra{L"i_1"},
+                                                  ket{L"i_2"}, syms(leaf)))};
+    };
+    REQUIRE(binarize(same_space_system(xc)).consumed == Flags{true, false});
+    REQUIRE(binarize(same_space_system(cx)).consumed == Flags{true, false});
+    REQUIRE(binarize(same_space_system(SlotVariances{})).consumed ==
+            Flags{false, false});
     REQUIRE(find(nonsymm.trees[1], labelled(L"K", true)));
+
+    // heads that differ in the variance of a slot are definitions of
+    // different blocks, and a leaf names the one with its variances
+    {
+      const SlotVariances cc{.bra = SlotVariance::Covariant,
+                             .ket = SlotVariance::Covariant};
+      auto head = [](SlotVariances v) {
+        return Tensor(L"K", bra{L"i_1"}, ket{L"a_1"},
+                      TensorSymmetries{.variance = v});
+      };
+      const System blocks{
+          ResultExpr(head(xc), ex<Tensor>(L"t", bra{L"i_1"}, ket{L"a_1"})),
+          ResultExpr(head(cc), ex<Tensor>(L"u", bra{L"i_1"}, ket{L"a_1"})),
+          ResultExpr(Tensor(L"R", bra{L"i_1"}, ket{L"a_1"}),
+                     ex<Constant>(2) * ex<Tensor>(head(cc)))};
+      auto const inlined = binarize(blocks);
+      REQUIRE(inlined.consumed == Flags{false, true, false});
+      REQUIRE(find(inlined.trees[2], labelled(L"u", true)));
+      REQUIRE_THROWS_WITH(binarize(System{blocks[0], blocks[0]}),
+                          ContainsSubstring("duplicate definition"));
+    }
 
     // a head matching as written wins over one matching swapped: with the
     // conjugate X{a_1;i_1} = s{a_1;i_1} defined next to X{i_1;a_1} =
@@ -1539,6 +1620,93 @@ TEST_CASE("binarize-system-strict-braket", "[EvalExpr][inline]") {
   REQUIRE(e.size() == e_lax.size());
   REQUIRE(e.right()->is_equation_boundary());
   REQUIRE(e.right()->hash_value() == e_lax.right()->hash_value());
+}
+
+TEST_CASE("an intermediate has the slot variances of its factors",
+          "[EvalExpr]") {
+  using namespace sequant;
+  constexpr auto U = SlotVariance::Unspecified;
+  constexpr auto C = SlotVariance::Covariant;
+  constexpr auto X = SlotVariance::Contravariant;
+  auto root = [](std::wstring_view expr, BinarizationOptions opts = {}) {
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize(deserialize(expr), {}, opts)->as_tensor();
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  auto labels = [](const auto& indices) {
+    std::wstring result;
+    for (const Index& index : indices) result += index.label();
+    return result;
+  };
+
+  // each index of the result brings the variance of its slot in a factor,
+  // wherever sorting the indices of the intermediate puts it
+  auto t = root(L"t{˅a_2,˄a_1;i_1,˄i_2}:N-N-N * g{˅i_1,˅i_2;a_3,˄a_4}:N-N-N");
+  REQUIRE(labels(t.bra()) == L"a_1a_2");
+  REQUIRE(labels(t.ket()) == L"a_3a_4");
+  REQUIRE(t.slot_variances() == SlotVariances{.bra = {X, C}, .ket = {U, X}});
+
+  // also through a scalar factor, a sum and a power
+  for (const auto* expr :
+       {L"2 t{˅a_2,˄a_1;i_1,˄i_2}:N-N-N",
+        L"t{˅a_2,˄a_1;i_1,˄i_2}:N-N-N + u{˅a_2,˄a_1;i_1,˄i_2}:N-N-N",
+        L"t{˅a_2,˄a_1;i_1,˄i_2}:N-N-N^(2)"}) {
+    CAPTURE(toUtf8(std::wstring(expr)));
+    t = root(expr);
+    REQUIRE(labels(t.bra()) == L"a_1a_2");
+    REQUIRE(t.slot_variances() == SlotVariances{.bra = {X, C}, .ket = {U, X}});
+  }
+
+  // with all indices merged into the aux slots
+  t = root(L"t{˅a_2;˄i_1}:N-N-N * g{i_1;˄a_1}:N-N-N",
+           BinarizationOptions{.merge_indices = true});
+  REQUIRE(labels(t.aux()) == L"a_1a_2");
+  REQUIRE(t.slot_variances() == SlotVariances{.aux = {X, C}});
+
+  // an index that the factors hold in slots of different variance has none
+  // in the intermediate, whatever the order of the factors
+  for (const auto* expr : {L"t{i_1;˄a_1}:N-N-N * g{i_2;˅a_1}:N-N-N",
+                           L"g{i_2;˅a_1}:N-N-N * t{i_1;˄a_1}:N-N-N"}) {
+    CAPTURE(toUtf8(std::wstring(expr)));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    t = binarize(deserialize(expr), IndexSet{Index{L"a_1"}})->as_tensor();
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    REQUIRE(labels(t.aux()) == L"a_1");
+    REQUIRE(!t.slot_variances().specified());
+  }
+
+  // also if one of those slots is of the type of the intermediate's slot
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  t = binarize(deserialize(L"t{i_1;;˄a_1}:N-N-N * g{i_2;˅a_1}:N-N-N"),
+               IndexSet{Index{L"a_1"}})
+          ->as_tensor();
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  REQUIRE(labels(t.aux()) == L"a_1");
+  REQUIRE(!t.slot_variances().specified());
+
+  // so does a slot of a sum whose summands differ in its variance, whatever
+  // their order; a summand without a variance in the slot does not count
+  for (const auto* expr :
+       {L"t{˅a_1;˄i_1}:N-N-N + u{˄a_1;˄i_1}:N-N-N + w{a_1;˄i_1}:N-N-N",
+        L"w{a_1;˄i_1}:N-N-N + u{˄a_1;˄i_1}:N-N-N + t{˅a_1;˄i_1}:N-N-N"}) {
+    CAPTURE(toUtf8(std::wstring(expr)));
+    REQUIRE(root(expr).slot_variances() == SlotVariances{.ket = {X}});
+  }
+  for (const auto* expr :
+       {L"t{˅a_1;˄i_1}:N-N-N + u{˄a_1;˄i_1}:N-N-N + v{˅a_1;˄i_1}:N-N-N",
+        L"t{˅a_1;˄i_1}:N-N-N + v{˅a_1;˄i_1}:N-N-N + u{˄a_1;˄i_1}:N-N-N"}) {
+    CAPTURE(toUtf8(std::wstring(expr)));
+    REQUIRE(root(expr).slot_variances() == SlotVariances{.ket = {X}});
+  }
+  for (const auto* expr : {L"t{˅a_1;˄i_1}:N-N-N + w{a_1;i_1}:N-N-N",
+                           L"w{a_1;i_1}:N-N-N + t{˅a_1;˄i_1}:N-N-N"}) {
+    CAPTURE(toUtf8(std::wstring(expr)));
+    REQUIRE(root(expr).slot_variances() ==
+            SlotVariances{.bra = {C}, .ket = {X}});
+  }
+
+  // tensors without variances make intermediates without
+  REQUIRE(!root(L"t{a_2;i_1} * g{i_1;a_1}").slot_variances().specified());
 }
 
 TEST_CASE("to_expr of a leaf written out of canonical order", "[EvalExpr]") {

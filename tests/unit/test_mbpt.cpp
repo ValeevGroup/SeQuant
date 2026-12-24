@@ -12,6 +12,7 @@
 #include <SeQuant/core/op.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/utility/expr.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/string.hpp>
 #include <SeQuant/core/utility/timer.hpp>
 #include <SeQuant/core/wick.hpp>
@@ -378,6 +379,48 @@ TEST_CASE("mbpt multireference regressions", "[mbpt]") {
           tensor::ref_av(deserialize(L"x{;;I_2} * ã{I_1;I_2}")),
           EquivalentTo(L"x{;;I_2} * γ{u_1;u_2} * δ{I_1;u_1} * δ{u_2;I_2}"));
     }
+  }
+
+  SECTION("an RDM index restricted to the active space keeps its basis") {
+    // instance 1 of I, and I_5 with a proto index: their parts in the active
+    // space are the same instance, with the same proto index
+    const auto& ibr = *get_default_context().index_basis_registry();
+    const IndexBasis I1{ibr.retrieve_space(L"I"), 1};
+    const Index i4(I1, 4), i5(I1, 5, {Index(L"I_9")}), i6(I1, 6);
+    const auto r = tensor::ref_av(ex<Tensor>(L"f", bra{i4}, ket{i5}) *
+                                  ex<FNOperator>(cre{i6}, ann{i5}));
+    INFO(toUtf8(serialize(r)));
+    std::size_t protoindexed = 0;
+    for (const auto& idx : get_used_indices(r)) {
+      if (idx == Index(L"I_9")) continue;
+      CHECK(idx.basis().basis_instance() == 1);
+      if (idx.has_proto_indices()) {
+        ++protoindexed;
+        CHECK(idx.proto_indices() == i5.proto_indices());
+        CHECK(idx.space() == ibr.retrieve_space(L"u"));
+      }
+    }
+    CHECK(protoindexed == 1);
+  }
+
+  SECTION("an RDM index in a basis with no part in the active space") {
+    // the AO basis μ is named over p only: an AO index is projected on the
+    // own basis of the active space, and keeps its label outside the RDM
+    auto ibr = make_mr_spaces();
+    add_ao_basis(ibr, Spin::any);
+    auto ao_ctx = get_default_context();
+    ao_ctx.set(std::move(ibr));
+    auto ao_resetter = set_scoped_default_context(ao_ctx);
+    const Index m1(L"μ_1"), m2(L"μ_2");
+    ExprPtr r;
+    REQUIRE_NOTHROW(r = tensor::ref_av(ex<Tensor>(L"f", bra{m1}, ket{m2}) *
+                                       ex<FNOperator>(cre{m1}, ann{m2})));
+    CHECK(serialize(r) ==
+          L"γ{u_1;u_2}:N-C-S * f{μ_2;μ_1}:N-N-N * "
+          L"s{μ_1;u_1}:N-C-S * s{u_2;μ_2}:N-C-S");
+    // an index in the bra and the ket of the RDM cannot be projected once
+    CHECK_THROWS_AS(tensor::ref_av(ex<FNOperator>(cre{m1}, ann{m1})),
+                    Exception);
   }
 
   SECTION("named indices must include every external bra/ket index") {
@@ -2272,6 +2315,13 @@ SECTION("rules") {
         {L"t{a1,a2;i1,i2} g{i1,i2;a1,a2}:A",
          L"t{a1,a2;i1,i2} (B{i1;a1;x_1}:N-C-S B{i2;a2;x_1}:N-C-S "
          L"- B{i2;a1;x_1}:N-C-S B{i1;a2;x_1}:N-C-S)"},
+        // each slot of a factor has the variance of the slot of g that its
+        // index comes from
+        {L"t{˄a1,˅a2;˄i1,˅i2} g{˅i1,˄i2;˅a1,˄a2}",
+         L"t{˄a1,˅a2;˄i1,˅i2} B{˅i1;˅a1;x_1}:N-C-S B{˄i2;˄a2;x_1}:N-C-S"},
+        {L"t{˄a1,˅a2;˄i1,˅i2} g{˅i1,˄i2;˅a1,˄a2}:A",
+         L"t{˄a1,˅a2;˄i1,˅i2} (B{˅i1;˅a1;x_1}:N-C-S B{˄i2;˄a2;x_1}:N-C-S "
+         L"- B{˄i2;˅a1;x_1}:N-C-S B{˅i1;˄a2;x_1}:N-C-S)"},
     };
 
     for (const auto& [input, expected] : rows) {
@@ -2282,12 +2332,43 @@ SECTION("rules") {
 
       REQUIRE_THAT(actual, EquivalentTo(expected));
     }
+
+    // only a tensor with 2 bra and 2 ket slots, none of them empty, is fit
+    const auto sparse =
+        ex<Tensor>(L"g", bra{Index(L"i_1"), Index(), Index(L"i_2")},
+                   ket{Index(L"a_1"), Index(L"a_2"), Index()});
+    REQUIRE(sparse->as<Tensor>().bra_net_rank() == 2);
+    REQUIRE(mbpt::density_fit(sparse, aux_space(), L"g", L"B") == sparse);
+
+    // over a real field a factor is bra<->ket symmetric, and the swap moves
+    // the variances with the indices
+    {
+      auto real_reg = sequant::mbpt::make_sr_spaces();
+      std::vector<std::wstring> keys;
+      for (const auto& space : *real_reg) keys.push_back(space.base_key());
+      for (const auto& key : keys)
+        if (!key.empty()) real_reg->field(key, Field::Real);
+      auto ctx = get_default_context();
+      ctx.set(real_reg);
+      const auto resetter = set_scoped_default_context(ctx);
+
+      auto fit = [&](std::wstring_view input) {
+        return mbpt::density_fit(deserialize(input), aux_space(), L"g", L"B");
+      };
+      const auto reference = fit(L"t{˄a1,a2;i1,˅i2} g{i1,˄i2;˅a1,a2}");
+      auto transposed = reference - fit(L"t{˄a1,a2;i1,˅i2} g{˅a1,a2;i1,˄i2}");
+      REQUIRE(simplify(transposed) == ex<Constant>(0));
+      auto variances_left_behind =
+          reference - fit(L"t{˄a1,a2;i1,˅i2} g{a1,˄a2;˅i1,i2}");
+      REQUIRE(simplify(variances_left_behind) != ex<Constant>(0));
+    }
   }
 
   SECTION("tensor-hypercontract") {
     // {input, expected}
     const std::vector<std::pair<std::wstring, std::wstring>> rows = {
         {L"t{a1,a2;i1,i2} t{a3;i3}", L"t{a1,a2;i1,i2} t{a3;i3}"},
+        {L"t{a1,a2;i1,i2} g{a3;i3}", L"t{a1,a2;i1,i2} g{a3;i3}"},
         {L"t{a1,a2;i1,i2} g{i1,i2;a1,a2}",
          L"t{a1,a2;i1,i2} B{i1;;x_1} B{;a1;x_1} C{;;x_1,x_2} B{i2;;x_2} "
          L"B{;a2;x_2}"},
@@ -2295,6 +2376,15 @@ SECTION("rules") {
          L"t{a1,a2;i1,i2} (B{i1;;x_1} B{;a1;x_1} C{;;x_1,x_2} B{i2;;x_2} "
          L"B{;a2;x_2}"
          L" - B{i2;;x_1} B{;a1;x_1} C{;;x_1,x_2} B{i1;;x_2} B{;a2;x_2})"},
+        // each slot of a factor has the variance of the slot of g that its
+        // index comes from
+        {L"t{˄a1,˅a2;˄i1,˅i2} g{˅i1,˄i2;˅a1,˄a2}",
+         L"t{˄a1,˅a2;˄i1,˅i2} B{˅i1;;x_1} B{;˅a1;x_1} C{;;x_1,x_2} "
+         L"B{˄i2;;x_2} B{;˄a2;x_2}"},
+        {L"t{˄a1,˅a2;˄i1,˅i2} g{˅i1,˄i2;˅a1,˄a2}:A",
+         L"t{˄a1,˅a2;˄i1,˅i2} (B{˅i1;;x_1} B{;˅a1;x_1} C{;;x_1,x_2} "
+         L"B{˄i2;;x_2} B{;˄a2;x_2}"
+         L" - B{˄i2;;x_1} B{;˅a1;x_1} C{;;x_1,x_2} B{˅i1;;x_2} B{;˄a2;x_2})"},
     };
 
     for (const auto& [input, expected] : rows) {
@@ -2304,6 +2394,21 @@ SECTION("rules") {
           deserialize(input), aux_space(), L"g", L"B", L"C");
 
       REQUIRE_THAT(actual, EquivalentTo(expected));
+    }
+
+    // only a tensor with 2 bra and 2 ket slots, none of them empty, and no
+    // auxiliary slots is decomposed, alone or in a product
+    const auto sparse = ex<Tensor>(L"g", bra{Index(L"i_1"), Index()},
+                                   ket{Index(L"a_1"), Index(L"a_2")});
+    const auto with_aux =
+        ex<Tensor>(L"g", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"}, aux{L"x_3"});
+    for (const auto& g : {sparse, with_aux}) {
+      auto thc = [&](const ExprPtr& expr) {
+        return mbpt::tensor_hypercontract(expr, aux_space(), L"g", L"B", L"C");
+      };
+      REQUIRE(thc(g) == g);
+      const auto product = g * deserialize(L"t{a_1,a_2;i_1,i_2}");
+      REQUIRE(thc(product) == product);
     }
   }
 }  // SECTION("rules")
@@ -2611,6 +2716,104 @@ SECTION("rdm-decomposition symmetries") {
     REQUIRE(simplify(decomp - density::make_cumulant(nop3))->size() ==
             decomp->size() - 1);
   }
+}
+
+SECTION("rdm-decomposition variances") {
+  using namespace sequant;
+
+  // the decompositions move the indices of an operator over densities and
+  // smaller operators; each index keeps the variance of the operator that
+  // held it
+  auto ctx_resetter = set_scoped_default_context(
+      Context({.index_basis_registry_shared_ptr = mbpt::make_sr_spaces(),
+               .vacuum = Vacuum::SingleProduct}));
+  const auto up = SlotVariance::Contravariant;
+  const auto down = SlotVariance::Covariant;
+  const container::map<Index, SlotVariance> variance_of{
+      {Index(L"i_1"), up},   {Index(L"i_2"), down}, {Index(L"i_3"), up},
+      {Index(L"i_4"), down}, {Index(L"i_5"), up},   {Index(L"i_6"), down}};
+  auto make_nop = [&](std::initializer_list<const wchar_t*> creators,
+                      std::initializer_list<const wchar_t*> annihilators) {
+    container::svector<FOp> cre_ops, ann_ops;
+    for (const auto* label : creators)
+      cre_ops.emplace_back(Index(label), Action::Create,
+                           variance_of.at(Index(label)));
+    for (const auto* label : annihilators)
+      ann_ops.emplace_back(Index(label), Action::Annihilate,
+                           variance_of.at(Index(label)));
+    return FNOperator(cre(cre_ops), ann(ann_ops));
+  };
+  // @return the number of slots of the tensors and operators of @p expr ,
+  // having checked the variance of each
+  auto check_variances = [&](const ExprPtr& expr) {
+    std::size_t nslots = 0;
+    expr->visit(
+        [&](const ExprPtr& e) {
+          if (!e->is<AbstractTensor>()) return;
+          for (const IndexSlot slot : slots(e->as<AbstractTensor>())) {
+            REQUIRE(slot.variance() == variance_of.at(slot.index()));
+            ++nslots;
+          }
+        },
+        /*atoms_only=*/true);
+    return nslots;
+  };
+
+  const auto nop3 =
+      make_nop({L"i_1", L"i_2", L"i_3"}, {L"i_4", L"i_5", L"i_6"});
+  const auto decomp = mbpt::decompositions::three_body_decomp(
+                          ex<FNOperator>(nop3), /*approx=*/false)
+                          .first;
+  REQUIRE(check_variances(decomp) > 6);
+
+  const auto kappa3 = density::make_cumulant(nop3);
+  REQUIRE(check_variances(kappa3) == 6);
+  const auto densities = mbpt::decompositions::cumulant_to_density(kappa3);
+  REQUIRE(check_variances(densities) > 6);
+
+  const auto placeholders = mbpt::decompositions::three_body_decomposition(
+                                ex<FNOperator>(nop3), 2, /*fast=*/true)
+                                .first;
+  REQUIRE(check_variances(placeholders) == 18);
+
+  // max_similarity() swaps the annihilators of an operator to pair them with
+  // its creators as they were paired originally
+  const auto nop2 = make_nop({L"i_1", L"i_2"}, {L"i_5", L"i_4"});
+  const auto swapped = mbpt::antisymm::max_similarity(
+      {Index(L"i_1"), Index(L"i_2")}, {Index(L"i_4"), Index(L"i_5")},
+      ex<Sum>(ExprPtrList{ex<Product>(1, ExprPtrList{ex<FNOperator>(nop2)})}));
+  std::size_t nswapped = 0;
+  swapped->visit(
+      [&nswapped](const ExprPtr& e) {
+        if (!e->is<FNOperator>()) return;
+        ++nswapped;
+        REQUIRE(e->as<FNOperator>().annihilators()[0].index() == Index(L"i_4"));
+        REQUIRE(e->as<FNOperator>().annihilators()[1].index() == Index(L"i_5"));
+      },
+      /*atoms_only=*/true);
+  REQUIRE(nswapped == 1);
+  REQUIRE(check_variances(swapped) == 4);
+
+  // spin_sum() replaces each γ by the spin-free Γ over the same slots
+  const auto gamma1 =
+      density::rdm_from_nop(make_nop({L"i_1"}, {L"i_4"}), density::rdm_label());
+  const auto rest =
+      ex<FNOperator>(make_nop({L"i_2", L"i_3"}, {L"i_5", L"i_6"}));
+  const auto spin_summed = mbpt::antisymm::spin_sum(
+      {Index(L"i_1"), Index(L"i_2"), Index(L"i_3")},
+      {Index(L"i_4"), Index(L"i_5"), Index(L"i_6")},
+      ex<Sum>(ExprPtrList{ex<Product>(1, ExprPtrList{gamma1, rest})}),
+      /*singlet_state=*/true);
+  std::size_t nspinfree = 0;
+  spin_summed->visit(
+      [&nspinfree](const ExprPtr& e) {
+        if (e->is<Tensor>() &&
+            e->as<Tensor>().label() == density::spinfree_rdm_label())
+          ++nspinfree;
+      },
+      /*atoms_only=*/true);
+  REQUIRE(nspinfree == 1);
+  REQUIRE(check_variances(spin_summed) == 6);
 }
 
 #ifndef SEQUANT_SKIP_LONG_TESTS

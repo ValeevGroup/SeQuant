@@ -1,3 +1,4 @@
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/binary_node.hpp>
 #include <SeQuant/core/complex.hpp>
 #include <SeQuant/core/container.hpp>
@@ -13,6 +14,7 @@
 #include <SeQuant/core/optimize/single_term.hpp>
 #include <SeQuant/core/optimize/sum.hpp>
 #include <SeQuant/core/runtime.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/tensor_network.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -268,9 +270,26 @@ ExprPtr opt_mixed_product(Product const& prod, OptimizeOptions const& opts) {
     } else {
       non_tensors[i] = f;
       auto target_idxs = get_unique_indices(f);
+      // the indices of the placeholder bring the variances of their slots in
+      // the tensors of the factor
+      container::svector<IndexSlot> slots;
+      f->visit(
+          [&slots](const ExprPtr& expr) {
+            if (expr.is<Tensor>() &&
+                expr.as<Tensor>().slot_variances().specified())
+              for (const IndexSlot slot : expr.as<Tensor>().slots())
+                slots.push_back(slot);
+          },
+          /*only_atoms*/ true);
+      const SlotVariances variances =
+          slots.empty()
+              ? SlotVariances{}
+              : variances_of_indices(slots, target_idxs.bra, target_idxs.ket,
+                                     target_idxs.aux);
       new_factors.emplace_back(ex<Tensor>(
           std::wstring(placeholder_label_prefix) + std::to_wstring(i),
-          bra(target_idxs.bra), ket(target_idxs.ket), aux(target_idxs.aux)));
+          bra(target_idxs.bra), ket(target_idxs.ket), aux(target_idxs.aux),
+          TensorSymmetries{.variance = variances}));
     }
   }
 

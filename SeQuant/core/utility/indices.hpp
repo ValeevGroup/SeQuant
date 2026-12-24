@@ -567,14 +567,16 @@ Container<Group<SlottedIndex>> external_indices(const Expr& expr) {
     HolderType cont;
     cont.resize(num_braket + tensor.aux_rank());
 
+    const auto variances = tensor.slot_variances();
     for (std::size_t i = 0; i < tensor.bra_rank(); ++i) {
-      cont.at(i).emplace_back(tensor.bra()[i], SlotType::Bra);
+      cont.at(i).emplace_back(tensor.bra()[i], SlotType::Bra, variances.bra[i]);
     }
     for (std::size_t i = 0; i < tensor.ket_rank(); ++i) {
-      cont.at(i).emplace_back(tensor.ket()[i], SlotType::Ket);
+      cont.at(i).emplace_back(tensor.ket()[i], SlotType::Ket, variances.ket[i]);
     }
     for (std::size_t i = 0; i < tensor.aux_rank(); ++i) {
-      cont.at(i + num_braket).emplace_back(tensor.aux()[i], SlotType::Aux);
+      cont.at(i + num_braket)
+          .emplace_back(tensor.aux()[i], SlotType::Aux, variances.aux[i]);
     }
 
     const bool is_symm = tensor.label() == reserved::symm_label();

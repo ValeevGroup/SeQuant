@@ -1080,7 +1080,7 @@ std::complex<double> element_of(const ExprPtr& e, const Values& values,
   e->visit(
       [&](const ExprPtr& leaf) {
         if (!leaf->is<AbstractTensor>()) return;
-        for (const auto& i : leaf->as<AbstractTensor>()._slots())
+        for (const auto& i : leaf->as<AbstractTensor>()._braketaux())
           if (values.contains(std::wstring(i.label()))) free.insert(i);
       },
       /*atoms_only=*/true);

@@ -12,6 +12,7 @@
 #include <SeQuant/core/expressions/expr_algorithms.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 
@@ -90,6 +91,14 @@ class TensorCanonicalizer;
 ///
 /// Empty aux slots are not permitted.
 ///
+/// A slot can have a _variance_ (SlotVariance), which says how it transforms
+/// under a change of a basis that is not orthonormal: as the basis does
+/// (covariant) or with the inverse (contravariant). The variance is part of
+/// what a slot is, so the symmetries above permute slots together with the
+/// indices and the variances in them. It is unspecified by default, which
+/// is what tensors over orthonormal bases need. `_slots()` returns the slots
+/// with their variances.
+///
 /// \note This interface class defines a Tensor _concept_. All Tensor objects
 /// must fulfill the is_tensor trait (see below). To adapt an existing class
 /// intrusively derive it from AbstractTensor and implement all member
@@ -125,6 +134,9 @@ class AbstractTensor {
   using const_any_view_randsz =
       ranges::any_view<const Index&, ranges::category::random_access |
                                          ranges::category::sized>;
+  using const_any_slot_view_randsz =
+      ranges::any_view<IndexSlot, ranges::category::random_access |
+                                      ranges::category::sized>;
   using any_view_rand =
       ranges::any_view<Index&, ranges::category::random_access>;
   using any_view_randsz =
@@ -159,9 +171,10 @@ class AbstractTensor {
   virtual const_any_view_rand _braketaux() const {
     throw missing_instantiation_for("_braketaux");
   }
-  /// accesses all slots
-  /// @return view of a not necessarily contiguous range of Index objects
-  virtual const_any_view_rand _slots() const {
+  /// accesses all slots, whatever their types
+  /// @return view of the slots as IndexSlot objects, each of which refers to
+  /// the Index in the slot (null if the slot is empty) and converts to it
+  virtual const_any_slot_view_randsz _slots() const {
     throw missing_instantiation_for("_slots");
   }
   /// @return the number of bra slots (some may be empty, hence this is the
@@ -229,6 +242,11 @@ class AbstractTensor {
   virtual ColumnSymmetry _column_symmetry() const {
     throw missing_instantiation_for("_column_symmetry");
   }
+  /// @return the variances of the slots, i.e. how the components of the
+  /// tensor transform in them under a change of basis; unspecified unless
+  /// overridden
+  /// @sa SlotVariance
+  virtual SlotVariances _slot_variances() const { return {}; }
   virtual std::size_t _color() const {
     throw missing_instantiation_for("_color");
   }
@@ -397,9 +415,13 @@ class AbstractTensor {
 /// objects.
 /// @{
 inline auto braket(const AbstractTensor& t) { return t._braket(); }
-inline auto braketaux(const AbstractTensor& t) { return t._slots(); }
-/// @return a view of all slots
+inline auto braketaux(const AbstractTensor& t) { return t._braketaux(); }
+/// @return a view of the slots of @p t , bra then ket then aux, each an
+/// IndexSlot that refers to the Index held by @p t and converts to it
 inline auto slots(const AbstractTensor& t) { return t._slots(); }
+inline auto slot_variances(const AbstractTensor& t) {
+  return t._slot_variances();
+}
 inline auto bra_rank(const AbstractTensor& t) { return t._bra_rank(); }
 inline auto bra_net_rank(const AbstractTensor& t) { return t._bra_net_rank(); }
 inline auto ket_rank(const AbstractTensor& t) { return t._ket_rank(); }
@@ -456,8 +478,8 @@ std::weak_ordering lexicographic_compare_indices(Range1&& a, Range2&& b) {
 
 /// Lexicographically compares tensors @p a and @p b : by label (see
 /// lexicographic_compare_tensor_labels), then by bra, ket and aux ranks, then
-/// by bra, ket and aux indices, then by symmetry, braket symmetry and column
-/// symmetry
+/// by bra, ket and aux indices, then by symmetry, braket symmetry, column
+/// symmetry and slot variances
 /// @param bra a callable returning the bra indices of a tensor
 /// @param ket a callable returning the ket indices of a tensor
 /// @param aux a callable returning the aux indices of a tensor
@@ -480,7 +502,9 @@ std::weak_ordering lexicographic_compare_tensors(
   if (auto cmp = symmetry(a) <=> symmetry(b); cmp != 0) return cmp;
   if (auto cmp = braket_symmetry(a) <=> braket_symmetry(b); cmp != 0)
     return cmp;
-  return column_symmetry(a) <=> column_symmetry(b);
+  if (auto cmp = column_symmetry(a) <=> column_symmetry(b); cmp != 0)
+    return cmp;
+  return slot_variances(a) <=> slot_variances(b);
 }
 
 }  // namespace detail
@@ -488,7 +512,7 @@ std::weak_ordering lexicographic_compare_tensors(
 /// Lexicographically compares tensors @p a and @p b : by label (cardinal
 /// labels, see LexicographicCompareOptions::cardinal_tensor_labels , first),
 /// then by bra, ket and aux ranks, then by bra, ket and aux indices, then by
-/// symmetry, braket symmetry and column symmetry
+/// symmetry, braket symmetry, column symmetry and slot variances
 /// @return the order of @p a relative to @p b
 inline std::weak_ordering lexicographic_compare(
     const AbstractTensor& a, const AbstractTensor& b,
@@ -499,23 +523,41 @@ inline std::weak_ordering lexicographic_compare(
       [](const AbstractTensor& t) { return t._aux(); });
 }
 
+/// @return the LaTeX representation of @p idx as the index of a slot of
+/// variance @p variance : overlined if the slot is contravariant, underlined
+/// if covariant, as is if the variance is unspecified or the slot is empty
+inline std::wstring to_latex_in_slot(const Index& idx, SlotVariance variance) {
+  if (!idx) return io::latex::to_string(idx);
+  switch (variance) {
+    case SlotVariance::Contravariant:
+      return L"{\\overline{" + io::latex::to_string(idx) + L"}}";
+    case SlotVariance::Covariant:
+      return L"{\\underline{" + io::latex::to_string(idx) + L"}}";
+    case SlotVariance::Unspecified:
+      break;
+  }
+  return io::latex::to_string(idx);
+}
+
 /// produces LaTeX representation typeset using <a
-/// href="https://ctan.org/pkg/tensor?lang=en">tensor package</a>
+/// href="https://ctan.org/pkg/tensor?lang=en">tensor package</a>, with bra
+/// indices as subscripts and ket indices as superscripts
 
 /// @param[in] core_label the tensor core label
 /// @param[in] bra the tensor bra indices
 /// @param[in] ket the tensor ket indices
 /// @param[in] aux the tensor aux indices
-/// @param[in] bkt the typesetting convention for bra/ket (super or subscript)
+/// @param[in] variances the variances of the slots, shown as by
+/// to_latex_in_slot()
 /// @param[in] left_align if true, will typeset `bra[0]` above `ket[0]`,
 /// `bra[1]` above `ket[1]`, etc.; else will typeset `bra[-1]` above `ket[-1]`,
 /// etc.
-inline std::wstring to_latex_tensor(
-    const std::wstring& core_label, AbstractTensor::const_any_view_randsz bra,
-    AbstractTensor::const_any_view_randsz ket,
-    AbstractTensor::const_any_view_randsz aux,
-    const BraKetTypesetting bkt = BraKetTypesetting::ContraSub,
-    bool left_align = true) {
+inline std::wstring to_latex_tensor(const std::wstring& core_label,
+                                    AbstractTensor::const_any_view_randsz bra,
+                                    AbstractTensor::const_any_view_randsz ket,
+                                    AbstractTensor::const_any_view_randsz aux,
+                                    bool left_align = true,
+                                    const SlotVariances& variances = {}) {
   std::wstring result = L"{\\tensor*{" + core_label + L"}{";
 
   const auto braket_rank_max = std::max(bra.size(), ket.size());
@@ -531,19 +573,15 @@ inline std::wstring to_latex_tensor(
     auto& unpaired_indices = unpaired_type == SlotType::Bra ? bra : ket;
     for (; col != num_unpaired; ++col) {
       result += L"*^";
-      if ((bkt == BraKetTypesetting::BraSuper &&
-           unpaired_type == SlotType::Bra) ||
-          (bkt == BraKetTypesetting::KetSuper &&
-           unpaired_type == SlotType::Ket)) {
-        result += io::latex::to_string(unpaired_indices[col]);
+      if (unpaired_type == SlotType::Ket) {
+        result += to_latex_in_slot(unpaired_indices[col],
+                                   variances[unpaired_type][col]);
       } else
         result += L"{}";
       result += L"_";
-      if ((bkt == BraKetTypesetting::BraSub &&
-           unpaired_type == SlotType::Bra) ||
-          (bkt == BraKetTypesetting::KetSub &&
-           unpaired_type == SlotType::Ket)) {
-        result += io::latex::to_string(unpaired_indices[col]);
+      if (unpaired_type == SlotType::Bra) {
+        result += to_latex_in_slot(unpaired_indices[col],
+                                   variances[unpaired_type][col]);
       } else
         result += L"{}";
     }
@@ -557,13 +595,9 @@ inline std::wstring to_latex_tensor(
   const auto paired_fence = col + num_paired;
   for (; col != paired_fence; ++col, ++paired_bra, ++paired_ket) {
     result += L"*^";
-    result += (bkt == BraKetTypesetting::BraSuper)
-                  ? io::latex::to_string(bra[paired_bra])
-                  : io::latex::to_string(ket[paired_ket]);
+    result += to_latex_in_slot(ket[paired_ket], variances.ket[paired_ket]);
     result += L"_";
-    result += (bkt == BraKetTypesetting::BraSub)
-                  ? io::latex::to_string(bra[paired_bra])
-                  : io::latex::to_string(ket[paired_ket]);
+    result += to_latex_in_slot(bra[paired_bra], variances.bra[paired_bra]);
   }
 
   // loop over right-aligned unpaired slots, if left_align==true
@@ -571,19 +605,15 @@ inline std::wstring to_latex_tensor(
     auto& unpaired_indices = unpaired_type == SlotType::Bra ? bra : ket;
     for (; col != braket_rank_max; ++col) {
       result += L"*^";
-      if ((bkt == BraKetTypesetting::BraSuper &&
-           unpaired_type == SlotType::Bra) ||
-          (bkt == BraKetTypesetting::KetSuper &&
-           unpaired_type == SlotType::Ket)) {
-        result += io::latex::to_string(unpaired_indices[col]);
+      if (unpaired_type == SlotType::Ket) {
+        result += to_latex_in_slot(unpaired_indices[col],
+                                   variances[unpaired_type][col]);
       } else
         result += L"{}";
       result += L"_";
-      if ((bkt == BraKetTypesetting::BraSub &&
-           unpaired_type == SlotType::Bra) ||
-          (bkt == BraKetTypesetting::KetSub &&
-           unpaired_type == SlotType::Ket)) {
-        result += io::latex::to_string(unpaired_indices[col]);
+      if (unpaired_type == SlotType::Bra) {
+        result += to_latex_in_slot(unpaired_indices[col],
+                                   variances[unpaired_type][col]);
       } else
         result += L"{}";
     }
@@ -595,7 +625,7 @@ inline std::wstring to_latex_tensor(
     result += L"[";
     const auto aux_rank = aux.size();
     for (std::size_t i = 0; i < aux_rank; ++i) {
-      result += io::latex::to_string(aux[i]);
+      result += to_latex_in_slot(aux[i], variances.aux[i]);
       if (i + 1 < aux_rank) {
         result += L",";
       }

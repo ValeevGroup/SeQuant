@@ -73,13 +73,13 @@ void v3() {
   Index loc1(registry.retrieve(L"ĩ"), 1);
   // same space ...
   SEQUANT_ASSERT(loc1.space() == i);
-  // ... a specific basis of it, which carries its name: the name is part of
-  // the basis, as a space's label is of the space, so the registry's entry
-  // is the basis and a bare {space, instance} pair is another, unnamed one
+  // ... a specific basis of it. A basis is its space and instance; the name
+  // is how it is written, so a bare {space, instance} pair is the same basis,
+  // and an index given one holds the registry's entry, with its name
   SEQUANT_ASSERT(loc1.basis() == registry.retrieve(L"ĩ"));
-  SEQUANT_ASSERT(loc1.basis() != IndexBasis(i, 1));
-  SEQUANT_ASSERT(same_instance(loc1.basis(), IndexBasis(i, 1)));
-  SEQUANT_ASSERT(registry.resolve(IndexBasis(i, 1)) == loc1.basis());
+  SEQUANT_ASSERT(loc1.basis() == IndexBasis(i, 1));
+  SEQUANT_ASSERT(registry.resolve(IndexBasis(i, 1)).name() == L"ĩ");
+  SEQUANT_ASSERT(Index(IndexBasis(i, 1), 1) == loc1);
   // a name is not a space
   SEQUANT_ASSERT(registry.contains(L"ĩ") &&
                  registry.retrieve_space_ptr(L"ĩ") == nullptr);

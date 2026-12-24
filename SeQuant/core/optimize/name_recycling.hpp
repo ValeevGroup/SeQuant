@@ -1,6 +1,7 @@
 #ifndef SEQUANT_CORE_OPTIMIZE_NAME_RECYCLING_HPP
 #define SEQUANT_CORE_OPTIMIZE_NAME_RECYCLING_HPP
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
 #include <SeQuant/core/expr.hpp>
@@ -95,7 +96,8 @@ inline bool same_slot_groups(const Tensor &lhs, const Tensor &rhs) {
 /// @returns Whether @p lhs and @p rhs have the same block structure (ignoring
 /// their labels)
 inline bool same_block(const Tensor &lhs, const Tensor &rhs) {
-  if (!same_slot_groups(lhs, rhs) || !same_symmetries(lhs, rhs)) {
+  if (!same_slot_groups(lhs, rhs) || !same_symmetries(lhs, rhs) ||
+      lhs.slot_variances() != rhs.slot_variances()) {
     return false;
   }
 
@@ -105,8 +107,10 @@ inline bool same_block(const Tensor &lhs, const Tensor &rhs) {
   for (auto lit = lhs_slots.begin(), rit = rhs_slots.begin();
        lit != lhs_slots.end(); ++lit, ++rit) {
     SEQUANT_ASSERT(rit != rhs_slots.end());
-    if (lit->nonnull() != rit->nonnull() ||
-        (lit->nonnull() && !same_slot_type(*lit, *rit))) {
+    const Index &lidx = *lit;
+    const Index &ridx = *rit;
+    if (lidx.nonnull() != ridx.nonnull() ||
+        (lidx.nonnull() && !same_slot_type(lidx, ridx))) {
       return false;
     }
   }
@@ -144,6 +148,15 @@ inline std::optional<SlotMap> slot_map_onto(const Tensor &layout,
   container::svector<Index> candidate_slots(candidate.const_slots().begin(),
                                             candidate.const_slots().end());
 
+  auto variances_of = [](const Tensor &tensor) {
+    container::svector<SlotVariance> variances;
+    for (const IndexSlot slot : tensor.const_slots())
+      variances.push_back(slot.variance());
+    return variances;
+  };
+  const auto layout_variances = variances_of(layout);
+  const auto candidate_variances = variances_of(candidate);
+
   SlotMap slot_map(layout_slots.size());
   container::svector<bool> taken(candidate_slots.size(), false);
 
@@ -156,7 +169,8 @@ inline std::optional<SlotMap> slot_map_onto(const Tensor &layout,
     for (std::size_t k = group_begin; k < group_end; ++k) {
       bool found = false;
       for (std::size_t j = group_begin; j < group_end; ++j) {
-        if (!taken[j] && same_slot_type(layout_slots[k], candidate_slots[j])) {
+        if (!taken[j] && layout_variances[k] == candidate_variances[j] &&
+            same_slot_type(layout_slots[k], candidate_slots[j])) {
           taken[j] = true;
           slot_map[k] = j;
           found = true;
@@ -189,9 +203,30 @@ inline Tensor relabeled(const Tensor &tensor, std::wstring_view label,
                                   tensor.const_slots().end());
   SEQUANT_ASSERT(slot_map.size() == slots.size());
 
+  // the variance of a slot moves with its index
+  const SlotVariances source_variances = tensor.slot_variances();
+  auto source_variance = [&](std::size_t source) {
+    if (source < tensor.bra_rank()) return source_variances.bra[source];
+    source -= tensor.bra_rank();
+    return source < tensor.ket_rank()
+               ? source_variances.ket[source]
+               : source_variances.aux[source - tensor.ket_rank()];
+  };
+  SlotVariances variances;
   container::svector<Index> rearranged;
   rearranged.reserve(slots.size());
   for (std::size_t source : slot_map) {
+    if (const SlotVariance variance = source_variance(source);
+        variance != SlotVariance::Unspecified) {
+      const std::size_t slot = rearranged.size();
+      if (slot < tensor.bra_rank())
+        variances.bra.set(slot, variance);
+      else if (slot < tensor.bra_rank() + tensor.ket_rank())
+        variances.ket.set(slot - tensor.bra_rank(), variance);
+      else
+        variances.aux.set(slot - tensor.bra_rank() - tensor.ket_rank(),
+                          variance);
+    }
     rearranged.push_back(slots.at(source));
   }
 
@@ -205,7 +240,8 @@ inline Tensor relabeled(const Tensor &tensor, std::wstring_view label,
                 TensorSymmetries{.perm = tensor.symmetry(),
                                  .braket = tensor.braket_symmetry(),
                                  .hermiticity = tensor.hermiticity(),
-                                 .column = tensor.column_symmetry()});
+                                 .column = tensor.column_symmetry(),
+                                 .variance = variances});
 }
 
 /// @returns A copy of @p variable that is labeled @p label

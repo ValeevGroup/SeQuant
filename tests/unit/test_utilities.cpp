@@ -280,6 +280,24 @@ TEST_CASE("result_symmetrization", "[utilities]") {
           ex<Tensor>(L"Ru", bra{L"a_2", L"a_1"}, ket{L"i_2", L"i_1"});
 
   REQUIRE(result_symmetrization(result, L"Ru") == expected);
+
+  // the indices bring the variances of their slots with them
+  const SlotVarianceList xc{SlotVariance::Contravariant,
+                            SlotVariance::Covariant};
+  const SlotVarianceList cx{SlotVariance::Covariant,
+                            SlotVariance::Contravariant};
+  auto with_variances = [](const SlotVarianceList& bra_variances, auto... a) {
+    return ex<Tensor>(L"Ru", bra{a...}, ket{L"i_1", L"i_2"},
+                      TensorSymmetries{.variance = {.bra = bra_variances}});
+  };
+  REQUIRE(result_symmetrization(
+              Tensor(L"R", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"},
+                     TensorSymmetries{.variance = {.bra = xc}}),
+              L"Ru") ==
+          ex<Constant>(rational(1, 2)) * with_variances(xc, L"a_1", L"a_2") +
+              ex<Constant>(rational(1, 2)) *
+                  ex<Tensor>(L"Ru", bra{L"a_2", L"a_1"}, ket{L"i_2", L"i_1"},
+                             TensorSymmetries{.variance = {.bra = cx}}));
   REQUIRE(result_symmetrization(ResultExpr(result, ex<Constant>(0)), L"Ru") ==
           expected);
 }
@@ -670,6 +688,25 @@ TEST_CASE("utilities", "[utilities]") {
       CHECK(TensorBlockLessThanComparator{}(t(1), t(2)));
       CHECK_FALSE(TensorBlockLessThanComparator{}(t(2), t(1)));
     }
+
+    SECTION("slot variance") {
+      auto tensor = [](std::wstring_view spec) {
+        return deserialize(spec)->as<Tensor>();
+      };
+      const Tensor overlap = tensor(L"s{˅a1;˅a2}");
+      const Tensor inverse = tensor(L"s{˄a1;˄a2}");
+      const Tensor unmarked = tensor(L"s{a1;a2}");
+      const TensorBlockEqualComparator equal;
+      const TensorBlockLessThanComparator less;
+      CHECK(equal(inverse, tensor(L"s{˄a3;˄a4}")));
+      CHECK_FALSE(less(inverse, tensor(L"s{˄a3;˄a4}")));
+      for (const auto& [lhs, rhs] :
+           {std::pair{overlap, inverse}, std::pair{overlap, unmarked},
+            std::pair{inverse, unmarked}}) {
+        CHECK_FALSE(equal(lhs, rhs));
+        CHECK(less(lhs, rhs) != less(rhs, lhs));
+      }
+    }
   }
 
   SECTION("ExprMatcher") {
@@ -944,6 +981,32 @@ TEST_CASE("utilities", "[utilities]") {
     REQUIRE(std::ranges::equal(input.bra(), expected.bra()));
     REQUIRE(std::ranges::equal(input.ket(), expected.ket()));
     REQUIRE(std::ranges::equal(input.aux(), expected.aux()));
+  }
+
+  SECTION("replace keeps the slot variances of the external indices") {
+    constexpr auto C = SlotVariance::Covariant;
+    constexpr auto X = SlotVariance::Contravariant;
+    ResultExpr input(Tensor(L"R", bra{L"a_2", L"a_1"}, ket{L"i_1", L"i_2"},
+                            TensorSymmetries{.variance = {.bra = {X, C}}}),
+                     deserialize(L"t{a_1,a_2;i_1,i_2}:N-N-N"));
+    const ExprPtr target = deserialize(L"t{a_1,a_2;i_1,i_2}:N-N-N");
+    replace(
+        input,
+        ExprMatcher(*target,
+                    ExprMatcherOptions{.tensor_cmp = TensorComparison::Block}),
+        *deserialize(L"u{a_1,a_2;i_1,i_3}:N-N-N"));
+    // whatever the order of the new external indices is
+    std::size_t nchecked = 0;
+    for (const IndexSlot slot : input.slots()) {
+      if (slot.index() == Index{L"a_1"}) {
+        REQUIRE(slot.variance() == C);
+        ++nchecked;
+      } else if (slot.index() == Index{L"a_2"}) {
+        REQUIRE(slot.variance() == X);
+        ++nchecked;
+      }
+    }
+    REQUIRE(nchecked == 2);
   }
 
   SECTION("is_valid") {

@@ -1,6 +1,10 @@
+#include <SeQuant/core/attr.hpp>
+#include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/expressions/abstract_tensor.hpp>
 #include <SeQuant/core/reserved.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/expr_matcher.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -9,6 +13,7 @@
 
 #include <range/v3/algorithm/all_of.hpp>
 #include <range/v3/algorithm/contains.hpp>
+#include <range/v3/range/conversion.hpp>
 #include <range/v3/view/concat.hpp>
 #include <range/v3/view/zip.hpp>
 
@@ -19,6 +24,8 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 namespace sequant {
 
@@ -172,9 +179,9 @@ std::string toplevel_diff(const Tensor &lhs, const Tensor &rhs) {
            toUtf8(rhs.label());
   }
 
-  if (lhs.slots().size() != rhs.slots().size()) {
-    return std::to_string(lhs.slots().size()) + " indices vs. " +
-           std::to_string(rhs.slots().size()) + " indices";
+  if (lhs.num_slots() != rhs.num_slots()) {
+    return std::to_string(lhs.num_slots()) + " indices vs. " +
+           std::to_string(rhs.num_slots()) + " indices";
   }
 
   if (lhs.symmetry() != rhs.symmetry()) {
@@ -200,6 +207,10 @@ std::string toplevel_diff(const Tensor &lhs, const Tensor &rhs) {
   }
   if (lhs.aux() != rhs.aux()) {
     return "Aux indices differ: " + diff_indices(lhs.ket(), rhs.ket());
+  }
+
+  if (lhs.slot_variances() != rhs.slot_variances()) {
+    return "Slot variances differ";
   }
 
   // Really, this shouldn't produce an empty diff as the objects compare as
@@ -800,11 +811,16 @@ ExprPtr result_symmetrization(
       sym_ket.push_back(externals.ket[(i + j) % externals.ket.size()]);
     }
 
+    const SlotVariances variances =
+        ref.slot_variances_of(sym_bra, sym_ket, externals.aux);
     symmetrization +=
         rational(1, externals.bra.size()) *
         ex<Tensor>(precursor_name, bra(std::move(sym_bra)),
-                   ket(std::move(sym_ket)), aux(externals.aux), ref.symmetry(),
-                   ref.braket_symmetry(), ref.column_symmetry());
+                   ket(std::move(sym_ket)), aux(externals.aux),
+                   TensorSymmetries{.perm = ref.symmetry(),
+                                    .braket = ref.braket_symmetry(),
+                                    .column = ref.column_symmetry(),
+                                    .variance = variances});
   }
 
   return symmetrization;
@@ -875,7 +891,8 @@ ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
     auto target_slots = slots(target.expr().as<AbstractTensor>());
     auto replacement_indices = get_used_indices(replacement);
 
-    for (const auto &[i, idx] : ranges::views::enumerate(target_slots)) {
+    for (const auto &[i, slot] : ranges::views::enumerate(target_slots)) {
+      const Index &idx = slot;
       if (!idx.nonnull()) {
         continue;
       }
@@ -916,8 +933,10 @@ ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
 
               container::map<Index, Index> replacements;
               for (std::size_t i : index_mapping) {
-                if (target_slots[i] != current_slots[i]) {
-                  replacements[target_slots[i]] = current_slots[i];
+                const Index &target_idx = target_slots[i];
+                const Index &current_idx = current_slots[i];
+                if (target_idx != current_idx) {
+                  replacements[target_idx] = current_idx;
                 }
               }
 
@@ -953,6 +972,30 @@ ResultExpr &replace(ResultExpr &expr, const ExprMatcher &target,
     // TODO: Is retaining result symmetry a reasonable thing to do? Generally
     // speaking, replacements could also change the result symmetry so in
     // principle we'd need a way to deduce result symmetry.
+    // an index that is still external brings the variance of its slot; like
+    // the symmetries, the other slots keep theirs
+    SlotVariances variances;
+    if (const SlotVariances old = expr.slot_variances(); old.specified()) {
+      auto follow = [&expr](const auto &indices, SlotVarianceList kept) {
+        SlotVarianceList result;
+        std::size_t ordinal = 0;
+        for (const Index &index : indices) {
+          SlotVariance variance = kept[ordinal];
+          for (const IndexSlot slot : expr.slots())
+            if (slot.index() == index) {
+              variance = slot.variance();
+              break;
+            }
+          if (variance != SlotVariance::Unspecified)
+            result.set(ordinal, variance);
+          ++ordinal;
+        }
+        return result;
+      };
+      variances = {.bra = follow(externals.bra, old.bra),
+                   .ket = follow(externals.ket, old.ket),
+                   .aux = follow(externals.aux, old.aux)};
+    }
     expr =
         ResultExpr(bra(std::move(externals.bra)), ket(std::move(externals.ket)),
                    aux(std::move(externals.aux)), expr.symmetry(),
@@ -960,9 +1003,133 @@ ResultExpr &replace(ResultExpr &expr, const ExprMatcher &target,
                    expr.has_label() ? std::optional<std::wstring>(expr.label())
                                     : std::nullopt,
                    std::move(expr.expression()));
+    expr.set_slot_variances(variances);
   }
 
   return expr;
+}
+
+namespace {
+
+/// a slot that holds an index that is not summed over
+struct OpenSlot {
+  SlotVariance variance;
+  /// the SlotType of the slot; the union of those of the summands of a Sum
+  std::underlying_type_t<SlotType> types;
+};
+
+/// the slots that hold each index that is not summed over
+using OpenSlots = container::map<Index, container::svector<OpenSlot, 2>>;
+
+/// @return true if the sum over an index of @p field in slots @p a and @p b
+/// does not depend on the basis: the slots have opposite variances and,
+/// unless the field is real, one is a bra slot and the other is a ket slot,
+/// so that one of the two transforms as the complex conjugate of the other.
+/// An aux slot is array-like and does not tell whether it is conjugated, so
+/// a pair with one is only held to the variances
+bool invariant_sum(const OpenSlot &a, const OpenSlot &b, Field field) {
+  if (a.variance == SlotVariance::Unspecified ||
+      b.variance != opposite(a.variance))
+    return false;
+  using types_t = std::underlying_type_t<SlotType>;
+  const auto bra = static_cast<types_t>(SlotType::Bra),
+             ket = static_cast<types_t>(SlotType::Ket),
+             aux = static_cast<types_t>(SlotType::Aux);
+  if (field == Field::Real || ((a.types | b.types) & aux)) return true;
+  return (a.types == bra && b.types == ket) ||
+         (a.types == ket && b.types == bra);
+}
+
+/// @return the slots of the indices that @p expr does not sum over; the bases
+/// of the indices that it sums over slots whose sum depends on the basis
+/// (see invariant_sum()) are added to @p bases
+OpenSlots collect_bases_orthonormal_for_covariance(
+    const ExprPtr &expr, const container::set<Index> &external_indices,
+    container::set<IndexBasis> &bases) {
+  OpenSlots open;
+  if (!expr) return open;
+  if (expr->is<Sum>()) {
+    // the summands have the same open indices; a slot whose variance differs
+    // between them counts as one without a variance, and one whose type
+    // differs as one of each of the types
+    bool first = true;
+    for (const ExprPtr &summand : expr->as<Sum>()) {
+      auto summand_open = collect_bases_orthonormal_for_covariance(
+          summand, external_indices, bases);
+      if (std::exchange(first, false)) {
+        open = std::move(summand_open);
+        continue;
+      }
+      for (auto &[idx, slots] : summand_open) {
+        auto [it, inserted] = open.try_emplace(idx, slots);
+        if (inserted) continue;
+        auto &merged = it->second;
+        if (merged.size() != slots.size()) {
+          merged.assign(std::max(merged.size(), slots.size()),
+                        OpenSlot{SlotVariance::Unspecified, 0});
+          continue;
+        }
+        for (std::size_t s = 0; s != slots.size(); ++s) {
+          if (merged[s].variance != slots[s].variance)
+            merged[s].variance = SlotVariance::Unspecified;
+          merged[s].types |= slots[s].types;
+        }
+      }
+    }
+  } else if (expr->is<Product>()) {
+    for (const ExprPtr &factor : expr->as<Product>())
+      for (auto &[idx, slots] : collect_bases_orthonormal_for_covariance(
+               factor, external_indices, bases)) {
+        auto &all = open[idx];
+        all.insert(all.end(), slots.begin(), slots.end());
+      }
+  } else if (const auto *tensor =
+                 dynamic_cast<const AbstractTensor *>(expr.get())) {
+    if (reserved::is_symmetrizer_label(tensor->_label())) return open;
+    const SlotVariances variances = tensor->_slot_variances();
+    auto add = [&](auto &&indices, SlotVarianceList list, SlotType type) {
+      std::size_t slot = 0;
+      for (const Index &idx : indices) {
+        if (idx.nonnull())
+          open[idx].push_back(
+              {list[slot],
+               static_cast<std::underlying_type_t<SlotType>>(type)});
+        ++slot;
+      }
+    };
+    add(tensor->_bra(), variances.bra, SlotType::Bra);
+    add(tensor->_ket(), variances.ket, SlotType::Ket);
+    add(tensor->_aux(), variances.aux, SlotType::Aux);
+  }
+  // an index in more than one slot is summed over, unless it is external
+  for (auto it = open.begin(); it != open.end();) {
+    const auto &slots = it->second;
+    if (slots.size() < 2 || external_indices.contains(it->first)) {
+      ++it;
+      continue;
+    }
+    const IndexBasis basis = it->first.basis();
+    if (slots.size() != 2 || !invariant_sum(slots[0], slots[1], basis.field()))
+      bases.insert(basis);
+    it = open.erase(it);
+  }
+  return open;
+}
+
+}  // namespace
+
+container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
+    const ExprPtr &expr, const container::set<Index> &external_indices) {
+  container::set<IndexBasis> bases;
+  collect_bases_orthonormal_for_covariance(expr, external_indices, bases);
+  return bases;
+}
+
+container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
+    const ResultExpr &result) {
+  return extract_bases_orthonormal_for_covariance(
+      result.expression(),
+      result.indices() | ranges::to<container::set<Index>>());
 }
 
 }  // namespace sequant

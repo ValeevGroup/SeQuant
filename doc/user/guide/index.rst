@@ -9,6 +9,7 @@ with :doc:`Getting started </user/getting_started/index>` instead; come back her
    :maxdepth: 2
 
    expressions
+   tensors
    context
    operator
    cc

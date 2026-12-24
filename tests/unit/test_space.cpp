@@ -163,8 +163,10 @@ TEST_CASE("index_space", "[elements]") {
     CHECK(ibr->retrieve_ptr(L"ζ") == nullptr);
     const IndexBasis got =
         ibr->retrieve(L"μ̃_3");  // an Index label reduces to its base key
-    CHECK(got == IndexBasis(a, 2147483647, L"μ̃"));  // the name is identity,
-    CHECK(got != pao);                              // the unnamed pair is not
+    // the name is not part of the identity
+    CHECK(got == IndexBasis(a, 2147483647));
+    CHECK(got.name() == L"μ̃");
+    CHECK(got == pao);
     CHECK(same_instance(got, pao));
     CHECK(got.extent() == 120);  // the entry carries the metadata
     CHECK(got.space().dimension() == a.dimension());
@@ -662,7 +664,8 @@ TEST_CASE("index_space", "[elements]") {
           nullptr);  // a name is not a space
     const IndexBasis ao = ibr->retrieve(L"μ");
     const auto p = ibr->retrieve_space(L"p");
-    CHECK(ao == IndexBasis(p, mbpt::default_ao_basis_instance, L"μ"));
+    CHECK(ao == IndexBasis(p, mbpt::default_ao_basis_instance));
+    CHECK(ao.name() == L"μ");
     CHECK(ao.space() == p);
     CHECK(ao.metric() == IndexBasisMetric::General);
     CHECK(ao.extent() == p.dimension());
@@ -671,7 +674,12 @@ TEST_CASE("index_space", "[elements]") {
     // ordering: after every other basis of p
     CHECK((IndexBasis{p} < ao && IndexBasis{p, 0} < ao &&
            IndexBasis{p, 10} < ao));
-    CHECK(Index(ibr->retrieve_space(L"i"), 1) < Index(ao, 1));
+    {
+      auto ctx = set_scoped_default_context(
+          Context({.index_basis_registry_shared_ptr = ibr,
+                   .vacuum = Vacuum::SingleProduct}));
+      CHECK(Index(ibr->retrieve_space(L"i"), 1) < Index(ao, 1));
+    }
 
     // with a CABS the OBS AOs span the complete space less it: p, not κ
     auto f12 = sequant::mbpt::make_F12_sr_spaces();
@@ -716,12 +724,43 @@ TEST_CASE("index_space", "[elements]") {
     CHECK(vbs->retrieve(L"μ").space() == vbs->retrieve_space(L"m"));
     CHECK(vbs->retrieve(L"Α").space() == vbs->retrieve_space(L"e"));
     CHECK(vbs->retrieve(L"Γ").space() == vbs->retrieve_space(L"p"));
+    // each is an instance of its own, so μ and Α are not the parts of Γ in
+    // m and e
+    CHECK(vbs->retrieve(L"μ").basis_instance() ==
+          mbpt::default_ao_basis_instance);
+    CHECK(vbs->retrieve(L"Α").basis_instance() ==
+          mbpt::default_ao_basis_instance - 1);
+    CHECK(vbs->retrieve(L"Γ").basis_instance() ==
+          mbpt::default_ao_basis_instance - 2);
+    CHECK(vbs->is_unregistered_part(IndexBasis{
+        vbs->retrieve_space(L"m"), vbs->retrieve(L"Γ").basis_instance()}));
     auto abs = sequant::mbpt::make_F12_sr_spaces();
     REQUIRE_NOTHROW(mbpt::add_ao_basis(abs, mbpt::Spin::any, /*vbs=*/false,
                                        /*abs=*/true));
     CHECK(abs->retrieve(L"μ").space() == abs->retrieve_space(L"p"));
     CHECK(abs->retrieve(L"σ").space() == abs->retrieve_space(L"α'"));
     CHECK(abs->retrieve(L"ρ").space() == abs->retrieve_space(L"κ"));
+    for (const auto* part : {L"p", L"α'"}) {
+      CAPTURE(part);
+      CHECK(abs->is_unregistered_part(IndexBasis{
+          abs->retrieve_space(part), abs->retrieve(L"ρ").basis_instance()}));
+    }
+    // no room below the instance for the other bases
+    auto low = sequant::mbpt::make_F12_sr_spaces();
+    CHECK_THROWS_WITH(
+        mbpt::add_ao_basis(
+            low, mbpt::Spin::any, false, true,
+            std::numeric_limits<IndexBasis::instance_type>::min() + 1),
+        Catch::Matchers::ContainsSubstring("leaves no room"));
+    CHECK_FALSE(low->contains(L"μ"));
+    // nor may a counted-down instance be one that is named over a space
+    // which includes, or is included in, that of the AO basis
+    auto part = sequant::mbpt::make_F12_sr_spaces();
+    part->add(L"ν", L"a", mbpt::default_ao_basis_instance - 2);  // ρ's
+    CHECK_THROWS_WITH(
+        mbpt::add_ao_basis(part, mbpt::Spin::any, false, true),
+        Catch::Matchers::ContainsSubstring("is included in the space κ"));
+    CHECK_FALSE(part->contains(L"μ"));
     // ... but no m + α', which ρ spans with both, and a failure registers
     // nothing
     auto both = sequant::mbpt::make_F12_sr_spaces();
@@ -742,7 +781,8 @@ TEST_CASE("index_space", "[elements]") {
     REQUIRE(ibr->contains(L"μ̃"));
     CHECK(std::as_const(*ibr).retrieve_space_ptr(L"μ̃") == nullptr);
     const IndexBasis pao = ibr->retrieve(L"μ̃");
-    CHECK(pao == IndexBasis(uocc, mbpt::default_pao_basis_instance, L"μ̃"));
+    CHECK(pao == IndexBasis(uocc, mbpt::default_pao_basis_instance));
+    CHECK(pao.name() == L"μ̃");
     CHECK(
         same_instance(pao, IndexBasis{uocc, mbpt::default_pao_basis_instance}));
     CHECK(mbpt::default_pao_basis_instance ==
@@ -827,6 +867,22 @@ TEST_CASE("index_space", "[elements]") {
                       Catch::Matchers::ContainsSubstring("κ"));
     CHECK_FALSE(mu_follows->contains(L"μ̃"));
     CHECK_FALSE(mu_follows->contains(L"μ̃↑"));
+    // in a multireference convention the particle space includes the active
+    // orbitals, which the reference occupies and the PAOs have projected out
+    for (auto mr : {sequant::mbpt::make_mr_spaces(),
+                    sequant::mbpt::make_min_mr_spaces()}) {
+      REQUIRE_NOTHROW(mbpt::add_pao_basis(mr, mbpt::Spin::any));
+      CHECK(mr->retrieve(L"μ̃").space() == mr->retrieve_space(L"a"));
+      CHECK(mr->retrieve(L"μ̃↑").space() == mr->retrieve_space(L"a↑"));
+      CHECK(mr->retrieve(L"μ̃↓").space() == mr->retrieve_space(L"a↓"));
+    }
+    // ... which leaves nothing if the reference occupies all of it
+    auto all_occ = sequant::mbpt::make_min_sr_spaces();
+    all_occ->reference_occupied_space(L"a");
+    CHECK_THROWS_WITH(
+        mbpt::add_pao_basis(all_occ, mbpt::Spin::any),
+        Catch::Matchers::ContainsSubstring("occupies all of the particle"));
+    CHECK_FALSE(all_occ->contains(L"μ̃"));
     // ... and the PAO bases cannot take the label of the basis they follow
     auto mu_label = sequant::mbpt::make_min_sr_spaces();
     CHECK_THROWS_WITH(
@@ -836,9 +892,29 @@ TEST_CASE("index_space", "[elements]") {
     // ordering: after every basis of a (I2), between i and Κ as before
     CHECK((IndexBasis{uocc} < pao && IndexBasis{uocc, 0} < pao &&
            IndexBasis{uocc, 10} < pao));
-    CHECK(Index(ibr->retrieve_space(L"i"), 1) < Index(pao, 1));
+    {
+      auto ctx = set_scoped_default_context(
+          Context({.index_basis_registry_shared_ptr = ibr,
+                   .vacuum = Vacuum::SingleProduct}));
+      CHECK(Index(ibr->retrieve_space(L"i"), 1) < Index(pao, 1));
+    }
     // the label is taken
     CHECK_THROWS(mbpt::add_pao_basis(ibr, mbpt::Spin::any));
+    // the PAOs are not the part of the AO basis in the particle space: its
+    // instance is rejected, whether μ is registered already or not
+    for (const bool with_mu : {true, false}) {
+      CAPTURE(with_mu);
+      auto at_ao = sequant::mbpt::make_min_sr_spaces();
+      if (with_mu) mbpt::add_ao_basis(at_ao, mbpt::Spin::any);
+      CHECK_THROWS_WITH(
+          mbpt::add_pao_basis(at_ao, mbpt::Spin::any,
+                              {.instance = mbpt::default_ao_basis_instance}),
+          Catch::Matchers::ContainsSubstring(
+              with_mu ? "one would be a part of the other"
+                      : "is that of the AO basis"));
+      CHECK(at_ao->contains(L"μ") == with_mu);
+      CHECK_FALSE(at_ao->contains(L"μ̃"));
+    }
     // the deprecated spelling registers the same entry
     SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
     auto ibr2 = sequant::mbpt::make_min_sr_spaces();
@@ -1014,17 +1090,20 @@ TEST_CASE("index_space", "[elements]") {
     // then the metadata by name
     ibr.add(L"μ̃", L"a", 1, {.metric = IndexBasisMetric::General});
     const IndexBasis pao = ibr.retrieve(L"μ̃");
-    CHECK(pao == IndexBasis(a, 1, L"μ̃"));
+    CHECK(pao == IndexBasis(a, 1));
+    CHECK(pao.name() == L"μ̃");
     CHECK(pao.metric() == IndexBasisMetric::General);
     CHECK_FALSE(pao.own_extent());  // follows the space
     CHECK_FALSE(pao.own_field());
     ibr.add("ν̃", a, 2, {.extent = 120, .field = Field::Real});
-    CHECK(ibr.retrieve(L"ν̃") == IndexBasis(a, 2, L"ν̃"));
+    CHECK(ibr.retrieve(L"ν̃") == IndexBasis(a, 2));
+    CHECK(ibr.retrieve(L"ν̃").name() == L"ν̃");
     CHECK(ibr.retrieve(L"ν̃").own_extent() == 120);
     CHECK(ibr.retrieve(L"ν̃").metric() == IndexBasisMetric::Unit);
     CHECK(ibr.retrieve(L"ν̃").own_field() == Field::Real);
     ibr.add("ã", "a", 3);  // no spec: the space's own basis up to a rotation
-    CHECK(ibr.retrieve(L"ã") == IndexBasis(a, 3, L"ã"));
+    CHECK(ibr.retrieve(L"ã") == IndexBasis(a, 3));
+    CHECK(ibr.retrieve(L"ã").name() == L"ã");
     CHECK(ibr.retrieve(L"ã").extent() == a.dimension());
     CHECK(ibr.retrieve(L"ã").metric() == IndexBasisMetric::Unit);
     CHECK(ibr.retrieve(L"ã").field() == a.field());
