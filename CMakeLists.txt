@@ -585,8 +585,6 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/fusion/sum_pool.hpp
         SeQuant/core/optimize/name_recycling.hpp
         SeQuant/core/optimize/options.hpp
-        SeQuant/core/optimize/permuted_factoring.cpp
-        SeQuant/core/optimize/permuted_factoring.hpp
         SeQuant/core/optimize/saturating_uint128.hpp
         SeQuant/core/optimize/optimize.cpp
         SeQuant/core/optimize/optimize.hpp

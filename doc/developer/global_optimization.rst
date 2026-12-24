@@ -158,12 +158,11 @@ all the terms that have a net for each of them, which is expensive for large exp
 Alternatives and fusion
 -----------------------
 
-*Finding groups* (``find_permuted_term_groups``, ``optimize/permuted_factoring.hpp``): for every sum, the summands that are flat products of tensors are
-examined (a summand that was factorized already enters in its flat form). Every tensor of such a product is a candidate: the product of the remaining
-factors is canonicalized as a tensor network (``TensorNetworkV3``) and hashed together with a key built from the candidate's label and the external indices; candidates whose
-remainders are isomorphic (checked, not only hashed) form a group. A tensor with bra-ket symmetry may enter with bra and ket exchanged. The
-summands of a group are expressed with the indices of the first one, the sum of the tensors is formed and checked for validity (slots, bra-ket symmetry;
-groups that fail are dropped), and groups are disjoint (a summand is in at most one). The result is the group's terms and the fused product ``R (T[p1] + T[p2] + ...)``.
+*Candidates* (``fusion_candidates``, ``optimize/fusion/candidates.cpp``): for every sum, each split of a summand into two operands (only single
+tensors and their complements beyond ``max_factors`` tensors) is one edge of a :doc:`fusion graph <fusion>` with operands that are unordered sets of
+tensors. A vertex with several summands is a common factor, and yields one alternative: the factor times the sum of the residuals. The most
+promising vertices come first, ranked by the number of summands and the size of the contraction saved, and a summand takes part in at most
+``max_per_term`` of them.
 
 *Alternatives*: the collector adds the replacement of every alternative as an extra summand child of the sum. The terms of the replacement, including
 those of the sums inside it, need the alternative and start inactive (``flat_saved`` set, ``flat`` null); the terms of the replaced summands are
@@ -179,7 +178,12 @@ to the total from the current selection (``charge_sums``), in ``SearchState`` as
 
 *Alternative move*: the alternative is selected (giving up the selected ones in conflict) or given up; the affected terms that are no longer
 active are released, those that become active are optimized and claimed. Terms that relied on released nodes are repaired. The move is kept only
-if the total dropped; otherwise everything is restored (terms and usage) from the journal.
+if the total dropped; otherwise everything is restored (terms and usage) from the journal. A move re-prices only the variable sums that its
+alternatives can change (``Alternative::charges``).
+
+*Stages*: a greedy search that selects a large fusion early can end up worse than without it. The alternatives that only add one tensor in
+different index orders, and those of ``rewrite_sum``, are ``primary``. Coordinate descent and progressive freezing run with these alone until
+nothing changes, then with all of them; the best state seen is kept, so the second stage cannot lose what the first one found.
 
 The journal
 -----------
@@ -197,7 +201,8 @@ own). In every round the open term with the highest ``base`` (first on ties) is 
 (at most ``max_candidates``), the optimum with that net forced, if it costs the same as the optimum and has a different set of nodes. If there is more
 than one candidate, each is evaluated by temporarily making its nodes available and summing, over the open terms that share one of its nets, the
 reduction of their ``base``; the candidate with the largest reduction (the optimum on ties) is fixed (``claim``). ``base`` of the affected open terms is recomputed.
-The alternative moves run afterwards until none is accepted. The result is compared with the stage-1 state and the better one is kept.
+The alternative moves run afterwards until none is accepted,
+in the two stages described above. The result is compared with the stage-1 state and the better one is kept.
 
 Genetic algorithm
 -----------------

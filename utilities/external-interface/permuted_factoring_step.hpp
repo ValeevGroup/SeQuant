@@ -14,7 +14,9 @@
 namespace sequant::util::extint {
 
 /// Replaces groups of terms that only differ in the index order of one tensor
-/// by a product with a sum of the permuted tensors (see factor_permuted_terms)
+/// by a product with a sum of the permuted tensors,
+/// `c1 R T[p1] + c2 R T[p2] -> R (c1 T[p1] + c2 T[p2])` (see
+/// opt::fusion_candidates)
 class PermutedFactoringStep
     : public OneByOneProcessingStep<ExpressionData, true,
                                     InputAccess::WorkingCopy> {

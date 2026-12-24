@@ -958,7 +958,7 @@ labels given in :code:`index_spaces`:
      - true
      - No
 
-With :code:`fuse_terms` the optimizer treats the fusion that :ref:`factor_permuted_terms <external_interface_factor_permuted_terms>`
+With :code:`fuse_terms` the optimizer treats fusions like the ones :ref:`factor_permuted_terms <external_interface_factor_permuted_terms>`
 performs as an alternative of the terms it replaces: after each sweep it fuses or splits one group at a time and keeps the change only if the total cost
 decreases. Unlike running that step beforehand, this keeps terms apart whose products with the individual tensors are needed elsewhere.
 

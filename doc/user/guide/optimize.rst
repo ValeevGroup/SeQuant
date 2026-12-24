@@ -192,32 +192,39 @@ bytes (4.6 million candidates of 90 000 summands: under 2 GB on top of what the 
 
 .. _optimize-global-fusion:
 
-Fusing permuted terms
-~~~~~~~~~~~~~~~~~~~~~
+Fusing terms
+~~~~~~~~~~~~
 
-Summands that are the same product except that one tensor appears in different index orders can be written as one product with a sum as a factor,
+Summands with a common factor can be written as one product with a sum as a factor,
 
 .. math::
 
-   R\,T[p_1] + R\,T[p_2] \;\to\; R\,\bigl(T[p_1] + T[p_2]\bigr),
+   F\,R_1 + F\,R_2 \;\to\; F\,\bigl(R_1 + R_2\bigr),
 
-which replaces one contraction by a (much cheaper) addition. Whether this pays off depends on the rest of the expressions: the fused term cannot use
-a product of ``R`` with the individual ``T[p]`` that another summand computes, so fusing can make the total more expensive. With
-``GlobalOptimizationOptions::fuse_permuted_terms`` the optimizer therefore treats the fusion as an alternative of the summands it replaces: after each
-sweep, one group of summands at a time is fused (or split again) and the change is kept if the total cost drops. This is why fusion belongs into
-the global optimization rather than being done beforehand. The groups can be listed with :func:`sequant::find_permuted_term_groups`; the
-function :func:`sequant::factor_permuted_terms` fuses all of them unconditionally.
+which replaces a contraction by a (much cheaper) addition. Whether this pays off depends on the rest of the expressions: the fused term cannot use
+a product of parts of ``F`` with parts of the individual ``R`` that another summand computes, so fusing can make the total more expensive. With
+``GlobalOptimizationOptions::fuse`` the optimizer therefore treats every fusion as an alternative of the summands it replaces and keeps it only if
+the total cost drops.
 
-Fusion is enabled with ``GlobalOptimizationOptions::fuse_permuted_terms`` and decided by the mode that is used:
+The alternatives come from :func:`sequant::opt::fusion_candidates`, which looks for common factors irrespective of the order in which the summands
+are contracted: every way to split a summand into two operands counts. This differs from :func:`sequant::opt::fuse` (see :doc:`fusion`), which
+keeps the contraction order. For every summand only the most promising alternatives are kept (``FusionCandidateOptions::max_per_term``, 4);
+for other settings, pass the function as ``rewrite_sum`` (below) with options of your choice and leave ``fuse`` off.
 
-- ``CoordinateDescent`` fuses or splits one group at a time after each sweep, as described above (with annealing as well; fusion moves are only
-  kept if the total cost drops).
-- ``Genetic`` starts from a ``CoordinateDescent`` result that includes the fusion moves and has one more gene for every group (fused or not).
-  Mutation flips it and crossover inherits it like the choice of a factorization; the terms of the side that is not selected do not contribute to the
-  cost of a state.
-- ``ProgressiveFreeze`` freezes the factorizations of the terms first (the terms of the groups unfused), and then makes the fusion moves one
-  group at a time until none lowers the total cost any more. Fusion is therefore decided given the frozen factorizations of the other terms
-  (the terms a move touches are re-optimized), not as part of the freezing order.
+The search is greedy, so it works in two stages: it first settles the sums of one tensor in different index orders, then opens up all
+alternatives. In each stage:
+
+- ``CoordinateDescent`` selects or gives up one alternative at a time after each sweep (with annealing as well; these moves are only kept if the
+  total cost drops).
+- ``Genetic`` starts from the results of the other methods and has one more gene for every alternative (selected or not). Mutation flips it and
+  crossover inherits it like the choice of a factorization; the terms of the side that is not selected do not contribute to the cost of a state.
+  It has no stages.
+- ``ProgressiveFreeze`` freezes the factorizations of the terms first (without any alternative), and then selects one alternative at a time
+  until none lowers the total cost any more. Alternatives are therefore decided given the frozen factorizations of the other terms (the terms a
+  move touches are re-optimized), not as part of the freezing order.
+
+The number of alternatives grows with the number of terms, and every one of them is tried in every sweep, which makes fusion by far the most
+expensive part of the optimization of large expressions.
 
 Forming the sum is not a contraction, so it is charged separately, with the same roofline cost as contractions (see
 :ref:`cost-model-roofline`): it takes :math:`\mathrm{size}(S)\cdot n_{\mathrm{summands}}` additions and moves
@@ -238,8 +245,7 @@ Other alternatives for the summands
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Fusion is one built-in way of writing several summands as one product. ``GlobalOptimizationOptions::rewrite_sum``
-(:type:`sequant::opt::SumRewriter`) adds further ones, such as taking out a common factor, :math:`A B + A C \to A (B + C)`. SeQuant does not
-provide such a factorization itself. The function is called for every sum, including those inside the replacements it proposes, and returns any
+(:type:`sequant::opt::SumRewriter`) adds further ones. The function is called for every sum, including those inside the replacements it proposes, and returns any
 number of :class:`sequant::opt::SumAlternative`: the positions of the summands to replace and the product that replaces them. It may propose
 alternatives that overlap; of those that replace the same summand at most one is selected. The optimization methods decide about them as about
 fusion, and the result contains the replacements that lower the total cost.

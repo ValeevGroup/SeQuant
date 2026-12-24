@@ -4,18 +4,20 @@
 
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/serialization/serialization.hpp>
+#include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
-#include <SeQuant/core/optimize/permuted_factoring.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace sequant::util::extint {
 
@@ -31,6 +33,50 @@ bool equivalent(const ExprPtr &lhs, const ExprPtr &rhs) {
   simplify(diff);
   return (diff->is<Constant>() && diff->as<Constant>().value() == 0) ||
          (diff->is<Sum>() && diff->as<Sum>().size() == 0);
+}
+
+/// How many terms were combined into how many products
+struct Factored {
+  std::size_t groups = 0, terms = 0, largest = 0;
+};
+
+/// Combines the terms of @p result that only differ in the index order of one
+/// tensor, taking the largest groups first
+/// @param accept is asked whether a product that would replace a group will do
+/// @returns the new right-hand side, or the old one if there is no group
+ExprPtr factor_permuted_terms(
+    const ResultExpr &result, Factored &stats,
+    const std::function<bool(const ExprPtr &)> &accept) {
+  const ExprPtr &expr = result.expression();
+  IndexSet externals;
+  for (const auto *group : {&result.bra(), &result.ket()})
+    externals.insert(group->begin(), group->end());
+  externals.insert(result.aux().begin(), result.aux().end());
+  const std::vector<opt::SumAlternative> found = opt::fusion_candidates(
+      expr, externals, {.max_per_term = 0, .permutations_only = true});
+  if (found.empty()) return expr;
+
+  const Sum &sum = expr->as<Sum>();
+  std::vector<bool> used(sum.size(), false);
+  std::vector<ExprPtr> products;
+  for (const opt::SumAlternative &group : found) {
+    if (std::ranges::any_of(group.summands,
+                            [&](std::size_t t) { return used[t]; }) ||
+        (accept && !accept(group.replacement)))
+      continue;
+    for (std::size_t t : group.summands) used[t] = true;
+    products.push_back(group.replacement);
+    ++stats.groups;
+    stats.terms += group.summands.size();
+    stats.largest = std::max(stats.largest, group.summands.size());
+  }
+  if (products.empty()) return expr;
+
+  std::vector<ExprPtr> summands;
+  for (std::size_t t = 0; t < sum.size(); ++t)
+    if (!used[t]) summands.push_back(sum.summand(t));
+  summands.insert(summands.end(), products.begin(), products.end());
+  return ex<Sum>(summands.begin(), summands.end());
 }
 
 }  // namespace
@@ -94,18 +140,17 @@ std::size_t PermutedFactoringStep::process(std::string_view id_prefix,
       }
     };
 
-    PermutedFactoringStats stats;
+    Factored stats;
     const ExprPtr original = result.expression();
     ExprPtr factored = factor_permuted_terms(
-        original, &stats,
+        result, stats,
         check_optimizable_ ? optimizable
                            : std::function<bool(const ExprPtr &)>{});
     if (report_) {
       std::cerr << "[" << id_prefix << "] " << toUtf8(result.label()) << ": "
-                << stats.groups << " groups, " << stats.terms_merged << " of "
+                << stats.groups << " groups, " << stats.terms << " of "
                 << (original->is<Sum>() ? original->as<Sum>().size() : 1)
-                << " terms merged (max group size " << stats.max_group_size
-                << ")\n";
+                << " terms merged (max group size " << stats.largest << ")\n";
     }
     if (stats.groups == 0) {
       continue;
