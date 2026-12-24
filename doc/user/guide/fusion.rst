@@ -64,6 +64,10 @@ A factor is only taken out if forming the sum is paid back. This requires the in
 large compared to :math:`\beta`; with small model spaces nothing may be fused, as in the first three examples, which
 lower it.
 
+By default a factor is taken out only if that pays off right away. This misses a product of sums, such as
+:math:`(A + D)(B + C)`, if none of its sides pays off on its own, which happens with small model spaces. Set
+``FusionOptions::lookahead`` to 1 to also find these, at about twice the run time; see :doc:`/developer/fusion`.
+
 For CSV/PNO composite indices :member:`sequant::opt::FusionOptions::inner_pow` has to be set, see
 :member:`sequant::OptimizeOptions::inner_pow`.
 

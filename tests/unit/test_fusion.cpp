@@ -52,6 +52,18 @@ opt::FusionStats check(std::wstring_view input) {
   REQUIRE(dummies_are_distinct(fused));
   REQUIRE(stats.cost_after >= 0);
   REQUIRE(stats.cost_after <= stats.cost_before);
+  // looking ahead keeps the value and does not do worse
+  for (std::size_t lookahead : {1, 2}) {
+    opt::FusionStats ahead;
+    const ExprPtr result = opt::fuse(
+        expr,
+        {.roofline = {.flops_per_element_access = 1}, .lookahead = lookahead},
+        &ahead);
+    CAPTURE(lookahead, toUtf8(serialize(result)));
+    REQUIRE(equal_after_expansion(expr, result));
+    REQUIRE(dummies_are_distinct(result));
+    REQUIRE(ahead.cost_after <= stats.cost_after * (1 + 1e-12));
+  }
   return stats;
 }
 
@@ -202,6 +214,54 @@ TEST_CASE("fusion", "[optimize][fusion]") {
                                 L"+ A{i1;a1} D{a1;a2} + A{i1;a1} E{a1;a2}"),
                     options, &stats);
     REQUIRE(stats.terms_fused == 4);
+  }
+
+  SECTION("look-ahead finds a product of sums") {
+    // with 3x3 matrices neither A (B + C) nor (A + D) B pays off, but
+    // (A + D) (B + C) does
+    opt::FusionOptions options{.roofline = {.flops_per_element_access = 1}};
+    options.idx_to_extent = [](const Index &) -> std::size_t { return 3; };
+    const ExprPtr expr = deserialize(
+        L"A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2} "
+        L"+ D{i1;a1} B{a1;i2} + D{i1;a1} C{a1;i2}");
+    opt::FusionStats stats;
+    (void)opt::fuse(expr, options, &stats);
+    REQUIRE(stats.groups == 0);
+    options.lookahead = 1;
+    const ExprPtr fused = opt::fuse(expr, options, &stats);
+    REQUIRE(equal_after_expansion(expr, fused));
+    REQUIRE(fused->is<Product>());
+    REQUIRE(stats.cost_after < stats.cost_before);
+  }
+
+  SECTION("look-ahead does not depend on which choice formed a sum first") {
+    opt::FusionOptions options;
+    options.idx_to_extent = [](const Index &i) -> std::size_t {
+      return i.space().base_key() == L"i" ? 5 : 2;
+    };
+    const ExprPtr expr = deserialize(
+        L"(A1{i1;a4} B0{a4;a6}) F0{a6;i2} + A0{i1;a1} (B0{a1;a7} F0{a7;i2}) "
+        L"- 2 A0{i1;a4} (B0{a4;a1} F0{a1;i2}) "
+        L"- (A1{i1;a6} B0{a6;a3}) F0{a3;i2} "
+        L"- 2 A1{i1;a3} (B0{a3;a7} F0{a7;i2}) "
+        L"- A1{i1;a7} (B1{a7;a6} F1{a6;i2}) "
+        L"+ (A1{i1;a3} B0{a3;a7}) F0{a7;i2} "
+        L"- 2 (A0{i1;a6} B0{a6;a5}) F0{a5;i2} "
+        L"- A0{i1;a3} (B1{a3;a1} F1{a1;i2}) "
+        L"+ A0{i1;a2} (B0{a2;a6} F0{a6;i2}) "
+        L"+ (A1{i1;a1} B0{a1;a6}) F0{a6;i2} "
+        L"+ 2 A0{i1;a6} (B0{a6;a3} F0{a3;i2}) "
+        L"+ 2 A0{i1;a3} (B1{a3;a6} F1{a6;i2})");
+    double previous = 0;
+    for (std::size_t lookahead : {0, 1, 2}) {
+      options.lookahead = lookahead;
+      opt::FusionStats stats;
+      const ExprPtr fused = opt::fuse(expr, options, &stats);
+      CAPTURE(lookahead);
+      REQUIRE(equal_after_expansion(expr, fused));
+      if (lookahead > 0) REQUIRE(stats.cost_after <= previous);
+      previous = stats.cost_after;
+    }
   }
 
   SECTION("a product of sums") {

@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <map>
+#include <numeric>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -113,6 +115,10 @@ struct Solved {
   /// parallel to terms: the summand the term is, if it is one of the input
   std::vector<ExprPtr> originals;
   bool fused = false;
+  /// the number of factors taken out, of terms they were taken out of, and
+  /// what that changes the cost by
+  std::size_t groups = 0, terms_fused = 0;
+  double change = 0;
 };
 
 class Fuser {
@@ -141,8 +147,10 @@ class Fuser {
     }
     stats_.cost_after = stats_.cost_before;
     const Solved result =
-        solve(std::move(input), externals_, /*top_level=*/true);
+        solve(std::move(input), externals_, options_.lookahead,
+              /*top_level=*/true);
     if (!result.fused) return nullptr;
+    count(result);
     IndexSet taken;
     return express(result, taken);
   }
@@ -154,14 +162,70 @@ class Fuser {
     return colors;
   }
 
+  void count(const Solved &sum) {
+    stats_.groups += sum.groups;
+    stats_.terms_fused += sum.terms_fused;
+    stats_.cost_after += sum.change;
+  }
+
   /// fuses the terms of one sum over and over until nothing is gained: taking
   /// out a factor forms sums, which can be factors again
   Solved solve(Solved sum, const container::set<Index> &externals,
-               bool top_level) {
-    for (bool first = true; round(sum, externals, top_level && first);
-         first = false) {
+               std::size_t lookahead, bool top_level) {
+    for (bool first = true;
+         round(sum, externals, lookahead, top_level && first); first = false) {
     }
     return sum;
+  }
+
+  /// the summands of a sum of the pool, fused. A choice is priced with the
+  /// result that is written out, hence with the full look-ahead.
+  const Solved &solved(const fusion::SumPool::Entry &entry) {
+    auto it = solved_.find(&entry);
+    if (it == solved_.end()) {
+      Solved summands;
+      summands.terms = entry.summands;
+      summands.originals.resize(entry.summands.size());
+      summands =
+          solve(std::move(summands),
+                container::set<Index>(entry.slots.begin(), entry.slots.end()),
+                options_.lookahead, false);
+      it = solved_.emplace(&entry, std::move(summands)).first;
+    }
+    return it->second;
+  }
+
+  /// adds the sums that @p node uses to @p result
+  void sums_of(const fusion::Node &node,
+               std::set<const fusion::SumPool::Entry *> &result) const {
+    if (node.left) {
+      sums_of(*node.left, result);
+      sums_of(*node.right, result);
+    } else if (const auto *entry =
+                   sums_.find(node.tensors.front()->as<Tensor>())) {
+      result.insert(entry);
+    }
+  }
+
+  /// @returns what fusing changes the cost of @p sum by, including what can be
+  /// fused within the sums it uses, directly or within another one, each
+  /// counted once
+  double value(const Solved &sum) {
+    std::set<const fusion::SumPool::Entry *> used;
+    for (const fusion::Term &term : sum.terms)
+      if (term.root) sums_of(*term.root, used);
+    double result = sum.change;
+    std::vector<const fusion::SumPool::Entry *> queue(used.begin(), used.end());
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+      const Solved &summands = solved(*queue[i]);
+      result += summands.change;
+      std::set<const fusion::SumPool::Entry *> inner;
+      for (const fusion::Term &term : summands.terms)
+        if (term.root) sums_of(*term.root, inner);
+      for (const fusion::SumPool::Entry *entry : inner)
+        if (used.insert(entry).second) queue.push_back(entry);
+    }
+    return result;
   }
 
   /// @returns the cost of the contraction forming @p node, a value of @p term
@@ -200,10 +264,25 @@ class Fuser {
            tree_cost(*node.right, term, externals);
   }
 
+  /// the factors to take out of a sum: per factor the terms to fuse on it
+  using Groups = std::map<std::size_t, std::vector<Member>>;
+
+  static Groups groups_of(const std::vector<int> &side,
+                          const std::vector<std::size_t> &edges,
+                          const std::vector<fusion::CutEdge> &cuts,
+                          const std::vector<const fusion::Edge *> &origin) {
+    Groups groups;
+    for (std::size_t e : edges) {
+      if (side[e] >= 0)
+        groups[cuts[e].vertex[side[e]]].push_back({origin[e], side[e]});
+    }
+    return groups;
+  }
+
   /// takes out the factors that pay off
   /// @returns false if there is none
   bool round(Solved &sum, const container::set<Index> &externals,
-             bool top_level) {
+             std::size_t lookahead, bool top_level) {
     const fusion::FusionGraph graph =
         fusion::make_fusion_graph(sum.terms, externals);
 
@@ -228,37 +307,136 @@ class Fuser {
       origin.push_back(&edge);
     }
 
-    const fusion::CutResult choice = fusion::choose_fusions(vertex_cost, edges);
+    const fusion::CutResult choice =
+        fusion::choose_fusions(vertex_cost, edges, lookahead > 0);
     if (top_level) stats_.inexact_components = choice.inexact_components;
 
-    std::map<std::size_t, std::vector<Member>> groups;
-    for (std::size_t e = 0; e < edges.size(); ++e) {
-      if (choice.side[e] >= 0)
-        groups[edges[e].vertex[choice.side[e]]].push_back(
-            {origin[e], choice.side[e]});
-    }
+    if (lookahead > 0)
+      return look_ahead(sum, externals, lookahead, choice, edges, origin);
 
-    // the fused term goes where the first of its members was
-    std::vector<std::optional<fusion::Term>> fused(sum.terms.size());
+    std::vector<std::size_t> all(edges.size());
+    std::iota(all.begin(), all.end(), std::size_t{0});
+    return apply(sum, groups_of(choice.side, all, edges, origin), externals,
+                 /*only_profitable=*/true);
+  }
+
+  /// picks for every connected component of the fusion graph the choice that
+  /// is cheapest once the resulting terms and sums are fused as well
+  bool look_ahead(Solved &sum, const container::set<Index> &externals,
+                  std::size_t lookahead, const fusion::CutResult &choice,
+                  const std::vector<fusion::CutEdge> &edges,
+                  const std::vector<const fusion::Edge *> &origin) {
+    std::vector<std::vector<std::size_t>> components(choice.num_components);
+    for (std::size_t e = 0; e < edges.size(); ++e)
+      components[choice.component[e]].push_back(e);
+
+    // the terms that replace those of a component, where its first one was
+    std::vector<std::optional<Solved>> replacement(sum.terms.size());
     std::vector<char> gone(sum.terms.size(), 0);
     bool any = false;
-    for (const auto &[vertex, members] : groups) {
-      any |= fuse_group(members, sum.terms, externals, fused, gone);
+    // per edge of the current component its copy with local term numbers
+    std::vector<const fusion::Edge *> local_origin(edges.size(), nullptr);
+    for (const std::vector<std::size_t> &component : components) {
+      // the terms of the component as a sum of their own
+      std::vector<std::size_t> terms;
+      for (std::size_t e : component) terms.push_back(origin[e]->term);
+      std::ranges::sort(terms);
+      Solved part;
+      for (std::size_t t : terms) {
+        part.terms.push_back(sum.terms[t]);
+        part.originals.push_back(sum.originals[t]);
+      }
+      std::vector<fusion::Edge> local;
+      local.reserve(component.size());
+      for (std::size_t e : component) {
+        local.push_back(*origin[e]);
+        local.back().term =
+            std::ranges::lower_bound(terms, origin[e]->term) - terms.begin();
+        local_origin[e] = &local.back();
+      }
+
+      std::optional<Solved> best;
+      double best_value = value(part);
+      std::set<std::pair<bool, std::vector<int>>> tried;
+      auto consider = [&](const std::vector<int> &side, bool only_profitable) {
+        std::vector<int> sides;
+        for (std::size_t e : component) sides.push_back(side[e]);
+        if (!tried.emplace(only_profitable, std::move(sides)).second) return;
+        Solved candidate = part;
+        if (!apply(candidate, groups_of(side, component, edges, local_origin),
+                   externals, only_profitable))
+          return;
+        candidate =
+            solve(std::move(candidate), externals, lookahead - 1, false);
+        const double v = value(candidate);
+        if (v < best_value) {
+          best_value = v;
+          best = std::move(candidate);
+        }
+      };
+      consider(choice.side, true);
+      consider(choice.side, false);
+      for (const std::vector<int> &side : choice.alternatives)
+        consider(side, false);
+
+      if (!best) continue;
+      any = true;
+      for (std::size_t t : terms) gone[t] = 1;
+      replacement[terms.front()] = std::move(best);
     }
     if (!any) return false;
 
     Solved result;
     result.fused = true;
+    result.groups = sum.groups;
+    result.terms_fused = sum.terms_fused;
+    result.change = sum.change;
     for (std::size_t t = 0; t < sum.terms.size(); ++t) {
-      if (fused[t]) {
-        result.terms.push_back(std::move(*fused[t]));
-        result.originals.emplace_back();
+      if (replacement[t]) {
+        Solved &part = *replacement[t];
+        result.groups += part.groups;
+        result.terms_fused += part.terms_fused;
+        result.change += part.change;
+        std::ranges::move(part.terms, std::back_inserter(result.terms));
+        std::ranges::move(part.originals, std::back_inserter(result.originals));
       } else if (!gone[t]) {
         result.terms.push_back(std::move(sum.terms[t]));
         result.originals.push_back(std::move(sum.originals[t]));
       }
     }
     sum = std::move(result);
+    return true;
+  }
+
+  /// fuses the terms of @p sum as given by @p groups
+  /// @returns false if nothing was fused
+  bool apply(Solved &sum, const Groups &groups,
+             const container::set<Index> &externals, bool only_profitable) {
+    // the fused term goes where the first of its members was
+    std::vector<std::optional<fusion::Term>> fused(sum.terms.size());
+    std::vector<char> gone(sum.terms.size(), 0);
+    bool any = false;
+    for (const auto &[vertex, members] : groups) {
+      // dropping the single members of a choice leaves groups of one
+      if (members.size() < 2) continue;
+      any |= fuse_group(members, sum, externals, fused, gone, only_profitable);
+    }
+    if (!any) return false;
+
+    std::vector<fusion::Term> terms;
+    std::vector<ExprPtr> originals;
+    for (std::size_t t = 0; t < sum.terms.size(); ++t) {
+      if (fused[t]) {
+        terms.push_back(std::move(*fused[t]));
+        originals.emplace_back();
+      } else if (!gone[t]) {
+        terms.push_back(std::move(sum.terms[t]));
+        originals.push_back(std::move(sum.originals[t]));
+      }
+    }
+    sum.terms = std::move(terms);
+    sum.originals = std::move(originals);
+    sum.fused = true;
     return true;
   }
 
@@ -269,12 +447,12 @@ class Fuser {
   }
 
   /// replaces the members by the product of their common factor with the sum
-  /// of their residuals, if that is cheaper
-  bool fuse_group(const std::vector<Member> &members,
-                  const std::vector<fusion::Term> &terms,
+  /// of their residuals
+  bool fuse_group(const std::vector<Member> &members, Solved &solved_sum,
                   const container::set<Index> &externals,
                   std::vector<std::optional<fusion::Term>> &fused,
-                  std::vector<char> &gone) {
+                  std::vector<char> &gone, bool only_profitable) {
+    const std::vector<fusion::Term> &terms = solved_sum.terms;
     const Member &rep = members.front();
     const fusion::Term &first = terms[rep.edge->term];
     const fusion::Occurrence &factor = rep.edge->side[rep.side];
@@ -282,7 +460,6 @@ class Fuser {
     const IndexSet open(externals.begin(), externals.end());
 
     std::vector<fusion::Term> summands;
-    std::vector<ExprPtr> summed;
     for (const Member &m : members) {
       const fusion::Term &term = terms[m.edge->term];
       // F_m = phase(m) C and F_rep = phase(rep) C for the canonical C
@@ -291,27 +468,52 @@ class Fuser {
       summand.coefficient = term.coefficient * phase;
       summand.scalars = term.scalars;
       summand.root = residual_of(m, rep, terms, open);
-      summed.push_back(ex<Product>(summand.root->tensors.begin(),
-                                   summand.root->tensors.end(),
-                                   Product::Flatten::No));
       summands.push_back(std::move(summand));
+    }
+
+    // Price the sum as the pool holds it, equal summands added up: it then
+    // costs the same however it came about, and is charged what sharing it
+    // saves.
+    const auto sum = sums_.intern(std::move(summands), residual.slots);
+    cost_t formed{0};
+    const fusion::SumPool::Entry *entry = nullptr;
+    if (sum) {
+      entry = sums_.find(sum->placeholder->as<Tensor>());
+      SEQUANT_ASSERT(entry);
+      std::vector<ExprPtr> summed;
+      for (const fusion::Term &summand : entry->summands)
+        summed.push_back(ex<Product>(summand.root->tensors.begin(),
+                                     summand.root->tensors.end(),
+                                     Product::Flatten::No));
+      formed =
+          detail::sum_cost(volume(residual.slots), summed, options_.roofline);
     }
 
     const cost_t alone = contraction_cost(*first.root, *first.root, externals);
     const cost_t separate = alone * static_cast<cost_t>(members.size());
-    // the fused contraction moves what the one of a single term does
-    const cost_t together = alone + detail::sum_cost(volume(residual.slots),
-                                                     summed, options_.roofline);
-    if (!(together < separate)) return false;
+    // the fused contraction moves what the one of a single term does; summands
+    // that cancel leave nothing to form or contract
+    const cost_t together = sum ? alone + formed : cost_t{0};
+    // the sums in the common factor are formed once instead of per member
+    std::set<const fusion::SumPool::Entry *> shared;
+    sums_of(*operand(first, rep.side), shared);
+    double saved = 0;
+    for (const fusion::SumPool::Entry *inner : shared)
+      saved += formed_.at(inner) * static_cast<double>(members.size() - 1);
+    const double change =
+        together.convert_to<double>() - separate.convert_to<double>() - saved;
+    if (only_profitable && !(change < 0)) return false;
 
-    const auto sum = sums_.intern(std::move(summands), residual.slots);
-    ++stats_.groups;
-    stats_.terms_fused += members.size();
-    stats_.cost_after -= separate.convert_to<double>();
-    if (sum) stats_.cost_after += together.convert_to<double>();
+    if (entry) formed_.try_emplace(entry, formed.convert_to<double>());
+    ++solved_sum.groups;
+    solved_sum.terms_fused += members.size();
+    solved_sum.change += change;
 
     for (const Member &m : members) gone[m.edge->term] = 1;
     if (!sum) return true;  // the summands cancel
+
+    if (const auto *entry = sums_.find(sum->placeholder->as<Tensor>()))
+      formed_.try_emplace(entry, formed.convert_to<double>());
 
     const NodePtr &common = operand(first, rep.side);
     const NodePtr total = fusion::make_node(sum->placeholder);
@@ -387,16 +589,8 @@ class Fuser {
       if (entry->slots[i] != actual) map.emplace(entry->slots[i], actual);
     }
 
-    auto [it, inserted] = solved_.try_emplace(entry);
-    if (inserted) {
-      it->second.terms = entry->summands;
-      it->second.originals.resize(entry->summands.size());
-      it->second =
-          solve(std::move(it->second),
-                container::set<Index>(entry->slots.begin(), entry->slots.end()),
-                false);
-    }
-    Solved summands = it->second;
+    Solved summands = solved(*entry);
+    if (counted_.insert(entry).second) count(summands);
 
     IndexSet taken = used;
     taken.insert(slots.begin(), slots.end());
@@ -421,6 +615,10 @@ class Fuser {
   fusion::SumPool sums_;
   /// the fused summands of the sums, in terms of the slots of their entries
   std::map<const fusion::SumPool::Entry *, Solved> solved_;
+  /// what forming each sum costs
+  std::map<const fusion::SumPool::Entry *, double> formed_;
+  /// the sums that are part of the result and counted in the stats
+  std::set<const fusion::SumPool::Entry *> counted_;
 };
 
 /// @returns @p expr fused, or null if there is nothing to gain

@@ -19,6 +19,14 @@ struct FusionOptions {
   /// How contractions and sums are charged for the data they move, see
   /// OptimizeOptions::roofline
   RooflineParams roofline = {};
+  /// How many steps ahead to price a choice of factors: with 0 a factor is
+  /// taken out if that pays off right away. Otherwise several choices are
+  /// tried for every group of interdependent terms, each priced by what can
+  /// then be fused, among the resulting terms looking one step less ahead, and
+  /// within the sums formed. This also finds a product of sums,
+  /// `(A + D)(B + C)`, none of whose sides pays off on its own. It costs
+  /// several times the run time and memory.
+  std::size_t lookahead = 0;
 };
 
 /// What fuse() did

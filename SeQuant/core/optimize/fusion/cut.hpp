@@ -27,6 +27,13 @@ struct CutResult {
   /// per edge the side (0 or 1) it is fused on, or -1 for none. A vertex gets
   /// either no edge or at least two.
   std::vector<int> side;
+  /// per edge its connected component, numbered from 0
+  std::vector<std::size_t> component;
+  std::size_t num_components = 0;
+  /// further choices worth a look-ahead, each like \c side: the minimum cut
+  /// with the largest source side, and taking out the factors of one part only
+  /// for either part. Components that are not bipartite have none.
+  std::vector<std::vector<int>> alternatives;
   /// the number of connected components that were not solved exactly
   std::size_t inexact_components = 0;
 };
@@ -40,9 +47,10 @@ struct CutResult {
 ///
 /// Connected components that are bipartite are solved exactly as a minimum
 /// s-t cut; see the developer documentation for the reduction.
+/// @param with_alternatives whether to fill CutResult::alternatives
 [[nodiscard]] CutResult choose_fusions(
-    std::span<const detail::cost_t> vertex_cost,
-    std::span<const CutEdge> edges);
+    std::span<const detail::cost_t> vertex_cost, std::span<const CutEdge> edges,
+    bool with_alternatives = false);
 
 }  // namespace sequant::opt::fusion
 

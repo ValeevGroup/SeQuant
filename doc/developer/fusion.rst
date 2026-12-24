@@ -140,6 +140,32 @@ factor or sign go into the coefficient of the term. The second round sees two te
 Each round reduces the number of terms, so the process ends. When no factor pays off any more, the summands of every
 sum are fused by the same procedure, with the open indices of the sum as externals.
 
+Looking ahead
+---------------
+
+The cut judges a choice by the current round alone: the contraction with the sum and the additions that form it, with
+the residuals taken as they are. This hides what can be fused afterwards, among the new terms and within the new sums,
+and it cannot tell apart choices that cost the same. With ``FusionOptions::lookahead`` set to :math:`d > 0`, each
+connected component of the fusion graph is decided on its own, among
+
+- the minimum cut, either taking out only the groups that pay off right away or all of them,
+- the minimum cut with the largest source side,
+- taking out the factors of one part of the bipartite component only, for either part,
+- and leaving the component alone.
+
+Each is applied to the terms of the component, which are then fused to completion with look-ahead :math:`d - 1`, and
+priced including what is gained within the sums they use, which are fused as they will be written out. The cheapest
+result is kept. The price of a sum depends only on the sum itself, with equal summands added up, not on how it came
+about. Applying only one part is what
+finds a product of sums: it turns :math:`AB + AC + DB + DC` into :math:`A(B+C) + D(B+C)`, where the next round sees two
+terms with a common factor. So no separate recognizer for such grids is needed. A factor that is itself a sum is formed
+once instead of once per term that it is taken out of, which the price of a group accounts for.
+
+The number of choices per component and round is bounded, but components that keep several rounds busy are tried anew
+in each of them. On the coupled-cluster residuals up to CC4 and on the random sums
+of the benchmark it gained next to nothing, hence it is off by default. It does not price that a sum formed by several
+terms would be computed once by common-subexpression elimination.
+
 Writing out the result
 ------------------------
 
@@ -153,13 +179,15 @@ Cost of the algorithm
 Each round canonicalizes a number of networks proportional to the total depth of all trees, and no step compares all
 pairs of terms. The general bound of Dinic's algorithm is :math:`O(V^2 E)`; on fusion graphs it is fast in practice. The
 benchmark ``fuse_random_sum`` (``benchmarks/optimize.cpp``) takes 0.04 s for 1,000, 0.4 s for 10,000 and 4.4 s for
-100,000 terms of two factors, with a peak memory of 0.7 GB (one thread of a 2026 workstation, ``RelWithDebInfo``).
+100,000 terms of two factors, with a peak memory of 0.7 GB (one thread of a 2026 workstation, ``RelWithDebInfo``). With
+a look-ahead of one or two the latter takes 12 s and 1.2 GB.
 
 Known limitations
 -------------------
 
-- No look-ahead: the choice of one round does not account for what can be fused within the sums it forms. In particular
-  a product of sums is missed if taking out one side alone does not pay.
+- Without look-ahead (the default) the choice of one round does not account for what can be fused afterwards. In
+  particular a product of sums is missed if taking out one side alone does not pay. With look-ahead only the choices
+  listed above are tried, component by component.
 - No term is split. :math:`XX + 2XY + YY = (X+Y)^2` needs :math:`2XY = XY + XY`, which pays off only in the following
   round, and there are in general many ways to split a coefficient, of which only particular ones make residuals equal.
   A square that stands on its own could be recognized (its symmetrized coefficient matrix has rank 1); this is not

@@ -52,6 +52,24 @@ class MaxFlow {
   /// smallest source side
   bool on_source_side(std::size_t v) const { return level_[v] != none; }
 
+  /// @returns per vertex whether @p sink can be reached from it, i.e. whether
+  /// it is on the sink side of the minimum cut with the largest source side
+  std::vector<char> reaching(std::size_t sink) const {
+    std::vector<char> result(arcs_.size(), 0);
+    result[sink] = 1;
+    std::vector<std::size_t> queue{sink};
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+      for (const Arc &a : arcs_[queue[i]]) {
+        // the reverse of this arc leads from a.to to queue[i]
+        if (!result[a.to] && arcs_[a.to][a.reverse].capacity != cost_t{0}) {
+          result[a.to] = 1;
+          queue.push_back(a.to);
+        }
+      }
+    }
+    return result;
+  }
+
  private:
   struct Arc {
     std::size_t to, reverse;
@@ -138,15 +156,31 @@ class Solver {
     }
   }
 
-  CutResult run() {
+  CutResult run(bool with_alternatives) {
     CutResult result;
     result.side.assign(edges_.size(), -1);
+    result.component.assign(edges_.size(), 0);
+    if (with_alternatives)
+      result.alternatives.assign(3, std::vector<int>(edges_.size(), -1));
     for (std::size_t v = 0; v < vertex_cost_.size(); ++v) {
       if (local_[v] != none || incident_[v].empty()) continue;
       const Component c = component(v);
-      if (c.bipartite)
-        cut(c);
-      else {
+      for (std::size_t id : c.edges)
+        result.component[id] = result.num_components;
+      ++result.num_components;
+      if (c.bipartite) {
+        std::vector<char> largest = cut(c);
+        if (with_alternatives) {
+          assign(c, result.side);
+          for (std::size_t a = 0; a < result.alternatives.size(); ++a) {
+            for (std::size_t i = 0; i < c.vertices.size(); ++i)
+              open_[c.vertices[i]] =
+                  a == 0 ? largest[i] : c.part[i] == static_cast<int>(a - 1);
+            assign(c, result.alternatives[a]);
+          }
+          continue;
+        }
+      } else {
         if (c.vertices.size() <= max_enumerated)
           enumerate(c);
         else {
@@ -210,7 +244,9 @@ class Solver {
 
   /// The vertices of part 0 are open on the sink side of the cut, those of
   /// part 1 on the source side. A loop only involves one variable.
-  void cut(const Component &c) {
+  /// @returns the open vertices of the minimum cut with the largest source
+  /// side, those of the smallest one being left in open_
+  std::vector<char> cut(const Component &c) {
     const std::size_t n = c.vertices.size(), source = n, sink = n + 1;
     MaxFlow flow(n + 2);
     for (std::size_t i = 0; i < n; ++i) {
@@ -244,8 +280,13 @@ class Solver {
       flow.add(u, v, e.alone - std::max(p, q));
     }
     flow.run(source, sink);
-    for (std::size_t i = 0; i < n; ++i)
+    const std::vector<char> sink_side = flow.reaching(sink);
+    std::vector<char> largest(n);
+    for (std::size_t i = 0; i < n; ++i) {
       open_[c.vertices[i]] = flow.on_source_side(i) == (c.part[i] == 1);
+      largest[i] = !sink_side[i] == (c.part[i] == 1);
+    }
+    return largest;
   }
 
   void enumerate(const Component &c) {
@@ -336,8 +377,9 @@ class Solver {
 }  // namespace
 
 CutResult choose_fusions(std::span<const cost_t> vertex_cost,
-                         std::span<const CutEdge> edges) {
-  return Solver(vertex_cost, edges).run();
+                         std::span<const CutEdge> edges,
+                         bool with_alternatives) {
+  return Solver(vertex_cost, edges).run(with_alternatives);
 }
 
 }  // namespace sequant::opt::fusion

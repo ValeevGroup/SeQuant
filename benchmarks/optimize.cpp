@@ -417,9 +417,10 @@ ExprPtr fusible_sum(std::size_t n_terms) {
 static void fuse_random_sum(benchmark::State &state) {
   const ExprPtr expr = fusible_sum(state.range(0));
   opt::FusionStats stats;
+  const auto lookahead = static_cast<std::size_t>(state.range(1));
   for (auto _ : state) {
-    benchmark::DoNotOptimize(
-        opt::fuse(expr, {.idx_to_extent = extent}, &stats));
+    benchmark::DoNotOptimize(opt::fuse(
+        expr, {.idx_to_extent = extent, .lookahead = lookahead}, &stats));
   }
   state.counters["groups"] = static_cast<double>(stats.groups);
   state.counters["terms_fused"] = static_cast<double>(stats.terms_fused);
@@ -427,8 +428,7 @@ static void fuse_random_sum(benchmark::State &state) {
 }
 
 BENCHMARK(fuse_random_sum)
-    ->Arg(1000)
-    ->Arg(10000)
-    ->Arg(100000)
+    ->ArgNames({"terms", "lookahead"})
+    ->ArgsProduct({{1000, 10000, 100000}, {0, 1, 2}})
     ->Unit(benchmark::kMillisecond)
     ->Iterations(1);
