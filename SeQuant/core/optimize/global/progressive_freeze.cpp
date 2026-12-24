@@ -174,15 +174,19 @@ void progressive_freeze(SearchState& state, const ProgressiveFreeze& method) {
   // The terms are fixed; now decide about the alternatives, one move at a time
   // (what is fixed stays as it is, except for what a move re-optimizes). There
   // are none unless fusion or other alternatives are asked for.
+  // First the primary ones only, then all of them.
   GlobalOptimizationReport& report = state.report();
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (std::size_t a = 0; a < state.structure().alternatives.size(); ++a)
-      if (state.alternative_move(a)) {
-        changed = true;
-        ++report.n_changed;
-        ++report.n_fusion_moves;
-      }
+  const std::vector<Alternative>& alternatives = state.structure().alternatives;
+  for (const bool all : {false, true}) {
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (std::size_t a = 0; a < alternatives.size(); ++a)
+        if ((all || alternatives[a].primary) && state.alternative_move(a)) {
+          changed = true;
+          ++report.n_changed;
+          ++report.n_fusion_moves;
+        }
+    }
   }
   state.save_if_best();
 }

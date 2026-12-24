@@ -273,6 +273,8 @@ struct GlobalOptimizationOptions {
   /// and a fused term cannot use what other terms compute of the terms it
   /// replaces. Products of two tensors are taken into account for the cost of
   /// the terms (otherwise they are left untouched like single tensors).
+  /// The search first settles the sums of one tensor in different index
+  /// orders, then opens up all other candidates.
   bool fuse = false;
   /// A source of further alternatives for the summands of every sum, which the
   /// method decides about as it does about fusion (see SumRewriter, and fuse,

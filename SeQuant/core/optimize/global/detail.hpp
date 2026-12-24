@@ -76,6 +76,9 @@ struct Term {
 /// selected if the term \c replacement is active
 struct Alternative {
   std::size_t replacement = 0;
+  /// Whether it is decided about in the first stage of the search, or only
+  /// once the state is settled without it
+  bool primary = true;
   /// The alternatives of the same sum that replace one of the same terms
   std::vector<std::size_t> conflicts = {};
   /// The terms that selecting it or giving it up activates or deactivates

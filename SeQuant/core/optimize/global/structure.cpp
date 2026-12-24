@@ -219,16 +219,38 @@ class Collector {
     }
     const ExprPtr flat_sum = ex<Sum>(std::move(flat_summands));
 
+    // The candidates that only add up one tensor in different index orders
+    // come first: they are cheap to form, and the search, which is greedy,
+    // settles them before it opens up all others. As it only moves downwards
+    // from there, it cannot end up worse than without the others.
     std::vector<SumAlternative> found;
-    if (fuse_)
-      found = fusion_candidates(flat_sum, externals, candidate_options_);
+    std::size_t n_primary = 0;
+    if (fuse_) {
+      FusionCandidateOptions permutations = candidate_options_;
+      permutations.permutations_only = true;
+      permutations.max_per_term = 0;
+      found = fusion_candidates(flat_sum, externals, permutations);
+    }
     if (rewrite_)
       for (SumAlternative& a : rewrite_(flat_sum, externals))
         found.push_back(std::move(a));
+    n_primary = found.size();
+    if (fuse_)
+      for (SumAlternative& a :
+           fusion_candidates(flat_sum, externals, candidate_options_)) {
+        const bool known =
+            std::any_of(found.begin(), found.begin() + n_primary,
+                        [&a](const SumAlternative& b) {
+                          return a.summands == b.summands &&
+                                 *a.replacement == *b.replacement;
+                        });
+        if (!known) found.push_back(std::move(a));
+      }
 
     // summand -> the alternatives that replace it
     std::vector<std::vector<std::size_t>> replaced(sum.size());
-    for (SumAlternative& a : found) {
+    for (std::size_t f = 0; f < found.size(); ++f) {
+      SumAlternative& a = found[f];
       sort_unique(a.summands);
       if (a.summands.empty() || a.summands.back() >= sum.size() ||
           !a.replacement || !a.replacement->is<Product>())
@@ -245,7 +267,8 @@ class Collector {
       const std::size_t c = collect(a.replacement, externals);
       s_.nodes[me].children.push_back(c);
       const std::size_t id = s_.alternatives.size();
-      s_.alternatives.push_back({.replacement = s_.nodes[c].term});
+      s_.alternatives.push_back(
+          {.replacement = s_.nodes[c].term, .primary = f < n_primary});
       for_each_term(c, [&](Term& t) { t.needs.push_back(id); });
       for (std::size_t k : a.summands) {
         for_each_term(s_.nodes[me].children[k],

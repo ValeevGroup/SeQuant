@@ -1,5 +1,6 @@
 #include <SeQuant/core/optimize/global/detail.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -159,35 +160,42 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method,
   const bool anneal = method.temperature.has_value();
   const bool guarded = method.monotone || anneal;
   const std::size_t n_sweeps = method.max_iterations + (anneal ? 20 : 0);
-  for (std::size_t it = 0; it < n_sweeps; ++it) {
-    const bool hot = anneal && it < method.max_iterations;
-    const Acceptance accept{
-        guarded, hot,
-        hot ? *method.temperature *
-                  std::pow(method.cooling, static_cast<double>(it))
-            : 0.0};
-    ++report.iterations;
-    std::size_t changed = 0;
-    for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
-      if (!s.terms[ti].flat || !refactor_term(state, ti, accept, rng)) continue;
-      ++changed;
-      if (guarded) state.save_if_best();
-    }
-    // there are none unless fusion or other alternatives are asked for
-    for (std::size_t a = 0; a < s.alternatives.size(); ++a) {
-      if (state.alternative_move(a)) {
+  // with alternatives that are not primary, a second stage opens those up
+  const bool staged = std::ranges::any_of(
+      s.alternatives, [](const Alternative& a) { return !a.primary; });
+  for (const bool all : {false, true}) {
+    if (all && !staged) break;
+    for (std::size_t it = 0; it < n_sweeps; ++it) {
+      const bool hot = anneal && !all && it < method.max_iterations;
+      const Acceptance accept{
+          guarded, hot,
+          hot ? *method.temperature *
+                    std::pow(method.cooling, static_cast<double>(it))
+              : 0.0};
+      ++report.iterations;
+      std::size_t changed = 0;
+      for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
+        if (!s.terms[ti].flat || !refactor_term(state, ti, accept, rng))
+          continue;
         ++changed;
-        ++report.n_fusion_moves;
+        if (guarded) state.save_if_best();
       }
+      // there are none unless fusion or other alternatives are asked for
+      for (std::size_t a = 0; a < s.alternatives.size(); ++a) {
+        if ((all || s.alternatives[a].primary) && state.alternative_move(a)) {
+          ++changed;
+          ++report.n_fusion_moves;
+        }
+      }
+      if (method.block_moves) {
+        const std::size_t kept = block_moves(state, method.block_move_options);
+        changed += kept;
+        report.n_block_moves += kept;
+      }
+      report.n_changed += changed;
+      state.save_if_best();
+      if (changed == 0 && !hot) break;
     }
-    if (method.block_moves) {
-      const std::size_t kept = block_moves(state, method.block_move_options);
-      changed += kept;
-      report.n_block_moves += kept;
-    }
-    report.n_changed += changed;
-    state.save_if_best();
-    if (changed == 0 && !hot) break;
   }
 }
 
