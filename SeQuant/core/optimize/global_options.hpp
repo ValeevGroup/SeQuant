@@ -87,9 +87,8 @@ struct CoordinateDescent {
 /// summands the optimum that contracts it as a block, if this is not more
 /// expensive).
 ///
-/// With GlobalOptimizationOptions::fuse_permuted_terms the fusion of the groups
-/// is decided after all summands are fixed, one group at a time, as long as
-/// that lowers the total cost.
+/// With GlobalOptimizationOptions::fuse the alternatives are decided after all
+/// summands are fixed, one at a time, as long as that lowers the total cost.
 struct ProgressiveFreeze {
   SEQUANT_DESIGNATED_INIT_ONLY;
   /// Maximum number of shared subnetworks per round for which the
@@ -111,9 +110,9 @@ struct ProgressiveFreeze {
 /// genetic variability. The best state is never lost, so the result is not
 /// worse than the best initial state.
 ///
-/// With GlobalOptimizationOptions::fuse_permuted_terms every group of terms
-/// that can be fused is one more gene of a state (fused or not); the terms of
-/// the side that is not selected do not contribute to its cost.
+/// With GlobalOptimizationOptions::fuse every alternative is one more gene of a
+/// state (selected or not); the terms of the side that is not selected do not
+/// contribute to its cost.
 struct Genetic {
   SEQUANT_DESIGNATED_INIT_ONLY;
   /// The factorizations of a term that the states pick from. All spaces
@@ -249,7 +248,7 @@ using SumRewriter = std::function<std::vector<SumAlternative>(
 /// subexpression elimination across all summands of all expressions -- is
 /// minimal. Sums nested in products stay sums (their summands take part as
 /// terms of their own), nested products are flattened. Terms with fewer than
-/// three factors are left untouched, unless fuse_permuted_terms is set: then
+/// three factors are left untouched, unless fuse or rewrite_sum is set: then
 /// products of two tensors are optimized as well, as they may be shared with
 /// fused terms.
 ///
@@ -266,21 +265,19 @@ struct GlobalOptimizationOptions {
   /// for code without common subexpression elimination, e.g. to decide whether
   /// terms are fused.
   bool share_subexpressions = true;
-  /// Whether the summands of a sum that are the same product except that one
-  /// tensor appears in different index orders (see
-  /// find_permuted_term_groups) may be fused into one product with a sum of
-  /// these tensors as a factor, `R T[p1] + R T[p2] -> R (T[p1] + T[p2])`. The
-  /// fusion of a group is kept only if the total cost decreases. Since the sum
-  /// is paid for (see OptimizeOptions::roofline) and a fused term cannot use
-  /// the products of the individual tensors that other terms compute, a group
-  /// is fused only if this pays off. Products of two tensors are taken into
-  /// account for the cost of the terms (otherwise they are left untouched like
-  /// single tensors).
-  bool fuse_permuted_terms = false;
+  /// Whether summands of a sum may be fused, `F R1 + F R2 -> F (R1 + R2)`.
+  /// The common factors are proposed by fusion_candidates(), irrespective of
+  /// the order the summands are contracted in, so that selecting one re-orders
+  /// the contractions such that the factor comes last. It is kept only if the
+  /// total cost decreases: the sum is paid for (see OptimizeOptions::roofline)
+  /// and a fused term cannot use what other terms compute of the terms it
+  /// replaces. Products of two tensors are taken into account for the cost of
+  /// the terms (otherwise they are left untouched like single tensors).
+  bool fuse = false;
   /// A source of further alternatives for the summands of every sum, which the
-  /// method decides about as it does about fusion (see SumRewriter, and
-  /// fuse_permuted_terms, which is one built-in source). The result is
-  /// expressed with the replacements that are selected.
+  /// method decides about as it does about fusion (see SumRewriter, and fuse,
+  /// which is one built-in source). The result is expressed with the
+  /// replacements that are selected.
   SumRewriter rewrite_sum = {};
 };
 
@@ -302,8 +299,8 @@ struct GlobalOptimizationReport {
   std::size_t generations = 0;
   /// Number of accepted block moves (included in n_changed)
   std::size_t n_block_moves = 0;
-  /// Number of alternatives (see GlobalOptimizationOptions::fuse_permuted_terms
-  /// and rewrite_sum) that the result uses and the number of times one was
+  /// Number of alternatives (see GlobalOptimizationOptions::fuse and
+  /// rewrite_sum) that the result uses and the number of times one was
   /// selected or given up (included in n_changed)
   std::size_t n_fused_groups = 0;
   std::size_t n_fusion_moves = 0;

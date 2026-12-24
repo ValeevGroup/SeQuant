@@ -60,7 +60,7 @@ class OptimizationStep
     MergeInputs merge;
     bool report = false;
     bool share_subexpressions = true;
-    bool fuse_permuted_terms = false;
+    bool fuse = false;
     double flops_per_element_access = RooflineParams{}.flops_per_element_access;
   };
   std::optional<GlobalSettings> global_;

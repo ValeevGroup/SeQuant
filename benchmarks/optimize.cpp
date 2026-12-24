@@ -334,12 +334,12 @@ BENCHMARK(cse_cc_residuals)->DenseRange(2, bench::max_cc_rank);
 // Optimizing the summands of all residuals of a CC model together
 static void global_optimize(benchmark::State &state,
                             const std::vector<ResultExpr> &residuals,
-                            opt::GlobalMethod method) {
+                            opt::GlobalMethod method, bool fuse = false) {
   const OptimizeOptions options{
       .objective_function = ObjectiveFunction::DenseTimeSpace,
       .reorder = ReorderSum::NoReorder,
       .idx_to_extent = extent,
-      .global = opt::GlobalOptimizationOptions{.method = method}};
+      .global = opt::GlobalOptimizationOptions{.method = method, .fuse = fuse}};
 
   opt::GlobalOptimizationReport report;
   for (auto _ : state) {
@@ -352,6 +352,8 @@ static void global_optimize(benchmark::State &state,
   state.counters["cost_standalone"] =
       report.cost_standalone.convert_to<double>();
   state.counters["cost_global"] = report.cost_global.convert_to<double>();
+  state.counters["fused"] = static_cast<double>(report.n_fused_groups);
+  state.counters["moves"] = static_cast<double>(report.n_fusion_moves);
 }
 
 static std::vector<ResultExpr> cc_residuals(std::size_t cc_rank) {
@@ -376,6 +378,24 @@ static void global_optimize_df_cc_residuals(benchmark::State &state,
   }
   global_optimize(state, residuals, method);
 }
+
+static void global_fuse_cc_residuals(benchmark::State &state,
+                                     opt::GlobalMethod method) {
+  global_optimize(state, cc_residuals(state.range(0)), method, true);
+}
+
+BENCHMARK_CAPTURE(global_fuse_cc_residuals, coordinate_descent,
+                  opt::GlobalMethod{opt::CoordinateDescent{}})
+    ->DenseRange(2, std::min<int>(4, bench::max_cc_rank))
+    ->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(global_fuse_cc_residuals, progressive_freeze,
+                  opt::GlobalMethod{opt::ProgressiveFreeze{}})
+    ->DenseRange(2, std::min<int>(4, bench::max_cc_rank))
+    ->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(global_fuse_cc_residuals, genetic,
+                  opt::GlobalMethod{opt::Genetic{.seed = 1}})
+    ->DenseRange(2, std::min<int>(3, bench::max_cc_rank))
+    ->Unit(benchmark::kMillisecond);
 
 BENCHMARK_CAPTURE(global_optimize_cc_residuals, coordinate_descent,
                   opt::GlobalMethod{opt::CoordinateDescent{}})

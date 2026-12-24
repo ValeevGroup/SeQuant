@@ -254,7 +254,7 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
       L" - 2 A{a3,a4;a2}:N-N-N T1{a2;i2}:N-N-N g{i1,i2;a3,a1}:N-S-S";
   OptimizeOptions opts = global_options();
   opts.global->method = fusion_methods()[method_index];
-  opts.global->fuse_permuted_terms = true;
+  opts.global->fuse = true;
 
   SECTION("terms that share nothing are fused") {
     auto roots = input({t1, t2});
@@ -277,7 +277,7 @@ TEST_CASE("fusion of permuted terms", "[optimize][global]") {
 
   SECTION("nothing is fused without the option") {
     auto roots = input({t1, t2});
-    opts.global->fuse_permuted_terms = false;
+    opts.global->fuse = false;
     const auto report = optimize_jointly(roots, opts);
     REQUIRE(report.n_fused_groups == 0);
     REQUIRE_FALSE(has_sum_of(roots.front(), L"g"));
@@ -333,7 +333,7 @@ TEST_CASE("sums of permuted tensors in one product", "[optimize][global]") {
     std::vector<ExprPtr> roots{original->clone()};
     OptimizeOptions opts = global_options();
     opts.global->method = fusion_methods()[method_index];
-    opts.global->fuse_permuted_terms = fuse;
+    opts.global->fuse = fuse;
     optimize_jointly(roots, opts);
 
     ExprPtr diff = ex<Sum>(ExprPtrList{
@@ -351,7 +351,7 @@ TEST_CASE("sums that differ by a coefficient are not one sum factor",
           "[optimize][global]") {
   using namespace sequant;
   OptimizeOptions opts = global_options();
-  opts.global->fuse_permuted_terms = true;
+  opts.global->fuse = true;
   const auto cost_of = [&](const wchar_t* second_sum) {
     std::vector<ExprPtr> roots{
         deserialize(L"(A{a1;a2} + B{a1;a2}) X{a2;i1} Y{i1;i2}"),
@@ -370,7 +370,7 @@ TEST_CASE("a sum factor is volatile if a tensor in it is",
     CAPTURE(fuse);
     const auto cost_with_volatile = [&](std::wstring_view label) {
       OptimizeOptions opts = global_options();
-      opts.global->fuse_permuted_terms = fuse;
+      opts.global->fuse = fuse;
       opts.volatile_weight = 10;
       opts.batch_policy.is_volatile_leaf = [label](const Tensor& t) {
         return t.label() == label;
@@ -397,7 +397,7 @@ TEST_CASE("the sum factor of a fusion is sized by inner_pow",
     return 10;
   };
   opts.inner_pow = [](const Index&, std::size_t) -> double { return 7.0; };
-  opts.global->fuse_permuted_terms = true;
+  opts.global->fuse = true;
   opts.roofline.flops_per_element_access = 0;
   std::vector<ExprPtr> roots{
       deserialize(L" + 4 A{a3;a2} T1{a2;i2} g{i2,i1;a3,a1<i1,i2>}"
@@ -420,7 +420,7 @@ TEST_CASE("fusion without sharing", "[optimize][global]") {
       deserialize(L"T1{a2,a3;i2}:N-N-N g{i1,i2;a2,a1}:N-S-S")};
   OptimizeOptions opts = global_options();
   opts.global->method = fusion_methods()[method_index];
-  opts.global->fuse_permuted_terms = true;
+  opts.global->fuse = true;
   opts.roofline.flops_per_element_access = 0;
   opts.global->share_subexpressions = false;
   const auto report = optimize_jointly(roots, opts);

@@ -81,12 +81,11 @@ GlobalOptimizationReport optimize_jointly(
 
   Structure s;
   const std::vector<std::size_t> root_nodes =
-      collect_structure(s, roots, externals, options);
+      collect_structure(s, roots, externals, opts);
   report.n_terms = s.terms.size();
   for (const Term& t : s.terms)
     if (t.flat) ++report.n_refactored;
-  if (options.fuse_permuted_terms || options.rewrite_sum)
-    price_sum_factors(s, opts);
+  if (options.fuse || options.rewrite_sum) price_sum_factors(s, opts);
 
   // Stage 1
   SearchState state(s, opts, options.share_subexpressions, report);

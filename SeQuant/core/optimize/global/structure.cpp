@@ -1,8 +1,8 @@
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/optimize/external_indices.hpp>
+#include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
-#include <SeQuant/core/optimize/permuted_factoring.hpp>
 #include <SeQuant/core/optimize/sum_cost.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -130,10 +130,12 @@ std::optional<PermutationSum> as_permutation_sum(const ExprPtr& expr) {
 /// placeholder tensors whose own structure is collected recursively.
 class Collector {
  public:
-  Collector(Structure& s, const GlobalOptimizationOptions& options)
+  Collector(Structure& s, const OptimizeOptions& opts)
       : s_(s),
-        fuse_(options.fuse_permuted_terms),
-        rewrite_(options.rewrite_sum) {}
+        fuse_(opts.global->fuse),
+        candidate_options_{.idx_to_extent = opts.idx_to_extent,
+                           .inner_pow = opts.inner_pow},
+        rewrite_(opts.global->rewrite_sum) {}
 
   std::size_t collect(const ExprPtr& expr, const IndexSet& externals) {
     const std::size_t me = s_.nodes.size();
@@ -219,8 +221,7 @@ class Collector {
 
     std::vector<SumAlternative> found;
     if (fuse_)
-      for (PermutedTermGroup& g : find_permuted_term_groups(flat_sum))
-        found.push_back({std::move(g.terms), std::move(g.fused)});
+      found = fusion_candidates(flat_sum, externals, candidate_options_);
     if (rewrite_)
       for (SumAlternative& a : rewrite_(flat_sum, externals))
         found.push_back(std::move(a));
@@ -335,6 +336,7 @@ class Collector {
 
   Structure& s_;
   bool fuse_;
+  const FusionCandidateOptions candidate_options_;
   const SumRewriter& rewrite_;
 };
 
@@ -375,10 +377,10 @@ cost_t sum_size(const Tensor& placeholder, const OptimizeOptions& opts) {
 
 std::vector<std::size_t> collect_structure(
     Structure& s, const std::vector<ExprPtr>& roots,
-    const std::vector<IndexSet>& externals,
-    const GlobalOptimizationOptions& options) {
+    const std::vector<IndexSet>& externals, const OptimizeOptions& opts) {
+  SEQUANT_ASSERT(opts.global);
   std::vector<std::size_t> root_nodes;
-  Collector collector(s, options);
+  Collector collector(s, opts);
   for (std::size_t i = 0; i < roots.size(); ++i)
     root_nodes.push_back(collector.collect(roots[i], externals[i]));
   // no alternative is selected yet

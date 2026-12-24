@@ -134,12 +134,11 @@ void sort_unique(std::vector<T>& v) {
 }
 
 /// Flattens \p roots into \p s. \p externals are the external indices of the
-/// roots, one set for each. The alternatives that \p options ask for are
+/// roots, one set for each. The alternatives that \p opts ask for are
 /// collected too, none of them selected. \returns the node of every root
 std::vector<std::size_t> collect_structure(
     Structure& s, const std::vector<ExprPtr>& roots,
-    const std::vector<IndexSet>& externals,
-    const GlobalOptimizationOptions& options);
+    const std::vector<IndexSet>& externals, const OptimizeOptions& opts);
 
 /// The cost knobs that \p opts implies for the terms of \p s: as
 /// cost_params(), except that the placeholder of a sum factor is a volatile

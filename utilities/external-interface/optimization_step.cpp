@@ -301,7 +301,7 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
         throw Exception("Value for option '" + key + "' for " + name +
                         " must be a boolean");
       }
-      settings.fuse_permuted_terms = value.get<bool>();
+      settings.fuse = value.get<bool>();
     } else if (key == "flops_per_element_access") {
       if (!value.is_number() || value.get<double>() < 0) {
         throw Exception("Value for option '" + key + "' for " + name +
@@ -871,7 +871,7 @@ void OptimizationStep::apply_global(
   options.global = opt::GlobalOptimizationOptions{
       .method = settings.method,
       .share_subexpressions = settings.share_subexpressions,
-      .fuse_permuted_terms = settings.fuse_permuted_terms};
+      .fuse = settings.fuse};
   // the summands have been reordered by the optimization of each expression
   options.reorder = ReorderSum::NoReorder;
 
