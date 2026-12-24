@@ -181,6 +181,14 @@ factors are checked, as the expansion is quadratic in their number.
 Such squares are rare. They arise where the two operands of a contraction can trade places, as in the density-fitted
 :math:`\sum_x (\sum B^x t)^2`.
 
+Volatile tensors
+------------------
+
+With ``FusionOptions::is_volatile_leaf`` the cost of a contraction or sum is multiplied by ``volatile_weight`` if any
+value it uses contains a volatile tensor, directly or within a sum formed earlier. A vertex of the fusion graph then also
+records whether the residuals are volatile, such that constant and volatile residuals are summed separately: adding them
+up would make the constant part be formed again in every evaluation.
+
 Writing out the result
 ------------------------
 
@@ -207,5 +215,32 @@ Known limitations
   factors is not found, since there are in general many ways to split a coefficient, of which only particular ones make
   residuals equal. A square is also not found if its terms carry scalar variables or a symmetrizer, or if two of them
   are equal and have not been added up.
-- Volatile tensors (see :doc:`cost_model`) are not weighted, and a term whose value is also needed as an intermediate
-  elsewhere is priced as if fusing it saved its contraction.
+- A term whose value is also needed as an intermediate elsewhere is priced as if fusing it saved its contraction;
+  :func:`sequant::opt::fuse` does not know what else is computed.
+- A ``Symm`` leaf is not re-oriented to make two residuals agree; such terms stay apart.
+- The size of the sums formed is not limited.
+
+Changing the order to fuse more
+---------------------------------
+
+:func:`sequant::opt::fuse` keeps the order in which every term is contracted. Which order lets more terms be fused is a
+question for the global optimization (:doc:`global_optimization`), which gets its proposals from
+:func:`sequant::opt::fusion_candidates` (``fusion/candidates.cpp``). There a summand is split into two operands in every
+possible way, :math:`2^{n-1}-1` of them for :math:`n` tensors (only single tensors and their complements beyond
+``max_factors``). Each split is one edge of a fusion graph whose operands are unordered sets of tensors, so the value
+table matches them by their networks alone. A vertex that several summands reach is a common factor :math:`F`, and yields
+the proposal :math:`F (R_1 + R_2 + \dots)`. A summand has many such splits and can be used in only one, which is a hard
+selection problem. It is therefore left to the search over alternatives, and the function only ranks the proposals by the
+number of summands and the size of the contraction with :math:`F`, keeping at most ``max_per_term`` per summand.
+
+With ``FusionCandidateOptions::horner`` a proposal is also made with the sum :math:`R_1 + R_2 + \dots` factored further:
+the most promising factor is taken out of it first, then the next among the summands left, and so on recursively. This is
+a greedy, multivariate form of Horner's scheme. Horner's scheme needs the fewest multiplications for a dense univariate
+polynomial without preconditioned coefficients (V. Pan, *Russ. Math. Surv.* **21** (1), 105 (1966),
+`doi:10.1070/RM1966v021n01ABEH004147 <https://doi.org/10.1070/RM1966v021n01ABEH004147>`_), but there is no such result
+for several variables, where the order of the factors matters and is commonly chosen greedily (M. Ceberio, V.
+Kreinovich, *SIGSAM Bull.* **38** (1), 8 (2004), `doi:10.1145/980175.980179 <https://doi.org/10.1145/980175.980179>`_).
+Nor are the fewest contractions the fewest operations, since the sizes of the indices differ. The proposals are priced
+like all others. The option is off by default: on the coupled-cluster residuals up to triples and on random sums it did
+not lower the cost found by the global optimization, on NEVPT2 it lowered 2 of 24 pools by 1% and 2%, and it took 30%
+to 75% longer.

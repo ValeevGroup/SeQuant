@@ -73,6 +73,18 @@ For CSV/PNO composite indices :member:`sequant::opt::FusionOptions::inner_pow` h
 
 :class:`sequant::opt::FusionStats` reports how many factors were taken out of how many terms and the cost before and after.
 
+Amplitude-dependent quantities can be declared volatile with ``FusionOptions::is_volatile_leaf``: work on anything that
+contains one is then weighted by ``FusionOptions::volatile_weight``, and the constant parts of the sums are kept apart
+from the volatile ones.
+
+As part of optimization
+-------------------------
+
+With ``OptimizeOptions::fuse`` :func:`sequant::optimize` fuses the terms of every sum after choosing how to contract
+each term. Which order of contraction is cheapest for a term on its own often leaves less to fuse, though. To have the
+two decided together, use the global optimization with ``GlobalOptimizationOptions::fuse`` (see
+:ref:`optimize-global-fusion`), which proposes fusions that change the order and keeps those that lower the total cost.
+
 Which terms take part
 -----------------------
 
@@ -88,7 +100,8 @@ To take a *given* factor out of an expression, whatever the order of contraction
 Limitations
 -------------
 
-- The result is not necessarily the best possible one. Factors are chosen one level at a time, without looking ahead to
-  what can be fused within the sums formed.
-- A term is never split. For example, :math:`XX + 2XY + YY` becomes :math:`X(X + 2Y) + YY`, not :math:`(X+Y)^2`.
-- Only the number of operations is considered, not the memory.
+- The result is not necessarily the best possible one. By default factors are chosen one level at a time, without
+  looking ahead to what can be fused within the sums formed (see ``FusionOptions::lookahead``).
+- A term is only split to form a square, :math:`XX + 2XY + YY \to (X+Y)^2`, and only if no other term shares a factor
+  with these.
+- The cost counts operations and data movement, not the memory that the sums take.
