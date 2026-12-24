@@ -588,6 +588,8 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/saturating_uint128.hpp
         SeQuant/core/optimize/optimize.cpp
         SeQuant/core/optimize/optimize.hpp
+        SeQuant/core/optimize/permutations.cpp
+        SeQuant/core/optimize/permutations.hpp
         SeQuant/core/optimize/representatives.cpp
         SeQuant/core/optimize/representatives.hpp
         SeQuant/core/optimize/schedule_pin.cpp

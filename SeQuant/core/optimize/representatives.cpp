@@ -5,6 +5,7 @@
 #include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
+#include <SeQuant/core/optimize/permutations.hpp>
 #include <SeQuant/core/optimize/single_term.hpp>
 #include <SeQuant/core/optimize/sum.hpp>
 #include <SeQuant/core/runtime.hpp>
@@ -24,78 +25,9 @@ namespace sequant::opt {
 namespace {
 
 using Scalar = Constant::scalar_type;
-
-bool is_operator(const ExprPtr &expr) {
-  if (!expr->is<Tensor>()) return false;
-  const auto label = expr->as<Tensor>().label();
-  return label == reserved::symm_label() || label == reserved::antisymm_label();
-}
-
-/// A permutation of the external indices under which a (anti)symmetrized term
-/// is invariant up to its sign
-struct Image {
-  container::map<Index, Index> map = {};
-  int sign = 1;
-};
-
-/// @returns the permutations of @p indices among those of equal space, with
-/// their signs
-std::vector<std::pair<std::vector<std::size_t>, int>> permutations_of(
-    std::size_t n) {
-  std::vector<std::size_t> p(n);
-  std::iota(p.begin(), p.end(), std::size_t{0});
-  std::vector<std::pair<std::vector<std::size_t>, int>> result;
-  do {
-    int sign = 1;
-    for (std::size_t i = 0; i < n; ++i)
-      for (std::size_t j = i + 1; j < n; ++j)
-        if (p[i] > p[j]) sign = -sign;
-    result.emplace_back(p, sign);
-  } while (std::next_permutation(p.begin(), p.end()));
-  return result;
-}
-
-/// Adds to @p map what moves @p indices [i] to the place of @p indices [p[i]]
-/// @returns false if that would exchange indices of different kinds
-bool permute(container::map<Index, Index> &map,
-             const container::svector<Index> &indices,
-             const std::vector<std::size_t> &p) {
-  for (std::size_t i = 0; i < p.size(); ++i) {
-    const Index &from = i < indices.size() ? indices[i] : Index{};
-    const Index &to = p[i] < indices.size() ? indices[p[i]] : Index{};
-    if (from == to) continue;
-    if (!from.nonnull() || !to.nonnull() || from.space() != to.space() ||
-        from.has_proto_indices() || to.has_proto_indices())
-      return false;
-    map.emplace(from, to);
-  }
-  return true;
-}
-
-/// @returns the images of the operator @p op, the identity first
-std::vector<Image> images_of(const Tensor &op) {
-  const auto bra = op.bra() | ranges::to<container::svector<Index>>;
-  const auto ket = op.ket() | ranges::to<container::svector<Index>>;
-  std::vector<Image> result;
-  if (op.label() == reserved::symm_label()) {
-    // Ŝ permutes columns
-    for (const auto &[p, sign] :
-         permutations_of(std::max(bra.size(), ket.size()))) {
-      Image image;
-      if (permute(image.map, bra, p) && permute(image.map, ket, p))
-        result.push_back(std::move(image));
-    }
-  } else {
-    // Â permutes bra and ket independently
-    for (const auto &[b, b_sign] : permutations_of(bra.size()))
-      for (const auto &[k, k_sign] : permutations_of(ket.size())) {
-        Image image{.sign = b_sign * k_sign};
-        if (permute(image.map, bra, b) && permute(image.map, ket, k))
-          result.push_back(std::move(image));
-      }
-  }
-  return result;
-}
+using detail::Image;
+using detail::images_of;
+using detail::is_symmetrization_operator;
 
 /// A summand, split into its operator and the rest
 struct Summand {
@@ -108,7 +40,7 @@ struct Summand {
 /// whether @p expr is a product of tensors and scalars with plain indices
 bool is_flat(const ExprPtr &expr) {
   const auto plain = [](const ExprPtr &f) {
-    if (is_operator(f)) return false;
+    if (is_symmetrization_operator(f)) return false;
     if (!f->is<Tensor>()) return f->is_scalar() || f->is<Variable>();
     for (const Index &idx : f->as<Tensor>().braketaux())
       if (idx.nonnull() && idx.has_proto_indices()) return false;
@@ -126,7 +58,7 @@ Summand split(const ExprPtr &summand, const ExprPtr &outer) {
     auto body = std::make_shared<Product>();
     body->scale(product.scalar());
     for (const ExprPtr &f : product.factors()) {
-      if (!op && is_operator(f))
+      if (!op && is_symmetrization_operator(f))
         op = f;
       else
         body->append(1, f, Product::Flatten::No);
@@ -321,7 +253,7 @@ ResultExpr select_representatives(const ResultExpr &expr,
     rest->scale(product.scalar());
     ExprPtr inner;
     for (const ExprPtr &f : product.factors()) {
-      if (!outer && is_operator(f))
+      if (!outer && is_symmetrization_operator(f))
         outer = f;
       else if (!inner && f->is<Sum>())
         inner = f;
@@ -372,16 +304,8 @@ ResultExpr select_representatives(const ResultExpr &expr,
       continue;
     }
     for (const Image &image : images_of(summand.op->as<Tensor>())) {
-      ExprPtr body = summand.body->clone();
-      if (!image.map.empty()) {
-        body = scaled(body, image.sign);
-        body->visit(
-            [&image](ExprPtr &f) {
-              if (f->is<Tensor>()) f->as<Tensor>().transform_indices(image.map);
-            },
-            /*atoms_only=*/true);
-      }
-      ExprPtr canonical = body->clone();
+      ExprPtr canonical =
+          scaled(detail::permuted(summand.body, image), image.sign);
       canonicalize(canonical, canonical_form);
       Scalar coefficient{1};
       if (canonical->is<Product>())
