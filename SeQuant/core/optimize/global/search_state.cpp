@@ -287,7 +287,8 @@ bool SearchState::alternative_move(std::size_t a) {
   if (!give_up)
     for (std::size_t other : s_.alternatives[a].conflicts)
       if (selected(other)) flips.push_back(other);
-  std::vector<std::size_t> affected, charges;
+  std::vector<std::size_t> affected;
+  std::vector<std::pair<std::size_t, std::size_t>> charges;
   for (std::size_t f : flips) {
     const auto& terms = s_.alternatives[f].affects;
     affected.insert(affected.end(), terms.begin(), terms.end());
@@ -454,33 +455,65 @@ void SearchState::reclaim() {
 
 void SearchState::update_sums() {
   sums_ = 0;
-  charged_.assign(s_.sum_charges.size(), std::nullopt);
   formed_sums_.clear();
-  std::vector<std::size_t> all(s_.sum_charges.size());
-  std::iota(all.begin(), all.end(), std::size_t{0});
-  update_sums(all);
+  charged_.assign(s_.sum_charges.size(), {});
+  for (std::size_t c = 0; c < s_.sum_charges.size(); ++c) {
+    const SumCharge& charge = s_.sum_charges[c];
+    charged_[c].formed.assign(charge.tensor.size(), 0);
+    charged_[c].uses.assign(charge.n_tensors, 0);
+    for (std::size_t k = 0; k < charge.tensor.size(); ++k) form(c, k);
+    price(c);
+  }
 }
 
-void SearchState::update_sums(const std::vector<std::size_t>& charges) {
-  for (std::size_t c : charges) {
-    const SumCharge& charge = s_.sum_charges[c];
-    std::optional<cost_t> cost = charge_cost(
-        s_, charge, [this](std::size_t a) { return selected(a); },
-        cost_.roofline);
-    if (cost == charged_[c]) continue;
-    if (share_) {
-      // equal sums are formed once, in the cheapest way
-      auto& costs = formed_sums_[charge.key];
-      if (!costs.empty()) sums_ -= *costs.begin();
-      if (charged_[c]) costs.erase(costs.find(*charged_[c]));
-      if (cost) costs.insert(*cost);
-      if (!costs.empty()) sums_ += *costs.begin();
-    } else {
-      if (charged_[c]) sums_ -= *charged_[c];
-      if (cost) sums_ += *cost;
-    }
-    charged_[c] = std::move(cost);
+void SearchState::update_sums(
+    const std::vector<std::pair<std::size_t, std::size_t>>& charges) {
+  // sorted, so the parts of one entry are next to each other
+  for (std::size_t i = 0; i < charges.size(); ++i) {
+    const auto [c, k] = charges[i];
+    if (k != Alternative::npos) form(c, k);
+    if (i + 1 == charges.size() || charges[i + 1].first != c) price(c);
   }
+}
+
+void SearchState::form(std::size_t c, std::size_t k) {
+  const SumCharge& charge = s_.sum_charges[c];
+  Charged& state = charged_[c];
+  const bool formed =
+      is_formed(s_, charge, k, [this](std::size_t a) { return selected(a); });
+  if (formed == static_cast<bool>(state.formed[k])) return;
+  state.formed[k] = formed;
+  std::size_t& uses = state.uses[charge.tensor[k]];
+  if (formed) {
+    ++state.n_formed;
+    if (uses++ == 0) ++state.n_distinct;
+  } else {
+    --state.n_formed;
+    if (--uses == 0) --state.n_distinct;
+  }
+}
+
+void SearchState::price(std::size_t c) {
+  const SumCharge& charge = s_.sum_charges[c];
+  Charged& state = charged_[c];
+  std::optional<cost_t> cost;
+  if (is_live(s_.terms[charge.term],
+              [this](std::size_t a) { return selected(a); }))
+    cost =
+        charge_cost(charge, state.n_formed, state.n_distinct, cost_.roofline);
+  if (cost == state.cost) return;
+  if (share_) {
+    // equal sums are formed once, in the cheapest way
+    auto& costs = formed_sums_[charge.key];
+    if (!costs.empty()) sums_ -= *costs.begin();
+    if (state.cost) costs.erase(costs.find(*state.cost));
+    if (cost) costs.insert(*cost);
+    if (!costs.empty()) sums_ += *costs.begin();
+  } else {
+    if (state.cost) sums_ -= *state.cost;
+    if (cost) sums_ += *cost;
+  }
+  state.cost = std::move(cost);
   require_representable(sums_);
 }
 

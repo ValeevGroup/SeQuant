@@ -16,6 +16,15 @@ std::wstring tensor_key(const Tensor& t) {
   return key;
 }
 
+const Tensor* scaled_tensor(const ExprPtr& term) {
+  if (term->is<Tensor>()) return &term->as<Tensor>();
+  if (!term->is<Product>()) return nullptr;
+  const auto& factors = term->as<Product>().factors();
+  return factors.size() == 1 && factors[0]->is<Tensor>()
+             ? &factors[0]->as<Tensor>()
+             : nullptr;
+}
+
 cost_t sum_cost(const cost_t& size, std::size_t summands, std::size_t tensors,
                 const RooflineParams& roofline) {
   return roofline_op_cost_as<cost_t>(

@@ -14,6 +14,9 @@ namespace sequant::opt::detail {
 /// Identifies a tensor up to the order of its slots
 [[nodiscard]] std::wstring tensor_key(const Tensor& t);
 
+/// @returns the tensor that \p term is a multiple of, or null if it is none
+[[nodiscard]] const Tensor* scaled_tensor(const ExprPtr& term);
+
 /// The cost of forming a sum of \p size elements from \p summands, of which
 /// there are \p tensors distinct ones: it takes one addition per element and
 /// summand, and accesses every element once per summand and once more per
@@ -30,12 +33,7 @@ cost_t sum_cost(const cost_t& size, const Range& terms,
   std::unordered_set<std::wstring> tensors;
   std::size_t summands = 0;
   for (const ExprPtr& term : terms) {
-    const Tensor* t =
-        term->is<Tensor>() ? &term->as<Tensor>()
-        : (term->is<Product>() && term->as<Product>().factors().size() == 1 &&
-           term->as<Product>().factors()[0]->is<Tensor>())
-            ? &term->as<Product>().factors()[0]->as<Tensor>()
-            : nullptr;
+    const Tensor* t = scaled_tensor(term);
     tensors.insert(t ? tensor_key(*t) : L"#" + std::to_wstring(summands));
     ++summands;
   }

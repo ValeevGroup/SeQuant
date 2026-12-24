@@ -19,6 +19,7 @@ namespace sequant::opt::detail::global {
 
 namespace {
 
+using opt::detail::scaled_tensor;
 using opt::detail::sum_cost;
 using opt::detail::tensor_key;
 
@@ -469,42 +470,44 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts) {
     }
   }
 
-  // the alternatives that decide whether a charge is paid and for what
+  // the tensors of the summands, and the alternatives that decide whether a
+  // charge is paid and for what
   for (std::size_t c = 0; c < s.sum_charges.size(); ++c) {
-    const SumCharge& charge = s.sum_charges[c];
-    std::vector<std::size_t> on;
-    const auto add = [&s, &on](std::size_t term) {
-      const Term& t = s.terms[term];
-      on.insert(on.end(), t.needs.begin(), t.needs.end());
-      on.insert(on.end(), t.unless.begin(), t.unless.end());
+    SumCharge& charge = s.sum_charges[c];
+    const std::vector<std::size_t>& children = s.nodes[charge.node].children;
+    std::unordered_map<std::wstring, std::size_t> tensors;
+    for (std::size_t k = 0; k < children.size(); ++k) {
+      // the replacement of an alternative is a tensor of its own
+      const Tensor* tensor = k < charge.summands.size()
+                                 ? scaled_tensor(charge.summands[k])
+                                 : nullptr;
+      const std::wstring key =
+          tensor ? tensor_key(*tensor) : L"#" + std::to_wstring(k);
+      charge.tensor.push_back(
+          tensors.try_emplace(key, tensors.size()).first->second);
+    }
+    charge.n_tensors = tensors.size();
+
+    const auto depends = [&s, c](std::size_t term, std::size_t k) {
+      std::vector<std::size_t> on = s.terms[term].needs;
+      on.insert(on.end(), s.terms[term].unless.begin(),
+                s.terms[term].unless.end());
+      sort_unique(on);
+      for (std::size_t a : on) s.alternatives[a].charges.emplace_back(c, k);
     };
-    add(charge.term);
-    for (std::size_t child : s.nodes[charge.node].children)
-      if (s.nodes[child].kind == Node::Kind::Term) add(s.nodes[child].term);
-    sort_unique(on);
-    for (std::size_t a : on) s.alternatives[a].charges.push_back(c);
+    depends(charge.term, Alternative::npos);
+    for (std::size_t k = 0; k < children.size(); ++k)
+      if (s.nodes[children[k]].kind == Node::Kind::Term)
+        depends(s.nodes[children[k]].term, k);
   }
 }
 
-std::optional<cost_t> charge_cost(
-    const Structure& s, const SumCharge& charge,
-    const std::function<bool(std::size_t)>& selected,
-    const RooflineParams& roofline) {
-  if (!is_live(s.terms[charge.term], selected)) return std::nullopt;
-  const std::vector<std::size_t>& children = s.nodes[charge.node].children;
-  std::vector<ExprPtr> formed;
-  for (std::size_t k = 0; k < children.size(); ++k) {
-    const Node& child = s.nodes[children[k]];
-    if (child.kind == Node::Kind::Term &&
-        !is_live(s.terms[child.term], selected))
-      continue;
-    // the replacement of an alternative is a tensor of its own
-    formed.push_back(k < charge.summands.size() ? charge.summands[k]
-                                                : s.terms[child.term].result);
-  }
+std::optional<cost_t> charge_cost(const SumCharge& charge, std::size_t summands,
+                                  std::size_t tensors,
+                                  const RooflineParams& roofline) {
   // a single summand is not a sum
-  if (formed.size() < 2) return std::nullopt;
-  cost_t cost = sum_cost(charge.size, formed, roofline);
+  if (summands < 2) return std::nullopt;
+  cost_t cost = sum_cost(charge.size, summands, tensors, roofline);
   if (charge.volatile_weight) cost = cost_scaled(cost, *charge.volatile_weight);
   return cost;
 }
@@ -516,8 +519,17 @@ cost_t charge_sums(const Structure& s,
   // key -> the cheapest way in which this sum is formed
   std::unordered_map<Key, cost_t> distinct;
   for (const SumCharge& charge : s.sum_charges) {
+    if (!is_live(s.terms[charge.term], selected)) continue;
+    std::size_t summands = 0, tensors = 0;
+    std::vector<char> seen(charge.n_tensors, 0);
+    for (std::size_t k = 0; k < charge.tensor.size(); ++k) {
+      if (!is_formed(s, charge, k, selected)) continue;
+      ++summands;
+      if (!seen[charge.tensor[k]]) ++tensors;
+      seen[charge.tensor[k]] = 1;
+    }
     const std::optional<cost_t> cost =
-        charge_cost(s, charge, selected, roofline);
+        charge_cost(charge, summands, tensors, roofline);
     if (!cost) continue;
     if (!share) {
       total += *cost;

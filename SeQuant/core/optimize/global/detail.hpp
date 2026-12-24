@@ -83,8 +83,11 @@ struct Alternative {
   std::vector<std::size_t> conflicts = {};
   /// The terms that selecting it or giving it up activates or deactivates
   std::vector<std::size_t> affects = {};
-  /// The SumCharge entries whose cost can depend on whether it is selected
-  std::vector<std::size_t> charges = {};
+  /// What of Structure::sum_charges can depend on whether it is selected: the
+  /// entry and the summand of its sum that can be formed or not, or \c npos for
+  /// whether the entry is paid at all
+  std::vector<std::pair<std::size_t, std::size_t>> charges = {};
+  static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 };
 
 /// A sum factor whose cost is not among the nodes of its term: which of its
@@ -97,6 +100,10 @@ struct SumCharge {
   Key key = 0;
   /// The summands of the input (those of alternatives are not among them)
   std::vector<ExprPtr> summands;
+  /// Per summand (child of the node) a number of the tensor it is up to the
+  /// order of its slots, see sum_cost(), and how many such numbers there are
+  std::vector<std::size_t> tensor = {};
+  std::size_t n_tensors = 0;
   /// The number of elements of the sum, and its weight if volatile
   cost_t size = 0;
   std::optional<double> volatile_weight;
@@ -151,12 +158,21 @@ CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts);
 /// Sets the cost of forming every sum factor of the terms
 void price_sum_factors(Structure& s, const OptimizeOptions& opts);
 
-/// What forming the sum of \p charge costs if \p selected tells which
-/// alternatives are; nothing if it is not part of the result
-std::optional<cost_t> charge_cost(
-    const Structure& s, const SumCharge& charge,
-    const std::function<bool(std::size_t)>& selected,
-    const RooflineParams& roofline);
+/// Whether summand \p k of the sum of \p charge is formed if \p selected tells
+/// which alternatives are
+inline bool is_formed(const Structure& s, const SumCharge& charge,
+                      std::size_t k,
+                      const std::function<bool(std::size_t)>& selected) {
+  const Node& child = s.nodes[s.nodes[charge.node].children[k]];
+  return child.kind != Node::Kind::Term ||
+         is_live(s.terms[child.term], selected);
+}
+
+/// What forming a sum of \p summands of \p charge, of \p tensors distinct
+/// ones, costs; nothing if that is not a sum
+std::optional<cost_t> charge_cost(const SumCharge& charge, std::size_t summands,
+                                  std::size_t tensors,
+                                  const RooflineParams& roofline);
 
 /// What forming the sums of Structure::sum_charges costs if \p selected tells
 /// which alternatives are. With \p share equal sums are formed once
@@ -279,8 +295,9 @@ class SearchState {
   }
   /// Determines sums_ from the alternatives that are selected
   void update_sums();
-  /// Updates sums_ for the SumCharge entries \p charges only
-  void update_sums(const std::vector<std::size_t>& charges);
+  /// Updates sums_ for what \p charges (see Alternative::charges) refers to
+  void update_sums(
+      const std::vector<std::pair<std::size_t, std::size_t>>& charges);
   void touch(const Key& k);
   void note(const Term& t);
   /// Adds what \p t owns to the usage
@@ -300,9 +317,21 @@ class SearchState {
   std::unordered_map<Key, Usage> usage_;
   cost_t total_ = 0;
   cost_t sums_ = 0;
+  /// Which summands of a SumCharge entry are formed and what that costs, kept
+  /// such that a move only pays for the summands it changes
+  struct Charged {
+    std::vector<char> formed;
+    std::vector<std::size_t> uses;  // per tensor, see SumCharge::tensor
+    std::size_t n_formed = 0, n_distinct = 0;
+    std::optional<cost_t> cost;
+  };
+  /// Records whether summand \p k of entry \p c is formed
+  void form(std::size_t c, std::size_t k);
+  /// Prices entry \p c from what is recorded and updates sums_
+  void price(std::size_t c);
   // What sums_ is made of: the cost of every SumCharge entry, and with sharing
   // the costs of the entries of each key, of which the smallest is paid
-  std::vector<std::optional<cost_t>> charged_;
+  std::vector<Charged> charged_;
   std::unordered_map<Key, std::multiset<cost_t>> formed_sums_;
   // Without sharing every term pays for all its nodes (a node of another term
   // is no help), so the keys under which a term owns nodes are its own
