@@ -191,7 +191,7 @@ class Fuser {
 
   /// @returns the cost of the contraction forming @p node, a value of @p term
   cost_t contraction_cost(const fusion::Node &node, const fusion::Node &term,
-                          const container::set<Index> &externals) const {
+                          const container::set<Index> &externals) {
     // open in a value: external, or also on a tensor outside of it
     auto open = [&](const fusion::Node &value) {
       container::svector<Index> result;
@@ -210,14 +210,57 @@ class Fuser {
     const auto right = open(*node.right);
     auto both = left;
     both.insert(both.end(), right.begin(), right.end());
-    return detail::roofline_op_cost_as<cost_t>(
-        volume(both), volume(left) + volume(right) + volume(open(node)),
-        options_.roofline);
+    return weighted(
+        detail::roofline_op_cost_as<cost_t>(
+            volume(both), volume(left) + volume(right) + volume(open(node)),
+            options_.roofline),
+        is_volatile(node));
+  }
+
+  /// whether @p node depends on a volatile tensor, directly or through a sum
+  bool is_volatile(const fusion::Node &node) {
+    if (!options_.is_volatile_leaf) return false;
+    for (const ExprPtr &expr : node.tensors) {
+      const auto &tensor = expr->as<Tensor>();
+      const fusion::SumPool::Entry *entry = sums_.find(tensor);
+      if (!entry) {
+        if (options_.is_volatile_leaf(tensor)) return true;
+        continue;
+      }
+      auto it = volatile_.find(entry);
+      if (it == volatile_.end())
+        it = volatile_
+                 .emplace(entry, std::ranges::any_of(
+                                     entry->summands,
+                                     [this](const fusion::Term &summand) {
+                                       return is_volatile(*summand.root);
+                                     }))
+                 .first;
+      if (it->second) return true;
+    }
+    return false;
+  }
+
+  cost_t weighted(const cost_t &cost, bool is_volatile_value) const {
+    if (!is_volatile_value || options_.volatile_weight == 1) return cost;
+    return detail::cost_scaled<cost_t>(cost, options_.volatile_weight);
+  }
+
+  /// what forming the sum @p entry costs, @p summed being its summands as
+  /// products and @p size its number of elements
+  cost_t sum_price(const fusion::SumPool::Entry &entry, const cost_t &size,
+                   const std::vector<ExprPtr> &summed) {
+    const bool volatile_sum = std::ranges::any_of(
+        entry.summands, [this](const fusion::Term &summand) {
+          return is_volatile(*summand.root);
+        });
+    return weighted(detail::sum_cost(size, summed, options_.roofline),
+                    volatile_sum);
   }
 
   /// @returns the cost of all contractions of @p node, a value of @p term
   double tree_cost(const fusion::Node &node, const fusion::Node &term,
-                   const container::set<Index> &externals) const {
+                   const container::set<Index> &externals) {
     if (!node.left) return 0;
     const cost_t cost = contraction_cost(node, term, externals);
     return (cost.is_representable() ? cost.convert_to<double>() : 0.) +
@@ -249,7 +292,10 @@ class Fuser {
     const bool squared = take_squares(sum, externals, graph);
     if (squared) graph = fusion::make_fusion_graph(sum.terms, externals);
 
-    std::vector<cost_t> vertex_cost(graph.num_vertices, cost_t{0});
+    // A vertex is a common factor of terms with residuals that are all
+    // volatile or all not.
+    std::map<std::pair<std::size_t, bool>, std::size_t> vertices;
+    std::vector<cost_t> vertex_cost;
     std::vector<fusion::CutEdge> edges;
     std::vector<const fusion::Edge *> origin;
     for (const fusion::Edge &edge : graph.edges) {
@@ -258,12 +304,20 @@ class Fuser {
       if (!alone.is_representable()) continue;
       fusion::CutEdge cut{.vertex = {}, .alone = alone, .summand = {}};
       for (int s = 0; s < 2; ++s) {
-        cut.vertex[s] = edge.side[s].vertex;
+        const fusion::Node &residual = *operand(sum.terms[edge.term], 1 - s);
+        const bool volatile_residual = is_volatile(residual);
+        cut.vertex[s] =
+            vertices
+                .try_emplace({edge.side[s].vertex, volatile_residual},
+                             vertices.size())
+                .first->second;
         // a bare tensor is loaded once however often it is added
-        const std::size_t tensors =
-            operand(sum.terms[edge.term], 1 - s)->left ? 1 : 0;
-        cut.summand[s] = detail::sum_cost(volume(edge.side[1 - s].slots), 1,
-                                          tensors, options_.roofline);
+        const std::size_t tensors = residual.left ? 1 : 0;
+        cut.summand[s] =
+            weighted(detail::sum_cost(volume(edge.side[1 - s].slots), 1,
+                                      tensors, options_.roofline),
+                     volatile_residual);
+        vertex_cost.resize(vertices.size(), cost_t{0});
         vertex_cost[cut.vertex[s]] = alone;
       }
       edges.push_back(cut);
@@ -396,8 +450,7 @@ class Fuser {
     std::vector<ExprPtr> summed;
     for (const fusion::Term &summand : entry->summands)
       summed.push_back(product_of(summand.root->tensors));
-    const cost_t formed =
-        detail::sum_cost(volume(right.slots), summed, options_.roofline);
+    const cost_t formed = sum_price(*entry, volume(right.slots), summed);
 
     ExprPtr other = sum->placeholder->clone();
     other->as<Tensor>().transform_indices(to_left);
@@ -655,8 +708,7 @@ class Fuser {
         summed.push_back(ex<Product>(summand.root->tensors.begin(),
                                      summand.root->tensors.end(),
                                      Product::Flatten::No));
-      formed =
-          detail::sum_cost(volume(residual.slots), summed, options_.roofline);
+      formed = sum_price(*entry, volume(residual.slots), summed);
     }
 
     const cost_t alone = contraction_cost(*first.root, *first.root, externals);
@@ -787,6 +839,8 @@ class Fuser {
   std::map<const fusion::SumPool::Entry *, Solved> solved_;
   /// what forming each sum costs
   std::map<const fusion::SumPool::Entry *, double> formed_;
+  /// whether each sum is volatile
+  std::map<const fusion::SumPool::Entry *, bool> volatile_;
   /// the sums that are part of the result and counted in the stats
   std::set<const fusion::SumPool::Entry *> counted_;
 };

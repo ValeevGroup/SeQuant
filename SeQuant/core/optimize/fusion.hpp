@@ -29,6 +29,14 @@ struct FusionOptions {
   /// `(A + D)(B + C)`, none of whose sides pays off on its own. It costs
   /// several times the run time and memory.
   std::size_t lookahead = 0;
+  /// Tells which tensors change from one evaluation of the expression to the
+  /// next (e.g. amplitudes). Work on anything that contains one of them is
+  /// weighted by volatile_weight, and terms whose residuals are volatile are
+  /// not fused with terms whose residuals are not, such that what stays
+  /// constant remains separate. Empty: nothing is volatile.
+  std::function<bool(Tensor const &)> is_volatile_leaf = {};
+  /// How often volatile values are computed for every time the others are
+  double volatile_weight = 1;
 };
 
 /// What fuse() did

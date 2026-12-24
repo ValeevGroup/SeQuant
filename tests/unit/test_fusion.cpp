@@ -380,6 +380,38 @@ TEST_CASE("fusion", "[optimize][fusion]") {
         L"+ (A{i1;a3} (G{a3;a2} B{a2;a4})) (U{a4;a5} V{a5;i2})");
   }
 
+  SECTION("volatile terms are weighted and kept apart") {
+    const auto options = [](std::wstring volatile_label) {
+      return opt::FusionOptions{.roofline = {.flops_per_element_access = 1},
+                                .is_volatile_leaf =
+                                    [volatile_label](const Tensor &t) {
+                                      return t.label() == volatile_label;
+                                    },
+                                .volatile_weight = 10};
+    };
+    const ExprPtr expr = deserialize(
+        L"F{i1;a1} A{a1;i2} + F{i1;a1} B{a1;i2} + F{i1;a1} T{a1;i2} + "
+        L"F{i1;a1} U{a1;i2}");
+    const auto fused_terms = [&](const opt::FusionOptions &o) {
+      opt::FusionStats stats;
+      const ExprPtr result = opt::fuse(expr, o, &stats);
+      REQUIRE(equal_after_expansion(expr, result));
+      return std::pair{stats, result};
+    };
+    // nothing volatile: one sum
+    const auto [plain, one] = fused_terms(options(L"none"));
+    REQUIRE(plain.groups == 1);
+    // the common factor is volatile: every contraction with it is weighted
+    const auto [weighted_factor, two] = fused_terms(options(L"F"));
+    REQUIRE(weighted_factor.groups == 1);
+    REQUIRE(weighted_factor.cost_before == 10 * plain.cost_before);
+    // a volatile residual is not added to the constant ones
+    const auto [weighted_residual, three] = fused_terms(options(L"T"));
+    REQUIRE(weighted_residual.groups == 1);
+    REQUIRE(weighted_residual.terms_fused == 3);
+    REQUIRE(three->as<Sum>().size() == 2);
+  }
+
   SECTION("operators are left alone") {
     const ExprPtr a =
         ex<FNOperator>(cre({Index(L"a_1")}), ann({Index(L"i_1")}));
