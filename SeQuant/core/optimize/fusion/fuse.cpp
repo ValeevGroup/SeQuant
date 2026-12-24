@@ -23,21 +23,9 @@ namespace sequant::opt {
 namespace {
 
 using detail::cost_t;
-using IndexSet = container::set<Index, Index::FullLabelCompare>;
+using fusion::fresh_names;
+using fusion::indices_of;
 using IndexMap = container::map<Index, Index>;
-
-/// @returns the indices of @p tensors, including proto indices
-IndexSet indices_of(const container::svector<ExprPtr> &tensors) {
-  IndexSet result;
-  for (const ExprPtr &t : tensors) {
-    for (const Index &idx : t->as<Tensor>().braketaux()) {
-      if (!idx.nonnull()) continue;
-      result.insert(idx);
-      for (const Index &proto : idx.proto_indices()) result.insert(proto);
-    }
-  }
-  return result;
-}
 
 /// Squares are only looked for among this many factors: checking one takes a
 /// quadratic number of products
@@ -60,25 +48,6 @@ const NodePtr &operand(const fusion::Term &term, int side) {
   return side == 0 ? term.root->left : term.root->right;
 }
 
-/// @returns a renaming of those of @p indices that are in @p taken and not in
-/// @p kept, away from both
-IndexMap fresh_names(const IndexSet &indices, const IndexSet &taken,
-                     const IndexSet &kept) {
-  IndexSet used = taken;
-  used.insert(indices.begin(), indices.end());
-  used.insert(kept.begin(), kept.end());
-  IndexFactory factory(
-      [&used](const Index &idx) { return !used.contains(idx); }, 1);
-  IndexMap result;
-  for (const Index &idx : indices) {
-    if (kept.contains(idx) || !taken.contains(idx)) continue;
-    const Index replacement = factory.make(idx);
-    used.insert(replacement);
-    result.emplace(idx, replacement);
-  }
-  return result;
-}
-
 /// A term taken out of which is its operand on side `side`
 struct Member {
   const fusion::Edge *edge;
@@ -94,24 +63,11 @@ NodePtr residual_of(const Member &member, const Member &rep,
   const fusion::Occurrence &theirs = rep.edge->side[rep.side];
   const fusion::Node &residual =
       *operand(terms[member.edge->term], 1 - member.side);
-  SEQUANT_ASSERT(mine.slots.size() == theirs.slots.size());
-
-  IndexMap map;
-  IndexSet kept = externals;
-  for (std::size_t i = 0; i < mine.slots.size(); ++i) {
-    kept.insert(mine.slots[i]);
-    if (mine.slots[i] != theirs.slots[i])
-      map.emplace(mine.slots[i], theirs.slots[i]);
-  }
-
-  // the other dummies of the residual must avoid those of the factor
-  IndexSet taken =
-      indices_of(operand(terms[rep.edge->term], rep.side)->tensors);
-  taken.insert(theirs.slots.begin(), theirs.slots.end());
-  const IndexMap fresh = fresh_names(indices_of(residual.tensors), taken, kept);
-  map.insert(fresh.begin(), fresh.end());
-
-  return renamed(residual, replace_proto_indices_of_images(map));
+  return renamed(
+      residual,
+      fusion::residual_renaming(
+          mine, theirs, residual.tensors,
+          operand(terms[rep.edge->term], rep.side)->tensors, externals));
 }
 
 /// The terms of a sum, fused as far as it pays off

@@ -6,6 +6,7 @@
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/tensor_network.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/external/bliss/graph.hh>
 
 #include <range/v3/view/indirect.hpp>
@@ -234,6 +235,60 @@ Term make_term(const ExprPtr &summand) {
   std::shared_ptr<const Node> root;
   if (add_factor(summand, term, root)) term.root = std::move(root);
   return term;
+}
+
+/// @returns the indices of @p tensors, including proto indices
+IndexSet indices_of(const container::svector<ExprPtr> &tensors) {
+  IndexSet result;
+  for (const ExprPtr &t : tensors) {
+    for (const Index &idx : t->as<Tensor>().braketaux()) {
+      if (!idx.nonnull()) continue;
+      result.insert(idx);
+      for (const Index &proto : idx.proto_indices()) result.insert(proto);
+    }
+  }
+  return result;
+}
+
+/// @returns a renaming of those of @p indices that are in @p taken and not in
+/// @p kept, away from both
+container::map<Index, Index> fresh_names(const IndexSet &indices,
+                                         const IndexSet &taken,
+                                         const IndexSet &kept) {
+  IndexSet used = taken;
+  used.insert(indices.begin(), indices.end());
+  used.insert(kept.begin(), kept.end());
+  IndexFactory factory(
+      [&used](const Index &idx) { return !used.contains(idx); }, 1);
+  container::map<Index, Index> result;
+  for (const Index &idx : indices) {
+    if (kept.contains(idx) || !taken.contains(idx)) continue;
+    const Index replacement = factory.make(idx);
+    used.insert(replacement);
+    result.emplace(idx, replacement);
+  }
+  return result;
+}
+
+container::map<Index, Index> residual_renaming(
+    const Occurrence &mine, const Occurrence &theirs,
+    const container::svector<ExprPtr> &residual,
+    const container::svector<ExprPtr> &factor, const IndexSet &externals) {
+  SEQUANT_ASSERT(mine.slots.size() == theirs.slots.size());
+  container::map<Index, Index> map;
+  IndexSet kept(externals.begin(), externals.end());
+  for (std::size_t i = 0; i < mine.slots.size(); ++i) {
+    kept.insert(mine.slots[i]);
+    if (mine.slots[i] != theirs.slots[i])
+      map.emplace(mine.slots[i], theirs.slots[i]);
+  }
+
+  // the other dummies of the residual must avoid those of the factor
+  IndexSet taken = indices_of(factor);
+  taken.insert(theirs.slots.begin(), theirs.slots.end());
+  const auto fresh = fresh_names(indices_of(residual), taken, kept);
+  map.insert(fresh.begin(), fresh.end());
+  return replace_proto_indices_of_images(map);
 }
 
 FusionGraph make_fusion_graph(std::span<const Term> terms,

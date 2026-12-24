@@ -119,6 +119,27 @@ struct FusionGraph {
 [[nodiscard]] FusionGraph make_fusion_graph(
     std::span<const Term> terms, const container::set<Index> &externals);
 
+/// @returns the indices of @p tensors, including proto indices
+[[nodiscard]] IndexSet indices_of(const container::svector<ExprPtr> &tensors);
+
+/// @returns a renaming of those of @p indices that are in @p taken and not in
+/// @p kept, away from both
+[[nodiscard]] container::map<Index, Index> fresh_names(const IndexSet &indices,
+                                                       const IndexSet &taken,
+                                                       const IndexSet &kept);
+
+/// @returns how to rename the residual of a term such that it goes with the
+/// common factor of another term
+/// @param mine the factor of the term the residual is from
+/// @param theirs the factor it has to go with, a value equal to @p mine
+/// @param residual the tensors of the residual
+/// @param factor the tensors of the factor it has to go with
+/// @param externals indices that are not renamed unless @p mine says so
+[[nodiscard]] container::map<Index, Index> residual_renaming(
+    const Occurrence &mine, const Occurrence &theirs,
+    const container::svector<ExprPtr> &residual,
+    const container::svector<ExprPtr> &factor, const IndexSet &externals);
+
 }  // namespace sequant::opt::fusion
 
 #endif  // SEQUANT_CORE_OPTIMIZE_FUSION_GRAPH_HPP
