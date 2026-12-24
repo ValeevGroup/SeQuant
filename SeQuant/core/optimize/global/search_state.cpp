@@ -46,7 +46,19 @@ struct Lend {
 }  // namespace
 
 void SearchState::optimize_term(Term& t) {
+  // the search tries the same moves over and over, mostly in an unchanged
+  // neighborhood
+  const bool cacheable = pool_.forced.empty();
+  if (const Optimized* last = t.optimized.get();
+      cacheable && last && last->flat == t.flat &&
+      pool_.answers_hold(last->queries)) {
+    t.result = last->result;
+    t.nodes = last->nodes;
+    pool_.seen_nets = last->seen_nets;
+    return;
+  }
   pool_.used.clear();
+  pool_.queries = {};
   {
     Lend const lend{pool_, t};
     t.result = with_objective(opts_.objective_function, [&](auto metric) {
@@ -60,6 +72,12 @@ void SearchState::optimize_term(Term& t) {
   // used)
   for (const auto& [key, cost_of_sum] : t.sum_costs)
     t.nodes.push_back({key, cost_of_sum, -1, key});
+  if (cacheable) {
+    sort_unique(pool_.queries.ids);
+    sort_unique(pool_.queries.unknown);
+    t.optimized = std::make_shared<const Optimized>(
+        Optimized{t.flat, t.result, t.nodes, pool_.seen_nets, pool_.queries});
+  }
 }
 
 TermLattice SearchState::lattice(Term& t) {

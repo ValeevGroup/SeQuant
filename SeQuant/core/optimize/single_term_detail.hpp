@@ -44,6 +44,7 @@
 #include <memory>
 #include <optional>
 #include <type_traits>
+#include <vector>
 
 namespace sequant::opt {
 
@@ -935,6 +936,41 @@ struct SubnetPool {
   static constexpr size_t no_child = std::numeric_limits<size_t>::max();
 
   container::unordered_set<size_t> available;
+
+  /// What the DP asked about \c available and what it was told. It reads
+  /// nothing else that changes during a search, so as long as answers_hold(),
+  /// its result stays the same (given that \c forced is empty)
+  struct Queries {
+    std::vector<std::pair<size_t, bool>> ids;
+    /// Nodes that had no structural id (hence were not available) yet
+    std::vector<std::array<size_t, 3>> unknown;
+  };
+  Queries queries;
+
+  /// Whether \p sid is in \c available, recorded in \c queries
+  bool is_available(size_t sid) {
+    bool const result = available.contains(sid);
+    queries.ids.emplace_back(sid, result);
+    return result;
+  }
+  /// \returns the structural id of the node if it is available, no_id
+  /// otherwise; recorded in \c queries
+  size_t find_available(size_t net, size_t a, size_t b) {
+    size_t const sid = find_struct_id(net, a, b);
+    if (sid == no_id) {
+      queries.unknown.push_back({net, a, b});
+      return no_id;
+    }
+    return is_available(sid) ? sid : no_id;
+  }
+  /// Whether \p asked would be answered as before
+  bool answers_hold(Queries const& asked) const {
+    for (auto const& [sid, answer] : asked.ids)
+      if (available.contains(sid) != answer) return false;
+    for (auto const& [net, a, b] : asked.unknown)
+      if (available.contains(find_struct_id(net, a, b))) return false;
+    return true;
+  }
 
   /// If set, where the DP keeps the context of the term it optimizes, to reuse
   /// it the next time. All of it depends on the term alone, except what the

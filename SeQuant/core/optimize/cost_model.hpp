@@ -618,7 +618,7 @@ struct AdditiveModel {
       sid = pool->struct_id(ctx.net_ids[n], lp_st.sid, rp_st.sid);
       // already computed elsewhere (never the root: its term must be
       // evaluated): everything below is free
-      if (n + 1 != ctx.results.size() && pool->available.contains(sid)) {
+      if (n + 1 != ctx.results.size() && pool->is_available(sid)) {
         new_cost = Cost(0);
         combined_subnets.clear();
       }
@@ -641,8 +641,7 @@ struct AdditiveModel {
     // cost to record
     if (!subnet_cse || !st[n].valid) return;
     // a node that is computed elsewhere does not contribute (see relax)
-    if (pool && n + 1 != ctx.results.size() &&
-        pool->available.contains(st[n].sid))
+    if (pool && n + 1 != ctx.results.size() && pool->is_available(st[n].sid))
       return;
     auto mid = ctx.meta_ids[n];
     // Canonically equivalent subnetworks share the same topology and index
@@ -1035,12 +1034,15 @@ struct PeakModel {
           cand.tree.children = {std::min(lp_st[li].sid, rp_st[ri].sid),
                                 std::max(lp_st[li].sid, rp_st[ri].sid)};
         if (pool) {
-          // only the points that survive get an id (see finalize)
-          size_t const sid = pool->find_struct_id(ctx.net_ids[n], lp_st[li].sid,
-                                                  rp_st[ri].sid);
-          // already computed elsewhere (never the root: its term must be
-          // evaluated): just loaded, everything below is free
-          if (n + 1 != ctx.S.size() && pool->available.contains(sid)) {
+          // only the points that survive get an id (see finalize). Already
+          // computed elsewhere (never the root: its term must be evaluated):
+          // just loaded, everything below is free
+          size_t const sid =
+              n + 1 != ctx.S.size()
+                  ? pool->find_available(ctx.net_ids[n], lp_st[li].sid,
+                                         rp_st[ri].sid)
+                  : SubnetPool::no_id;
+          if (sid != SubnetPool::no_id) {
             cand.peak = ctx.S[n];
             cand.flops = Cost(0);
             if constexpr (SubnetCSE) {

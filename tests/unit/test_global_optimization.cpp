@@ -12,6 +12,7 @@
 #include <SeQuant/core/optimize/options.hpp>
 #include <SeQuant/core/optimize/schedule_pin.hpp>
 #include <SeQuant/core/optimize/single_term.hpp>
+#include <SeQuant/core/optimize/single_term_detail.hpp>
 #include <SeQuant/core/optimize/sum.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -1055,4 +1056,23 @@ TEST_CASE("a sum is charged for the summands that are formed",
       opts.roofline.fast_mem_elems = 0;
       REQUIRE(optimize_jointly(roots, opts).cost_global == cost);
     }
+}
+
+TEST_CASE("SubnetPool records what the DP asked", "[optimize][global]") {
+  sequant::opt::detail::SubnetPool pool;
+  // a node that has no id yet is not available ...
+  REQUIRE(pool.find_available(1, 2, 3) == pool.no_id);
+  const auto asked = pool.queries;
+  REQUIRE(pool.answers_hold(asked));
+  // ... until it gets one and is computed
+  const std::size_t sid = pool.struct_id(1, 2, 3);
+  REQUIRE(pool.answers_hold(asked));
+  pool.available.insert(sid);
+  REQUIRE_FALSE(pool.answers_hold(asked));
+
+  pool.queries = {};
+  REQUIRE(pool.find_available(1, 3, 2) == sid);
+  REQUIRE(pool.answers_hold(pool.queries));
+  pool.available.erase(sid);
+  REQUIRE_FALSE(pool.answers_hold(pool.queries));
 }

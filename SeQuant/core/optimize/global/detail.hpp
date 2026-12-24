@@ -37,6 +37,14 @@ struct Node {
   ExprPtr expr;
 };
 
+/// The result of optimizing a term and what it depended on
+struct Optimized {
+  ExprPtr flat, result;
+  container::vector<detail::SubnetPool::Entry> nodes;
+  container::vector<std::size_t> seen_nets;
+  detail::SubnetPool::Queries queries;
+};
+
 /// A product of tensors, placeholders and scalars
 struct Term {
   /// The indices that the term keeps (see ResultExpr)
@@ -64,6 +72,9 @@ struct Term {
   std::vector<detail::SubnetPool::Entry> nodes;
   /// Cache of the single-term optimizer for flat, see SubnetPool::context
   std::shared_ptr<void> dp_context;
+  /// The last result of the single-term optimizer for flat, which is valid
+  /// again whenever what it asked about the other terms is answered the same
+  std::shared_ptr<const Optimized> optimized;
   /// The nodes this term pays for, i.e. computes (and their costs)
   std::vector<Key> owned;
   std::vector<cost_t> owned_cost;
