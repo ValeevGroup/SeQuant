@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string_view>
 #include <tuple>
@@ -235,17 +236,21 @@ class Collector {
       for (SumAlternative& a : rewrite_(flat_sum, externals))
         found.push_back(std::move(a));
     n_primary = found.size();
-    if (fuse_)
+    if (fuse_) {
+      // summands -> those of the primary ones that replace them
+      std::map<std::vector<std::size_t>, std::vector<ExprPtr>> known;
+      for (const SumAlternative& a : found)
+        known[a.summands].push_back(a.replacement);
       for (SumAlternative& a :
            fusion_candidates(flat_sum, externals, candidate_options_)) {
-        const bool known =
-            std::any_of(found.begin(), found.begin() + n_primary,
-                        [&a](const SumAlternative& b) {
-                          return a.summands == b.summands &&
-                                 *a.replacement == *b.replacement;
-                        });
-        if (!known) found.push_back(std::move(a));
+        const auto it = known.find(a.summands);
+        if (it == known.end() ||
+            std::ranges::none_of(it->second, [&a](const ExprPtr& r) {
+              return *r == *a.replacement;
+            }))
+          found.push_back(std::move(a));
       }
+    }
 
     // summand -> the alternatives that replace it
     std::vector<std::vector<std::size_t>> replaced(sum.size());
