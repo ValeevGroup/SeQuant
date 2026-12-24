@@ -1,6 +1,9 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
+#include <SeQuant/core/optimize/optimize.hpp>
+#include <SeQuant/core/optimize/representatives.hpp>
+#include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
 
@@ -76,6 +79,28 @@ int main() {
     // end-snippet-4
 
     SEQUANT_ASSERT(fused.expression()->is<Product>());
+  }
+
+  {
+    // start-snippet-5
+    // t is unchanged if both its columns are exchanged, t{a,b;i,j} = t{b,a;j,i}
+    auto result = deserialize<ResultExpr>(
+        L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} (f{a1;a3} t{a3,a2;i1,i2}:N-N-S "
+        L"+ h{a2;a3} t{a1,a3;i1,i2}:N-N-S)");
+    const OptimizeOptions options{.roofline = {.flops_per_element_access = 1},
+                                  .fuse = true};
+
+    // the symmetrizer is applied after the rest has been evaluated, hence it is
+    // taken off and passed on
+    const std::optional<ExprPtr> symmetrizer = pop_symmetrizer(result);
+    ResultExpr selected =
+        opt::select_representatives(result, options, {}, symmetrizer.value());
+    // (f + h) t
+    optimize(selected, options);
+    // end-snippet-5
+
+    SEQUANT_ASSERT(selected.expression()->is<Product>());
+    SEQUANT_ASSERT(selected.expression()->as<Product>().factors().size() == 2);
   }
 
   return 0;

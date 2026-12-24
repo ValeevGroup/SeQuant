@@ -220,6 +220,24 @@ Known limitations
 - A ``Symm`` leaf is not re-oriented to make two residuals agree; such terms stay apart.
 - The size of the sums formed is not limited.
 
+Representatives under a symmetrizer
+-------------------------------------
+
+The fusion graph sees one way of writing each term. Under :math:`\hat S` (or :math:`\hat A`) a term has one for every
+permutation of the operator, and they differ in which index of an operand is external, hence in which terms share a
+factor. ``representatives.cpp`` chooses among them by simulated annealing (Kirkpatrick et al., *Science* **220**, 671,
+1983): a move rewrites one to three terms, adds up the terms that became equal, and is scored by
+``FusionStats::cost_after``. The score repeats the steps of :func:`sequant::optimize` (single-term optimization, the
+reordering of the summands, then fusion), as all of them influence the result.
+
+Two points matter:
+
+- Terms are optimized and returned in canonical form. Among equally cheap contraction orders of a term the optimizer
+  takes the first, which depends on the order of the factors and the names of the dummy indices, and fusion depends on
+  that order.
+- The search is not exact and every move fuses the whole sum, so its run time grows with the square of the number of
+  terms.
+
 Changing the order to fuse more
 ---------------------------------
 

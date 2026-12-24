@@ -85,6 +85,27 @@ contract each term (sums that are factors of terms of the input are not searched
 two decided together, use the global optimization with ``GlobalOptimizationOptions::fuse`` (see
 :ref:`optimize-global-fusion`), which proposes fusions that change the order and keeps those that lower the total cost.
 
+Terms under a symmetrizer
+---------------------------
+
+The value of :math:`\hat S X` does not change if a term of :math:`X` is replaced by its image under one of the
+permutations of :math:`\hat S`, but what can be fused does. :func:`sequant::opt::select_representatives` searches for the
+images that fuse best. It returns the sum with those, to be optimized as usual:
+
+.. literalinclude:: /examples/user/fusion.cpp
+   :language: cpp
+   :start-after: start-snippet-5
+   :end-before: end-snippet-5
+   :dedent: 4
+
+Only summands that are under a symmetrizer are changed: one among their factors, one the sum is multiplied with, or, for
+all others, the one passed by the caller. Pass a symmetrizer only if it is indeed applied to the result afterwards; some
+residuals, as in multireference theories, are not symmetrized, or only in some of their columns. Ŝ permutes its columns
+and Â its bra and ket indices independently, and only indices of the same space are exchanged.
+
+The search tries many choices and fuses the whole sum for each, so it takes far longer than :func:`sequant::opt::fuse`:
+minutes for CCSD. :class:`sequant::opt::RepresentativeOptions` controls it.
+
 Which terms take part
 -----------------------
 
