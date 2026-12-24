@@ -9,6 +9,7 @@
 #include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/optimize/cost_model.hpp>
 #include <SeQuant/core/optimize/external_indices.hpp>
+#include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/schedule_pin.hpp>
@@ -558,8 +559,25 @@ OptimizeResult optimize_root(ExprPtr const& expr, OptimizeOptions const& opts,
     auto report = optimize_jointly(roots, opts, ext);
     return {std::move(roots.front()), std::move(report)};
   }
-  return {optimize_impl(expr, opts, opts.reorder == ReorderSum::Reorder,
-                        /*parallel_outer=*/true, externals)};
+  if (opts.fuse && (opts.term_batch_axes || opts.pinned || opts.recording))
+    throw Exception(
+        "optimize: fusion does not support term_batch_axes, pinned or "
+        "recording");
+  ExprPtr result =
+      optimize_impl(expr, opts, opts.reorder == ReorderSum::Reorder,
+                    /*parallel_outer=*/true, externals);
+  if (opts.fuse) {
+    const opt::FusionOptions options{
+        .idx_to_extent = opts.idx_to_extent,
+        .inner_pow = opts.inner_pow,
+        .roofline = opts.roofline,
+        .is_volatile_leaf = opts.batch_policy.is_volatile_leaf,
+        .volatile_weight = opts.volatile_weight};
+    result = externals
+                 ? opt::detail::fuse_with_externals(result, *externals, options)
+                 : opt::fuse(result, options);
+  }
+  return {std::move(result)};
 }
 
 }  // namespace

@@ -7,6 +7,7 @@
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/op.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
+#include <SeQuant/core/optimize/optimize.hpp>
 
 #include <algorithm>
 #include <map>
@@ -410,6 +411,21 @@ TEST_CASE("fusion", "[optimize][fusion]") {
     REQUIRE(weighted_residual.groups == 1);
     REQUIRE(weighted_residual.terms_fused == 3);
     REQUIRE(three->as<Sum>().size() == 2);
+  }
+
+  SECTION("as a step of optimize()") {
+    const auto input = deserialize<ResultExpr>(
+        L"R{i1;i2} = F{i1;a1} A{a1;i2} + F{i1;a3} C{a3;i2}");
+    OptimizeOptions options{
+        .idx_to_extent = [](const Index &idx) -> std::size_t {
+          return idx.space().base_key() == L"i" ? 100 : 200;
+        }};
+    const ExprPtr plain = optimize_result(input, options).expr;
+    REQUIRE(plain->as<Sum>().size() == 2);
+    options.fuse = true;
+    const ExprPtr fused = optimize_result(input, options).expr;
+    REQUIRE(fused->is<Product>());
+    REQUIRE(equal_after_expansion(input.expression(), fused));
   }
 
   SECTION("operators are left alone") {

@@ -417,6 +417,12 @@ struct OptimizeOptions {
   /// If set, all expressions passed to one call of optimize() are optimized
   /// jointly (see opt::GlobalOptimizationOptions); else each on its own.
   std::optional<opt::GlobalOptimizationOptions> global = {};
+
+  /// Whether common factors are taken out of the terms of every optimized sum,
+  /// keeping the order in which the terms are contracted (see opt::fuse).
+  /// Ignored if global is set, which has GlobalOptimizationOptions::fuse.
+  /// term_batch_axes, pinned and recording must be null.
+  bool fuse = false;
 };
 
 /// The cost knobs (\ref CostParams) that \p opts implies for the single-term

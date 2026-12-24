@@ -889,6 +889,15 @@ ExprPtr fuse(const ExprPtr &expr, const FusionOptions &options,
   return result ? result : expr;
 }
 
+ExprPtr detail::fuse_with_externals(const ExprPtr &expr,
+                                    const IndexSet &externals,
+                                    const FusionOptions &options) {
+  ExprPtr result = fuse_sum(
+      expr, container::svector<Index>(externals.begin(), externals.end()),
+      options, nullptr);
+  return result ? result : expr;
+}
+
 ResultExpr fuse(const ResultExpr &expr, const FusionOptions &options,
                 FusionStats *stats) {
   container::svector<Index> externals;

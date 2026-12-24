@@ -75,6 +75,13 @@ struct FusionStats {
                               const FusionOptions &options = {},
                               FusionStats *stats = nullptr);
 
+namespace detail {
+/// fuse() with the externals of @p expr given
+[[nodiscard]] ExprPtr fuse_with_externals(const ExprPtr &expr,
+                                          const IndexSet &externals,
+                                          const FusionOptions &options);
+}  // namespace detail
+
 /// Controls fusion_candidates()
 struct FusionCandidateOptions {
   /// Index to extent provider; if empty, the extent of the index's basis
