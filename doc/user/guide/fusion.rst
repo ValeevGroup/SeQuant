@@ -80,8 +80,8 @@ from the volatile ones.
 As part of optimization
 -------------------------
 
-With ``OptimizeOptions::fuse`` :func:`sequant::optimize` fuses the terms of every sum after choosing how to contract
-each term. Which order of contraction is cheapest for a term on its own often leaves less to fuse, though. To have the
+With ``OptimizeOptions::fuse`` :func:`sequant::optimize` fuses the terms of the optimized sum after choosing how to
+contract each term (sums that are factors of terms of the input are not searched). Which order of contraction is cheapest for a term on its own often leaves less to fuse, though. To have the
 two decided together, use the global optimization with ``GlobalOptimizationOptions::fuse`` (see
 :ref:`optimize-global-fusion`), which proposes fusions that change the order and keeps those that lower the total cost.
 

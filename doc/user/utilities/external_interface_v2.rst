@@ -948,8 +948,8 @@ labels given in :code:`index_spaces`:
      - 16
      - No
    * - :code:`fuse_terms`
-     - Whether to decide for groups of summands that only differ by an index permutation of one tensor whether to fuse them into one product with a
-       sum of the tensors (see below).
+     - Whether to decide for groups of summands with a common factor whether to fuse them, :math:`F R_1 + F R_2 \to F (R_1 + R_2)` (see
+       below).
      - false
      - No
    * - :code:`share_subexpressions`
@@ -958,9 +958,10 @@ labels given in :code:`index_spaces`:
      - true
      - No
 
-With :code:`fuse_terms` the optimizer treats fusions like the ones :ref:`factor_permuted_terms <external_interface_factor_permuted_terms>`
-performs as an alternative of the terms it replaces: after each sweep it fuses or splits one group at a time and keeps the change only if the total cost
-decreases. Unlike running that step beforehand, this keeps terms apart whose products with the individual tensors are needed elsewhere.
+With :code:`fuse_terms` the optimizer treats every such fusion as an alternative of the terms it replaces (see :ref:`optimize-global-fusion`):
+after each sweep it selects or gives up one at a time and keeps the change only if the total cost decreases. A selected fusion may change the order in
+which the terms are contracted. Unlike :ref:`factor_permuted_terms <external_interface_factor_permuted_terms>`, which only adds up one tensor in
+different index orders and does so unconditionally, this covers any common factor and keeps terms apart whose parts are needed elsewhere.
 
 Methods with a random component draw a seed if none is given and report it (with :code:`report`); fix the :code:`seed` for reproducible results.
 The optimized cost is the cost of all distinct subexpressions, which is what a following :code:`cse` step can exploit. Whether a lower operation count
