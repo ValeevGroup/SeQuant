@@ -2,10 +2,12 @@
 #define SEQUANT_CORE_OPTIMIZE_FUSION_HPP
 
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/optimize/global_options.hpp>
 #include <SeQuant/core/optimize/options.hpp>
 
 #include <cstddef>
 #include <functional>
+#include <vector>
 
 namespace sequant::opt {
 
@@ -64,6 +66,38 @@ struct FusionStats {
 [[nodiscard]] ResultExpr fuse(const ResultExpr &expr,
                               const FusionOptions &options = {},
                               FusionStats *stats = nullptr);
+
+/// Controls fusion_candidates()
+struct FusionCandidateOptions {
+  /// Index to extent provider; if empty, the extent of the index's basis
+  index_to_extent_t idx_to_extent = {};
+  /// Extents of CSV/PNO composite indices, see OptimizeOptions::inner_pow
+  std::function<double(Index const &, std::size_t)> inner_pow = {};
+  /// How many alternatives may replace one summand (0: no limit). The most
+  /// promising ones are kept.
+  std::size_t max_per_term = 4;
+  /// Summands with more tensors than this are only split into one tensor and
+  /// the rest
+  std::size_t max_factors = 6;
+  /// Only propose sums of one tensor in different index orders (or of
+  /// different tensors of the same label), `R T[p1] + R T[p2] ->
+  /// R (T[p1] + T[p2])`
+  bool permutations_only = false;
+};
+
+/// Proposes common factors of the summands of @p sum, whatever order their
+/// tensors are contracted in: every way to split a summand into two operands
+/// is considered. Unlike fuse() this changes the contraction order, and it only
+/// proposes: whether a proposal pays off depends on how the replacements are
+/// then evaluated, which global optimization decides (see
+/// GlobalOptimizationOptions::fuse).
+///
+/// @param sum a sum; anything else has no candidates
+/// @param externals the open indices of the sum
+/// @return the alternatives, the most promising first. They may overlap.
+[[nodiscard]] std::vector<SumAlternative> fusion_candidates(
+    const ExprPtr &sum, const IndexSet &externals,
+    const FusionCandidateOptions &options = {});
 
 }  // namespace sequant::opt
 
