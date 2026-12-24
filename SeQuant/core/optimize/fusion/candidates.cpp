@@ -188,10 +188,25 @@ std::vector<SumAlternative> fusion_candidates(
         static_cast<double>(group.members.size() - 1) *
         (volume.is_representable() ? volume.convert_to<double>() : 1e300);
   }
-  // the most promising ones first, ties in the order of the sum
-  std::ranges::stable_sort(groups, [](const Group &a, const Group &b) {
-    if (a.saving != b.saving) return a.saving > b.saving;
-    return a.members.front() < b.members.front();
+  // The most promising ones first, ties in the order of the sum. Sums of one
+  // tensor in different index orders are ranked by their number of summands
+  // alone, then by which tensor of the first one is summed.
+  const auto first = [&](const Group &group) {
+    const auto [split, side] = group.members.front();
+    const std::size_t all =
+        (std::size_t{1} << terms[split].root->tensors.size()) - 1;
+    const std::size_t residual =
+        side == 0 ? all & ~splits[split].left : splits[split].left;
+    return std::pair{splits[split].term, std::countr_zero(residual)};
+  };
+  std::ranges::stable_sort(groups, [&](const Group &a, const Group &b) {
+    if (options.permutations_only) {
+      if (a.members.size() != b.members.size())
+        return a.members.size() > b.members.size();
+    } else if (a.saving != b.saving) {
+      return a.saving > b.saving;
+    }
+    return first(a) < first(b);
   });
 
   std::vector<std::size_t> used(summands.size(), 0);
