@@ -86,6 +86,14 @@ struct Data {
   /// the values an occupied elementary space runs over: three give a triple
   /// of distinct values
   int occupied = 2;
+  /// the tensor whose elements are independent: a leaf of its symbol with a
+  /// slot of another variance, over a basis with a general metric, is its
+  /// elements transformed by the metric or its inverse, and if it is a metric
+  /// or its inverse, the overlap in its variance is the data and the other
+  /// its inverse (else the overlap of covariant slots is). Any other tensor
+  /// is data in the variances it is written in. compare_tangents() sets it to
+  /// the differentiation variable
+  ExprPtr independent = nullptr;
 };
 
 /// the element of @p e at @p values of some index labels, summed over the
@@ -94,7 +102,10 @@ struct Data {
 /// with protoindices is addressed by its value and those of its protoindices,
 /// sorted if symmetric. A δ, and an overlap s between indices of one
 /// orthonormal basis whose protoindices take equal values, is 1 where its two
-/// indices agree, else 0; an overlap between two bases is data. The data of a
+/// indices agree, else 0; an overlap between two bases is data. Over a basis
+/// with a general metric the overlap of two covariant slots is data, that of
+/// two contravariant ones the inverse of that matrix, and that of two slots
+/// that differ in variance is 1 where its indices agree, else 0. The data of a
 /// tensor carries exactly the symmetry it declares: (anti)symmetric bra and
 /// ket, symmetric columns, bra-ket symmetric (real data, as core's adjoint
 /// assumes) or Hermitian (`Conjugate`: complex data, the exchanged element its

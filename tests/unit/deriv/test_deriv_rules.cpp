@@ -1084,6 +1084,7 @@ TEST_CASE("deriv/rules/open-shell", "[deriv][rules]") {
 }
 
 TEST_CASE("deriv/rules/basis-instances", "[deriv][rules]") {
+  using sequant::deriv::test::check_rule;
   using sequant::deriv::test::require_same;
   const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
     return sequant::deriv::differentiate(E, {x});
@@ -1272,25 +1273,27 @@ TEST_CASE("deriv/rules/basis-instances", "[deriv][rules]") {
     context.set(registry);
     const auto scope = set_scoped_default_context(context);
     // one variance: a Kronecker delta, summed away
-    REQUIRE_THAT(differentiate(T(L"w{i_1;˅ã_1}:N-N-N t{˄ã_1;i_1}:N-N-N"),
-                               T(L"t{˄ã_7;i_7}:N-N-N")),
-                 EquivalentTo(L"w{i_7;˅ã_7}:N-N-N"));
+    check_rule(T(L"w{i_1;˅ã_1}:N-N-N t{˄ã_1;i_1}:N-N-N"),
+               T(L"t{˄ã_7;i_7}:N-N-N"), T(L"w{i_7;˅ã_7}:N-N-N"));
     // kept for an external index: its slots have opposite variances
-    REQUIRE_THAT(
-        differentiate(T(L"t{˄ã_1;i_1}:N-N-N"), T(L"t{˄ã_7;i_7}:N-N-N")),
-        EquivalentTo(L"δ{˄ã_1;˅ã_7}:N-S-S δ{i_7;i_1}:N-S-S"));
+    check_rule(T(L"t{˄ã_1;i_1}:N-N-N"), T(L"t{˄ã_7;i_7}:N-N-N"),
+               T(L"δ{˄ã_1;˅ã_7}:N-S-S δ{i_7;i_1}:N-S-S"));
     // the covariant elements by the contravariant ones: the metric,
     // t{˅a;i} = Σ_b s{˅a;˅b} t{˄b;i}; the reverse: its inverse
-    REQUIRE_THAT(differentiate(T(L"w{i_1;˄ã_1}:N-N-N t{˅ã_1;i_1}:N-N-N"),
-                               T(L"t{˄ã_7;i_7}:N-N-N")),
-                 EquivalentTo(L"w{i_7;˄ã_1}:N-N-N s{˅ã_1;˅ã_7}:N-C-S"));
-    REQUIRE_THAT(differentiate(T(L"w{i_1;˅ã_1}:N-N-N t{˄ã_1;i_1}:N-N-N"),
-                               T(L"t{˅ã_7;i_7}:N-N-N")),
-                 EquivalentTo(L"w{i_7;˅ã_1}:N-N-N s{˄ã_1;˄ã_7}:N-C-S"));
+    check_rule(T(L"w{i_1;˄ã_1}:N-N-N t{˅ã_1;i_1}:N-N-N"),
+               T(L"t{˄ã_7;i_7}:N-N-N"),
+               T(L"w{i_7;˄ã_1}:N-N-N s{˅ã_1;˅ã_7}:N-C-S"));
+    check_rule(T(L"w{i_1;˅ã_1}:N-N-N t{˄ã_1;i_1}:N-N-N"),
+               T(L"t{˅ã_7;i_7}:N-N-N"),
+               T(L"w{i_7;˅ã_1}:N-N-N s{˄ã_1;˄ã_7}:N-C-S"));
     // a ket slot: the index of the variable is in the bra of the metric
-    REQUIRE_THAT(differentiate(T(L"w{˄ã_1;i_1}:N-N-N t{i_1;˅ã_1}:N-N-N"),
-                               T(L"t{i_7;˄ã_7}:N-N-N")),
-                 EquivalentTo(L"w{˄ã_1;i_7}:N-N-N s{˅ã_7;˅ã_1}:N-C-S"));
+    check_rule(T(L"w{˄ã_1;i_1}:N-N-N t{i_1;˅ã_1}:N-N-N"),
+               T(L"t{i_7;˄ã_7}:N-N-N"),
+               T(L"w{˄ã_1;i_7}:N-N-N s{˅ã_7;˅ã_1}:N-C-S"));
+    // two slots, and an external one: by the evaluator alone
+    check_rule(T(L"w{˄ã_1;˄ã_2}:N-N-N t{˅ã_2;˅ã_1}:N-N-N"),
+               T(L"t{˄ã_7;˄ã_8}:N-N-N"), nullptr);
+    check_rule(T(L"t{˅ã_1;i_1}:N-N-N"), T(L"t{˄ã_7;i_7}:N-N-N"), nullptr);
     // another basis instance: the overlap of its dual with the variable's
     // basis, t{˄a<1>;i} = Σ_b s{˄a<1>;˅b} t{˄b;i}
     REQUIRE_THAT(

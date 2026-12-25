@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <random>
 #include <string_view>
@@ -380,6 +381,18 @@ struct Stored {
   std::complex<double> datum;
 };
 
+struct Metric;
+
+/// a slot of a data factor whose elements are the stored ones transformed
+struct Transform {
+  /// the slot: 0 bra, 1 ket, 2 aux, and its position there
+  int bundle = 0;
+  std::size_t position = 0;
+  /// by the inverse of the stored matrix of the metric, else by that matrix
+  bool inverse = false;
+  std::shared_ptr<const Metric> metric = {};
+};
+
 /// a factor of a term, read once and evaluated at each assignment
 struct Factor {
   enum class Kind { number, kronecker, overlap, data } kind = Kind::number;
@@ -398,6 +411,14 @@ struct Factor {
   /// an overlap of unit metric within one basis instance, its protoindices
   /// aside: is_identity_at() decides by their values
   bool unit_overlap = false;
+  /// Kind::overlap in two slots of one basis with a general metric, in the
+  /// variance other than that of the stored matrix of @c metric : an element
+  /// of its inverse
+  bool inverse = false;
+  std::shared_ptr<const Metric> metric = {};
+  /// Kind::data: the slots written in another variance than the stored
+  /// elements have
+  container::svector<Transform> transforms = {};
   /// a Power or TensorPower: the element raised, conjugated if flagged
   std::optional<rational> exponent = {};
   bool power_conjugated = false;
@@ -599,25 +620,146 @@ bool is_perturbed(const Factor& f, const Canonical& c, const Perturbation& p) {
          c.k == p.k && c.x == p.x;
 }
 
+/// the element of the data factor @p f at @p v , and its derivative by the
+/// element @p p raises
+template <typename N>
+N data_of(const Factor& f, const Assignment& v, const Perturbation* p) {
+  Stored scratch;
+  const auto& [c, element] = stored(f, v, scratch);
+  N result = element;
+  if constexpr (std::is_same_v<N, Dual>) {
+    if (p && is_perturbed(f, c, *p)) {
+      const Number slope = static_cast<double>(c.sign * p->sign);
+      // the elements read at the other exchange of a Hermitian tensor are
+      // conjugates of the perturbed one
+      if (f.braket == BraKetSymmetry::Conjugate && c.swapped != p->swapped)
+        result.by_conjugate = slope;
+      else
+        result.by = slope;
+    }
+  }
+  return f.conjugated ? conj(result) : result;
+}
+
+/// the metric of a basis with a general metric as a matrix over the values of
+/// the basis: the data of the overlap of two of its indices in the variance
+/// that is stored, and the inverse of that matrix, the overlap in the other
+/// variance
+struct Metric {
+  /// the overlap of the labels 0 and 1
+  Factor overlap;
+  container::svector<int> domain;
+  mutable std::vector<Number> inverse = {};
+
+  std::size_t size() const { return domain.size(); }
+
+  std::size_t position(int value) const {
+    return std::ranges::find(domain, value) - domain.begin();
+  }
+
+  template <typename N>
+  N stored_at(std::size_t row, std::size_t column,
+              const Perturbation* p) const {
+    return data_of<N>(overlap, Assignment{domain[row], domain[column]}, p);
+  }
+
+  /// the inverse, row by row, by Gauss-Jordan elimination with pivoting
+  const std::vector<Number>& inverted() const {
+    const auto n = size();
+    if (!inverse.empty() || n == 0) return inverse;
+    std::vector<Number> a(n * n);
+    inverse.assign(n * n, 0.);
+    for (std::size_t r = 0; r != n; ++r) {
+      inverse[r * n + r] = 1.;
+      for (std::size_t c = 0; c != n; ++c)
+        a[r * n + c] = stored_at<Number>(r, c, nullptr);
+    }
+    for (std::size_t c = 0; c != n; ++c) {
+      auto pivot = c;
+      for (std::size_t r = c + 1; r != n; ++r)
+        if (std::abs(a[r * n + c]) > std::abs(a[pivot * n + c])) pivot = r;
+      if (std::abs(a[pivot * n + c]) < 1e-6)
+        throw Exception("the evaluator's metric is singular");
+      for (std::size_t k = 0; k != n; ++k) {
+        std::swap(a[c * n + k], a[pivot * n + k]);
+        std::swap(inverse[c * n + k], inverse[pivot * n + k]);
+      }
+      const auto scale = 1. / a[c * n + c];
+      for (std::size_t k = 0; k != n; ++k) {
+        a[c * n + k] *= scale;
+        inverse[c * n + k] *= scale;
+      }
+      for (std::size_t r = 0; r != n; ++r) {
+        if (r == c) continue;
+        const auto factor = a[r * n + c];
+        for (std::size_t k = 0; k != n; ++k) {
+          a[r * n + k] -= factor * a[c * n + k];
+          inverse[r * n + k] -= factor * inverse[c * n + k];
+        }
+      }
+    }
+    return inverse;
+  }
+
+  /// the element of the inverse, and its derivative by the element @p p
+  /// raises: that of an inverse, -Σ s⁻¹ ∂s s⁻¹
+  template <typename N>
+  N inverse_at(std::size_t row, std::size_t column,
+               const Perturbation* p) const {
+    const auto n = size();
+    const auto& inv = inverted();
+    N result = inv[row * n + column];
+    if constexpr (std::is_same_v<N, Dual>) {
+      if (p && !p->variable && p->key == overlap.key)
+        for (std::size_t c = 0; c != n; ++c)
+          for (std::size_t d = 0; d != n; ++d) {
+            const auto ds = stored_at<Dual>(c, d, p);
+            const auto weight = inv[row * n + c] * inv[d * n + column];
+            result.by -= weight * ds.by;
+            result.by_conjugate -= weight * ds.by_conjugate;
+          }
+    }
+    return result;
+  }
+};
+
+/// the element of the data factor @p f at @p v with its transforms from the
+/// @p k -th on applied: the stored elements summed with the metric, or its
+/// inverse, in each transformed slot; the slot's label is in the bra of that
+/// matrix for a bra slot, in its ket for any other. The metric is held fixed
+template <typename N>
+N transformed(const Factor& f, Assignment& v, const Perturbation* p,
+              std::size_t k = 0) {
+  if (k == f.transforms.size()) return data_of<N>(f, v, p);
+  const auto& t = f.transforms[k];
+  const auto& m = *t.metric;
+  const auto label = (t.bundle == 0   ? f.bra
+                      : t.bundle == 1 ? f.ket
+                                      : f.aux)[t.position]
+                         .own;
+  const auto own = v[label];
+  const auto at = m.position(own);
+  N total{};
+  for (std::size_t c = 0; c != m.size(); ++c) {
+    const auto row = t.bundle == 0 ? at : c, column = t.bundle == 0 ? c : at;
+    const auto weight = t.inverse ? m.inverse_at<Number>(row, column, nullptr)
+                                  : m.stored_at<Number>(row, column, nullptr);
+    v[label] = m.domain[c];
+    auto z = transformed<N>(f, v, p, k + 1);
+    z *= N(weight);
+    total += z;
+  }
+  v[label] = own;
+  return total;
+}
+
 template <typename N>
 N value_of(const Factor& f, const Assignment& v, const Perturbation* p) {
   N z{};
   auto data = [&]() -> N {
-    Stored scratch;
-    const auto& [c, element] = stored(f, v, scratch);
-    N result = element;
-    if constexpr (std::is_same_v<N, Dual>) {
-      if (p && is_perturbed(f, c, *p)) {
-        const Number slope = static_cast<double>(c.sign * p->sign);
-        // the elements read at the other exchange of a Hermitian tensor are
-        // conjugates of the perturbed one
-        if (f.braket == BraKetSymmetry::Conjugate && c.swapped != p->swapped)
-          result.by_conjugate = slope;
-        else
-          result.by = slope;
-      }
-    }
-    return f.conjugated ? conj(result) : result;
+    if (f.transforms.empty()) return data_of<N>(f, v, p);
+    auto summed = v;
+    return transformed<N>(f, summed, p);
   };
   switch (f.kind) {
     case Factor::Kind::number:
@@ -636,7 +778,10 @@ N value_of(const Factor& f, const Assignment& v, const Perturbation* p) {
         z = Number(v[f.bra[0].own] == v[f.ket[0].own] ? 1. : 0.);
         break;
       }
-      z = data();
+      z = f.inverse
+              ? f.metric->inverse_at<N>(f.metric->position(v[f.bra[0].own]),
+                                        f.metric->position(v[f.ket[0].own]), p)
+              : data();
       break;
     case Factor::Kind::data:
       z = data();
@@ -803,6 +948,9 @@ class Reader {
   const Data& data_;
   bool quantum_numbers_;
   container::map<std::wstring, int> externals_;
+  /// the metrics read, by the values of their bases
+  container::map<container::svector<int>, std::shared_ptr<const Metric>>
+      metrics_;
   // per term
   container::map<std::wstring, int> summed_;
   container::svector<Index> summed_indices_;
@@ -876,6 +1024,126 @@ class Reader {
     container::svector<Slot> result;
     for (const auto& i : range) result.push_back(slot(i));
     return result;
+  }
+
+  /// the metric of the basis of @p i
+  std::shared_ptr<const Metric> metric_of(const Index& i) {
+    auto domain = range_of(i.space(), quantum_numbers_, data_.occupied);
+    auto& result = metrics_[domain];
+    if (!result) {
+      const auto s_expr = make_overlap(i, Index::make_tmp_index(i.basis()));
+      const auto& s = s_expr->as<Tensor>();
+      Factor overlap{.kind = Factor::Kind::overlap,
+                     .key = hash_of(reserved::overlap_label()),
+                     .real = data_.real.contains(reserved::overlap_label()),
+                     .symmetry = s.symmetry(),
+                     .braket = s.braket_symmetry(),
+                     .column = s.column_symmetry(),
+                     .bra = {Slot{.own = 0}},
+                     .ket = {Slot{.own = 1}}};
+      overlap.labels = labels_of(overlap);
+      result = std::make_shared<const Metric>(
+          Metric{.overlap = std::move(overlap), .domain = std::move(domain)});
+    }
+    return result;
+  }
+
+  /// the variance of each slot of @p t , bra, ket and aux in order, that is
+  /// over a basis with a general metric; of any other slot, none
+  static container::svector<SlotVariance> variances_of(
+      const AbstractTensor& t) {
+    container::svector<SlotVariance> result;
+    const auto variances = t._slot_variances();
+    const auto add = [&result](auto slots, const SlotVarianceList& of) {
+      std::size_t k = 0;
+      for (const auto& i : slots) {
+        result.push_back(i.basis().metric() != IndexBasisMetric::Unit
+                             ? of[k]
+                             : SlotVariance::Unspecified);
+        ++k;
+      }
+    };
+    add(t._bra(), variances.bra);
+    add(t._ket(), variances.ket);
+    add(t._aux(), variances.aux);
+    return result;
+  }
+
+  /// the variance of the two slots of @p e if it is the metric of a basis or
+  /// its inverse: the overlap in two slots of one basis with a general
+  /// metric that have one variance, without protoindices
+  static std::optional<SlotVariance> metric_variance(const Expr& e) {
+    if (!e.is<Tensor>() || e.as<Tensor>().label() != reserved::overlap_label())
+      return std::nullopt;
+    const auto& t = e.as<Tensor>();
+    const auto& b = t.bra()[0];
+    const auto& k = t.ket()[0];
+    const auto v = variances_of(t);
+    if (v[0] == SlotVariance::Unspecified || v[0] != v[1] ||
+        b.basis().metric() == IndexBasisMetric::Unit ||
+        k.basis().metric() == IndexBasisMetric::Unit ||
+        b.basis() != k.basis() || b.has_proto_indices() ||
+        k.has_proto_indices())
+      return std::nullopt;
+    return v[0];
+  }
+
+  /// reads the variances of the slots of the data factor @p result of the
+  /// tensor @p f : a tensor is data in the variances it is written in, but a
+  /// leaf of the symbol of the independent tensor of the data is its
+  /// elements, transformed by the metric where a slot differs in variance
+  void read_variances(const ExprPtr& f, Factor& result) {
+    constexpr auto unspecified = SlotVariance::Unspecified;
+    const auto& t = f->as<AbstractTensor>();
+    const auto written = variances_of(t);
+    const auto& x = data_.independent;
+    const bool of_independent = x && x->is<AbstractTensor>() &&
+                                symbol_of(*x) == symbol_of(*f) &&
+                                !result.conjugated;
+    const auto stored =
+        of_independent ? variances_of(x->as<AbstractTensor>()) : written;
+    if (std::ranges::all_of(written, [](auto v) { return v == unspecified; }) &&
+        std::ranges::all_of(stored, [](auto v) { return v == unspecified; }))
+      return;
+    const auto nb = t._bra_rank(), nk = t._ket_rank();
+    const auto uniform = [&stored](std::size_t from, std::size_t to) {
+      return std::ranges::adjacent_find(
+                 stored.begin() + from, stored.begin() + to,
+                 std::not_equal_to{}) == stored.begin() + to;
+    };
+    // the data has the declared symmetry among the stored elements
+    if (((t._symmetry() != Symmetry::Nonsymm ||
+          t._column_symmetry() == ColumnSymmetry::Symm) &&
+         !(uniform(0, nb) && uniform(nb, nb + nk))) ||
+        (t._braket_symmetry() != BraKetSymmetry::Nonsymm &&
+         !std::ranges::equal(stored.begin(), stored.begin() + nb,
+                             stored.begin() + nb, stored.begin() + nb + nk)))
+      throw Exception(
+          "the evaluator reads no tensor whose symmetry relates slots of "
+          "two variances: " +
+          toUtf8(f->to_latex()));
+    for (const auto v : stored)
+      result.key = combined(result.key, static_cast<std::uint64_t>(v) + 1);
+    container::svector<Index> slots;
+    for (const auto& i : t._braketaux()) slots.push_back(i);
+    for (std::size_t k = 0; k != written.size(); ++k) {
+      if (written[k] == stored[k]) continue;
+      const auto& i = slots[k];
+      if (written[k] == unspecified || stored[k] == unspecified ||
+          result.conjugated || i.has_proto_indices() ||
+          std::ranges::count(slots, i) != 1)
+        throw Exception("the evaluator does not transform a slot of " +
+                        toUtf8(f->to_latex()) + " by the metric");
+      result.transforms.push_back(
+          {.bundle = k < nb        ? 0
+                     : k < nb + nk ? 1
+                                   : 2,
+           .position = k < nb        ? k
+                       : k < nb + nk ? k - nb
+                                     : k - nb - nk,
+           .inverse = written[k] == SlotVariance::Contravariant,
+           .metric = metric_of(i)});
+    }
   }
 
   Projection projection(const AbstractTensor& t) {
@@ -959,9 +1227,29 @@ class Reader {
     if (overlap) {
       result.kind = Factor::Kind::overlap;
       // the protoindices are compared by value, in is_identity_at()
+      const auto variances = t._slot_variances();
       result.unit_overlap = is_kronecker_equivalent(
-          t._bra()[0].drop_proto_indices(), t._ket()[0].drop_proto_indices());
+          t._bra()[0].drop_proto_indices(), t._ket()[0].drop_proto_indices(),
+          variances.bra[0], variances.ket[0]);
+      if (result.unit_overlap) return result;
+      if (const auto variance = metric_variance(*f)) {
+        // the stored matrix is that of the independent tensor if that is a
+        // metric, else the overlap of covariant slots
+        const auto stored = data_.independent
+                                ? metric_variance(*data_.independent)
+                                : std::nullopt;
+        if (*variance != stored.value_or(SlotVariance::Covariant)) {
+          result.inverse = true;
+          result.metric = metric_of(t._bra()[0]);
+          if (result.metric->domain !=
+              range_of(t._ket()[0].space(), quantum_numbers_, data_.occupied))
+            throw Exception(
+                "the evaluator inverts a metric over one range of values");
+        }
+        return result;
+      }
     }
+    if (!kronecker) read_variances(f, result);
     return result;
   }
 };
@@ -1298,6 +1586,7 @@ Comparison compare_tangents(const ExprPtr& f, const ExprPtr& r,
                             const Sampling& sampling) {
   auto applied = data;
   applied.projectors = true;
+  applied.independent = x;
   const auto g = with_dummies_apart(f, x);
   const auto free = externals_of(f);
   const auto x_indices = indices_of_leaf(x);
