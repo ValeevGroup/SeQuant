@@ -35,6 +35,7 @@
 #include <iterator>
 #include <numeric>
 #include <ranges>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -485,7 +486,8 @@ using Definitions = container::svector<ResultExpr>;
 
 /// @return the definition in @p defs of a leaf @p t : the one whose head has
 /// t's label and ranks, or nullptr if there is none
-const ResultExpr* definition_of(const Tensor& t, const Definitions& defs) {
+const ResultExpr* definition_of(const Tensor& t,
+                                std::span<const ResultExpr> defs) {
   for (const auto& d : defs)
     if (d.label() == t.label() && d.bra().size() == t.bra_rank() &&
         d.ket().size() == t.ket_rank() && d.aux().size() == t.aux_rank())
@@ -585,11 +587,18 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
       if (std::ranges::any_of(leaf.braketaux(), &Index::has_proto_indices))
         throw Exception(
             "deriv::differentiate: a leaf with a definition has protoindices");
-      // the definition gives the elements in the variances of its head
+      // the definition gives the elements of the block of its head, in the
+      // variances of its head
       {
         const auto head = def->result_as_tensor();
         const auto head_slots = head.slots();
         const auto slots = leaf.slots();
+        for (std::size_t s = 0; s != slots.size(); ++s)
+          if (!includes(head_slots[s].index().basis(),
+                        slots[s].index().basis()))
+            throw Exception(
+                "deriv::differentiate: a leaf with a definition has a slot "
+                "outside the basis of the slot of the definition's head");
         for (std::size_t s = 0; s != slots.size(); ++s)
           if (slots[s].variance() != head_slots[s].variance() &&
               (slots[s].index().basis().metric() != IndexBasisMetric::Unit ||
@@ -779,6 +788,10 @@ void check_diff_var(const ExprPtr& x, const std::string& where,
            " is not a Variable or a tensor leaf");
   if (!x->is<Tensor>()) return;
   const auto& t = x->as<Tensor>();
+  if (t.label().empty() ||
+      std::ranges::any_of(t.braketaux(),
+                          [](const Index& i) { return !i.nonnull(); }))
+    reject("the " + name + " has no label or an empty slot");
   if (std::ranges::any_of(get_used_indices_with_counts(x), [](const auto& c) {
         return c.second.nonproto() > 1;
       }))
@@ -1130,7 +1143,7 @@ void check_definitions(const Definitions& defs, const ExprPtr& x,
   for (std::size_t k = 0; k != defs.size(); ++k) {
     const auto& d = defs[k];
     if (!d.has_label() || !d.produces_tensor())
-      reject("a definition's head is not a labeled tensor");
+      reject("a definition's head is not a labeled tensor with indices");
     for (const auto& side : {d.bra(), d.ket(), d.aux()})
       if (std::ranges::any_of(side, &Index::has_proto_indices))
         reject("a definition's head has protoindices");
@@ -1144,7 +1157,7 @@ void check_definitions(const Definitions& defs, const ExprPtr& x,
     if (x->is<Tensor>() && x->as<Tensor>().label() == head.label())
       reject(
           "a definition's head has the label of the differentiation variable");
-    if (definition_of(head, Definitions(defs.begin(), defs.begin() + k)))
+    if (definition_of(head, std::span(defs).first(k)))
       reject("two definitions have one head");
     auto e = d.expression()->clone();
     expand(e);
@@ -1158,9 +1171,8 @@ void check_definitions(const Definitions& defs, const ExprPtr& x,
         const auto& base =
             f->is<TensorPower>() ? f->as<TensorPower>().base() : f;
         if (!base->is<Tensor>()) continue;
-        for (std::size_t l = 0; l != defs.size(); ++l)
-          if (definition_of(base->as<Tensor>(), Definitions{defs[l]}))
-            uses[k].push_back(l);
+        if (const auto* used = definition_of(base->as<Tensor>(), defs))
+          uses[k].push_back(used - defs.data());
       }
   }
   // depth-first search for a cycle
@@ -1223,7 +1235,11 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
       for (const auto& i : head.braketaux())
         fresh.emplace(i, temporary(i, unused));
       head.transform_indices(fresh);
-      auto d_terms = split_terms(instantiate(d, head, std::move(taken)), true);
+      // the slots of a leaf with a definition are external in its expression
+      container::set<Index> head_slots;
+      for (const auto& i : head.braketaux()) head_slots.insert(i);
+      auto d_terms =
+          split_terms(instantiate(d, head, std::move(taken)), true, head_slots);
       rename_apart(d_terms, x);
       check(d_terms, x, ys, where);
       if (metric) check_held_fixed(d_terms, t, held_fixed, where);

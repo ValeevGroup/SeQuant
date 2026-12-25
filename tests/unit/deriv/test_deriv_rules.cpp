@@ -967,13 +967,49 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
                     T(L"d{i_9;a_9}:N-N-N"))},
         "a definition's head has the label of the differentiation variable");
     rejects({ResultExpr(Variable(L"z"), T(L"e{;a_9}:N-N-S"))},
-            "a definition's head is not a labeled tensor");
+            "a definition's head is not a labeled tensor with indices");
     rejects(
         {ResultExpr(Tensor(L"d", bra{L"i_9"}, ket{L"i_9"}, Symmetry::Nonsymm),
                     T(L"e{i_9;}:N-N-S"))},
         "a definition's head repeats an index");
     rejects({ResultExpr(d(L"i_9", L"a_9"), T(L"e{;a_8}:N-N-S"))},
             "a definition's expression has a free index its head lacks");
+    rejects({ResultExpr(d(L"i_9", L"a_9"), T(L"d{i_9;a_9}:N-N-N"))},
+            "a definition depends on itself");
+    rejects({ResultExpr(T(L"d{i_9;a_9<i_9>}:N-N-N")->as<Tensor>(),
+                        T(L"e{i_9;}:N-N-S"))},
+            "a definition's head has protoindices");
+  }
+
+  SECTION("a definition holds for the block of its head") {
+    const container::svector<ResultExpr> f_def{
+        ResultExpr(d(L"i_9", L"a_9"), T(L"f{i_9;a_9}:N-N-N"))};
+    const auto x = T(L"f{i_3;a_3}:N-N-N");
+    for (const auto* E : {L"w{p_2;p_1}:N-N-N d{p_1;p_2}:N-N-N",
+                          L"w{i_1;a_1}:N-N-N d{a_1;i_1}:N-N-N"})
+      REQUIRE_THROWS_WITH(
+          differentiate(T(E), {x}, f_def),
+          Catch::Matchers::ContainsSubstring(
+              "deriv::differentiate: a leaf with a definition has a slot "
+              "outside the basis of the slot of the definition's head"));
+  }
+
+  SECTION("a head index in several slots of the definition") {
+    // the slots of the leaf are external in the definition's expression,
+    // also where one stands in several slots: as a protoindex of a leaf of
+    // the variable it is then not summed, which is rejected whatever the
+    // function
+    const auto x = T(L"t{a_3<i_4>;i_3}:N-N-N");
+    const container::svector<ResultExpr> D{ResultExpr(
+        Tensor(L"D", bra{L"i_9"}, ket{}, Symmetry::Nonsymm),
+        T(L"t{a_1<i_9>;i_1}:N-N-N w{i_1;a_1<i_9>}:N-N-N c{i_9;}:N-N-N "
+          L"d{i_9;}:N-N-N"))};
+    for (const auto* E : {L"u{;i_5}:N-N-N D{i_5;}:N-N-N", L"D{i_5;}:N-N-N"})
+      REQUIRE_THROWS_WITH(
+          differentiate(T(E), {x}, D),
+          Catch::Matchers::ContainsSubstring(
+              "deriv::differentiate: a protoindex label of a leaf of the "
+              "differentiation variable must be summed"));
   }
 }
 

@@ -148,12 +148,15 @@ namespace sequant::deriv {
 /// rule, elementwise. Definitions may use others, but not themselves.
 /// @throw Exception for what differentiate(E, diff_vars) rejects, also in the
 /// expressions of @p definitions ; for a definition whose head is not a
-/// labeled tensor, has protoindices, repeats an index or has the label of a
+/// labeled tensor with indices, has protoindices, repeats an index or has
+/// the label of a
 /// differentiation variable; for an expression with a free index its head
 /// lacks; for two definitions of one head; for one that holds operators; for
 /// one that depends on itself; and for a leaf with a definition that has
-/// protoindices, or a slot over a basis with a general metric of another
-/// variance than the slot of the definition's head
+/// protoindices, a slot outside the basis of the slot of the definition's
+/// head (the definition gives no elements there), or a slot over a basis
+/// with a general metric of another variance than the slot of the
+/// definition's head
 [[nodiscard]] ExprPtr differentiate(
     const ExprPtr& E, const container::svector<ExprPtr>& diff_vars,
     const container::svector<ResultExpr>& definitions);

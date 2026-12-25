@@ -306,10 +306,11 @@ conditions are of these kinds:
   differentiation variable of that tensor in the same call: which of the two holds the elements independent of the
   metric is not known.
 - **A valid function.** ``E`` is a c-number expression (see `Scope`_).
-- **Definitions.** A definition's head is not a labeled tensor, has protoindices, repeats an index, or has the label of
-  ``x``; its expression has a free index the head lacks; two definitions have one head; a definition depends on itself,
-  directly or through others; or a leaf with a definition has protoindices, or a slot over a basis with a general metric
-  whose variance is not that of the head's slot. The leaves of the definitions are checked as those of ``E`` are.
+- **Definitions.** A definition's head is not a labeled tensor with indices, has protoindices, repeats an index, or
+  has the label of ``x``; its expression has a free index the head lacks; two definitions have one head; a definition
+  depends on itself, directly or through others; or a leaf with a definition has protoindices, a slot outside the basis
+  of the head's slot (the definition gives no elements there), or a slot over a basis with a general metric whose
+  variance is not that of the head's slot. The leaves of the definitions are checked as those of ``E`` are.
 - **The scope above.** ``E`` holds operators. Also rejected is an ``x`` written with the name of an external index of
   ``E``, as happens when a result is differentiated again by the same tensor under the same index names; write the
   second differentiation variable with other index names.
