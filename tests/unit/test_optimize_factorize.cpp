@@ -251,6 +251,14 @@ TEST_CASE("factorize", "[optimize]") {
     REQUIRE(after[0].expression()->is<Product>());
   }
 
+  SECTION("the nesting of the input does not matter") {
+    const auto after =
+        check({L"R{i1;i2} = A{i1;a1} (B{a1;a2} C{a2;i2}) + "
+               L"A{i1;a1} (B{a1;a2} D{a2;i2})"});
+    // (A B) (C + D)
+    REQUIRE(after[0].expression()->is<Product>());
+  }
+
   SECTION("a product of sums") {
     const auto after =
         check({L"R{i1;i2} = A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2} + D{i1;a1} "

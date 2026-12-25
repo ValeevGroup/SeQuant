@@ -39,7 +39,8 @@ struct FactorizationStats {
 /// Factorizes sums, choosing the order of contraction of every term together
 /// with the factors it shares with other terms.
 ///
-/// The terms must be products of tensors, not yet optimized. A factor shared by
+/// The terms are products of tensors; how they are nested does not matter, as
+/// their order of contraction is chosen anew. A factor shared by
 /// several terms is taken out of them, `F R1 + F R2 -> F (R1 + R2)`, where `F`
 /// is any part of each term, not just an operand of its cheapest contraction
 /// order; the sums formed are factorized in turn. Terms under a symmetrizer

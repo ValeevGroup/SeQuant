@@ -801,17 +801,28 @@ class SharedCost {
   std::unordered_set<std::size_t> seen_;
 };
 
-/// @returns the tensors of @p summand if it can take part in factorization
+/// appends the factors of @p product and of the products within it to @p term
+/// @returns whether these are all tensors and numbers
+bool collect_factors(const Product &product, Variant &term) {
+  term.coefficient *= product.scalar();
+  for (const ExprPtr &factor : product.factors()) {
+    if (factor->is<Tensor>())
+      term.tensors.push_back(factor);
+    else if (!factor->is<Product>() ||
+             !collect_factors(factor->as<Product>(), term))
+      return false;
+  }
+  return true;
+}
+
+/// @returns the tensors of @p summand if it can take part in factorization.
+/// How they are nested does not matter, as factorization chooses the order.
 std::optional<Variant> flat_term(const ExprPtr &summand) {
   Variant result{.coefficient = 1, .tensors = {}};
   if (summand->is<Tensor>()) {
     result.tensors.push_back(summand);
   } else if (summand->is<Product>()) {
-    result.coefficient = summand->as<Product>().scalar();
-    for (const ExprPtr &f : summand->as<Product>().factors()) {
-      if (!f->is<Tensor>()) return std::nullopt;
-      result.tensors.push_back(f);
-    }
+    if (!collect_factors(summand->as<Product>(), result)) return std::nullopt;
   } else {
     return std::nullopt;
   }
