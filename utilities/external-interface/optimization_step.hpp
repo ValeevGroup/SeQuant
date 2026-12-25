@@ -7,10 +7,12 @@
 #include "processing_data.hpp"
 #include "processing_step.hpp"
 
+#include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/options.hpp>
 
 #include <nlohmann/json_fwd.hpp>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -65,7 +67,28 @@ class OptimizationStep
   };
   std::optional<GlobalSettings> global_;
 
+  /// Factorization of all expressions of one scope together (see
+  /// opt::factorize)
+  struct FactorizeSettings {
+    opt::FactorizationOptions search;
+    MergeInputs merge;
+    bool report = false;
+    double flops_per_element_access = RooflineParams{}.flops_per_element_access;
+  };
+  std::optional<FactorizeSettings> factorize_;
+
+  using Datasets = std::vector<ExecutionContext::Data<ProcessingData>>;
+  using WorkingCopies = std::vector<WorkingCopy<ExpressionData>>;
+
   void set_global_options(const nlohmann::json &options);
+  void set_factorize_options(const nlohmann::json &options);
+  void apply_factorize(std::string_view step_id, const Datasets &datasets,
+                       WorkingCopies &working);
+  /// passes all inputs to @p apply at once and writes them to one output each
+  std::size_t run_jointly(
+      std::string_view step_id, ExecutionContext &ctx,
+      const std::vector<std::string_view> &inputs,
+      const std::function<void(const Datasets &, WorkingCopies &)> &apply);
   void apply_global(
       std::string_view step_id,
       const std::vector<ExecutionContext::Data<ProcessingData>> &datasets,

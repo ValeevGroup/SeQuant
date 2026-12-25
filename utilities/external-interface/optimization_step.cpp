@@ -214,6 +214,8 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
       batch_given = true;
     } else if (key == "global") {
       set_global_options(value);
+    } else if (key == "factorize") {
+      set_factorize_options(value);
     } else if (key == "prune_outer_products") {
       if (!value.is_boolean()) {
         throw Exception("Value for " + kind() + " option '" + key +
@@ -247,6 +249,12 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
                       " option 'global' requires an additive objective");
     }
   }
+  if (factorize_.has_value() &&
+      (global_.has_value() || replay_.has_value() || batched)) {
+    throw Exception(kind() +
+                    " option 'factorize' can not be combined with 'global', "
+                    "'replay' or the 'DenseTimeSpaceBatched' objective");
+  }
   if (options_.batch_policy.persistent_only && !replay_.has_value()) {
     throw Exception(kind() +
                     " option 'batch.persistent_only' requires the 'replay' "
@@ -262,6 +270,50 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
                     " objective 'DenseTimeSpaceBatched' requires the 'batch' "
                     "option");
   }
+}
+
+void OptimizationStep::set_factorize_options(const nlohmann::json &options) {
+  const std::string name = kind() + ".factorize";
+  FactorizeSettings settings;
+
+  if (options.is_boolean()) {
+    if (options.get<bool>())
+      factorize_ = std::move(settings);
+    else
+      factorize_.reset();
+    return;
+  }
+  if (!options.is_object()) {
+    throw Exception("Value for " + kind() +
+                    " option 'factorize' must be a boolean or an object");
+  }
+
+  for (const auto &[key, value] : options.items()) {
+    const std::string what = "Value for option '" + key + "' for " + name;
+    if (key == "merge_inputs") {
+      settings.merge.set(value, key, name);
+    } else if (key == "report") {
+      if (!value.is_boolean()) throw Exception(what + " must be a boolean");
+      settings.report = value.get<bool>();
+    } else if (key == "trials" || key == "rounds" || key == "seed") {
+      if (!value.is_number_unsigned())
+        throw Exception(what + " must be an unsigned integer");
+      if (key == "trials")
+        settings.search.trials = value.get<std::size_t>();
+      else if (key == "rounds")
+        settings.search.rounds = value.get<std::size_t>();
+      else
+        settings.search.seed = value.get<std::uint64_t>();
+    } else if (key == "flops_per_element_access") {
+      if (!value.is_number() || value.get<double>() < 0)
+        throw Exception(what + " must be a non-negative number");
+      settings.flops_per_element_access = value.get<double>();
+    } else {
+      throw Exception("Unknown option key for " + name + ": '" + key + "'");
+    }
+  }
+
+  factorize_ = std::move(settings);
 }
 
 void OptimizationStep::set_global_options(const nlohmann::json &options) {
@@ -672,6 +724,41 @@ void OptimizationStep::set_replay_options(const nlohmann::json &options) {
   replay_ = std::move(replay);
 }
 
+/// Passes the expressions of every scope (see MergeInputs) to @p transform and
+/// writes back what it returns. Datasets in no group are a scope of their own,
+/// like in the cse step.
+void for_each_pool(
+    const MergeInputs &merge,
+    const std::vector<ExecutionContext::Data<ProcessingData>> &datasets,
+    std::vector<WorkingCopy<ExpressionData>> &working, const std::string &name,
+    const std::function<std::vector<ResultExpr>(
+        std::size_t, std::vector<ResultExpr>)> &transform) {
+  std::size_t n_pools = merge.size();
+  std::vector<std::size_t> pool_of = merge.assign(datasets, name);
+  for (std::size_t &pool : pool_of) {
+    if (pool == merge.size()) pool = n_pools++;
+  }
+
+  for (std::size_t pool = 0; pool < n_pools; ++pool) {
+    std::vector<ResultExpr> exprs;
+    std::vector<ResultExpr *> targets;
+    for (std::size_t i = 0; i < datasets.size(); ++i) {
+      if (pool_of[i] != pool) continue;
+      for (ResultExpr &expr : working[i].data.expressions) {
+        exprs.push_back(expr);
+        targets.push_back(&expr);
+      }
+    }
+    if (exprs.empty()) continue;
+
+    std::vector<ResultExpr> results = transform(pool, std::move(exprs));
+    SEQUANT_ASSERT(results.size() == targets.size());
+    for (std::size_t k = 0; k < targets.size(); ++k) {
+      *targets[k] = std::move(results[k]);
+    }
+  }
+}
+
 /// Optimizes @p expr, returning the result symmetrizer that has been split
 /// off beforehand (see push_symmetrizer)
 std::optional<ExprPtr> optimize_unsymmetrized(ResultExpr &expr,
@@ -687,6 +774,16 @@ std::size_t OptimizationStep::run(std::string_view step_id,
                                   ExecutionContext &ctx,
                                   const std::vector<std::string_view> &inputs) {
   check_batch_spaces();
+
+  if (factorize_.has_value()) {
+    options_.roofline.flops_per_element_access =
+        factorize_->flops_per_element_access;
+    return run_jointly(
+        step_id, ctx, inputs,
+        [this, step_id](const Datasets &datasets, WorkingCopies &working) {
+          apply_factorize(step_id, datasets, working);
+        });
+  }
 
   // also applies to the optimization of each expression on its own
   if (global_.has_value())
@@ -858,15 +955,6 @@ void OptimizationStep::apply_global(
     std::vector<WorkingCopy<ExpressionData>> &working) {
   const GlobalSettings &settings = *global_;
 
-  // The scope (pool) of each dataset. Datasets in no group are a scope of
-  // their own, like in the cse step.
-  std::size_t n_pools = settings.merge.size();
-  std::vector<std::size_t> pool_of =
-      settings.merge.assign(datasets, kind() + ".global");
-  for (std::size_t &pool : pool_of) {
-    if (pool == settings.merge.size()) pool = n_pools++;
-  }
-
   OptimizeOptions options = options_;
   options.global = opt::GlobalOptimizationOptions{
       .method = settings.method,
@@ -875,56 +963,61 @@ void OptimizationStep::apply_global(
   // the summands have been reordered by the optimization of each expression
   options.reorder = ReorderSum::NoReorder;
 
-  for (std::size_t pool = 0; pool < n_pools; ++pool) {
-    std::vector<ResultExpr> exprs;
-    std::vector<ResultExpr *> targets;
-    for (std::size_t i = 0; i < datasets.size(); ++i) {
-      if (pool_of[i] != pool) continue;
-      for (ResultExpr &expr : working[i].data.expressions) {
-        exprs.push_back(expr);
-        targets.push_back(&expr);
-      }
-    }
-    if (exprs.empty()) continue;
-
-    OptimizeResults optimized = optimize_result(std::move(exprs), options);
-    const opt::GlobalOptimizationReport &report = optimized.global.value();
-    for (std::size_t k = 0; k < targets.size(); ++k) {
-      *targets[k] = std::move(optimized.results[k]);
-    }
-
-    if (settings.report) {
-      std::cerr << "[" << kind() << " " << step_id << " global] pool " << pool
-                << ": " << report.n_refactored << "/" << report.n_terms
-                << " terms, " << report.iterations << " sweeps, "
-                << report.n_changed << " changes (" << report.n_block_moves
-                << " block moves, " << report.n_fusion_moves
-                << " fusion moves, " << report.n_fused_groups
-                << " fused groups), single-term cost "
-                << report.cost_single_term << " ("
-                << report.cost_single_term_cse << " with reuse), unique cost "
-                << report.cost_standalone << " -> " << report.cost_global
-                << "; " << report.n_shared_nets
-                << " subnetworks in >= 2 terms, " << report.n_shared_nets_split
-                << " of them factored in more than one way"
-                << (report.n_candidates
-                        ? ", " + std::to_string(report.n_candidates) +
-                              " candidates, " +
-                              std::to_string(report.generations) +
-                              " generations"
-                        : "")
-                << (report.seed ? ", seed " + std::to_string(report.seed) : "")
-                << "\n";
-    }
-  }
+  for_each_pool(
+      settings.merge, datasets, working, kind() + ".global",
+      [&](std::size_t pool, std::vector<ResultExpr> exprs) {
+        OptimizeResults optimized = optimize_result(std::move(exprs), options);
+        const opt::GlobalOptimizationReport &report = optimized.global.value();
+        if (settings.report) {
+          std::cerr
+              << "[" << kind() << " " << step_id << " global] pool " << pool
+              << ": " << report.n_refactored << "/" << report.n_terms
+              << " terms, " << report.iterations << " sweeps, "
+              << report.n_changed << " changes (" << report.n_block_moves
+              << " block moves, " << report.n_fusion_moves << " fusion moves, "
+              << report.n_fused_groups << " fused groups), single-term cost "
+              << report.cost_single_term << " (" << report.cost_single_term_cse
+              << " with reuse), unique cost " << report.cost_standalone
+              << " -> " << report.cost_global << "; " << report.n_shared_nets
+              << " subnetworks in >= 2 terms, " << report.n_shared_nets_split
+              << " of them factored in more than one way"
+              << (report.n_candidates
+                      ? ", " + std::to_string(report.n_candidates) +
+                            " candidates, " +
+                            std::to_string(report.generations) + " generations"
+                      : "")
+              << (report.seed ? ", seed " + std::to_string(report.seed) : "")
+              << "\n";
+        }
+        return std::move(optimized.results);
+      });
 }
 
-std::size_t OptimizationStep::run_global(
-    std::string_view step_id, ExecutionContext &ctx,
-    const std::vector<std::string_view> &inputs) {
-  SEQUANT_ASSERT(global_.has_value());
+void OptimizationStep::apply_factorize(std::string_view step_id,
+                                       const Datasets &datasets,
+                                       WorkingCopies &working) {
+  const FactorizeSettings &settings = *factorize_;
 
-  std::vector<ExecutionContext::Data<ProcessingData>> datasets;
+  for_each_pool(
+      settings.merge, datasets, working, kind() + ".factorize",
+      [&](std::size_t pool, std::vector<ResultExpr> exprs) {
+        opt::FactorizationStats stats;
+        exprs = opt::factorize(std::move(exprs), options_, settings.search,
+                               settings.report ? &stats : nullptr);
+        if (settings.report) {
+          std::cerr << "[" << kind() << " " << step_id << " factorize] pool "
+                    << pool << ": single-term cost " << stats.cost_single_term
+                    << " -> " << stats.cost << "\n";
+        }
+        return exprs;
+      });
+}
+
+std::size_t OptimizationStep::run_jointly(
+    std::string_view step_id, ExecutionContext &ctx,
+    const std::vector<std::string_view> &inputs,
+    const std::function<void(const Datasets &, WorkingCopies &)> &apply) {
+  Datasets datasets;
   for (std::string_view input : inputs) {
     for (const ExecutionContext::Data<ProcessingData> &current :
          ctx.get_data(input)) {
@@ -932,34 +1025,16 @@ std::size_t OptimizationStep::run_global(
     }
   }
 
-  std::vector<WorkingCopy<ExpressionData>> working;
+  WorkingCopies working;
   working.reserve(datasets.size());
   for (const auto &current : datasets) {
     working.push_back(ctx.working_copy<ExpressionData>(current));
   }
 
-  // Stage 1 is the regular optimization
-  std::vector<std::vector<std::optional<ExprPtr>>> symmetrizers(
-      datasets.size());
-  for (std::size_t i = 0; i < datasets.size(); ++i) {
-    try {
-      for (ResultExpr &expr : working[i].data.expressions) {
-        symmetrizers[i].push_back(optimize_unsymmetrized(expr, options_));
-      }
-    } catch (const std::exception &e) {
-      throw Exception("Error in " + kind() + " on input " +
-                      std::string(datasets[i].display_id()) + ": " + e.what());
-    }
-  }
-
-  apply_global(step_id, datasets, working);
+  apply(datasets, working);
 
   detail::AliasPropagator propagator(ctx, step_id);
   for (std::size_t i = 0; i < datasets.size(); ++i) {
-    for (std::size_t k = 0; k < working[i].data.expressions.size(); ++k) {
-      push_symmetrizer(working[i].data.expressions[k],
-                       std::move(symmetrizers[i][k]));
-    }
     ctx.set_data(step_id, i, std::move(working[i].data));
     propagator.record(datasets[i].associated_ids,
                       datasets[i].associated_group_ids, i, 1,
@@ -968,6 +1043,40 @@ std::size_t OptimizationStep::run_global(
   propagator.flush();
 
   return datasets.size();
+}
+
+std::size_t OptimizationStep::run_global(
+    std::string_view step_id, ExecutionContext &ctx,
+    const std::vector<std::string_view> &inputs) {
+  SEQUANT_ASSERT(global_.has_value());
+
+  return run_jointly(
+      step_id, ctx, inputs,
+      [this, step_id](const Datasets &datasets, WorkingCopies &working) {
+        // Stage 1 is the regular optimization
+        std::vector<std::vector<std::optional<ExprPtr>>> symmetrizers(
+            datasets.size());
+        for (std::size_t i = 0; i < datasets.size(); ++i) {
+          try {
+            for (ResultExpr &expr : working[i].data.expressions) {
+              symmetrizers[i].push_back(optimize_unsymmetrized(expr, options_));
+            }
+          } catch (const std::exception &e) {
+            throw Exception("Error in " + kind() + " on input " +
+                            std::string(datasets[i].display_id()) + ": " +
+                            e.what());
+          }
+        }
+
+        apply_global(step_id, datasets, working);
+
+        for (std::size_t i = 0; i < datasets.size(); ++i) {
+          for (std::size_t k = 0; k < working[i].data.expressions.size(); ++k) {
+            push_symmetrizer(working[i].data.expressions[k],
+                             std::move(symmetrizers[i][k]));
+          }
+        }
+      });
 }
 
 std::size_t OptimizationStep::process(std::string_view id_prefix,

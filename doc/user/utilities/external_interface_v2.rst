@@ -859,6 +859,15 @@ tensor contractions, chosen so as to minimize the configured :code:`objective`.
        the properties below. See :ref:`below <external_interface_global_optimization>`.
      - false
      - No
+   * - :code:`factorize`
+     - Chooses the evaluation order of every summand together with the factors it shares with others, for all expressions of an input at once,
+       keeping symmetrizers (see :func:`sequant::opt::factorize`). It replaces the optimization of each summand on its own and can not be combined with
+       :code:`global`, :code:`replay` or :code:`DenseTimeSpaceBatched`. :code:`true` selects the defaults, otherwise an object with the
+       properties :code:`trials` and :code:`rounds` (the search effort, see :class:`sequant::opt::FactorizationOptions`), :code:`seed`,
+       :code:`merge_inputs` (factorize several inputs together, as for the :code:`cse` step), :code:`report` (print the costs to stderr) and
+       :code:`flops_per_element_access` (as for :code:`global`).
+     - false
+     - No
    * - :code:`replay`
      - Configures the treatment of expressions that are evaluated repeatedly (e.g. once per iteration of an iterative solver), in which only some
        tensors (the *volatile* ones, e.g. amplitudes) change between evaluations. See below.

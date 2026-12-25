@@ -196,6 +196,32 @@ TEST_CASE("dependencies step", "[extint]") {
   }
 }
 
+TEST_CASE("optimize step: factorize", "[extint]") {
+  OptimizationStep step;
+  step.set_options(
+      json{{"factorize", {{"trials", 2u}, {"rounds", 1u}, {"report", false}}}});
+
+  ExecutionContext ctx;
+  ctx.set_data("in", 0,
+               ProcessingData{test_support::expr_data(
+                   {L"R{i1;i2} = A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2}"})});
+  step.run("opt", ctx, {"in.0"});
+
+  const ExpressionData &data =
+      convert_data<ExpressionData>(ctx.get_data("opt.0").front().data.get());
+  REQUIRE(data.expressions.size() == 1);
+  REQUIRE(data.expressions[0].expression()->is<Product>());
+
+  REQUIRE_THROWS_AS(
+      step.set_options(json{{"factorize", true}, {"global", true}}), Exception);
+  REQUIRE_THROWS_AS(
+      OptimizationStep{}.set_options(json{{"factorize", {{"trials", -1}}}}),
+      Exception);
+  REQUIRE_THROWS_AS(
+      OptimizationStep{}.set_options(json{{"factorize", {{"other", 1}}}}),
+      Exception);
+}
+
 TEST_CASE("optimize step: options of the block moves", "[extint]") {
   const auto set = [](const json &block_moves) {
     OptimizationStep step;
