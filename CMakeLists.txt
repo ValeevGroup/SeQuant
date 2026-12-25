@@ -576,6 +576,14 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/extract_subtrees.hpp
         SeQuant/core/optimize/factorize.cpp
         SeQuant/core/optimize/factorize.hpp
+        SeQuant/core/optimize/factorize/cost.cpp
+        SeQuant/core/optimize/factorize/cost.hpp
+        SeQuant/core/optimize/factorize/level.cpp
+        SeQuant/core/optimize/factorize/level.hpp
+        SeQuant/core/optimize/factorize/network.cpp
+        SeQuant/core/optimize/factorize/network.hpp
+        SeQuant/core/optimize/factorize/search.cpp
+        SeQuant/core/optimize/factorize/search.hpp
         SeQuant/core/optimize/fusion.hpp
         SeQuant/core/optimize/fusion/candidates.cpp
         SeQuant/core/optimize/fusion/cut.cpp

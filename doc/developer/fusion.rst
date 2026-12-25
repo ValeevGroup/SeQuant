@@ -243,6 +243,11 @@ Factorization without a fixed order
 
 :func:`sequant::opt::fuse` and the global optimization start from one order per term and repair it. ``factorize.cpp``
 does not fix any order before the factors are chosen (operation minimization as studied by A. Hartono et al., see above).
+Its parts live in ``optimize/factorize/``: the identities of tensor networks and the prices of contractions
+(``network``), the orders of contraction of a term and the factorization of one sum (``level``), the cost with every
+intermediate computed once (``cost``) and the moves that improve the results (``search``). The rounds over all results
+are in ``factorize.cpp``.
+
 For a sum:
 
 - Every subset of the tensors of every term, and of every permuted form of a term under a symmetrizer, is a candidate
