@@ -320,12 +320,11 @@ Comparison definition(const ExprPtr& f, const ExprPtr& x, const ExprPtr& r,
   auto unread = [&] {
     return result.difference.empty() && result.nonzero == 0 && !r->is_zero();
   };
-  // a nonzero r of which no nonzero element was drawn: drawn again over three
-  // occupied values, where three distinct occupied labels meet; then compared
-  // at every element
+  // a nonzero r of which no nonzero element was drawn: drawn again, more
+  // often; then compared at every element
   if (unread())
     result = compare_tangents(
-        f, r, x, {.occupied = 3},
+        f, r, x, {},
         {.count = samples_per_pair, .seed = seed, .draws = retry_draws});
   if (unread()) result = compare_tangents(f, r, x);
   return result;

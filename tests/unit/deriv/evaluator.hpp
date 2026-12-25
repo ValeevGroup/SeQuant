@@ -72,7 +72,7 @@ using Domains =
 /// quantum_numbers , one quantum-number (spin) bit, so that a subspace runs
 /// over fewer values than its superspace and spin cases differ
 void add_domain(const Index& i, const Values& values, Domains& domains,
-                bool quantum_numbers = true, int occupied = 2);
+                bool quantum_numbers = true, int occupied = 3);
 
 /// what the data of the evaluator knows beyond each leaf
 struct Data {
@@ -83,16 +83,19 @@ struct Data {
   /// rest of their term over their labels, which must be external labels;
   /// otherwise they are data like any other tensor
   bool projectors = false;
-  /// the values an occupied elementary space runs over: three give a triple
-  /// of distinct values
-  int occupied = 2;
+  /// the values an occupied elementary space runs over: with fewer than
+  /// three an antisymmetric pair has one independent element, so that the
+  /// pairs of two tensors can be exchanged unnoticed
+  int occupied = 3;
   /// the tensor whose elements are independent: a leaf of its symbol with a
   /// slot of another variance, over a basis with a general metric, is its
   /// elements transformed by the metric or its inverse, and if it is a metric
   /// or its inverse, the overlap in its variance is the data and the other
   /// its inverse (else the overlap of covariant slots is). Any other tensor
-  /// is data in the variances it is written in. compare_tangents() sets it to
-  /// the differentiation variable
+  /// is data in the variances it is written in. A leaf of its symbol over
+  /// another basis instance is not read: the evaluator has no overlap of two
+  /// instances to transform it by. compare_tangents() sets it to the
+  /// differentiation variable
   ExprPtr independent = nullptr;
 };
 

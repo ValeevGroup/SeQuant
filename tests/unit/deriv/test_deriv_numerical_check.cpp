@@ -1,11 +1,18 @@
+#include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/container.hpp>
+#include <SeQuant/core/context.hpp>
+#include <SeQuant/core/deriv/deriv.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/index.hpp>
+#include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/string.hpp>
+#include <SeQuant/domain/mbpt/convention.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+#include "contexts.hpp"
 #include "evaluator.hpp"
 #include "numerical_check.hpp"
 
@@ -30,21 +37,21 @@ std::complex<double> at(std::wstring_view e, const t::Values& values,
 }  // namespace
 
 TEST_CASE("deriv/numerical-check", "[deriv][numerical-check]") {
-  // the basis: two values per occupied and three per virtual elementary
-  // space, per spin where spins are read
+  // the basis: three values per occupied and per virtual elementary space,
+  // per spin where spins are read
   for (const auto& [label, spins, n] :
-       {std::tuple{L"i_1", false, 2}, std::tuple{L"a_1", false, 3},
-        std::tuple{L"m_1", false, 4}, std::tuple{L"i↑_1", true, 2},
-        std::tuple{L"a↓_1", true, 3}, std::tuple{L"a_1", true, 6}}) {
+       {std::tuple{L"i_1", false, 3}, std::tuple{L"a_1", false, 3},
+        std::tuple{L"i↑_1", true, 3}, std::tuple{L"a↓_1", true, 3},
+        std::tuple{L"a_1", true, 6}}) {
     t::Domains domains;
     t::add_domain(Index(label), {}, domains, spins);
     INFO(toUtf8(label));
     REQUIRE(domains.front().second.size() == static_cast<std::size_t>(n));
   }
-  // three occupied values where a rule asks for triples of distinct values
-  t::Domains three;
-  t::add_domain(Index(L"i_1"), {}, three, false, 3);
-  REQUIRE(three.front().second.size() == 3);
+  // the occupied values are the caller's choice
+  t::Domains two;
+  t::add_domain(Index(L"i_1"), {}, two, false, 2);
+  REQUIRE(two.front().second.size() == 2);
   // each tensor carries exactly its declared symmetry
   const t::Values v{{L"i_1", 0}, {L"i_2", 1}, {L"a_1", 2}, {L"a_2", 3}};
   REQUIRE(at(L"t{a_1,a_2;i_1,i_2}:A-N-S", v) ==
@@ -171,7 +178,7 @@ TEST_CASE("deriv/numerical-check", "[deriv][numerical-check]") {
   // a sample is a draw of the full comparison
   const auto r = T(L"g{i_2;a_2}:N-N-N");
   const auto all = t::compare_tangents(f, r, x);
-  REQUIRE(all.elements == 6);
+  REQUIRE(all.elements == 9);
   REQUIRE(all.every_element);
   const auto drawn = t::compare_tangents(f, r, x, {}, {.count = 4, .seed = 7});
   REQUIRE(drawn.elements == 4);
@@ -244,4 +251,119 @@ TEST_CASE("deriv/numerical-check", "[deriv][numerical-check]") {
   Index::reset_tmp_index();
   REQUIRE_FALSE(
       t::compare_tangents(ft, ex<Constant>(2) * rt, xt).difference.empty());
+}
+
+TEST_CASE("deriv/numerical-check/wrong-results", "[deriv][numerical-check]") {
+  const auto T = [](std::wstring_view s) { return deserialize(s); };
+  // whether the numerical check takes @p r for the derivative of f by x
+  const auto accepts = [](const ExprPtr& f, const ExprPtr& r, const ExprPtr& x,
+                          const t::Data& data = {}) {
+    const auto c = t::compare_tangents(f, r, x, data);
+    INFO(t::text_of(r) << ": " << c.difference);
+    REQUIRE(c.nonzero != 0);
+    return c.difference.empty();
+  };
+
+  SECTION("the pairs of two antisymmetric tensors exchanged") {
+    // over two occupied values an antisymmetric pair has one independent
+    // element, and the exchange would not show
+    const auto f =
+        T(L"W{i_3,i_4;i_1,i_2}:N-N-N g{i_1,i_2;a_1,a_2}:A-N-S "
+          L"t{a_1,a_2;i_3,i_4}:A-N-S");
+    const auto x = T(L"t{a_5,a_6;i_5,i_6}:A-N-S");
+    REQUIRE(accepts(f, sequant::deriv::differentiate(f, {x}), x));
+    REQUIRE_FALSE(
+        accepts(f,
+                T(L"4 Â{a_5,a_6;i_5,i_6}:A-N-S W{i_1,i_2;i_5,i_6}:N-N-N "
+                  L"g{i_1,i_2;a_5,a_6}:A-N-S"),
+                x));
+    const container::set<Index> free{Index(L"i_1"), Index(L"i_2"),
+                                     Index(L"i_3"), Index(L"i_4")};
+    REQUIRE_FALSE(t::compare_arrays(
+                      T(L"g{i_1,i_2;a_1,a_2}:A-N-S t{a_1,a_2;i_3,i_4}:A-N-S"),
+                      T(L"g{i_3,i_4;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S"),
+                      free)
+                      .difference.empty());
+  }
+
+  SECTION("the adjoint of a complex tensor does not count") {
+    const auto f =
+        T(L"f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N + "
+          L"w{a_1;i_1}:N-N-N t⁺{i_1;a_1}:N-N-N");
+    const auto x = T(L"t{a_2;i_2}:N-N-N");
+    REQUIRE(accepts(f, T(L"f{i_2;a_2}:N-N-N"), x));
+    REQUIRE_FALSE(accepts(f, T(L"f{i_2;a_2}:N-N-N + w{a_2;i_2}:N-N-N"), x));
+    REQUIRE_FALSE(accepts(f, T(L"w{a_2;i_2}:N-N-N"), x));
+  }
+
+  SECTION("a Hermitian tensor, complex and real") {
+    const auto f = T(L"G{p_2;p_1}:N-N-N h{p_1;p_2}:N-C-N");
+    const auto x = T(L"h{p_3;p_4}:N-C-N");
+    const auto G = T(L"G{p_4;p_3}:N-N-N"), G_t = T(L"G{p_3;p_4}:N-N-N");
+    REQUIRE(accepts(f, G, x));
+    REQUIRE_FALSE(accepts(f, G + G_t, x));
+    REQUIRE_FALSE(accepts(f, G_t, x));
+    // real: the exchanged element is the same number
+    const auto scope = t::real_spaces();
+    const t::Data real{.real = {L"h", L"G"}};
+    REQUIRE(accepts(f, G + G_t, x, real));
+    REQUIRE_FALSE(accepts(f, ex<Constant>(2) * G, x, real));
+    REQUIRE_FALSE(accepts(f, G, x, real));
+  }
+
+  SECTION("a Variable, its conjugate and its powers") {
+    const auto x = ex<Variable>(L"x");
+    const auto f = T(L"x^(3) y") + x * adjoint(x);
+    REQUIRE(accepts(f, T(L"3 x^(2) y") + adjoint(x), x));
+    REQUIRE_FALSE(accepts(f, T(L"2 x^(2) y") + adjoint(x), x));
+    REQUIRE_FALSE(accepts(f, T(L"3 x^(2) y") + x, x));
+    const auto g = T(L"x^(-1/2) y");
+    REQUIRE(accepts(g, T(L"-1/2 x^(-3/2) y"), x));
+    REQUIRE_FALSE(accepts(g, T(L"1/2 x^(-3/2) y"), x));
+  }
+
+  SECTION("a column-symmetric tensor") {
+    const auto f = T(L"g{i_1,i_2;a_1,a_2}:N-C-S t{a_1,a_2;i_1,i_2}:N-N-S");
+    const auto x = T(L"t{a_3,a_4;i_3,i_4}:N-N-S");
+    REQUIRE(accepts(
+        f, T(L"2 Ŝ{a_3,a_4;i_3,i_4}:N-N-S g{i_3,i_4;a_3,a_4}:N-C-S"), x));
+    REQUIRE_FALSE(
+        accepts(f, T(L"Ŝ{a_3,a_4;i_3,i_4}:N-N-S g{i_3,i_4;a_3,a_4}:N-C-S"), x));
+    REQUIRE_FALSE(accepts(f, T(L"2 g{i_3,i_4;a_4,a_3}:N-C-S"), x));
+  }
+
+  SECTION("a general metric") {
+    auto registry = mbpt::make_sr_spaces();
+    registry->add(L"ã", L"a", 2, {.metric = IndexBasisMetric::General});
+    auto context = get_default_context();
+    context.set(registry);
+    const auto scope = set_scoped_default_context(context);
+    // the inverse of the metric by the metric
+    const auto s = T(L"s{˅ã_7;˅ã_8}:N-C-S");
+    const auto f = T(L"w{˅ã_1;˅ã_2}:N-N-N s{˄ã_2;˄ã_1}:N-C-S");
+    const auto w = L"w{˅ã_1;˅ã_2}:N-N-N ";
+    const auto r = [&](std::wstring_view sign, std::wstring_view factors) {
+      return T(std::wstring(sign) + w + std::wstring(factors));
+    };
+    REQUIRE(accepts(f, r(L"-1 ", L"s{˄ã_2;˄ã_7}:N-C-S s{˄ã_8;˄ã_1}:N-C-S"), s));
+    REQUIRE_FALSE(
+        accepts(f, r(L"", L"s{˄ã_2;˄ã_7}:N-C-S s{˄ã_8;˄ã_1}:N-C-S"), s));
+    REQUIRE_FALSE(
+        accepts(f, r(L"-1 ", L"s{˄ã_2;˄ã_8}:N-C-S s{˄ã_7;˄ã_1}:N-C-S"), s));
+    // a slot of another variance than the variable's
+    const auto g = T(L"w{i_1;˄ã_1}:N-N-N t{˅ã_1;i_1}:N-N-N");
+    const auto x = T(L"t{˄ã_7;i_7}:N-N-N");
+    REQUIRE(accepts(g, T(L"w{i_7;˄ã_1}:N-N-N s{˅ã_1;˅ã_7}:N-C-S"), x));
+    REQUIRE_FALSE(accepts(g, T(L"w{i_7;˄ã_1}:N-N-N s{˅ã_7;˅ã_1}:N-C-S"), x));
+    REQUIRE_FALSE(accepts(g, T(L"w{i_7;˄ã_1}:N-N-N s{˄ã_1;˄ã_7}:N-C-S"), x));
+  }
+
+  SECTION("another basis instance is not read") {
+    const auto f = T(L"w{i_1;a_1<;1>}:N-N-N t{a_1<;1>;i_1}:N-N-N");
+    const auto x = T(L"t{a_7<;2>;i_7}:N-N-N");
+    REQUIRE_THROWS_WITH(
+        t::compare_tangents(f, sequant::deriv::differentiate(f, {x}), x),
+        Catch::Matchers::StartsWith(
+            "the evaluator has no overlap of two basis instances"));
+  }
 }

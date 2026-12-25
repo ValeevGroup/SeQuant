@@ -316,8 +316,12 @@ std::uint64_t combined(std::uint64_t a, std::uint64_t b) {
   return mixed(a ^ mixed(b));
 }
 
+/// the same on every platform, unlike std::hash: FNV-1a over the characters
 std::uint64_t hash_of(std::wstring_view text) {
-  return std::hash<std::wstring_view>{}(text);
+  std::uint64_t h = 0xcbf29ce484222325ULL;
+  for (const auto c : text)
+    h = (h ^ static_cast<std::uint64_t>(c)) * 0x100000001b3ULL;
+  return h;
 }
 
 /// a number in [-1, 1) per hash, real if @p real
@@ -1100,6 +1104,18 @@ class Reader {
     const bool of_independent = x && x->is<AbstractTensor>() &&
                                 symbol_of(*x) == symbol_of(*f) &&
                                 !result.conjugated;
+    if (of_independent) {
+      container::svector<Index> own, of_x;
+      for (const auto& i : t._braketaux()) own.push_back(i);
+      for (const auto& i : x->as<AbstractTensor>()._braketaux())
+        of_x.push_back(i);
+      for (std::size_t k = 0; k != own.size(); ++k)
+        if (different_instances(own[k].basis(), of_x[k].basis()))
+          throw Exception(
+              "the evaluator has no overlap of two basis instances to "
+              "transform " +
+              toUtf8(f->to_latex()) + " by");
+    }
     const auto stored =
         of_independent ? variances_of(x->as<AbstractTensor>()) : written;
     if (std::ranges::all_of(written, [](auto v) { return v == unspecified; }) &&

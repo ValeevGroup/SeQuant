@@ -266,7 +266,7 @@ TEST_CASE("deriv/identities/over-the-cc-variants", "[deriv][identities]") {
   const container::map<std::string, Counts> reduced{
       {"CC{2} CSV traced", {12, 13, 13, 3, 3, 3, 3, 3, 3, {}}},
       {"CC{2} canonical traced", {12, 10, 10, 12, 12, 12, 12, 12, 10, {}}},
-      {"CC{2} open-shell", {21, 20, 20, 21, 21, 21, 20, 21, 16, {}}}};
+      {"CC{2} open-shell", {21, 20, 20, 21, 21, 21, 20, 21, 17, {}}}};
   // equations, differentiation variables, amplitudes; pairs of I1, I3, I4;
   // those that read a nonzero element; rejections
   REQUIRE(
@@ -274,15 +274,15 @@ TEST_CASE("deriv/identities/over-the-cc-variants", "[deriv][identities]") {
       of_variants(
           container::map<std::string, Counts>{
               {"CC{2} CSV spin-orbital",
-               {12, 14, 10, 168, 120, 120, 71, 120, 39, csv_rejected}},
+               {12, 14, 10, 168, 120, 120, 71, 120, 41, csv_rejected}},
               {"CC{2} CSV traced",
                {12, 17, 13, 204, 156, 156, 86, 156, 58, csv_traced_rejected}},
               {"CC{2} canonical spin-orbital",
-               {12, 14, 10, 168, 120, 120, 68, 120, 39, {}}},
+               {12, 14, 10, 168, 120, 120, 68, 120, 41, {}}},
               {"CC{2} canonical traced",
                {12, 14, 10, 168, 120, 120, 73, 120, 44, {}}},
               {"CC{2} open-shell",
-               {21, 24, 20, 504, 420, 420, 248, 420, 180, {}}}},
+               {21, 24, 20, 504, 420, 420, 248, 420, 178, {}}}},
           reduced));
 }
 

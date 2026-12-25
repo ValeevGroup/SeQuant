@@ -28,10 +28,9 @@ using model::Number;
 // The error of a five-point central difference of step d is truncation,
 // O(d⁴), plus rounding, O(ε_mach |E| / d) for the first and
 // O(ε_mach |E| / d²) for the second derivative; the rounding error is
-// absolute, not relative to the derivative. The evaluator's data come from
-// std::hash and differ between standard libraries, so the tolerances are
-// scaled by max(10, |symbolic value|), an absolute floor, and set with room
-// for data sets other than the one this library gives.
+// absolute, not relative to the derivative. The tolerances are scaled by
+// max(10, |symbolic value|), an absolute floor, and set with room for other
+// data than the evaluator's.
 constexpr double step = 5e-4, first_order = 1e-8, second_order = 1e-6;
 /// how many tolerances apart a wrong input must be
 constexpr double margin = 30;
@@ -87,7 +86,8 @@ TEST_CASE("deriv/hf/finite-differences", "[deriv][hf]") {
   using deriv::differentiate;
   using deriv::test::element_of;
   const auto T = [](std::wstring_view s) { return deserialize(s); };
-  const deriv::test::Data data{.real = {L"ε"}};
+  // two occupied orbitals keep the finite differences of the model cheap
+  const deriv::test::Data data{.real = {L"ε"}, .occupied = 2};
   const auto value = [&data](const ExprPtr& e) {
     return element_of(e, {}, data);
   };

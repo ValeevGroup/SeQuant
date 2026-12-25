@@ -232,8 +232,10 @@ Over a basis with a general metric the evaluator has a metric: the overlap of tw
 contravariant ones the inverse of that matrix, with the tangent of an inverse, and that of two slots that differ in
 variance the identity. A leaf of the differentiation variable's tensor in a slot of another variance is the
 variable's elements summed with the metric or its inverse; any other tensor is data in the variances it is written in.
-A tensor whose declared symmetry relates slots of two variances is not read, so such cases are decided by their
-expected values alone.
+A tensor whose declared symmetry relates slots of two variances is not read, and neither is a leaf of the variable's
+tensor over another basis instance (the evaluator has no overlap of two instances), so such cases are decided by their
+expected values alone. An occupied space has three values: with two, an antisymmetric pair has one independent
+element, and exchanging the pairs of two tensors would not show.
 
 The numerical check states the convention as one identity. With :math:`\mathrm{tangent}(J)` the derivative of :math:`E`
 when the element :math:`J` of :math:`x` and its symmetry partners are raised together, :math:`\mathrm{orbit}(J)` the

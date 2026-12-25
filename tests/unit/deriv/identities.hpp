@@ -123,8 +123,8 @@ ExprPtr without_projectors_over(const ExprPtr& e,
 
 /// I1, definition: compare_tangents() of @p r = differentiate(f, x), at
 /// samples_per_pair nonzero elements drawn with @p seed ; where r is not 0
-/// and no draw finds a nonzero element, in retry_draws draws over three
-/// occupied values, then at every element
+/// and no draw finds a nonzero element, in retry_draws draws, then at every
+/// element
 Comparison definition(const ExprPtr& f, const ExprPtr& x, const ExprPtr& r,
                       std::uint64_t seed);
 
