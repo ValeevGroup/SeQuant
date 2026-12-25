@@ -1256,7 +1256,16 @@ ExprPtr differentiate(const ExprPtr& E,
   // differentiation variable are free in the derivatives by it, even where
   // they stand in two slots or more
   auto result = E;
+  // the free indices of E stay free in every derivative, also where a
+  // derivative holds one in two slots or more
   container::set<Index> known;
+  if (diff_vars.size() > 1) {
+    auto e = E->clone();
+    expand(e);
+    if (e->is_cnumber())
+      for (const auto& [scalar, factors, externals] : split_terms(e, true))
+        known.insert(externals.begin(), externals.end());
+  }
   for (const auto& x : diff_vars) {
     result = by_one(result, x, definitions, known, diff_vars);
     for (const auto& i : get_used_indices(x)) known.insert(i);

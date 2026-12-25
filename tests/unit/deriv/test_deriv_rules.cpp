@@ -861,6 +861,19 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
     // an antisymmetric base: the equivalent forms of x are summed by Â
     R(P(L"t{a_1,a_2;i_1,i_2}:A-N-S", 2) * T(L"r{i_1,i_2;a_1,a_2}:N-N-N"),
       T(L"t{a_3,a_4;i_3,i_4}:A-N-S"), nullptr);
+    // a free index of the function stays free in the second derivative,
+    // where the first holds it in more than one slot
+    REQUIRE_THAT(
+        differentiate(P(L"t{a_1;i_1}:N-N-N", 3),
+                      {T(L"t{a_3;i_3}:N-N-N"), T(L"t{a_4;i_4}:N-N-N")}),
+        EquivalentTo(L"6 t{a_1;i_1}:N-N-N δ{a_1;a_3}:N-S-S δ{i_3;i_1}:N-S-S "
+                     L"δ{a_1;a_4}:N-S-S δ{i_4;i_1}:N-S-S"));
+    REQUIRE_THAT(
+        differentiate(T(L"D{a_1;i_1}:N-N-N"),
+                      {T(L"e{a_3;}:N-N-N"), T(L"t{a_4;i_4}:N-N-N")},
+                      {ResultExpr(T(L"D{a_9;i_9}:N-N-N")->as<Tensor>(),
+                                  T(L"e{a_9;}:N-N-N t{a_9;i_9}:N-N-N"))}),
+        EquivalentTo(L"δ{a_1;a_3}:N-S-S δ{a_1;a_4}:N-S-S δ{i_4;i_1}:N-S-S"));
   }
 
   SECTION("chain rule through a definition") {
