@@ -9,6 +9,7 @@
 #include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/io/serialization/serialization.hpp>
 #include <SeQuant/core/optimize/common_subexpression_elimination.hpp>
+#include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/utility/expr.hpp>
@@ -409,6 +410,49 @@ BENCHMARK_CAPTURE(global_optimize_cc_residuals, genetic,
 BENCHMARK_CAPTURE(global_optimize_df_cc_residuals, progressive_freeze,
                   opt::GlobalMethod{opt::ProgressiveFreeze{}})
     ->Arg(2);
+
+// opt::factorize on all residuals of a CC model, at the extents of a molecular
+// calculation whose costs are comparable to hand-written formulations
+static void factorize_cc_residuals(benchmark::State &state,
+                                   Factorization factorization) {
+  const auto context_resetter = with_factorization_spaces();
+  std::vector<ResultExpr> residuals;
+  for (std::size_t p = 1; p <= static_cast<std::size_t>(state.range(0)); ++p) {
+    ResultExpr residual =
+        bench::biorthogonal_cc_result(state.range(0), p).clone();
+    const std::optional<ExprPtr> symmetrizer = pop_symmetrizer(residual);
+    residual.expression() = factorize(residual.expression(), factorization);
+    push_symmetrizer(residual, symmetrizer);
+    residuals.push_back(std::move(residual));
+  }
+  const OptimizeOptions options{
+      .idx_to_extent = [](const Index &index) -> std::size_t {
+        switch (index.space().base_key().front()) {
+          case L'i':
+            return 80;
+          case L'Κ':
+            return 2000;
+          default:
+            return 600;
+        }
+      }};
+
+  opt::FactorizationStats stats;
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(opt::factorize(residuals, options, {}, &stats));
+  }
+  state.counters["cost_single_term"] = stats.cost_single_term;
+  state.counters["cost"] = stats.cost;
+}
+
+BENCHMARK_CAPTURE(factorize_cc_residuals, plain, Factorization::None)
+    ->DenseRange(2, std::min<int>(3, bench::max_cc_rank))
+    ->Unit(benchmark::kMillisecond)
+    ->Iterations(1);
+BENCHMARK_CAPTURE(factorize_cc_residuals, df, Factorization::DF)
+    ->DenseRange(2, std::min<int>(3, bench::max_cc_rank))
+    ->Unit(benchmark::kMillisecond)
+    ->Iterations(1);
 
 namespace {
 
