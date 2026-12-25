@@ -287,7 +287,8 @@ bool leaf_of(const ExprPtr& f, const Tensor& y) {
 /// slot of another basis instance than y's, the overlap of the two bases,
 /// which transforms the elements of one into those of the other
 /// @throw Exception where that overlap is not the whole transformation: one
-/// of the two bases has a general metric, or @p leaf has protoindices
+/// of the two bases has a general metric, or @p leaf has protoindices; and
+/// for a slot of a basis instance where y's has none
 /// @return one Elementary per choice of an order of each distinct protoindex
 /// list of y that is not its slots (one, unless such a list has two or more
 /// labels), but none that has a Kronecker delta between disjoint spaces, which
@@ -343,6 +344,12 @@ container::svector<Elementary> elementary(
       renamed.transform(r.renames);
       if (renamed == y_l) return;
       zero = zero || !overlap(renamed, y_l);
+      // the variable would have to name the basis that the leaf is written in
+      if (renamed.basis().has_basis_instance() &&
+          !y_l.basis().has_basis_instance())
+        throw Exception(
+            "deriv::differentiate: a leaf in a basis instance cannot be "
+            "differentiated by a differentiation variable without one");
       const bool instances = different_instances(renamed.basis(), y_l.basis());
       if (instances &&
           std::ranges::any_of(leaf.braketaux(), &Index::has_proto_indices))

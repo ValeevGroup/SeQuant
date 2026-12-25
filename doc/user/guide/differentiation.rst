@@ -110,7 +110,8 @@ overlap of the two bases, :math:`t^{a^{(1)}}_i = \sum_b s^{a^{(1)}}_{b^{(2)}} t^
 ``k{a_1<;1>;i_1}`` by ``k{a_2<;2>;i_2}`` has that overlap (:func:`sequant::make_overlap`) where one basis has a
 Kronecker delta. An index without a basis instance stands for any basis of its space, so a leaf written with one is
 taken in the basis of the differentiation variable: the derivative of ``t{a_1;i_1} g{i_1;a_1}`` by ``t{a_2<;2>;i_2}`` is
-``g{i_2;a_2<;2>}``.
+``g{i_2;a_2<;2>}``. The reverse is rejected: a differentiation variable without a basis instance does not name the basis
+in which the derivative of a leaf over an instance is taken.
 
 The symmetry of the differentiation variable
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -277,7 +278,8 @@ conditions are of these kinds:
   over at least the index space of the label of ``x``; a term whose Kronecker delta joins disjoint index spaces is zero
   and is dropped before this check.
 - **Basis instances.** A leaf over another basis instance than that of ``x`` has no protoindices, and neither of the
-  two bases has a general metric: the transformation between them is then more than their overlap.
+  two bases has a general metric: the transformation between them is then more than their overlap. A leaf over a basis
+  instance is not differentiated by an ``x`` without one.
 - **A valid function.** ``E`` is a c-number expression (see `Scope`_).
 - **Definitions.** A definition's head is not a labeled tensor, has protoindices, repeats an index, or has the label of
   ``x``; its expression has a free index the head lacks; two definitions have one head; a definition depends on itself,

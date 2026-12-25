@@ -64,6 +64,8 @@ namespace sequant::deriv {
 /// the two bases has a general metric, is rejected. An index without a basis
 /// instance stands for any basis of its space, so such a leaf is taken in the
 /// basis of x: the derivative of `t{a;i} g{i;a}` by `t{a<2>;i}` is `g{i;a<2>}`.
+/// The reverse, a leaf over a basis instance and x without one, is rejected:
+/// x does not name the basis the derivative is taken in.
 ///
 /// Powers. A leaf of x under a TensorPower of exponent e is differentiated
 /// element by element: its derivative is e times the leaf raised to e − 1, and

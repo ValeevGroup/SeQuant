@@ -1113,6 +1113,16 @@ TEST_CASE("deriv/rules/basis-instances", "[deriv][rules]") {
     // it is taken in that of the variable
     REQUIRE_THAT(differentiate(T(L"t{a_1;i_1}:N-N-N g{i_1;a_1}:N-N-N"), t2),
                  EquivalentTo(L"g{i_7;a_7<;2>}:N-N-N"));
+    // the reverse is rejected: the variable does not name the basis
+    for (const auto* f :
+         {L"w{i_1;a_1<;1>}:N-N-N t{a_1<;1>;i_1}:N-N-N", L"t{a_1<;1>;i_1}:N-N-N",
+          L"u{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N + "
+          L"w{i_1;a_1<;1>}:N-N-N t{a_1<;1>;i_1}:N-N-N"})
+      REQUIRE_THROWS_WITH(
+          differentiate(T(f), T(L"t{a_7;i_7}:N-N-N")),
+          Catch::Matchers::ContainsSubstring(
+              "deriv::differentiate: a leaf in a basis instance cannot be "
+              "differentiated by a differentiation variable without one"));
     // every leaf counts: that of the variable's instance, that of another,
     // and that without an instance
     REQUIRE_THAT(
