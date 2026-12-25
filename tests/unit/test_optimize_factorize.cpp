@@ -278,6 +278,38 @@ TEST_CASE("factorize", "[optimize]") {
     check({L"R{i1;i2} = A{i1;a1} B{a1;i2}"});
   }
 
+  SECTION("results that vanish") {
+    for (const wchar_t *input :
+         {L"R{i1;i2} = 0", L"R{i1;i2} = A{i1;a1} B{a1;i2} - A{i1;a2} B{a2;i2}",
+          L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} (f{a1;a3} t{a3,a2;i1,i2}:N-N-S "
+          L"- f{a2;a3} t{a1,a3;i1,i2}:N-N-S)",
+          L"R{a1,a2;i1,i2} = Â{i1,i2;a1,a2} (f{a1;a3} t{a3,a2;i1,i2}:A + "
+          L"f{a1;a3} t{a2,a3;i1,i2}:A)"}) {
+      CAPTURE(toUtf8(std::wstring(input)));
+      check({input, L"S{i1;i2} = A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2}"});
+    }
+  }
+
+  SECTION("a scaled symmetrized sum") {
+    const auto after =
+        check({L"R{a1,a2;i1,i2} = 1/2 Ŝ{i1,i2;a1,a2} (f{a1;a3} "
+               L"t{a3,a2;i1,i2}:N-N-S + h{a2;a3} t{a1,a3;i1,i2}:N-N-S)"});
+    REQUIRE(has_symmetrizer(after[0].expression()));
+    // Ŝ, 1/2 (f + h) and t
+    REQUIRE(after[0].expression()->size() < 4);
+  }
+
+  SECTION("a symmetrizer on only some summands is rejected") {
+    for (const wchar_t *input :
+         {L"R{a1,a2;i1,i2} = g{a1,a2;i1,i2} + Ŝ{i1,i2;a1,a2} f{a1;a3} "
+          L"t{a3,a2;i1,i2}",
+          L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} f{a1;a3} t{a3,a2;i1,i2} + "
+          L"g{a1,a2;i1,i2}"}) {
+      CAPTURE(toUtf8(std::wstring(input)));
+      REQUIRE_THROWS_AS(opt::factorize(parse({input}), options()), Exception);
+    }
+  }
+
   SECTION("externals used twice keep their names") {
     check({L"R{i1;i2;x5} = A{i1;a1;x5} B{a1;i2;x5} + A{i1;a1;x5} C{a1;i2;x5}"});
   }

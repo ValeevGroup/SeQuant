@@ -632,6 +632,13 @@ void run_in_parallel(std::size_t n, const Job &job) {
 
 using Node = FullBinaryNode<EvalExpr>;
 
+/// @returns whether there is nothing to compute in @p result, which then has no
+/// tree
+bool is_trivial(const ResultExpr &result) {
+  const ExprPtr &expr = result.expression();
+  return expr->is<Constant>() || (expr->is<Sum>() && expr->size() == 0);
+}
+
 /// the tree of @p result. Its intermediates do not distinguish bra from ket, as
 /// in export, which allows any pair of slots to be contracted.
 Node tree_of(const ResultExpr &result) {
@@ -646,6 +653,11 @@ class SharedCost {
   /// the values with these hashes are computed already
   void assume(const std::unordered_set<std::size_t> &computed) {
     seen_.insert(computed.begin(), computed.end());
+  }
+
+  /// @returns what evaluating @p result adds to the cost
+  double add(const ResultExpr &result) {
+    return is_trivial(result) ? 0 : add(tree_of(result));
   }
 
   /// @returns what the value of @p node adds to the cost
@@ -735,10 +747,46 @@ std::optional<Variant> flat_term(const ExprPtr &summand) {
       ++uses[idx];
     }
   }
+  // the indices of a term must fit into a Mask
+  if (uses.size() > 64) return std::nullopt;
   // no hyperindices
   for (const auto &[idx, n] : uses)
     if (n > 2) return std::nullopt;
   return result;
+}
+
+/// @returns @p expr with a number that multiplies it as a whole moved into the
+/// summands
+ExprPtr unscaled(ExprPtr expr) {
+  if (!expr->is<Product>()) return expr;
+  const auto &product = expr->as<Product>();
+  if (product.factors().size() != 1 || !product.factor(0)->is<Sum>())
+    return expr;
+  std::vector<ExprPtr> summands;
+  for (const ExprPtr &summand : product.factor(0)->as<Sum>().summands())
+    summands.push_back(Level::scaled(summand->clone(), product.scalar()));
+  return ex<Sum>(summands.begin(), summands.end());
+}
+
+/// takes the symmetrizer off @p result, which must own its expression
+std::optional<ExprPtr> take_symmetrizer(ResultExpr &result) {
+  result.expression() = unscaled(result.expression());
+  // a symmetrizer on only some of the summands can not be put back
+  if (result.expression()->is<Sum>()) {
+    std::optional<std::optional<ExprPtr>> first;
+    for (const ExprPtr &summand : result.expression()->as<Sum>().summands()) {
+      ExprPtr copy = summand->clone();
+      std::optional<ExprPtr> own = pop_symmetrizer(copy);
+      if (!first)
+        first = std::move(own);
+      else if (*first != own)
+        throw Exception(
+            "factorize: a symmetrizer must multiply all summands or none");
+    }
+  }
+  std::optional<ExprPtr> symmetrizer = pop_symmetrizer(result);
+  result.expression() = unscaled(result.expression());
+  return symmetrizer;
 }
 
 /// One result and the best way found to compute it
@@ -767,7 +815,7 @@ double detail::factorized_cost(const std::vector<ResultExpr> &results,
   for (const ResultExpr &result : results) {
     ResultExpr bare = result.clone();
     pop_symmetrizer(bare);
-    total += cost.add(tree_of(bare));
+    total += cost.add(bare);
   }
   return total;
 }
@@ -790,7 +838,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
   for (ResultExpr &result : results) {
     // popping the symmetrizer changes the expression, which the caller shares
     Work &w = work.emplace_back(Work{.input = result.clone()});
-    w.symmetrizer = pop_symmetrizer(w.input);
+    w.symmetrizer = take_symmetrizer(w.input);
   }
 
   // the cost of a result on top of @p computed
@@ -799,7 +847,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
                            const std::unordered_set<std::size_t> &computed) {
     SharedCost cost(prices);
     cost.assume(computed);
-    return cost.add(tree_of(result));
+    return cost.add(result);
   };
 
   std::mutex mutex;
@@ -813,9 +861,8 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
     if (stats) {
       ResultExpr alone = w.input.clone();
       optimize(alone, single);
-      const Node tree = tree_of(alone);
       const std::lock_guard lock(mutex);
-      cost_single_term += single_cost.add(tree);
+      cost_single_term += single_cost.add(alone);
     }
     w.best = w.input.clone();
     optimize(*w.best, fused);
@@ -861,7 +908,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
   const auto remember = [&] {
     SharedCost total(prices);
     double cost = 0;
-    for (const Work &w : work) cost += total.add(tree_of(*w.best));
+    for (const Work &w : work) cost += total.add(*w.best);
     if (!snapshot.empty() && !(cost < best_total)) return false;
     const bool noticeably = cost < best_total * (1 - 1e-3);
     best_total = cost;
@@ -885,6 +932,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       std::vector<std::vector<std::pair<Tensors, std::size_t>>> expensive(
           work.size());
       run_in_parallel(work.size(), [&](std::size_t i) {
+        if (is_trivial(*work[i].best)) return;
         tree_of(*work[i].best)
             .visit(
                 [&](const Node &node) {

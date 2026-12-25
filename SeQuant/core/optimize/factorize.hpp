@@ -45,10 +45,12 @@ struct FactorizationStats {
 ///
 /// @param results the results, such as the residuals of all amplitude equations
 /// @param opts the extents and roofline of the cost, and how the other summands
-/// are optimized
-/// @return the results, factorized. Together they cost no more than after
-/// optimize() with OptimizeOptions::fuse, as measured by the roofline cost of
-/// their distinct intermediates.
+/// are optimized; `global`, `pinned`, `recording` and `term_batch_axes` are
+/// ignored
+/// @return the results, factorized. Together they cost no more than their sums,
+/// without the symmetrizers, do after optimize() with OptimizeOptions::fuse, as
+/// measured by the roofline cost of their distinct intermediates.
+/// @throw Exception if a symmetrizer multiplies only some summands of a result
 /// @note runs on num_threads() threads
 /// @note the search is greedy, hence the result is not necessarily the best one
 [[nodiscard]] std::vector<ResultExpr> factorize(
