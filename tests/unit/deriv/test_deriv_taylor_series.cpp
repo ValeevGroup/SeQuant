@@ -64,6 +64,16 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
     }
   }
 
+  SECTION("the coefficients keep the variances of the slots") {
+    const auto E = T(L"w{i_1;˅a_1}:N-N-N t{˄a_1;i_1}:N-N-N");
+    const auto S = mbpt::taylor_series(E, L"t", eps, 1);
+    const auto leaves = leaves_of(S, L"t¹");
+    REQUIRE(leaves.size() == 1);
+    REQUIRE(leaves.front()->as<Tensor>().slot_variances() ==
+            E->at(1)->as<Tensor>().slot_variances());
+    REQUIRE(leaves.front()->as<Tensor>().slot_variances().specified());
+  }
+
   SECTION("Taylor property") {
     const auto E =
         T(L"1/2 g{i_1,i_2;a_1,a_2}:A-C-S t{a_1;i_1}:N-N-N t{a_2;i_2}:N-N-N");

@@ -31,9 +31,19 @@ bool is_operator(const Expr& e) {
 ExprPtr tensor_like(const Tensor& model, std::wstring_view label,
                     container::svector<Index> b, container::svector<Index> k,
                     container::svector<Index> a) {
-  return ex<Tensor>(std::wstring(label), bra(std::move(b)), ket(std::move(k)),
-                    aux(std::move(a)), model.symmetry(),
-                    model.braket_symmetry(), model.column_symmetry());
+  auto result =
+      ex<Tensor>(std::wstring(label), bra(std::move(b)), ket(std::move(k)),
+                 aux(std::move(a)), model.symmetry(), model.braket_symmetry(),
+                 model.column_symmetry());
+  auto& t = result->as<Tensor>();
+  for (const IndexSlot slot : model.slots()) {
+    const auto rank = slot.type() == SlotType::Bra   ? t.bra_rank()
+                      : slot.type() == SlotType::Ket ? t.ket_rank()
+                                                     : t.aux_rank();
+    if (slot.variance() != SlotVariance::Unspecified && slot.ordinal() < rank)
+      t.set_slot_variance(slot.type(), slot.ordinal(), slot.variance());
+  }
+  return result;
 }
 
 ExprPtr substituted(const ExprPtr& expr,

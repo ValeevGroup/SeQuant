@@ -58,7 +58,8 @@ void for_each_atom(E& e, const F& f) {
 [[nodiscard]] bool is_operator(const Expr& e);
 
 /// @return a tensor labelled @p label with the bra @p b , the ket @p k , the
-/// auxiliary indices @p a and the symmetries of @p model
+/// auxiliary indices @p a and the symmetries of @p model ; each of its slots
+/// has the variance of the slot of @p model at its position, if there is one
 [[nodiscard]] ExprPtr tensor_like(const Tensor& model, std::wstring_view label,
                                   container::svector<Index> b,
                                   container::svector<Index> k,
