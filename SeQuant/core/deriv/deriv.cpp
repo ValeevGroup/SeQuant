@@ -248,7 +248,8 @@ std::size_t first_with(const Tensor& t, const Index::index_vector& list) {
 struct Elementary {
   /// summed labels of the leaf -> labels of y
   container::map<Index, Index> renames;
-  /// make_kronecker factors that stay
+  /// the factors that stay: make_kronecker, or make_overlap between two basis
+  /// instances
   container::svector<ExprPtr> deltas;
   /// whether a protoindex of the leaf that is not a slot is not renamed
   bool unrenamed = false;
@@ -262,10 +263,10 @@ bool overlap(const Index& l, const Index& r) {
 }
 
 /// whether the slot @p l of a leaf can hold the slot @p y_l of an equivalent
-/// form: a basis that is no other instance of y_l's, a space that overlaps
-/// y_l's and as many protoindices
+/// form: a space that overlaps y_l's and as many protoindices. Another basis
+/// instance of the space holds the same elements, transformed
 bool matches(const Index& l, const Index& y_l) {
-  return !different_instances(l.basis(), y_l.basis()) && overlap(l, y_l) &&
+  return overlap(l, y_l) &&
          l.proto_indices().size() == y_l.proto_indices().size();
 }
 
@@ -282,7 +283,11 @@ bool leaf_of(const ExprPtr& f, const Tensor& y) {
 
 /// the derivative of @p leaf by @p y : the Kronecker delta of each label of
 /// @p leaf (slot index, protoindex) with that of @p y , contracted away where
-/// the label is summed (not in @p externals ) and runs over all of y's
+/// the label is summed (not in @p externals ) and runs over all of y's; for a
+/// slot of another basis instance than y's, the overlap of the two bases,
+/// which transforms the elements of one into those of the other
+/// @throw Exception where that overlap is not the whole transformation: one
+/// of the two bases has a general metric, or @p leaf has protoindices
 /// @return one Elementary per choice of an order of each distinct protoindex
 /// list of y that is not its slots (one, unless such a list has two or more
 /// labels), but none that has a Kronecker delta between disjoint spaces, which
@@ -338,8 +343,22 @@ container::svector<Elementary> elementary(
       renamed.transform(r.renames);
       if (renamed == y_l) return;
       zero = zero || !overlap(renamed, y_l);
-      r.deltas.push_back(bra ? make_kronecker(renamed, y_l)
-                             : make_kronecker(y_l, renamed));
+      const bool instances = different_instances(renamed.basis(), y_l.basis());
+      if (instances &&
+          std::ranges::any_of(leaf.braketaux(), &Index::has_proto_indices))
+        throw Exception(
+            "deriv::differentiate: a leaf with protoindices in another basis "
+            "instance than the differentiation variable's is not supported");
+      if (instances && (renamed.basis().metric() != IndexBasisMetric::Unit ||
+                        y_l.basis().metric() != IndexBasisMetric::Unit))
+        throw Exception(
+            "deriv::differentiate: a leaf in another basis instance than the "
+            "differentiation variable's, one of the two bases with a general "
+            "metric, is not supported");
+      const auto identity = [instances](const Index& b, const Index& k) {
+        return instances ? make_overlap(b, k) : make_kronecker(b, k);
+      };
+      r.deltas.push_back(bra ? identity(renamed, y_l) : identity(y_l, renamed));
     };
     for (const auto& [l, y_l, bra] : pairs) rename(l, y_l);
     for (std::size_t k = 0; k != free.size(); ++k)

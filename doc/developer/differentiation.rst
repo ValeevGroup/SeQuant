@@ -141,14 +141,24 @@ differentiation variable, for a cycle among them and for the leaves the checks b
 A derivative is not a contraction
 -----------------------------------
 
-The deltas are built with ``make_kronecker``, never with ``make_identity``. A contraction pairs a vector with a covector
-through the metric, so two orbitals of different bases contract to their overlap, which is what ``make_identity``
-returns. A derivative pairs a coordinate with itself, which is a Kronecker delta in any coordinate system: orthonormal,
-non-orthogonal or overcomplete. The pair natural orbitals (a virtual basis computed for each occupied pair) of all
+Within one basis the deltas are built with ``make_kronecker``, never with ``make_identity``. A contraction pairs a
+vector with a covector through the metric, so two orbitals of a basis with a general metric contract to their overlap,
+which is what ``make_identity`` returns. A derivative pairs a coordinate with itself, which is a Kronecker delta in any
+coordinate system: orthonormal, non-orthogonal or overcomplete. The pair natural orbitals (a virtual basis computed for each occupied pair) of all
 pairs form an overcomplete set, but the amplitudes are not one object expanded in it: each pair has its own tensor in
 its own basis, and elements of different pairs are independent. The redundancy shows up elsewhere: as the overlaps the
 function itself holds where one pair's amplitudes enter another pair's equation, and as linearly dependent
 stationarity equations. Neither is a rule of differentiation.
+
+Two basis instances of one index space (``different_instances``) are another matter: a leaf over instance 1 and a
+differentiation variable over instance 2 are one tensor in two orthonormal bases of that space, so the elements of the
+leaf are linear in those of the variable, with the overlap of the two bases as the coefficient in each slot.
+``elementary`` therefore pairs such a slot through ``make_overlap``, the leaf's index against the variable's in a bra
+slot and the reverse in a ket slot, and never renames the leaf's index, since ``includes`` does not hold between two
+instances. The term is still dropped where the two index spaces are disjoint: the instances span the same space, so the
+overlap between, say, the virtual orbitals of one and the occupied orbitals of the other is zero. With a general metric
+the transformation also involves the inverse metric, and a basis that depends on protoindices has no counterpart in
+another instance, so both are rejected.
 
 The symmetrizer of the differentiation variable
 -------------------------------------------------

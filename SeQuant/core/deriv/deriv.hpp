@@ -55,6 +55,14 @@ namespace sequant::deriv {
 /// ket have one nonzero rank; otherwise the result is the derivative by x plus
 /// the derivative by x^+.
 ///
+/// Basis instances. A leaf over another basis instance than x's
+/// (different_instances()) holds the elements of x transformed to its basis:
+/// the two instances are orthonormal bases of one space, so each slot
+/// transforms by their overlap, `t{a<1>;i} = Σ_b s{a<1>;b<2>} t{b<2>;i}`, and
+/// the overlap is a factor of the derivative where one basis has a Kronecker
+/// delta. A leaf over another instance that has protoindices, or where one of
+/// the two bases has a general metric, is rejected.
+///
 /// Powers. A leaf of x under a TensorPower of exponent e is differentiated
 /// element by element: its derivative is e times the leaf raised to e − 1, and
 /// the result is then a Hadamard product.
@@ -112,14 +120,14 @@ namespace sequant::deriv {
 /// differentiation variable on its own. A leaf matches an equivalent form (see
 /// differentiate()) if it has the equivalent form's label and ranks and each of
 /// its slots can hold the equivalent form's slot in that position: an index
-/// space that overlaps that slot's, a basis that is no other instance of that
-/// slot's basis, and as many protoindices. A leaf with the label of a zeroed
-/// tensor vanishes if it lies inside that one tensor: if it matches an
-/// equivalent form of the tensor or of its adjoint and each of its slots lies
-/// within the index space of that equivalent form's slot. The result is a flat
-/// sum of products with its scalars combined and its summands that are equal as
-/// written, up to their scalar, merged, also with @p zero_vars empty (unlike
-/// differentiate(E, {}), which returns @p E as it is); it is not canonicalized.
+/// space that overlaps that slot's and as many protoindices. A leaf with the
+/// label of a zeroed tensor vanishes if it lies inside that one tensor: if it
+/// matches an equivalent form of the tensor or of its adjoint and each of its
+/// slots lies within the index space of that equivalent form's slot. The result
+/// is a flat sum of products with its scalars combined and its summands that
+/// are equal as written, up to their scalar, merged, also with @p zero_vars
+/// empty (unlike differentiate(E, {}), which returns @p E as it is); it is not
+/// canonicalized.
 /// @throw Exception for a null argument; if one of @p zero_vars is not a
 /// Variable or a tensor leaf (such as a sum, a product, a symmetrizer or a
 /// Kronecker delta), repeats an index, has an index whose protoindices mix its

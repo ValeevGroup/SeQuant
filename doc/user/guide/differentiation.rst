@@ -82,9 +82,10 @@ among others: ``G{p_2;p_1} t{p_1;p_2}``, with ``p`` over all orbitals, by ``t{i_
 occupied ones, is ``G{i_4;i_3}``, which runs over the occupied orbitals only. Where the leaf runs over a smaller space
 than ``x``, summing a delta away would widen the remaining sum to the space of ``x``, so the deltas stay
 although the labels are summed: ``G{i_2;i_1} t{i_1;i_2}`` by ``t{p_3;p_4}`` is ``G{i_2;i_1} δ{i_1;p_3} δ{p_4;i_2}``,
-which is zero unless ``p_3`` and ``p_4`` are occupied. Tensor elements are independent coordinates even where their
-indices run over different, non-orthogonal bases, so a derivative never produces an overlap; any overlap between two
-bases is a tensor written in ``E``.
+which is zero unless ``p_3`` and ``p_4`` are occupied. Within one basis this holds whatever its metric: a derivative
+pairs a coordinate with itself, so it produces no overlap. The elements of tensors in bases that depend on different
+protoindices, such as the amplitudes of two pairs, are independent coordinates, and any overlap between such bases is a
+tensor written in ``E``.
 
 A tensor with a declared symmetry can be written in several slot orders that hold the same elements, up to a sign: the
 antisymmetric ``g{i_3,a_3;i_4,a_4}`` is also ``-g{a_3,i_3;i_4,a_4}``. The tensor with its indices in the slot order an
@@ -103,10 +104,12 @@ same label that is an occurrence in no equivalent form is another tensor; it is 
 
 An index may also carry a basis instance, which says which of several bases of its space it runs over (see
 :doc:`context`). Two instances of one space are two different bases, whose functions are related by an overlap, not by a
-Kronecker delta, so a leaf whose index is in an instance other than that of the equivalent form's index in that slot is
-not an occurrence: ``k{a_1<;1>;i_1}`` is another tensor for the differentiation variable ``k{a_2<;2>;i_2}``. The space's
-own basis includes all its instances: a leaf in it is an occurrence of a differentiation variable in any instance, and
-the reverse, and which of the two runs over more decides, as above, whether a delta is summed away.
+Kronecker delta. A leaf whose index is in an instance other than that of the equivalent form's index in that slot is
+still an occurrence: it is the same tensor in another orthonormal basis of that space. Each such slot transforms by the
+overlap of the two bases, :math:`t^{a^{(1)}}_i = \sum_b s^{a^{(1)}}_{b^{(2)}} t^{b^{(2)}}_i`, so the derivative of
+``k{a_1<;1>;i_1}`` by ``k{a_2<;2>;i_2}`` has that overlap (:func:`sequant::make_overlap`) where one basis has a
+Kronecker delta. The space's own basis includes all its instances: a leaf in it is an occurrence of a differentiation variable in
+any instance, and the reverse, and which of the two runs over more decides, as above, whether a delta is summed away.
 
 The symmetry of the differentiation variable
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -271,6 +274,8 @@ conditions are of these kinds:
   the equivalent form has one. A protoindex label of an occurrence that is not one of its slots is summed in its term,
   over at least the index space of the label of ``x``; a term whose Kronecker delta joins disjoint index spaces is zero
   and is dropped before this check.
+- **Basis instances.** A leaf over another basis instance than that of ``x`` has no protoindices, and neither of the
+  two bases has a general metric: the transformation between them is then more than their overlap.
 - **A valid function.** ``E`` is a c-number expression (see `Scope`_).
 - **Definitions.** A definition's head is not a labeled tensor, has protoindices, repeats an index, or has the label of
   ``x``; its expression has a free index the head lacks; two definitions have one head; a definition depends on itself,

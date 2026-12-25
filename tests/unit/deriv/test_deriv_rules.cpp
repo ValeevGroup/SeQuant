@@ -1083,6 +1083,163 @@ TEST_CASE("deriv/rules/open-shell", "[deriv][rules]") {
   for (const auto& x : {same, opposite}) R_nonzero(energy[0], x);
 }
 
+TEST_CASE("deriv/rules/basis-instances", "[deriv][rules]") {
+  using sequant::deriv::test::require_same;
+  const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
+    return sequant::deriv::differentiate(E, {x});
+  };
+  auto T = [](std::wstring_view s) { return deserialize(s); };
+  const auto t1 = T(L"t{a_7<;1>;i_7}:N-N-N"), t2 = T(L"t{a_7<;2>;i_7}:N-N-N");
+  const auto E = T(L"w{i_1;a_1<;1>}:N-N-N t{a_1<;1>;i_1}:N-N-N");
+
+  SECTION("one instance: a Kronecker delta") {
+    REQUIRE_THAT(differentiate(E, t1), EquivalentTo(L"w{i_7;a_7<;1>}:N-N-N"));
+  }
+
+  SECTION("another instance: the overlap of the two bases") {
+    // t{a<1>;i} = Σ s{a<1>;b<2>} t{b<2>;i}
+    REQUIRE_THAT(
+        differentiate(E, t2),
+        EquivalentTo(L"w{i_7;a_1<;1>}:N-N-N s{a_1<;1>;a_7<;2>}:N-C-S"));
+    // t{i;a<1>} = Σ t{i;b<2>} s{b<2>;a<1>}
+    REQUIRE_THAT(
+        differentiate(T(L"w{a_1<;1>;i_1}:N-N-N t{i_1;a_1<;1>}:N-N-N"),
+                      T(L"t{i_7;a_7<;2>}:N-N-N")),
+        EquivalentTo(L"w{a_1<;1>;i_7}:N-N-N s{a_7<;2>;a_1<;1>}:N-C-S"));
+    // an external index of the function keeps its overlap too
+    REQUIRE_THAT(differentiate(T(L"t{a_1<;1>;i_1}:N-N-N"), t2),
+                 EquivalentTo(L"s{a_1<;1>;a_7<;2>}:N-C-S δ{i_7;i_1}:N-S-S"));
+    // every leaf counts: that of the variable's instance, that of another,
+    // and that of the space's own basis, which includes the variable's
+    REQUIRE_THAT(
+        differentiate(E + T(L"v{i_1;a_1<;2>}:N-N-N t{a_1<;2>;i_1}:N-N-N + "
+                            L"u{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N"),
+                      t2),
+        EquivalentTo(L"w{i_7;a_1<;1>}:N-N-N s{a_1<;1>;a_7<;2>}:N-C-S + "
+                     L"v{i_7;a_7<;2>}:N-N-N + u{i_7;a_7<;2>}:N-N-N"));
+  }
+
+  SECTION("the leaf written out in the basis of the variable") {
+    // the derivative of a function is that of the function with each leaf
+    // of another instance transformed, by hand, to the variable's
+    const auto same = [&](std::wstring_view f, std::wstring_view transformed,
+                          std::wstring_view x) {
+      const auto variable = T(x);
+      const auto r = differentiate(T(f), variable);
+      const auto expected = differentiate(T(transformed), variable);
+      REQUIRE_FALSE(r->is_zero());
+      REQUIRE_THAT(r, EquivalentTo(expected));
+      container::set<Index> free;
+      for (const auto& i : variable->as<Tensor>().braketaux()) free.insert(i);
+      require_same(r, expected, free, {.projectors = true});
+    };
+    same(L"w{i_1;a_1<;1>}:N-N-N t{a_1<;1>;i_1}:N-N-N",
+         L"w{i_1;a_1<;1>}:N-N-N s{a_1<;1>;a_2<;2>}:N-C-S t{a_2<;2>;i_1}:N-N-N",
+         L"t{a_7<;2>;i_7}:N-N-N");
+    // both slots
+    same(L"G{p_2<;1>;p_1<;1>}:N-N-N f{p_1<;1>;p_2<;1>}:N-N-N",
+         L"G{p_2<;1>;p_1<;1>}:N-N-N s{p_1<;1>;p_3<;2>}:N-C-S "
+         L"f{p_3<;2>;p_4<;2>}:N-N-N s{p_4<;2>;p_2<;1>}:N-C-S",
+         L"f{p_7<;2>;p_8<;2>}:N-N-N");
+    // a leaf over more than the variable
+    same(L"G{i_1;p_1<;1>}:N-N-N f{p_1<;1>;i_1}:N-N-N",
+         L"G{i_1;p_1<;1>}:N-N-N s{p_1<;1>;p_3<;2>}:N-C-S f{p_3<;2>;i_1}:N-N-N",
+         L"f{a_7<;2>;i_7}:N-N-N");
+    // an antisymmetric leaf
+    same(L"W{i_1,i_2;a_1<;1>,a_2<;1>}:N-N-N t{a_1<;1>,a_2<;1>;i_1,i_2}:A-N-S",
+         L"W{i_1,i_2;a_1<;1>,a_2<;1>}:N-N-N s{a_1<;1>;a_3<;2>}:N-C-S "
+         L"s{a_2<;1>;a_4<;2>}:N-C-S t{a_3<;2>,a_4<;2>;i_1,i_2}:A-N-S",
+         L"t{a_7<;2>,a_8<;2>;i_7,i_8}:A-N-S");
+  }
+
+  SECTION("a leaf over less than the variable") {
+    // the two instances span one space, so the overlap selects the leaf's
+    REQUIRE_THAT(
+        differentiate(T(L"G{i_1;a_1<;1>}:N-N-N f{a_1<;1>;i_1}:N-N-N"),
+                      T(L"f{p_7<;2>;i_7}:N-N-N")),
+        EquivalentTo(L"G{i_7;a_1<;1>}:N-N-N s{a_1<;1>;p_7<;2>}:N-C-S"));
+    REQUIRE(differentiate(T(L"G{i_1;a_1<;1>}:N-N-N f{a_1<;1>;i_1}:N-N-N"),
+                          T(L"f{i_8<;2>;i_7}:N-N-N"))
+                ->is_zero());
+  }
+
+  SECTION("through a definition and under a power") {
+    const container::svector<ResultExpr> defs{
+        ResultExpr(T(L"D{a_9<;1>;i_9}:N-N-N")->as<Tensor>(),
+                   T(L"2 t{a_9<;1>;i_9}:N-N-N"))};
+    REQUIRE_THAT(
+        sequant::deriv::differentiate(
+            T(L"w{i_1;a_1<;1>}:N-N-N D{a_1<;1>;i_1}:N-N-N"), {t2}, defs),
+        EquivalentTo(L"2 w{i_7;a_1<;1>}:N-N-N s{a_1<;1>;a_7<;2>}:N-C-S"));
+    // the power is elementwise in the basis of the leaf
+    container::set<Index> free;
+    for (const auto& i : t2->as<Tensor>().braketaux()) free.insert(i);
+    require_same(
+        differentiate(
+            T(L"w{i_1;a_1<;1>}:N-N-N") * pow(T(L"t{a_1<;1>;i_1}:N-N-N"), 2),
+            t2),
+        ex<Constant>(2) * T(L"w{i_7;a_1<;1>}:N-N-N") *
+            T(L"t{a_1<;1>;i_7}:N-N-N") * T(L"s{a_1<;1>;a_7<;2>}:N-C-S"),
+        free);
+  }
+
+  SECTION("rejections") {
+    // a dependent basis in another instance
+    REQUIRE_THROWS_WITH(
+        differentiate(T(L"w{i_1,i_2;a_1<i_1,i_2;1>}:N-N-N "
+                        L"t{a_1<i_1,i_2;1>;i_1,i_2}:N-N-N"),
+                      T(L"t{a_7<i_7,i_8;2>;i_7,i_8}:N-N-N")),
+        Catch::Matchers::ContainsSubstring(
+            "deriv::differentiate: a leaf with protoindices in another basis "
+            "instance than the differentiation variable's is not supported"));
+    // also where the leaf is held through a definition
+    REQUIRE_THROWS_WITH(
+        sequant::deriv::differentiate(
+            T(L"w{;i_1<;1>}:N-N-N D{i_1<;1>}:N-N-N"),
+            {T(L"t{a_7<i_7<;2>>;i_7<;2>}:N-N-N")},
+            {ResultExpr(T(L"D{i_9}:N-N-N")->as<Tensor>(),
+                        T(L"u{;a_8<i_9>}:N-N-N t{a_8<i_9>;i_9}:N-N-N"))}),
+        Catch::Matchers::ContainsSubstring(
+            "deriv::differentiate: a leaf with protoindices in another basis "
+            "instance than the differentiation variable's is not supported"));
+    // a basis with a general metric
+    auto registry = mbpt::make_sr_spaces();
+    registry->add(L"ã", L"a", 2, {.metric = IndexBasisMetric::General});
+    auto context = get_default_context();
+    context.set(registry);
+    const auto scope = set_scoped_default_context(context);
+    REQUIRE_THROWS_WITH(
+        differentiate(T(L"w{i_1;a_1<;1>}:N-N-N t{a_1<;1>;i_1}:N-N-N"),
+                      T(L"t{ã_7;i_7}:N-N-N")),
+        Catch::Matchers::ContainsSubstring(
+            "deriv::differentiate: a leaf in another basis instance than the "
+            "differentiation variable's, one of the two bases with a general "
+            "metric, is not supported"));
+    const auto general =
+        "deriv::differentiate: a leaf in another basis instance than the "
+        "differentiation variable's, one of the two bases with a general "
+        "metric, is not supported";
+    // through a definition whose head is over other bases than its use
+    REQUIRE_THROWS_WITH(sequant::deriv::differentiate(
+                            T(L"w{i_1;a_1<;1>}:N-N-N D{a_1<;1>;i_1}:N-N-N"),
+                            {T(L"t{ã_7;i_7}:N-N-N")},
+                            {ResultExpr(T(L"D{a_9;i_9}:N-N-N")->as<Tensor>(),
+                                        T(L"2 t{a_9;i_9}:N-N-N"))}),
+                        Catch::Matchers::ContainsSubstring(general));
+    // between two slots of the variable, in a trace
+    REQUIRE_THROWS_WITH(
+        differentiate(T(L"t{a_1;a_1}:N-N-N"), T(L"t{ã_7;a_8<;1>}:N-N-N")),
+        Catch::Matchers::ContainsSubstring(general));
+    REQUIRE_THAT(
+        differentiate(T(L"t{a_1;a_1}:N-N-N"), T(L"t{a_7<;1>;a_8<;3>}:N-N-N")),
+        EquivalentTo(L"s{a_8<;3>;a_7<;1>}:N-C-S"));
+    // within one instance a general metric changes nothing
+    REQUIRE_THAT(differentiate(T(L"w{i_1;ã_1}:N-N-N t{ã_1;i_1}:N-N-N"),
+                               T(L"t{ã_7;i_7}:N-N-N")),
+                 EquivalentTo(L"w{i_7;ã_7}:N-N-N"));
+  }
+}
+
 TEST_CASE("deriv/rules/at-zero", "[deriv][rules]") {
   using sequant::deriv::at_zero;
   const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
