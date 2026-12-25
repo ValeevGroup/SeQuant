@@ -18,7 +18,7 @@ using namespace sequant;
 
 namespace {
 
-OptimizeOptions options() {
+OptimizeOptions factorize_options() {
   return {.idx_to_extent = [](const Index &idx) -> std::size_t {
     return idx.space().base_key() == L"i" ? 80 : 600;
   }};
@@ -58,7 +58,7 @@ std::vector<ResultExpr> check(const std::vector<std::wstring> &inputs,
                               opt::FactorizationStats *stats = nullptr) {
   const std::vector<ResultExpr> before = parse(inputs);
   const std::vector<ResultExpr> after = opt::factorize(
-      parse(inputs), options(), {.trials = 8, .moves = 200}, stats);
+      parse(inputs), factorize_options(), {.trials = 8, .moves = 200}, stats);
   REQUIRE(after.size() == before.size());
   for (std::size_t i = 0; i < before.size(); ++i) {
     CAPTURE(toUtf8(serialize(after[i].expression())));
@@ -315,7 +315,8 @@ TEST_CASE("factorize", "[optimize]") {
           L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} f{a1;a3} t{a3,a2;i1,i2} + "
           L"g{a1,a2;i1,i2}"}) {
       CAPTURE(toUtf8(std::wstring(input)));
-      REQUIRE_THROWS_AS(opt::factorize(parse({input}), options()), Exception);
+      REQUIRE_THROWS_AS(opt::factorize(parse({input}), factorize_options()),
+                        Exception);
     }
   }
 
@@ -327,7 +328,7 @@ TEST_CASE("factorize", "[optimize]") {
     const std::vector<ResultExpr> input = parse(ccsd);
     const std::vector<std::wstring> before{serialize(input[0].expression()),
                                            serialize(input[1].expression())};
-    (void)opt::factorize(input, options(),
+    (void)opt::factorize(input, factorize_options(),
                          {.trials = 2, .rounds = 1, .moves = 0});
     REQUIRE(serialize(input[0].expression()) == before[0]);
     REQUIRE(serialize(input[1].expression()) == before[1]);
@@ -336,8 +337,9 @@ TEST_CASE("factorize", "[optimize]") {
   SECTION("equal seeds give equal results") {
     const auto run = [] {
       std::vector<std::wstring> written;
-      for (const ResultExpr &r : opt::factorize(
-               parse(ccsd), options(), {.trials = 8, .moves = 200, .seed = 3}))
+      for (const ResultExpr &r :
+           opt::factorize(parse(ccsd), factorize_options(),
+                          {.trials = 8, .moves = 200, .seed = 3}))
         written.push_back(serialize(r.expression()));
       return written;
     };
@@ -346,10 +348,10 @@ TEST_CASE("factorize", "[optimize]") {
 
   SECTION("moves do not raise the cost") {
     opt::FactorizationStats without, with;
-    (void)opt::factorize(parse(ccsd), options(), {.trials = 2, .moves = 0},
-                         &without);
+    (void)opt::factorize(parse(ccsd), factorize_options(),
+                         {.trials = 2, .moves = 0}, &without);
     const std::vector<ResultExpr> after = opt::factorize(
-        parse(ccsd), options(), {.trials = 2, .moves = 200}, &with);
+        parse(ccsd), factorize_options(), {.trials = 2, .moves = 200}, &with);
     for (std::size_t i = 0; i < after.size(); ++i)
       REQUIRE(same_value(parse(ccsd)[i], after[i]));
     REQUIRE(with.cost <= without.cost);
@@ -360,8 +362,8 @@ TEST_CASE("factorize", "[optimize]") {
     const auto run = [](int n) {
       set_num_threads(n);
       std::vector<std::wstring> written;
-      for (const ResultExpr &r :
-           opt::factorize(parse(ccsd), options(), {.trials = 4, .moves = 100}))
+      for (const ResultExpr &r : opt::factorize(
+               parse(ccsd), factorize_options(), {.trials = 4, .moves = 100}))
         written.push_back(serialize(r.expression()));
       return written;
     };
@@ -374,7 +376,7 @@ TEST_CASE("factorize", "[optimize]") {
     opt::FactorizationStats stats;
     check(ccsd, &stats);
     const double by_hand =
-        opt::detail::factorized_cost(parse(ccsd_by_hand), options());
+        opt::detail::factorized_cost(parse(ccsd_by_hand), factorize_options());
     CAPTURE(stats.cost, by_hand, stats.cost_single_term);
     REQUIRE(stats.cost < by_hand);
     REQUIRE(by_hand < stats.cost_single_term);

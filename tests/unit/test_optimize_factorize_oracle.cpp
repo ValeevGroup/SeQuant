@@ -117,7 +117,7 @@ ResultExpr result_of(const Shape &shape, std::size_t which,
   return deserialize<ResultExpr>(toUtf16(head + sum));
 }
 
-OptimizeOptions options() {
+OptimizeOptions oracle_options() {
   return {.idx_to_extent = [](const Index &idx) -> std::size_t {
     return idx.space().base_key() == L"i" ? 80 : 600;
   }};
@@ -262,7 +262,8 @@ TEST_CASE("factorize against all factorizations", "[optimize]") {
     for (std::size_t r = 0; r < 2; ++r) {
       for (const std::string &way : ways[r]) {
         ResultExpr result = result_of(shape, r, way);
-        const double cost = opt::detail::factorized_cost({result}, options());
+        const double cost =
+            opt::detail::factorized_cost({result}, oracle_options());
         priced[r].emplace_back(cost, std::move(result));
       }
       std::ranges::sort(priced[r], {}, [](const auto &p) { return p.first; });
@@ -274,13 +275,13 @@ TEST_CASE("factorize against all factorizations", "[optimize]") {
       for (const auto &[second_cost, second] : priced[1]) {
         if (best >= 0 && std::max(first_cost, second_cost) >= best) continue;
         const double cost =
-            opt::detail::factorized_cost({first, second}, options());
+            opt::detail::factorized_cost({first, second}, oracle_options());
         if (best < 0 || cost < best) best = cost;
       }
 
     const std::vector<ResultExpr> output =
-        opt::factorize(input, options(), {.trials = 16, .moves = 400});
-    const double cost = opt::detail::factorized_cost(output, options());
+        opt::factorize(input, oracle_options(), {.trials = 16, .moves = 400});
+    const double cost = opt::detail::factorized_cost(output, oracle_options());
     CAPTURE(toUtf8(serialize(output[0].expression())),
             toUtf8(serialize(output[1].expression())), best, cost);
     // Sample 10 needs the same sums formed for both results, which pays for
