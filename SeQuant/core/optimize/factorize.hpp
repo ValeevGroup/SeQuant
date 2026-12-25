@@ -26,6 +26,9 @@ struct FactorizationOptions {
   std::size_t moves = 4000;
   /// Runs with equal seeds give equal results
   std::uint64_t seed = 0;
+  /// Contract sums with sums where the contractions of a sum are linearly
+  /// dependent
+  bool recombine = true;
 };
 
 /// The costs of all results together, with intermediates computed once

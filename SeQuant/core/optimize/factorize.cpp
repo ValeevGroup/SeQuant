@@ -140,15 +140,6 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
     w.symmetrizer = take_symmetrizer(w.input);
   }
 
-  // the cost of a result on top of @p computed
-  const auto cost_of = [&prices](
-                           const ResultExpr &result,
-                           const std::unordered_set<std::size_t> &computed) {
-    SharedCost cost(prices);
-    cost.assume(computed);
-    return cost.add(result);
-  };
-
   std::mutex mutex;
   // the cost of all results evaluated term by term
   SharedCost single_cost(prices);
@@ -165,7 +156,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
     }
     w.best = w.input.clone();
     optimize(*w.best, fused);
-    w.cost = cost_of(*w.best, {});
+    w.cost = settle(*w.best, {}, prices, search.recombine);
 
     const ExprPtr &sum = w.input.expression();
     if (!sum->is<Sum>()) return;
@@ -251,7 +242,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
             // its own intermediates are part of what a result costs
             if (j != i) computed[i].insert(hash);
           }
-        work[i].cost = cost_of(*work[i].best, computed[i]);
+        work[i].cost = settle(*work[i].best, computed[i], prices, false);
       });
     }
 
@@ -284,7 +275,8 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       ResultExpr candidate =
           assemble(w, w.level->solve(orders[i], ranking, search.seed,
                                      round ? &known[i] : nullptr, plan));
-      const double cost = cost_of(candidate, computed[i]);
+      const double cost =
+          settle(candidate, computed[i], prices, search.recombine);
       const std::lock_guard lock(mutex);
       if (cost < w.cost || (cost == w.cost && trial < w.trial)) {
         w.best = std::move(candidate);
@@ -302,7 +294,8 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       work[i].steps = std::move(snapshot_steps[i]);
     }
     const double threshold = 1e-4 * best_total;
-    improve(work, search.moves, search.seed, threshold, prices, networks);
+    improve(work, search.moves, search.seed, threshold, prices, networks,
+            search.recombine);
     remember();
   }
 

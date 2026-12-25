@@ -11,6 +11,7 @@
 #include <optional>
 #include <random>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -42,6 +43,13 @@ ResultExpr assemble(const Work &w, std::vector<ExprPtr> summands);
 /// least @p threshold elements, with the hashes of their values
 std::vector<std::pair<Tensors, std::size_t>> contractions_of(
     const ResultExpr &result, double threshold, const Prices &prices);
+
+/// Prices @p result on top of @p computed, and puts it into its recombined()
+/// form if @p recombine is set and that costs less
+/// @returns the cost
+double settle(ResultExpr &result,
+              const std::unordered_set<std::size_t> &computed,
+              const Prices &prices, bool recombine);
 
 /// What the search of one result needs to know about another
 struct Profile {
@@ -104,7 +112,7 @@ class Targets {
 void share(std::deque<Work> &work, std::vector<Profile> &profiles,
            const Targets &targets, std::size_t &moves, std::size_t &trial,
            std::mt19937_64 &rng, std::uint64_t seed, double threshold,
-           const Prices &prices, Networks &networks);
+           const Prices &prices, Networks &networks, bool recombine);
 
 /// Improves the best of the results by undoing some of the factors taken out of
 /// one of them and choosing others. A change is kept if the cost of all results
@@ -117,7 +125,8 @@ void share(std::deque<Work> &work, std::vector<Profile> &profiles,
 /// @param moves the number of factorizations to try
 /// @param threshold see contractions_of()
 void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
-             double threshold, const Prices &prices, Networks &networks);
+             double threshold, const Prices &prices, Networks &networks,
+             bool recombine);
 
 }  // namespace sequant::opt::detail::factorization
 

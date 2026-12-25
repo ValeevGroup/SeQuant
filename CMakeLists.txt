@@ -582,6 +582,8 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/factorize/level.hpp
         SeQuant/core/optimize/factorize/network.cpp
         SeQuant/core/optimize/factorize/network.hpp
+        SeQuant/core/optimize/factorize/recombine.cpp
+        SeQuant/core/optimize/factorize/recombine.hpp
         SeQuant/core/optimize/factorize/search.cpp
         SeQuant/core/optimize/factorize/search.hpp
         SeQuant/core/optimize/fusion.hpp

@@ -244,9 +244,9 @@ Factorization without a fixed order
 :func:`sequant::opt::fuse` and the global optimization start from one order per term and repair it. ``factorize.cpp``
 does not fix any order before the factors are chosen (operation minimization as studied by A. Hartono et al., see above).
 Its parts live in ``optimize/factorize/``: the identities of tensor networks and the prices of contractions
-(``network``), the orders of contraction of a term and the factorization of one sum (``level``), the cost with every
-intermediate computed once (``cost``) and the moves that improve the results (``search``). The rounds over all results
-are in ``factorize.cpp``.
+(``network``), the orders of contraction of a term and the factorization of one sum (``level``), the contractions of
+sums with sums (``recombine``), the cost with every intermediate computed once (``cost``) and the moves that improve the
+results (``search``). The rounds over all results are in ``factorize.cpp``.
 
 For a sum:
 
@@ -258,6 +258,32 @@ For a sum:
   and the next one is chosen, as in the greedy method for set cover.
 - The residuals of a group form a sum of their own, which is factorized in the same way. Equal residuals are added up
   first, which is where permuted forms cancel or merge.
+
+Every factor taken out this way is one tensor network, contracted with a sum. The hand-factorized coupled-cluster
+equations also contract sums with sums, as in :math:`(2t - t') V` (D. A. Matthews, J. F. Stanton, *J. Chem. Phys.*
+**142**, 064108 (2015), `doi:10.1063/1.4907278 <https://doi.org/10.1063/1.4907278>`_). These are found afterwards, in
+every sum of the factorized expression, the inner ones first (``recombine``):
+
+- A summand is a contraction of two operands. One that is a single tensor network is the left operand :math:`L`, the
+  other one is expanded into tensor networks :math:`R_j`.
+- Contractions with the same pattern (the same external indices together, the same number of them on either side and the
+  same kind of contracted indices) are the entries of one table. Contracted and external indices are renamed to common
+  names; the bijection onto the names of the external indices is the *placement* :math:`p` of the contraction. The table
+  has a row per :math:`(p, L)` and a column per :math:`R_j`.
+- A contraction of a sum of left operands with a sum of terms, added with some weight for each placement, is a table of
+  rank one whose columns are products of weights of placements and factors of left operands. Every vector that is
+  confined to one placement or to one left operand is such a product. These are found by exact rational elimination in
+  the space spanned by the columns, and as many as the rank of the table are chosen, the sparse ones first. With a single
+  placement this is the plain rank of the table. Directions that are not confined in either way are not searched for, and
+  if the confined ones do not span the columns, the rest is taken placement by placement.
+- The table is replaced if this gives fewer contractions than it has. The new sums of terms are factorized like any sum.
+  A result takes the rewritten form only if it costs less.
+
+The names of the indices are chosen per contraction, among the exchanges of indices of equal kind, to match as many
+columns of its table as possible; beyond 96 such choices only one is tried. Which operand is on the left, where both are
+tensor networks, is decided by what the table has already. Both choices are heuristic. The search for dependencies
+itself is exact, but only over the contractions as the greedy choice left them: a term is not split between several
+contractions unless the elimination does so.
 
 This greedy choice is repeated with random weights on the groups, and the cheapest result is kept, where the cost of a
 result counts every distinct intermediate once. That the search restarts instead of backtracking keeps its run time

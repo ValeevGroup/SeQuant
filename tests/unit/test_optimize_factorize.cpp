@@ -267,6 +267,55 @@ TEST_CASE("factorize", "[optimize]") {
     REQUIRE(after[0].expression()->as<Product>().factors().size() == 2);
   }
 
+  SECTION("sums contracted with sums") {
+    // taking out single factors leaves two contractions, A + 2 B contracted
+    // with C + D is one
+    const std::vector<std::wstring> input{
+        L"R{i1;i2} = A{i1;a1} C{a1;i2} + A{i1;a1} D{a1;i2} + "
+        L"2 B{i1;a1} C{a1;i2} + 2 B{i1;a1} D{a1;i2}"};
+    const auto after = check(input);
+    REQUIRE(after[0].expression()->is<Product>());
+    opt::FactorizationStats on, off;
+    check(input, &on);
+    (void)opt::factorize(parse(input), factorize_options(),
+                         {.recombine = false}, &off);
+    CHECK(on.cost <= off.cost);
+  }
+
+  SECTION("contractions placed differently") {
+    const std::vector<std::wstring> input{
+        L"R{a1,a2;i1,i2} = 2 t{a1,a3;i1,i3} g{i3,a2;a3,i2} + "
+        L"t{a1,a3;i2,i3} g{i3,a2;a3,i1} + t{a1,a3;i2,i3} h{i3,a2;a3,i1} - "
+        L"w{a1,a3;i2,i3} h{i3,a2;a3,i1}"};
+    opt::FactorizationStats on, off;
+    check(input, &on);
+    (void)opt::factorize(parse(input), factorize_options(),
+                         {.recombine = false}, &off);
+    CHECK(on.cost <= off.cost);
+  }
+
+  SECTION("contractions with a factor that vanishes") {
+    (void)check(
+        {L"R{a_1;i_1} = P{a_1;a_3} A{a_4,a_5;}:A-N-S B{;a_4,a_5}:S-N-S "
+         L"C{a_3;i_1} + Q{a_1;a_3} A{a_4,a_5;}:A-N-S B{;a_4,a_5}:S-N-S "
+         L"C{a_3;i_1} + Q{a_1;a_3} D{a_3;i_1}"});
+  }
+
+  SECTION("indices of different basis instances stay apart") {
+    std::vector<ResultExpr> input =
+        parse({L"R{a1;i1} = P{a1;a3} C{a3;i1} + Q{a1;a4} C{a4;i1}"});
+    ExprPtr sum = input[0].expression()->clone();
+    const Index a3(L"a_3"), a4(L"a_4");
+    for (const ExprPtr &summand : sum->as<Sum>().summands())
+      for (const ExprPtr &factor : summand->as<Product>().factors())
+        factor->as<Tensor>().transform_indices(
+            container::map<Index, Index>{{a3, a3.replace_basis_instance(1)},
+                                         {a4, a4.replace_basis_instance(2)}});
+    input[0].expression() = sum;
+    const auto after = opt::factorize(input, factorize_options());
+    CHECK(same_value(input[0], after[0]));
+  }
+
   SECTION("a permuted form under a symmetrizer") {
     const auto after = check(
         {L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} (f{a1;a3} t{a3,a2;i1,i2}:N-N-S + "

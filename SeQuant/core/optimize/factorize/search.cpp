@@ -1,3 +1,5 @@
+#include <SeQuant/core/optimize/external_indices.hpp>
+#include <SeQuant/core/optimize/factorize/recombine.hpp>
 #include <SeQuant/core/optimize/factorize/search.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <algorithm>
@@ -33,6 +35,28 @@ std::vector<std::pair<Tensors, std::size_t>> contractions_of(
       },
       TreeTraversal::PreOrder);
   return found;
+}
+
+double settle(ResultExpr &result,
+              const std::unordered_set<std::size_t> &computed,
+              const Prices &prices, bool recombine) {
+  const auto cost_of = [&](const ResultExpr &form) {
+    SharedCost cost(prices);
+    cost.assume(computed);
+    return cost.add(form);
+  };
+  const double cost = cost_of(result);
+  if (!recombine) return cost;
+  const IndexSet head = head_indices(result);
+  auto expr = recombined(result.expression(),
+                         Externals(head.begin(), head.end()), prices);
+  if (!expr) return cost;
+  ResultExpr other = result;
+  other.expression() = std::move(*expr);
+  const double other_cost = cost_of(other);
+  if (!(other_cost < cost)) return cost;
+  result = std::move(other);
+  return other_cost;
 }
 
 Profile profile_of(const ResultExpr &result, double threshold,
@@ -116,7 +140,7 @@ std::optional<Targets::Target> Targets::pick(std::mt19937_64 &rng) const {
 void share(std::deque<Work> &work, std::vector<Profile> &profiles,
            const Targets &targets, std::size_t &moves, std::size_t &trial,
            std::mt19937_64 &rng, std::uint64_t seed, double threshold,
-           const Prices &prices, Networks &networks) {
+           const Prices &prices, Networks &networks, bool recombine) {
   /// targets tried at once, against the same results
   constexpr std::size_t batch = 16;
 
@@ -171,6 +195,7 @@ void share(std::deque<Work> &work, std::vector<Profile> &profiles,
           assemble(w, w.level->solve(w.level->orders(&known), proposal.trial,
                                      seed, &known, plan));
       proposal.steps[a] = std::move(plan.taken);
+      settle(*proposal.results[a], computed, prices, recombine);
     }
 
     // the cost of the affected results, with the new forms of those in use.
@@ -219,7 +244,8 @@ void share(std::deque<Work> &work, std::vector<Profile> &profiles,
 }
 
 void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
-             double threshold, const Prices &prices, Networks &networks) {
+             double threshold, const Prices &prices, Networks &networks,
+             bool recombine) {
   /// tried at once; fixed, such that results do not depend on the threads
   constexpr std::size_t batch = 32;
   /// batches spent on a result before another one is picked
@@ -239,7 +265,7 @@ void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
       // gains tend to open further ones
       for (std::size_t b = 0; b < batches_per_visit && moves > 0; ++b)
         share(work, profiles, targets, moves, trial, rng, seed, threshold,
-              prices, networks);
+              prices, networks, recombine);
       continue;
     }
     // results are picked in proportion to what they cost
@@ -259,17 +285,12 @@ void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
       available.insert(available.end(), profiles[j].expensive.begin(),
                        profiles[j].expensive.end());
     }
-    // the cost that the others do not cover, which is what a change of this
-    // result changes in the cost of all of them
-    const auto cost_of = [&](const ResultExpr &result) {
-      SharedCost cost(prices);
-      cost.assume(computed);
-      return cost.add(result);
-    };
+    // costs are those that the others do not cover, which is what a change of
+    // this result changes in the cost of all of them
     Available known(networks, available);
     const Level::Orders orders = w.level->orders(&known);
     Level::Cache cache;
-    double best = cost_of(*w.best);
+    double best = settle(*w.best, computed, prices, false);
     bool changed = false;
 
     for (std::size_t b = 0; b < batches_per_visit && moves > 0; ++b) {
@@ -302,7 +323,7 @@ void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
       run_in_parallel(n, [&](std::size_t k) {
         candidates[k] = assemble(w, w.level->solve(orders, trials[k], seed,
                                                    &known, plans[k], &cache));
-        costs[k] = cost_of(*candidates[k]);
+        costs[k] = settle(*candidates[k], computed, prices, recombine);
       });
       const std::size_t k = static_cast<std::size_t>(
           std::ranges::min_element(costs) - costs.begin());
