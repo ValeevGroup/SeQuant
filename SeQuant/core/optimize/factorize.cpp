@@ -332,8 +332,9 @@ struct Step {
   std::size_t group;
   /// the trial whose ranking factorized the sum of what was left
   std::size_t ranking;
-  /// taken for what other sums get out of it, hence it need not pay off for
-  /// this one alone
+  /// prescribed for what other sums get out of it, hence it need not pay off
+  /// for this one alone. Not so when replayed: keeping such steps for good
+  /// gets the search stuck.
   bool shared = false;
 };
 
@@ -531,7 +532,7 @@ class Level {
 
     std::vector<ExprPtr> result;
     std::vector<char> closed(groups.size(), false);
-    const auto take = [&](std::size_t g, std::size_t nested, bool shared) {
+    const auto take = [&](std::size_t g, std::size_t nested) {
       std::vector<const Candidate *> members;
       for (const Member &m : groups[g].members)
         if (!used[m.candidate->term]) members.push_back(m.candidate);
@@ -541,7 +542,7 @@ class Level {
       });
       if (product) result.push_back(std::move(product));
       closed[g] = true;
-      plan.taken.push_back({g, nested, shared});
+      plan.taken.push_back({g, nested});
     };
     for (const std::size_t g : plan.banned)
       if (g < closed.size()) closed[g] = true;
@@ -554,7 +555,7 @@ class Level {
                                                 return !used[m.candidate->term];
                                               }) > 1
                       : gain(group) > 0;
-      if (wanted) take(step.group, step.ranking, step.shared);
+      if (wanted) take(step.group, step.ranking);
     }
     while (!queue.empty()) {
       const auto [priority, g] = queue.top();
@@ -565,7 +566,7 @@ class Level {
         queue.push({now * weight[g], g});
         continue;
       }
-      take(g, trial, false);
+      take(g, trial);
     }
 
     for (std::size_t t = 0; t < n_terms; ++t) {
