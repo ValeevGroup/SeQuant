@@ -113,6 +113,15 @@ taken in the basis of the differentiation variable: the derivative of ``t{a_1;i_
 ``g{i_2;a_2<;2>}``. The reverse is rejected: a differentiation variable without a basis instance does not name the basis
 in which the derivative of a leaf over an instance is taken.
 
+Over a basis with a general metric a slot also has a *variance* (see :doc:`tensors`), and the elements of a leaf in a
+slot of another variance than that of ``x`` are those of ``x`` transformed by the metric,
+:math:`t_{\underline{a} i} = \sum_b S_{ab} t_{\overline{b} i}`: the derivative of ``t{˅ã_1;i_1}`` by ``t{˄ã_2;i_2}`` has
+the overlap ``s{˅ã_1;˅ã_2}``, and that of ``t{˄ã_1;i_1}`` by ``t{˅ã_2;i_2}`` its inverse ``s{˄ã_1;˄ã_2}``. Between two
+basis instances the overlap is that of the bases or their duals that the variances name. In each such factor, and in
+each Kronecker delta that stays, the slot with the index of the leaf has the variance of the leaf's slot and the slot
+with the index of ``x`` the variance opposite to that of the slot of ``x``, since the derivative is contracted with a
+change of ``x``.
+
 The symmetry of the differentiation variable
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -132,8 +141,8 @@ Otherwise the adjoint decides what the derivative includes, as `Complex and real
 
 The result writes the part of this sum that permutes the *interchangeable slots* of ``x`` as SeQuant's normalized
 antisymmetrizer ``Â`` over them, times the number of permutations it averages over. Interchangeable slots are slots of
-one side (bra or ket) that run over one basis (one index space and basis instance), carry the same protoindices, and are
-both or neither in each protoindex list of ``x``. An ``x`` that is symmetric only under exchanging its columns
+one side (bra or ket) that run over one basis (one index space and basis instance), have one variance, carry the same
+protoindices, and are both or neither in each protoindex list of ``x``. An ``x`` that is symmetric only under exchanging its columns
 (``ColumnSymmetry::Symm``, a column being a bra slot with the ket slot under it) gets the symmetrizer ``Ŝ`` over its
 interchangeable columns instead. Every other operation, such as exchanging an occupied with a virtual slot, or bra with
 ket, writes ``x`` in another slot order; each such equivalent form gives terms of its own, with the operation's sign.
@@ -277,14 +286,15 @@ conditions are of these kinds:
   the equivalent form has one. A protoindex label of an occurrence that is not one of its slots is summed in its term,
   over at least the index space of the label of ``x``; a term whose Kronecker delta joins disjoint index spaces is zero
   and is dropped before this check.
-- **Basis instances.** A leaf over another basis instance than that of ``x`` has no protoindices, and neither of the
-  two bases has a general metric: the transformation between them is then more than their overlap. A leaf over a basis
-  instance is not differentiated by an ``x`` without one.
+- **Basis instances and variances.** A leaf over another basis instance than that of ``x`` has no protoindices, and if
+  one of the two bases has a general metric its slots and those of ``x`` have variances, which say what the
+  transformation between them is. Over a basis with a general metric a slot of a leaf and that of ``x`` have both a
+  variance or neither. A leaf over a basis instance is not differentiated by an ``x`` without one.
 - **A valid function.** ``E`` is a c-number expression (see `Scope`_).
 - **Definitions.** A definition's head is not a labeled tensor, has protoindices, repeats an index, or has the label of
   ``x``; its expression has a free index the head lacks; two definitions have one head; a definition depends on itself,
-  directly or through others; or a leaf with a definition has protoindices. The leaves of the definitions are checked as
-  those of ``E`` are.
+  directly or through others; or a leaf with a definition has protoindices, or a slot over a basis with a general metric
+  whose variance is not that of the head's slot. The leaves of the definitions are checked as those of ``E`` are.
 - **The scope above.** ``E`` holds operators. Also rejected is an ``x`` written with the name of an external index of
   ``E``, as happens when a result is differentiated again by the same tensor under the same index names; write the
   second differentiation variable with other index names.

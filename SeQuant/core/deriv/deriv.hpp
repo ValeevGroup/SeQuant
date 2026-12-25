@@ -43,9 +43,10 @@ namespace sequant::deriv {
 /// equivalent forms of x, as the sign times the derivative by that equivalent
 /// form, except that the operations that permute interchangeable slots are
 /// summed by one Â or Ŝ factor. Two slots of one side are interchangeable if
-/// they have one basis, carry the same protoindices, and each protoindex list
-/// of x holds both or neither; two columns are interchangeable if their bra
-/// slots are interchangeable and their ket slots are interchangeable.
+/// they have one basis, one variance, carry the same protoindices, and each
+/// protoindex list of x holds both or neither; two columns are interchangeable
+/// if their bra slots are interchangeable and their ket slots are
+/// interchangeable.
 ///
 /// The adjoint. If x^+ holds other numbers than x (no bra-ket symmetry, or
 /// BraKetSymmetry::Conjugate, over a complex field), the derivative is
@@ -60,12 +61,27 @@ namespace sequant::deriv {
 /// the two instances are orthonormal bases of one space, so each slot
 /// transforms by their overlap, `t{a<1>;i} = Σ_b s{a<1>;b<2>} t{b<2>;i}`, and
 /// the overlap is a factor of the derivative where one basis has a Kronecker
-/// delta. A leaf over another instance that has protoindices, or where one of
-/// the two bases has a general metric, is rejected. An index without a basis
+/// delta. A leaf over another instance that has protoindices is rejected. An
+/// index without a basis
 /// instance stands for any basis of its space, so such a leaf is taken in the
 /// basis of x: the derivative of `t{a;i} g{i;a}` by `t{a<2>;i}` is `g{i;a<2>}`.
 /// The reverse, a leaf over a basis instance and x without one, is rejected:
 /// x does not name the basis the derivative is taken in.
+///
+/// Slot variances. Over a basis with a general metric the elements of a leaf
+/// in a slot of another variance than x's slot (see SlotVariance) are those of
+/// x transformed by the metric: `t{˅a;i} = Σ_b s{˅a;˅b} t{˄b;i}`, so the
+/// derivative has the overlap `s{˅a;˅b}`, and the inverse of the overlap where
+/// the variances are the other way round. Likewise the overlap between two
+/// basis instances is that of the bases or their duals that the variances
+/// name: `t{˄a<1>;i}` by `t{˄b<2>;j}` has `s{˄a<1>;˅b<2>}`. In each such factor
+/// and in each Kronecker delta that stays, the slot that holds the index of
+/// the leaf has the variance of the leaf's slot, and the slot that holds the
+/// index of x the variance opposite to that of x's slot. The variance of a
+/// slot of x moves with its index to the equivalent forms of x, and slots of
+/// x of two variances are not interchangeable. Over a basis with a general
+/// metric a slot of a leaf and that of x have both a variance or neither;
+/// with neither, a leaf over another basis instance is rejected.
 ///
 /// Powers. A leaf of x under a TensorPower of exponent e is differentiated
 /// element by element: its derivative is e times the leaf raised to e − 1, and
@@ -112,7 +128,8 @@ namespace sequant::deriv {
 /// differentiation variable; for an expression with a free index its head
 /// lacks; for two definitions of one head; for one that holds operators; for
 /// one that depends on itself; and for a leaf with a definition that has
-/// protoindices
+/// protoindices, or a slot over a basis with a general metric of another
+/// variance than the slot of the definition's head
 [[nodiscard]] ExprPtr differentiate(
     const ExprPtr& E, const container::svector<ExprPtr>& diff_vars,
     const container::svector<ResultExpr>& definitions);

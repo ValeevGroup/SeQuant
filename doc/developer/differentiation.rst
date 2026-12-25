@@ -156,17 +156,27 @@ leaf are linear in those of the variable, with the overlap of the two bases as t
 ``elementary`` therefore pairs such a slot through ``make_overlap``, the leaf's index against the variable's in a bra
 slot and the reverse in a ket slot, and never renames the leaf's index, since ``includes`` does not hold between two
 instances. The term is still dropped where the two index spaces are disjoint: the instances span the same space, so the
-overlap between, say, the virtual orbitals of one and the occupied orbitals of the other is zero. With a general metric
-the transformation also involves the inverse metric, and a basis that depends on protoindices has no counterpart in
-another instance, so both are rejected.
+overlap between, say, the virtual orbitals of one and the occupied orbitals of the other is zero. A basis that depends
+on protoindices has no counterpart in another instance, so such a leaf is rejected.
+
+With a general metric the elements in a slot depend on its variance, and ``elementary`` reads the variance of each slot
+of the leaf and of the equivalent form. Two slots of one basis that differ in variance are related by the metric or its
+inverse, and two instances by the overlap of the bases or duals that the variances name; both are one rule: the factor
+is ``make_overlap`` (``make_kronecker`` where nothing transforms), the slot with the leaf's index has the variance of
+the leaf's slot, and the slot with the variable's index the variance opposite to that of the variable's slot, since
+that slot of the derivative is contracted with the variable. A slot that transforms is never renamed. Without variances
+the transformation between two instances, one with a general metric, is not determined, and the leaf is rejected; so is
+a pair of slots of which only one has a variance. ``equivalent_forms`` moves the variance of a slot with its index, as
+core's canonicalization does, so the bra-ket exchange of ``f{˄a;˅b}`` is ``f{˅b;˄a}``, and two slots that differ in
+variance are not interchangeable: ``Â`` does not permute them.
 
 The symmetrizer of the differentiation variable
 -------------------------------------------------
 
 SeQuant's ``Â`` and ``Ŝ`` are normalized: expanded, ``Â`` over two bra and two ket slots is a quarter of the signed sum
 of its four permutations. Two slots of one side that the symmetry of :math:`x` relates are *interchangeable* if they
-have one basis (index space and basis instance), carry the same protoindices, and are both or neither in each protoindex
-list of :math:`x`; two columns of a column-symmetric :math:`x` are interchangeable if their bra slots are
+have one basis (index space and basis instance) and one variance, carry the same protoindices, and are both or neither
+in each protoindex list of :math:`x`; two columns of a column-symmetric :math:`x` are interchangeable if their bra slots are
 interchangeable and their ket slots are interchangeable. The sum over the :math:`n` permutations of interchangeable
 slots is therefore :math:`n` times the symmetrizer: :math:`|B|!\,|K|!\,\hat{A}` for a group :math:`B` of interchangeable
 bra slots and :math:`K` of interchangeable ket slots of an antisymmetric :math:`x`, and :math:`|C|!\,\hat{S}` for a

@@ -1228,11 +1228,11 @@ TEST_CASE("deriv/rules/basis-instances", "[deriv][rules]") {
         Catch::Matchers::ContainsSubstring(
             "deriv::differentiate: a leaf in another basis instance than the "
             "differentiation variable's, one of the two bases with a general "
-            "metric, is not supported"));
+            "metric, needs the variances of the slots"));
     const auto general =
         "deriv::differentiate: a leaf in another basis instance than the "
         "differentiation variable's, one of the two bases with a general "
-        "metric, is not supported";
+        "metric, needs the variances of the slots";
     // through a definition whose head is over other bases than its use
     REQUIRE_THROWS_WITH(sequant::deriv::differentiate(
                             T(L"w{i_1;a_1<;1>}:N-N-N D{a_1<;1>;i_1}:N-N-N"),
@@ -1251,6 +1251,86 @@ TEST_CASE("deriv/rules/basis-instances", "[deriv][rules]") {
     REQUIRE_THAT(differentiate(T(L"w{i_1;ã_1}:N-N-N t{ã_1;i_1}:N-N-N"),
                                T(L"t{ã_7;i_7}:N-N-N")),
                  EquivalentTo(L"w{i_7;ã_7}:N-N-N"));
+    // a slot with a variance and one without, over a general metric
+    for (const auto& [f, x] :
+         {std::pair{L"w{i_1;ã_1}:N-N-N t{ã_1;i_1}:N-N-N", L"t{˄ã_7;i_7}:N-N-N"},
+          std::pair{L"w{i_1;˅ã_1}:N-N-N t{˄ã_1;i_1}:N-N-N",
+                    L"t{ã_7;i_7}:N-N-N"}})
+      REQUIRE_THROWS_WITH(
+          differentiate(T(f), T(x)),
+          Catch::Matchers::ContainsSubstring(
+              "deriv::differentiate: over a basis with a general metric a "
+              "slot of a leaf and that of the differentiation variable have "
+              "both a variance or neither"));
+  }
+
+  SECTION("slot variances over a general metric") {
+    // ã: instance 2 of a, with a general metric
+    auto registry = mbpt::make_sr_spaces();
+    registry->add(L"ã", L"a", 2, {.metric = IndexBasisMetric::General});
+    auto context = get_default_context();
+    context.set(registry);
+    const auto scope = set_scoped_default_context(context);
+    // one variance: a Kronecker delta, summed away
+    REQUIRE_THAT(differentiate(T(L"w{i_1;˅ã_1}:N-N-N t{˄ã_1;i_1}:N-N-N"),
+                               T(L"t{˄ã_7;i_7}:N-N-N")),
+                 EquivalentTo(L"w{i_7;˅ã_7}:N-N-N"));
+    // kept for an external index: its slots have opposite variances
+    REQUIRE_THAT(
+        differentiate(T(L"t{˄ã_1;i_1}:N-N-N"), T(L"t{˄ã_7;i_7}:N-N-N")),
+        EquivalentTo(L"δ{˄ã_1;˅ã_7}:N-S-S δ{i_7;i_1}:N-S-S"));
+    // the covariant elements by the contravariant ones: the metric,
+    // t{˅a;i} = Σ_b s{˅a;˅b} t{˄b;i}; the reverse: its inverse
+    REQUIRE_THAT(differentiate(T(L"w{i_1;˄ã_1}:N-N-N t{˅ã_1;i_1}:N-N-N"),
+                               T(L"t{˄ã_7;i_7}:N-N-N")),
+                 EquivalentTo(L"w{i_7;˄ã_1}:N-N-N s{˅ã_1;˅ã_7}:N-C-S"));
+    REQUIRE_THAT(differentiate(T(L"w{i_1;˅ã_1}:N-N-N t{˄ã_1;i_1}:N-N-N"),
+                               T(L"t{˅ã_7;i_7}:N-N-N")),
+                 EquivalentTo(L"w{i_7;˅ã_1}:N-N-N s{˄ã_1;˄ã_7}:N-C-S"));
+    // a ket slot: the index of the variable is in the bra of the metric
+    REQUIRE_THAT(differentiate(T(L"w{˄ã_1;i_1}:N-N-N t{i_1;˅ã_1}:N-N-N"),
+                               T(L"t{i_7;˄ã_7}:N-N-N")),
+                 EquivalentTo(L"w{˄ã_1;i_7}:N-N-N s{˅ã_7;˅ã_1}:N-C-S"));
+    // another basis instance: the overlap of its dual with the variable's
+    // basis, t{˄a<1>;i} = Σ_b s{˄a<1>;˅b} t{˄b;i}
+    REQUIRE_THAT(
+        differentiate(T(L"w{i_1;˅a_1<;1>}:N-N-N t{˄a_1<;1>;i_1}:N-N-N"),
+                      T(L"t{˄ã_7;i_7}:N-N-N")),
+        EquivalentTo(L"w{i_7;˅a_1<;1>}:N-N-N s{˄a_1<;1>;˅ã_7}:N-C-S"));
+    // a definition gives its head in the variances the head is written in
+    {
+      const auto E = T(L"w{i_1;˅ã_1}:N-N-N D{˄ã_1;i_1}:N-N-N");
+      const container::svector<ExprPtr> x{T(L"t{˄ã_7;i_7}:N-N-N")};
+      REQUIRE_THAT(sequant::deriv::differentiate(
+                       E, x,
+                       {ResultExpr(T(L"D{˄ã_9;i_9}:N-N-N")->as<Tensor>(),
+                                   T(L"2 t{˄ã_9;i_9}:N-N-N"))}),
+                   EquivalentTo(L"2 w{i_7;˅ã_7}:N-N-N"));
+      REQUIRE_THROWS_WITH(
+          sequant::deriv::differentiate(
+              E, x,
+              {ResultExpr(T(L"D{˅ã_9;i_9}:N-N-N")->as<Tensor>(),
+                          T(L"2 t{˅ã_9;i_9}:N-N-N"))}),
+          Catch::Matchers::ContainsSubstring(
+              "deriv::differentiate: over a basis with a general metric a "
+              "slot of a leaf with a definition has the variance of the slot "
+              "of the definition's head"));
+    }
+    // the exchange of bra and ket takes the variance of each slot along:
+    // f{˄a;˅b} = f{˅b;˄a}, whose slots differ in variance from the leaf's
+    REQUIRE_THAT(differentiate(T(L"G{˄ã_2;˅ã_1}:N-N-N f{˄ã_1;˅ã_2}:N-S-N"),
+                               T(L"f{˄ã_7;˅ã_8}:N-S-N")),
+                 EquivalentTo(L"G{˄ã_8;˅ã_7}:N-N-N + G{˄ã_2;˅ã_1}:N-N-N "
+                              L"s{˄ã_1;˄ã_8}:N-C-S s{˅ã_7;˅ã_2}:N-C-S"));
+    // so does a permutation of slots, and slots of two variances are not
+    // interchangeable
+    REQUIRE_THAT(
+        differentiate(T(L"W{i_1,i_2;˅ã_1,˄ã_2}:N-N-N "
+                        L"t{˄ã_1,˅ã_2;i_1,i_2}:A-N-S"),
+                      T(L"t{˄ã_7,˅ã_8;i_7,i_8}:A-N-S")),
+        EquivalentTo(L"2 Â{;i_7,i_8}:A-N-S W{i_7,i_8;˅ã_7,˄ã_8}:N-N-N - "
+                     L"2 Â{;i_7,i_8}:A-N-S W{i_7,i_8;˅ã_1,˄ã_2}:N-N-N "
+                     L"s{˄ã_1;˄ã_8}:N-C-S s{˅ã_2;˅ã_7}:N-C-S"));
   }
 }
 

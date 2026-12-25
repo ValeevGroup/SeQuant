@@ -249,7 +249,7 @@ struct Elementary {
   /// summed labels of the leaf -> labels of y
   container::map<Index, Index> renames;
   /// the factors that stay: make_kronecker, or make_overlap between two basis
-  /// instances
+  /// instances or two slots that differ in variance
   container::svector<ExprPtr> deltas;
   /// whether a protoindex of the leaf that is not a slot is not renamed
   bool unrenamed = false;
@@ -285,10 +285,16 @@ bool leaf_of(const ExprPtr& f, const Tensor& y) {
 /// @p leaf (slot index, protoindex) with that of @p y , contracted away where
 /// the label is summed (not in @p externals ) and runs over all of y's; for a
 /// slot of another basis instance than y's, the overlap of the two bases,
-/// which transforms the elements of one into those of the other
-/// @throw Exception where that overlap is not the whole transformation: one
-/// of the two bases has a general metric, or @p leaf has protoindices; and
-/// for a slot of a basis instance where y's has none
+/// which transforms the elements of one into those of the other; and for a
+/// slot of another variance than y's over a basis with a general metric, the
+/// metric of that basis or its inverse. The slot of each factor that holds
+/// the label of @p leaf has the variance of the leaf's slot, the other the
+/// variance opposite to that of y's slot
+/// @throw Exception for a slot of another basis instance than y's if
+/// @p leaf has protoindices, or if one of the two bases has a general metric
+/// and the slots have no variances; for a slot over a basis with a general
+/// metric if one of it and y's has a variance and the other none; and for a
+/// slot of a basis instance where y's has none
 /// @return one Elementary per choice of an order of each distinct protoindex
 /// list of y that is not its slots (one, unless such a list has two or more
 /// labels), but none that has a Kronecker delta between disjoint spaces, which
@@ -297,22 +303,42 @@ container::svector<Elementary> elementary(
     const Tensor& leaf, const Tensor& y,
     const container::set<Index>& externals) {
   // (leaf label, y label, is it a bra slot)
-  container::svector<std::tuple<Index, Index, bool>> pairs;
-  const auto add_slots = [&](const auto& ls, const auto& ys, bool bra) {
-    for (std::size_t k = 0; k != ls.size(); ++k)
-      pairs.emplace_back(ls[k], ys[k], bra);
+  struct Pair {
+    Index l, y_l;
+    bool bra;
+    /// the variances of the two slots; a protoindex has none
+    SlotVariance variance = SlotVariance::Unspecified,
+                 y_variance = SlotVariance::Unspecified;
   };
-  add_slots(leaf.bra(), y.bra(), true);
-  add_slots(leaf.ket(), y.ket(), false);
-  add_slots(leaf.aux(), y.aux(), false);
+  container::svector<Pair> pairs;
+  {
+    const auto ls = leaf.slots();
+    const auto ys = y.slots();
+    for (std::size_t k = 0; k != ls.size(); ++k)
+      pairs.push_back({ls[k].index(), ys[k].index(),
+                       ls[k].type() == SlotType::Bra, ls[k].variance(),
+                       ys[k].variance()});
+  }
+  const auto general_metric = [](const Index& l, const Index& y_l) {
+    return l.basis().metric() != IndexBasisMetric::Unit ||
+           y_l.basis().metric() != IndexBasisMetric::Unit;
+  };
+  // whether the elements of the leaf in the slot of l are those of y in the
+  // slot of y_l transformed: by the overlap of two basis instances, or by the
+  // metric of a basis in which the two slots differ in variance
+  const auto transformed = [&general_metric](const Index& l, const Index& y_l,
+                                             const Pair& p) {
+    return different_instances(l.basis(), y_l.basis()) ||
+           (general_metric(l, y_l) && p.variance != p.y_variance);
+  };
 
   // per distinct protoindex list of y that is not y's slots: the leaf's list
   // at its first slot, y's list, and the range of the list in both
   container::svector<Index> free, y_free;
   container::svector<std::pair<std::size_t, std::size_t>> lists;
   for (std::size_t k = 0; k != pairs.size(); ++k) {
-    const auto& [l, y_l, bra] = pairs[k];
-    const auto& Q = y_l.proto_indices();
+    const auto& l = pairs[k].l;
+    const auto& Q = pairs[k].y_l.proto_indices();
     if (Q.empty() || first_with(y, Q) != k || slot_of(y, Q.front()) >= 0)
       continue;
     lists.emplace_back(free.size(), free.size() + Q.size());
@@ -334,12 +360,15 @@ container::svector<Elementary> elementary(
     Elementary r;
     bool zero = false;
     // every rename first, so that each delta is written under all of them
-    const auto rename = [&](const Index& l, const Index& y_l) {
+    const auto rename = [&](const Pair& p) {
+      const auto& [l, y_l, bra, variance, y_variance] = p;
       if (l != y_l && !externals.contains(l) &&
-          includes(l.basis(), y_l.basis()) && !r.renames.contains(l))
+          includes(l.basis(), y_l.basis()) && !transformed(l, y_l, p) &&
+          !r.renames.contains(l))
         r.renames.emplace(l, y_l);
     };
-    const auto delta = [&](const Index& l, const Index& y_l, bool bra) {
+    const auto delta = [&](const Pair& p) {
+      const auto& [l, y_l, bra, variance, y_variance] = p;
       auto renamed = l;
       renamed.transform(r.renames);
       if (renamed == y_l) return;
@@ -356,24 +385,37 @@ container::svector<Elementary> elementary(
         throw Exception(
             "deriv::differentiate: a leaf with protoindices in another basis "
             "instance than the differentiation variable's is not supported");
-      if (instances && (renamed.basis().metric() != IndexBasisMetric::Unit ||
-                        y_l.basis().metric() != IndexBasisMetric::Unit))
+      // with a general metric the transformation depends on the variances
+      constexpr auto unspecified = SlotVariance::Unspecified;
+      const bool general = general_metric(renamed, y_l);
+      if (general && (variance == unspecified) != (y_variance == unspecified))
+        throw Exception(
+            "deriv::differentiate: over a basis with a general metric a slot "
+            "of a leaf and that of the differentiation variable have both a "
+            "variance or neither");
+      if (instances && general && variance == unspecified)
         throw Exception(
             "deriv::differentiate: a leaf in another basis instance than the "
             "differentiation variable's, one of the two bases with a general "
-            "metric, is not supported");
-      const auto identity = [instances](const Index& b, const Index& k) {
-        return instances ? make_overlap(b, k) : make_kronecker(b, k);
+            "metric, needs the variances of the slots");
+      // the slot of the derivative that holds y_l is contracted with that of
+      // y: it has the opposite variance
+      const auto y_dual = opposite(y_variance);
+      const auto identity = [&](const Index& b, const Index& k, SlotVariance vb,
+                                SlotVariance vk) {
+        return transformed(renamed, y_l, p) ? make_overlap(b, k, vb, vk)
+                                            : make_kronecker(b, k, vb, vk);
       };
-      r.deltas.push_back(bra ? identity(renamed, y_l) : identity(y_l, renamed));
+      r.deltas.push_back(bra ? identity(renamed, y_l, variance, y_dual)
+                             : identity(y_l, renamed, y_dual, variance));
     };
-    for (const auto& [l, y_l, bra] : pairs) rename(l, y_l);
+    for (const auto& p : pairs) rename(p);
     for (std::size_t k = 0; k != free.size(); ++k)
-      rename(free[k], y_free[order[k]]);
+      rename({free[k], y_free[order[k]], true});
     for (const auto& l : free) r.unrenamed |= !r.renames.contains(l);
-    for (const auto& [l, y_l, bra] : pairs) delta(l, y_l, bra);
+    for (const auto& p : pairs) delta(p);
     for (std::size_t k = 0; k != free.size(); ++k)
-      delta(free[k], y_free[order[k]], true);
+      delta({free[k], y_free[order[k]], true});
     if (!zero) result.push_back(std::move(r));
   } while (std::ranges::any_of(lists, next));
   return result;
@@ -483,6 +525,21 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
       if (std::ranges::any_of(leaf.braketaux(), &Index::has_proto_indices))
         throw Exception(
             "deriv::differentiate: a leaf with a definition has protoindices");
+      // the definition gives the elements in the variances of its head
+      {
+        const auto head = def->result_as_tensor();
+        const auto head_slots = head.slots();
+        const auto slots = leaf.slots();
+        for (std::size_t s = 0; s != slots.size(); ++s)
+          if (slots[s].variance() != head_slots[s].variance() &&
+              (slots[s].index().basis().metric() != IndexBasisMetric::Unit ||
+               head_slots[s].index().basis().metric() !=
+                   IndexBasisMetric::Unit))
+            throw Exception(
+                "deriv::differentiate: over a basis with a general metric a "
+                "slot of a leaf with a definition has the variance of the "
+                "slot of the definition's head");
+      }
       container::set<Index> leaf_slots;
       for (const auto& i : leaf.braketaux()) leaf_slots.insert(i);
       const auto inner_terms =
@@ -542,11 +599,18 @@ bool adjoint_holds_elements(const Tensor& y) {
          base_field(y) == Field::Real;
 }
 
+/// the variance of the slot of @p y that holds @p i
+SlotVariance variance_of(const Tensor& y, const Index& i) {
+  const auto slots = y.slots();
+  return slots[slot_of(y, i)].variance();
+}
+
 /// whether the slots @p l and @p r of @p y are interchangeable:
-/// one basis, the same protoindices, and each protoindex list of y holds both
-/// or neither
+/// one basis, one variance, the same protoindices, and each protoindex list
+/// of y holds both or neither
 bool interchangeable(const Tensor& y, const Index& l, const Index& r) {
-  return l.basis() == r.basis() && l.proto_indices() == r.proto_indices() &&
+  return l.basis() == r.basis() && variance_of(y, l) == variance_of(y, r) &&
+         l.proto_indices() == r.proto_indices() &&
          std::ranges::all_of(y.braketaux(), [&](const Index& i) {
            return std::ranges::count(i.proto_indices(), l) ==
                   std::ranges::count(i.proto_indices(), r);
@@ -726,7 +790,8 @@ bool exchanges(const Tensor& y) {
 /// factor, @p y first. The operations are the permutations of the slots of
 /// each side (Symmetry::Antisymm, with their signs) or of the columns (column
 /// symmetry, equal ranks), each also followed by the exchange of bra and ket
-/// if that is an operation (exchanges())
+/// if that is an operation (exchanges()); the variance of a slot moves with
+/// its index
 container::svector<EquivalentForm> equivalent_forms(const EquivalentForm& y) {
   const auto& t = y.first->as<Tensor>();
   const container::svector<Index> B(t.bra().begin(), t.bra().end()),
@@ -772,6 +837,11 @@ container::svector<EquivalentForm> equivalent_forms(const EquivalentForm& y) {
             {exchanged ? k.begin() : b.begin(), exchanged ? k.end() : b.end()});
         s_t.set_ket(
             {exchanged ? b.begin() : k.begin(), exchanged ? b.end() : k.end()});
+        // the variance of a slot moves with its index
+        if (t.slot_variances().specified())
+          for (const IndexSlot slot : s_t.slots())
+            s_t.set_slot_variance(slot.type(), slot.ordinal(),
+                                  variance_of(t, slot.index()));
         auto s_key = key(s_t);
         if (std::ranges::find(keys, s_key) != keys.end()) continue;
         keys.push_back(std::move(s_key));
