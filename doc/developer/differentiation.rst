@@ -170,6 +170,23 @@ a pair of slots of which only one has a variance. ``equivalent_forms`` moves the
 core's canonicalization does, so the bra-ket exchange of ``f{˄a;˅b}`` is ``f{˅b;˄a}``, and two slots that differ in
 variance are not interchangeable: ``Â`` does not permute them.
 
+That rule takes the leaf for the variable with a slot transformed by a metric that is held fixed, which fails when the
+variable is the metric. ``is_metric`` recognizes that variable, and ``elementary`` then treats an overlap leaf by its
+variances: in the variable's, it is the variable; in the other, its inverse, whose derivative
+:math:`-S^{-1} (\partial S) S^{-1}` is what the transformation rule gives with the opposite sign, so ``Elementary``
+carries a sign; with two variances it is a Kronecker delta and has no derivative. What the other leaves depend on is a
+convention, not a consequence: :math:`t^a` and :math:`t_a` cannot both be independent of the metric. The convention is
+that a leaf holds the elements it is written in, and ``check_held_fixed`` rejects a tensor that stands in two
+variances in a slot over the basis of the metric, up to the symmetry of the tensor (``equivalent_forms``), with the
+other differentiation variables of the call counted as written. The order of two differentiation variables then does
+not matter: either the derivative by the tensor comes first and leaves the metric it brought in, or the metric comes
+first and the leaf that would have brought it in is rejected. Two leaves are compared only where they can hold one
+element (the spaces of their slots overlap), and the adjoint of a tensor with bra-ket symmetry counts as one of its
+forms. An overlap between two basis instances is rejected for a metric, since it is not known whether the other basis
+or the overlap with it is held fixed; so is the inverse over another basis than the variable's, since the inverse of a
+block is not a block of the inverse. The factors that the rule leaves are copies of the variable, not ``make_overlap``,
+so that they are its leaves in a further derivative whatever bra-ket symmetry it declares.
+
 The symmetrizer of the differentiation variable
 -------------------------------------------------
 

@@ -122,6 +122,14 @@ each Kronecker delta that stays, the slot with the index of the leaf has the var
 with the index of ``x`` the variance opposite to that of the slot of ``x``, since the derivative is contracted with a
 change of ``x``.
 
+The metric itself is a differentiation variable as the overlap in two slots of one variance over one such basis,
+``s{˅ã_1;˅ã_2}``, or as its inverse, ``s{˄ã_1;˄ã_2}``. An overlap leaf in the variance of ``x`` is ``x``, one in the other
+variance is its inverse, whose derivative is that of an inverse,
+:math:`\partial S^{ab} / \partial S_{cd} = -S^{ac} S^{db}`, and one whose slots differ in variance is a Kronecker delta,
+with zero derivative. Every other leaf holds, as it is written, elements that do not depend on the metric, so its
+derivative is zero: ``E`` has to be written in the elements that are independent of the metric, e.g. covariant
+integrals and contravariant amplitudes.
+
 The symmetry of the differentiation variable
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -290,6 +298,13 @@ conditions are of these kinds:
   one of the two bases has a general metric its slots and those of ``x`` have variances, which say what the
   transformation between them is. Over a basis with a general metric a slot of a leaf and that of ``x`` have both a
   variance or neither. A leaf over a basis instance is not differentiated by an ``x`` without one.
+- **The metric.** An overlap within one basis instance with a variance over a basis with a general metric is a
+  differentiation variable only as the metric of that basis or its inverse: two slots of one basis and one variance,
+  without protoindices. For such an ``x``, an overlap leaf between two basis instances is rejected; so is the inverse
+  over another basis than that of ``x``, such as a larger space; and so is a tensor other than the overlap that ``E`` or
+  the definitions write in two variances in one slot over the basis of ``x``, or in another variance than a
+  differentiation variable of that tensor in the same call: which of the two holds the elements independent of the
+  metric is not known.
 - **A valid function.** ``E`` is a c-number expression (see `Scope`_).
 - **Definitions.** A definition's head is not a labeled tensor, has protoindices, repeats an index, or has the label of
   ``x``; its expression has a free index the head lacks; two definitions have one head; a definition depends on itself,

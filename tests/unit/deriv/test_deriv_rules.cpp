@@ -1337,6 +1337,162 @@ TEST_CASE("deriv/rules/basis-instances", "[deriv][rules]") {
   }
 }
 
+TEST_CASE("deriv/rules/metric", "[deriv][rules]") {
+  using Catch::Matchers::ContainsSubstring;
+  using sequant::deriv::test::check_rule;
+  auto T = [](std::wstring_view s) { return deserialize(s); };
+  // ã: instance 2 of a, with a general metric
+  auto registry = mbpt::make_sr_spaces();
+  registry->add(L"ã", L"a", 2, {.metric = IndexBasisMetric::General});
+  registry->add(L"ĩ", L"i", 2, {.metric = IndexBasisMetric::General});
+  registry->add(L"p̃", L"p", 2, {.metric = IndexBasisMetric::General});
+  auto context = get_default_context();
+  context.set(registry);
+  const auto scope = set_scoped_default_context(context);
+  const auto s = T(L"s{˅ã_7;˅ã_8}:N-C-S"), s_inverse = T(L"s{˄ã_7;˄ã_8}:N-C-S");
+
+  SECTION("the evaluator's metric") {
+    using sequant::deriv::test::require_same;
+    // the overlap of two contravariant slots is the inverse of that of two
+    // covariant ones
+    require_same(T(L"s{˄ã_1;˄ã_3}:N-C-S s{˅ã_3;˅ã_2}:N-C-S"),
+                 T(L"δ{˄ã_1;˅ã_2}:N-S-S"), {Index(L"ã_1"), Index(L"ã_2")});
+    require_same(T(L"s{˅ã_1;˅ã_3}:N-C-S s{˄ã_3;˄ã_2}:N-C-S"),
+                 T(L"δ{˅ã_1;˄ã_2}:N-S-S"), {Index(L"ã_1"), Index(L"ã_2")});
+  }
+
+  SECTION("the variable is the metric or its inverse") {
+    // the metric by itself
+    check_rule(T(L"w{˄ã_1;˄ã_2}:N-N-N s{˅ã_2;˅ã_1}:N-C-S"), s,
+               T(L"w{˄ã_8;˄ã_7}:N-N-N"));
+    // its inverse: -Σ s⁻¹ ∂s s⁻¹
+    check_rule(T(L"w{˅ã_1;˅ã_2}:N-N-N s{˄ã_2;˄ã_1}:N-C-S"), s,
+               T(L"-1 w{˅ã_1;˅ã_2}:N-N-N s{˄ã_2;˄ã_7}:N-C-S "
+                 L"s{˄ã_8;˄ã_1}:N-C-S"));
+    // the metric by its inverse
+    check_rule(T(L"w{˄ã_1;˄ã_2}:N-N-N s{˅ã_2;˅ã_1}:N-C-S"), s_inverse,
+               T(L"-1 w{˄ã_1;˄ã_2}:N-N-N s{˅ã_2;˅ã_7}:N-C-S "
+                 L"s{˅ã_8;˅ã_1}:N-C-S"));
+    check_rule(T(L"w{˅ã_1;˅ã_2}:N-N-N s{˄ã_2;˄ã_1}:N-C-S"), s_inverse,
+               T(L"w{˅ã_8;˅ã_7}:N-N-N"));
+    // an external index, a product of the two, and a power
+    check_rule(T(L"s{˄ã_1;˄ã_2}:N-C-S"), s, nullptr);
+    check_rule(T(L"w{˅ã_1;˄ã_4}:N-N-N s{˄ã_2;˄ã_1}:N-C-S s{˅ã_4;˅ã_3}:N-C-S "
+                 L"u{˄ã_3;˅ã_2}:N-N-N"),
+               s, nullptr);
+    // an elementwise power: its derivative is a Hadamard product, whose slot
+    // counts check_rule() does not read
+    {
+      const auto f =
+          T(L"w{˅ã_1;˅ã_2}:N-N-N") * pow(T(L"s{˄ã_2;˄ã_1}:N-C-S"), rational(2));
+      const auto r = sequant::deriv::differentiate(f, {s});
+      const auto c = sequant::deriv::test::compare_tangents(
+          f, r, s, {}, {.count = 256, .seed = 1});
+      INFO(c.difference);
+      REQUIRE(c.difference.empty());
+      REQUIRE(c.nonzero != 0);
+    }
+  }
+
+  SECTION("a real metric: the exchange of its slots is an operation") {
+    const sequant::deriv::test::Data real{.real = {L"s"}};
+    const auto s_real = T(L"s{˅ã_7;˅ã_8}:N-S-S");
+    check_rule(T(L"w{˅ã_1;˅ã_2}:N-N-N s{˄ã_2;˄ã_1}:N-S-S"), s_real,
+               T(L"-1 w{˅ã_1;˅ã_2}:N-N-N s{˄ã_2;˄ã_7}:N-S-S "
+                 L"s{˄ã_8;˄ã_1}:N-S-S - w{˅ã_1;˅ã_2}:N-N-N "
+                 L"s{˄ã_2;˄ã_8}:N-S-S s{˄ã_7;˄ã_1}:N-S-S"),
+               real);
+    // the factors of a derivative are leaves of the variable, with the
+    // symmetries it declares: the second derivative
+    check_rule(sequant::deriv::differentiate(
+                   T(L"w{˅ã_1;˅ã_2}:N-N-N s{˄ã_2;˄ã_1}:N-S-S"), {s_real}),
+               T(L"s{˅ã_5;˅ã_6}:N-S-S"), nullptr, real);
+  }
+
+  SECTION("a Kronecker delta of the metric does not depend on it") {
+    for (const auto* delta :
+         {L"s{˄ã_1;˅ã_2}:N-C-S", L"s{˅ã_1;˄ã_2}:N-C-S", L"δ{˄ã_1;˅ã_2}:N-S-S"})
+      REQUIRE(sequant::deriv::differentiate(T(L"w{˅ã_1;˄ã_2}:N-N-N") * T(delta),
+                                            {s})
+                  ->is_zero());
+  }
+
+  SECTION("the other tensors are held fixed as they are written") {
+    check_rule(T(L"w{˄ã_1;˄ã_2}:N-N-N s{˅ã_2;˅ã_3}:N-C-S t{˄ã_3;˅ã_1}:N-N-N"),
+               s, T(L"w{˄ã_1;˄ã_7}:N-N-N t{˄ã_8;˅ã_1}:N-N-N"));
+    REQUIRE(sequant::deriv::differentiate(
+                T(L"w{i_1;˄ã_1}:N-N-N t{˅ã_1;i_1}:N-N-N"), {s})
+                ->is_zero());
+    // a tensor in two variances: one of the two depends on the metric
+    const auto twice =
+        T(L"w{i_1;˄ã_1}:N-N-N t{˅ã_1;i_1}:N-N-N + "
+          L"u{i_1;˅ã_1}:N-N-N t{˄ã_1;i_1}:N-N-N");
+    REQUIRE_THROWS_WITH(
+        sequant::deriv::differentiate(twice, {s}),
+        ContainsSubstring("deriv::differentiate: a tensor is written in two "
+                          "variances in a slot over the basis of the metric"));
+    // a permutation of the slots of an antisymmetric tensor takes their
+    // variances along: one tensor in one set of variances
+    REQUIRE_NOTHROW(sequant::deriv::differentiate(
+        T(L"w{i_1,i_2;˅ã_1,˄ã_2}:N-N-N t{˄ã_1,˅ã_2;i_1,i_2}:A-N-S + "
+          L"u{i_1,i_2;˄ã_1,˅ã_2}:N-N-N t{˅ã_1,˄ã_2;i_1,i_2}:A-N-S"),
+        {s}));
+    // another differentiation variable holds the independent elements
+    const auto E = T(L"w{i_1;˄ã_1}:N-N-N t{˅ã_1;i_1}:N-N-N");
+    const auto t = T(L"t{˄ã_9;i_9}:N-N-N");
+    REQUIRE_THAT(sequant::deriv::differentiate(E, {t, s}),
+                 EquivalentTo(L"w{i_9;˄ã_7}:N-N-N δ{˄ã_8;˅ã_9}:N-S-S"));
+    REQUIRE_THROWS_WITH(
+        sequant::deriv::differentiate(E, {s, t}),
+        ContainsSubstring("deriv::differentiate: a tensor is written in two "
+                          "variances in a slot over the basis of the metric"));
+    // so does a leaf over the space without a basis instance: it is taken
+    // in the basis of the variable
+    REQUIRE_THROWS_WITH(
+        sequant::deriv::differentiate(T(L"w{i_1;˄a_1}:N-N-N t{˅a_1;i_1}:N-N-N"),
+                                      {s, t}),
+        ContainsSubstring("deriv::differentiate: a tensor is written in two "
+                          "variances in a slot over the basis of the metric"));
+    // the adjoint of a Hermitian tensor holds its elements, conjugated
+    REQUIRE_NOTHROW(sequant::deriv::differentiate(
+        T(L"f{˅ã_1;˄ã_2}:N-C-N D{˄ã_1;˅ã_2}:N-N-N + "
+          L"f{˄ã_1;˅ã_2}:N-C-N G{˅ã_1;˄ã_2}:N-N-N"),
+        {s}));
+    // two blocks of one tensor hold no common element
+    REQUIRE_NOTHROW(sequant::deriv::differentiate(
+        T(L"t{˅ã_1;i_1}:N-N-N w{i_1;˄ã_1}:N-N-N + "
+          L"t{˄ã_1;ã_2}:N-N-N u{ã_2;˅ã_1}:N-N-N"),
+        {s}));
+  }
+
+  SECTION("rejected") {
+    const auto E = T(L"w{˄ã_1;˄ã_2}:N-N-N s{˅ã_2;˅ã_1}:N-C-S");
+    // a Kronecker delta is no variable
+    for (const auto* x : {L"s{˄ã_7;˅ã_8}:N-C-S", L"s{˅ã_7;˅ĩ_8}:N-C-S"})
+      REQUIRE_THROWS_WITH(
+          sequant::deriv::differentiate(E, {T(x)}),
+          ContainsSubstring("deriv::differentiate: an overlap within one "
+                            "basis instance with a slot that has a variance"));
+    // the inverse over a larger space is not that of the metric
+    REQUIRE_THROWS_WITH(
+        sequant::deriv::differentiate(
+            T(L"w{˅p̃_1;˅p̃_2}:N-N-N s{˄p̃_2;˄p̃_1}:N-C-S"), {s}),
+        ContainsSubstring("deriv::differentiate: the inverse of the metric "
+                          "over another basis"));
+    // an overlap between two basis instances is a tensor like any other
+    REQUIRE_THAT(sequant::deriv::differentiate(
+                     T(L"w{˅ã_2;˄a_1<;1>}:N-N-N s{˄a_1<;1>;˅ã_2}:N-C-S"),
+                     {T(L"s{˄a_7<;1>;˅ã_8}:N-C-S")}),
+                 EquivalentTo(L"w{˅ã_8;˄a_7<;1>}:N-N-N"));
+    // an overlap of the basis of the metric with another basis
+    REQUIRE_THROWS_WITH(
+        sequant::deriv::differentiate(
+            T(L"w{˄a_1<;1>;˄ã_2}:N-N-N s{˅ã_2;˅a_1<;1>}:N-C-S"), {s}),
+        ContainsSubstring("deriv::differentiate: an overlap between two basis "
+                          "instances cannot be differentiated by the metric"));
+  }
+}
+
 TEST_CASE("deriv/rules/at-zero", "[deriv][rules]") {
   using sequant::deriv::at_zero;
   const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {

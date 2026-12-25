@@ -253,6 +253,8 @@ struct Elementary {
   container::svector<ExprPtr> deltas;
   /// whether a protoindex of the leaf that is not a slot is not renamed
   bool unrenamed = false;
+  /// -1 for the inverse of a metric by the metric
+  int sign = 1;
 };
 
 /// whether the spaces of @p l and @p r overlap
@@ -281,6 +283,22 @@ bool leaf_of(const ExprPtr& f, const Tensor& y) {
          std::ranges::equal(t.braketaux(), y.braketaux(), matches);
 }
 
+/// whether @p y is the metric of a basis or its inverse: the overlap in two
+/// slots of one basis with a general metric that have one variance, without
+/// protoindices
+bool is_metric(const Tensor& y) {
+  if (y.label() != reserved::overlap_label()) return false;
+  const auto slots = y.slots();
+  const IndexSlot b = slots[0], k = slots[1];
+  const auto general = [](const Index& i) {
+    return i.basis().metric() != IndexBasisMetric::Unit &&
+           !i.has_proto_indices();
+  };
+  return b.variance() != SlotVariance::Unspecified &&
+         b.variance() == k.variance() && general(b.index()) &&
+         general(k.index()) && b.index().basis() == k.index().basis();
+}
+
 /// the derivative of @p leaf by @p y : the Kronecker delta of each label of
 /// @p leaf (slot index, protoindex) with that of @p y , contracted away where
 /// the label is summed (not in @p externals ) and runs over all of y's; for a
@@ -289,12 +307,16 @@ bool leaf_of(const ExprPtr& f, const Tensor& y) {
 /// slot of another variance than y's over a basis with a general metric, the
 /// metric of that basis or its inverse. The slot of each factor that holds
 /// the label of @p leaf has the variance of the leaf's slot, the other the
-/// variance opposite to that of y's slot
+/// variance opposite to that of y's slot. If y is a metric (is_metric()), a
+/// leaf whose slots have its variance is the metric, one whose slots have the
+/// other variance its inverse, with the derivative of an inverse,
+/// -Σ s⁻¹ ∂s s⁻¹, and one whose slots differ in variance is a Kronecker
+/// delta, which has none
 /// @throw Exception for a slot of another basis instance than y's if
-/// @p leaf has protoindices, or if one of the two bases has a general metric
-/// and the slots have no variances; for a slot over a basis with a general
-/// metric if one of it and y's has a variance and the other none; and for a
-/// slot of a basis instance where y's has none
+/// @p leaf has protoindices, if y is a metric, or if one of the two bases has
+/// a general metric and the slots have no variances; for a slot over a basis
+/// with a general metric if one of it and y's has a variance and the other
+/// none; and for a slot of a basis instance where y's has none
 /// @return one Elementary per choice of an order of each distinct protoindex
 /// list of y that is not its slots (one, unless such a list has two or more
 /// labels), but none that has a Kronecker delta between disjoint spaces, which
@@ -319,6 +341,34 @@ container::svector<Elementary> elementary(
                        ls[k].type() == SlotType::Bra, ls[k].variance(),
                        ys[k].variance()});
   }
+  int sign = 1;
+  if (is_metric(y)) {
+    // whether the basis of the leaf's slot is held fixed in that of y, or the
+    // overlap of the two, is not known
+    if (std::ranges::any_of(pairs, [](const Pair& p) {
+          return different_instances(p.l.basis(), p.y_l.basis());
+        }))
+      throw Exception(
+          "deriv::differentiate: an overlap between two basis instances "
+          "cannot be differentiated by the metric of one of them");
+    constexpr auto unspecified = SlotVariance::Unspecified;
+    const auto b = pairs[0].variance, k = pairs[1].variance;
+    if (b != unspecified && k != unspecified) {
+      if (b != k) return {};
+      if (b != pairs[0].y_variance) {
+        // the inverse of a block of the metric is not a block of its inverse
+        if (std::ranges::any_of(pairs, [](const Pair& p) {
+              return p.l.basis() != p.y_l.basis();
+            }))
+          throw Exception(
+              "deriv::differentiate: the inverse of the metric over another "
+              "basis than that of the metric that is the differentiation "
+              "variable is not supported");
+        sign = -1;
+      }
+    }
+  }
+  const bool metric = is_metric(y);
   const auto general_metric = [](const Index& l, const Index& y_l) {
     return l.basis().metric() != IndexBasisMetric::Unit ||
            y_l.basis().metric() != IndexBasisMetric::Unit;
@@ -357,7 +407,7 @@ container::svector<Elementary> elementary(
         .found;
   };
   do {
-    Elementary r;
+    Elementary r{.sign = sign};
     bool zero = false;
     // every rename first, so that each delta is written under all of them
     const auto rename = [&](const Pair& p) {
@@ -402,9 +452,18 @@ container::svector<Elementary> elementary(
       // y: it has the opposite variance
       const auto y_dual = opposite(y_variance);
       const auto identity = [&](const Index& b, const Index& k, SlotVariance vb,
-                                SlotVariance vk) {
-        return transformed(renamed, y_l, p) ? make_overlap(b, k, vb, vk)
-                                            : make_kronecker(b, k, vb, vk);
+                                SlotVariance vk) -> ExprPtr {
+        if (!transformed(renamed, y_l, p)) return make_kronecker(b, k, vb, vk);
+        if (!metric) return make_overlap(b, k, vb, vk);
+        // the metric y or its inverse: a leaf of y, with the symmetries y
+        // declares
+        auto s = y.clone();
+        auto& s_t = s->as<Tensor>();
+        s_t.set_bra({b});
+        s_t.set_ket({k});
+        s_t.set_slot_variance(SlotType::Bra, 0, vb);
+        s_t.set_slot_variance(SlotType::Ket, 0, vk);
+        return s;
       };
       r.deltas.push_back(bra ? identity(renamed, y_l, variance, y_dual)
                              : identity(y_l, renamed, y_dual, variance));
@@ -514,6 +573,7 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
         for (const auto& r : elementary(leaf, y->as<Tensor>(), externals)) {
           SEQUANT_ASSERT(!r.unrenamed);
           auto p = product(k, r.renames);
+          p->as<Product>().scale(r.sign);
           if (power) p->as<Product>().append(1, lowered(r.renames));
           for (const auto& delta : r.deltas) p->as<Product>().append(1, delta);
           result.push_back(p);
@@ -896,6 +956,17 @@ void check(const container::svector<Term>& terms, const ExprPtr& x,
         reject(
             "the protoindex lists of the differentiation variable's slots "
             "share some but not all labels");
+  if (t.label() == reserved::overlap_label() && !is_metric(t) &&
+      !different_instances(t.bra()[0].basis(), t.ket()[0].basis()) &&
+      std::ranges::any_of(t.slots(), [](const IndexSlot& s) {
+        return s.variance() != SlotVariance::Unspecified &&
+               s.index().basis().metric() != IndexBasisMetric::Unit;
+      }))
+    reject(
+        "an overlap within one basis instance with a slot that has a "
+        "variance over a basis with a general metric is a differentiation "
+        "variable only as the metric of the basis or its inverse: one basis "
+        "and one variance in its two slots, no protoindices");
   const auto [B, K] = interchangeable_slots(t);
   const auto one_group = [&t](const auto& group) {
     return std::ranges::all_of(group, [&](const Index& i) {
@@ -943,6 +1014,103 @@ void check(const container::svector<Term>& terms, const ExprPtr& x,
     reject(
         "a column-symmetric differentiation variable with unequal ranks is "
         "not supported");
+}
+
+/// throws, with the message starting with @p where , for a tensor other than
+/// the overlap that the @p terms of the function of differentiate() by the
+/// metric @p x (is_metric()) write in two variances in one slot over the
+/// basis of x: a leaf holds, as it is written, elements that do not depend on
+/// the metric, which the two cannot both do. @p seen are the tensors that
+/// hold such elements, to which those of @p terms are added, one per list of
+/// variances: the other differentiation variables, and the leaves of the
+/// terms checked before
+void check_held_fixed(const container::svector<Term>& terms, const Tensor& x,
+                      container::svector<ExprPtr>& seen,
+                      const std::string& where) {
+  using Variances = container::svector<std::optional<SlotVariance>>;
+  // the variance of each slot over the basis of x; none for any other slot
+  const auto variances = [&x](const Tensor& t) {
+    const auto& x_i = x.bra()[0];
+    Variances result;
+    for (const IndexSlot s : t.slots()) {
+      const auto& i = s.index();
+      result.push_back(overlap(i, x_i) &&
+                               !different_instances(i.basis(), x_i.basis())
+                           ? std::optional(s.variance())
+                           : std::nullopt);
+    }
+    return result;
+  };
+  const auto same_symbol = [](const Tensor& l, const Tensor& r) {
+    return l.label() == r.label() && l.bra_rank() == r.bra_rank() &&
+           l.ket_rank() == r.ket_rank() && l.aux_rank() == r.aux_rank();
+  };
+  // whether a slot that both have over the basis of x differs in variance
+  const auto differ = [](const Variances& l, const Variances& r) {
+    for (std::size_t k = 0; k != l.size(); ++k)
+      if (l[k] && r[k] && *l[k] != *r[k]) return true;
+    return false;
+  };
+  // whether the two may hold one element: the spaces of each slot overlap
+  const auto one_block = [](const Tensor& l, const Tensor& r) {
+    return std::ranges::equal(l.braketaux(), r.braketaux(), overlap);
+  };
+  // the forms that hold the elements of t or their conjugates: the adjoint of
+  // a tensor with bra-ket symmetry holds no other
+  const auto forms_of = [](const ExprPtr& t) {
+    auto result = equivalent_forms({t, 1});
+    const auto& t_t = t->as<Tensor>();
+    if (t_t.braket_symmetry() != BraKetSymmetry::Nonsymm && !exchanges(t_t) &&
+        t_t.bra_rank() == t_t.ket_rank()) {
+      auto exchanged = t->clone();
+      auto& e = exchanged->as<Tensor>();
+      e.set_bra({t_t.ket().begin(), t_t.ket().end()});
+      e.set_ket({t_t.bra().begin(), t_t.bra().end()});
+      for (const IndexSlot slot : e.slots())
+        e.set_slot_variance(slot.type(), slot.ordinal(),
+                            variance_of(t_t, slot.index()));
+      for (auto& form : equivalent_forms({exchanged, 1}))
+        result.push_back(std::move(form));
+    }
+    return result;
+  };
+  for (const auto& [scalar, factors, externals] : terms)
+    for (const auto& f : factors) {
+      const auto& base = f->is<TensorPower>() ? f->as<TensorPower>().base() : f;
+      if (!base->is<Tensor>() || is_symmetrizer(base)) continue;
+      const auto& b = base->as<Tensor>();
+      if (b.label() == reserved::overlap_label() ||
+          b.label() == reserved::kronecker_label())
+        continue;
+      const auto v = variances(b);
+      if (std::ranges::none_of(v, [](const auto& o) { return o.has_value(); }))
+        continue;
+      bool known = false;
+      for (const auto& s : seen) {
+        const auto& s_t = s->as<Tensor>();
+        if (!same_symbol(s_t, b)) continue;
+        if (variances(s_t) == v) {
+          known = true;
+          break;
+        }
+        // a symmetry of the tensor may move the variances of its slots
+        const auto forms = forms_of(s);
+        if (std::ranges::any_of(forms,
+                                [&](const EquivalentForm& form) {
+                                  return one_block(form.first->as<Tensor>(), b);
+                                }) &&
+            std::ranges::none_of(forms, [&](const EquivalentForm& form) {
+              return !differ(variances(form.first->as<Tensor>()), v);
+            }))
+          throw Exception(
+              where +
+              "a tensor is written in two variances in a slot over the basis "
+              "of the metric that is the differentiation variable: which of "
+              "the two holds elements that do not depend on the metric is "
+              "not known");
+      }
+      if (!known) seen.push_back(base);
+    }
 }
 
 /// throws, with the message starting with @p where , for definitions @p defs
@@ -1010,9 +1178,11 @@ void check_definitions(const Definitions& defs, const ExprPtr& x,
 /// the derivative of @p E by the one differentiation variable @p x : the sum
 /// over the equivalent forms of x of their phase times the derivative by each,
 /// through the definitions @p defs ; the indices @p known are external wherever
-/// they stand
+/// they stand. If x is a metric, the leaves of the other tensors hold elements
+/// that do not depend on it, as those of the tensors among @p diff_vars do
 ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
-               const container::set<Index>& known) {
+               const container::set<Index>& known,
+               const container::svector<ExprPtr>& diff_vars) {
   const std::string where = "deriv::differentiate: ";
   auto e = E->clone();
   expand(e);
@@ -1031,6 +1201,13 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
         all_equivalent_forms(x, adjoint_holds_elements(t) && !exchanges(t));
     rename_apart(terms, x);
     check(terms, x, ys, where);
+    const bool metric = is_metric(t);
+    container::svector<ExprPtr> held_fixed;
+    if (metric) {
+      for (const auto& v : diff_vars)
+        if (v->is<Tensor>()) held_fixed.push_back(v);
+      check_held_fixed(terms, t, held_fixed, where);
+    }
     // the leaves the definitions differentiate through are checked as those
     // of the function are
     for (const auto& d : defs) {
@@ -1049,6 +1226,7 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
       auto d_terms = split_terms(instantiate(d, head, std::move(taken)), true);
       rename_apart(d_terms, x);
       check(d_terms, x, ys, where);
+      if (metric) check_held_fixed(d_terms, t, held_fixed, where);
     }
     for (const auto& [y, phase] : ys) {
       auto by_y = ex<Constant>(phase) *
@@ -1080,7 +1258,7 @@ ExprPtr differentiate(const ExprPtr& E,
   auto result = E;
   container::set<Index> known;
   for (const auto& x : diff_vars) {
-    result = by_one(result, x, definitions, known);
+    result = by_one(result, x, definitions, known, diff_vars);
     for (const auto& i : get_used_indices(x)) known.insert(i);
   }
   return result;

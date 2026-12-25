@@ -83,6 +83,30 @@ namespace sequant::deriv {
 /// metric a slot of a leaf and that of x have both a variance or neither;
 /// with neither, a leaf over another basis instance is rejected.
 ///
+/// The metric as the differentiation variable. If x is the metric of a basis
+/// or its inverse (the overlap in two slots of one basis with a general
+/// metric that have one variance, without protoindices), an overlap leaf in
+/// the variance of x is x, one in the other variance its inverse, with the
+/// derivative of an inverse, `s{˄a;˄b}` by `s{˅c;˅d}` being
+/// `−s{˄a;˄c} s{˄d;˄b}`, and one whose slots differ in variance is a
+/// Kronecker delta, whose derivative is zero. A leaf of any other tensor
+/// holds, as it is written, elements that do not depend on the metric: its
+/// derivative is zero. A tensor that the function or the definitions write
+/// in two variances in one slot over the basis of x is therefore rejected,
+/// since one of the two depends on the metric; so is one written in another
+/// variance than a differentiation variable of that tensor, which holds the
+/// independent elements; the variables of another call are not known, so
+/// here too one call per differentiation variable may give another result.
+/// A leaf over the space of x without a basis instance is taken in the basis
+/// of x. An overlap within one basis instance with a variance over a basis
+/// with a general metric is a differentiation variable only as that metric
+/// or its inverse. For it, an overlap leaf between two basis instances is
+/// rejected, and so is its inverse over another basis than that of x, such
+/// as a larger space: the inverse of a block of the metric is not a block of
+/// its inverse. The factors of the derivative are leaves of x, with the
+/// symmetries x declares. Without variances, and between two basis
+/// instances, the overlap is a tensor like any other.
+///
 /// Powers. A leaf of x under a TensorPower of exponent e is differentiated
 /// element by element: its derivative is e times the leaf raised to e − 1, and
 /// the result is then a Hadamard product.
