@@ -732,6 +732,11 @@ class SharedCost {
     seen_.insert(computed.begin(), computed.end());
   }
 
+  /// @returns the hashes of the values charged for or assumed so far. The
+  /// partial sums within a sum are not among them, as their additions are
+  /// charged to the whole sum only.
+  const std::unordered_set<std::size_t> &values() const { return seen_; }
+
   /// @returns what evaluating @p result adds to the cost
   double add(const ResultExpr &result) {
     return is_trivial(result) ? 0 : add(tree_of(result));
@@ -919,7 +924,7 @@ std::vector<std::pair<Tensors, std::size_t>> contractions_of(
 
 /// What the search of one result needs to know about another
 struct Profile {
-  /// the hashes of all values it computes
+  /// the hashes of the values it is charged for, see SharedCost::values()
   std::vector<std::size_t> values = {};
   /// its expensive binary contractions
   std::vector<Tensors> expensive = {};
@@ -932,14 +937,11 @@ Profile profile_of(const ResultExpr &result, double threshold,
   Profile profile;
   if (is_trivial(result)) return profile;
   const Node tree = tree_of(result);
-  tree.visit(
-      [&](const Node &node) {
-        if (!node.leaf()) profile.values.push_back(hash::value(*node));
-      },
-      TreeTraversal::PreOrder);
   for (auto &[operands, _] : contractions_of(result, threshold, prices))
     profile.expensive.push_back(std::move(operands));
-  profile.cost = SharedCost(prices).add(tree);
+  SharedCost cost(prices);
+  profile.cost = cost.add(tree);
+  profile.values.assign(cost.values().begin(), cost.values().end());
   return profile;
 }
 
