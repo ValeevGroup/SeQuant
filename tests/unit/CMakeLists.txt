@@ -78,6 +78,7 @@ set(optimize_test_sources
     "test_global_optimization.cpp"
     "test_optimize.cpp"
     "test_optimize_factorize.cpp"
+    "test_optimize_factorize_oracle.cpp"
     "test_optimize_representatives.cpp"
 )
 add_library(unit_tests-sequant-optimize-obj OBJECT ${optimize_test_sources})
