@@ -247,10 +247,10 @@ std::size_t first_with(const Tensor& t, const Index::index_vector& list) {
 /// ∂ leaf / ∂ y for a leaf of a term, as what it does to the rest of the term
 struct Elementary {
   /// summed labels of the leaf -> labels of y
-  container::map<Index, Index> renames;
+  container::map<Index, Index> renames = {};
   /// the factors that stay: make_kronecker, or make_overlap between two basis
   /// instances or two slots that differ in variance
-  container::svector<ExprPtr> deltas;
+  container::svector<ExprPtr> deltas = {};
   /// whether a protoindex of the leaf that is not a slot is not renamed
   bool unrenamed = false;
   /// -1 for the inverse of a metric by the metric
