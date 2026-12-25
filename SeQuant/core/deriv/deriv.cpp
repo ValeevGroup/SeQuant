@@ -1029,9 +1029,12 @@ ExprPtr at_zero(const ExprPtr& E,
     }
   }
   // whether the factor f vanishes: it lies inside some equivalent form of one
-  // of zero_vars; throws for one of them under a non-positive power, for a leaf
-  // that matches an equivalent form and lies inside none, and for one whose
-  // protoindices do not follow the slots of an equivalent form it matches
+  // of zero_vars, each slot within the index space of the equivalent form's,
+  // whatever the basis instances: in another basis of the space the elements
+  // are linear in the equivalent form's; throws for one of them under a
+  // non-positive power, for a leaf that matches an equivalent form and lies
+  // inside none, and for one whose protoindices do not follow the slots of an
+  // equivalent form it matches
   const auto zero = [&](const ExprPtr& f) {
     const auto [base, exponent] =
         f->is<Power>()
@@ -1057,7 +1060,7 @@ ExprPtr at_zero(const ExprPtr& E,
           held || std::ranges::equal(y->as<Tensor>().braketaux(),
                                      base->as<Tensor>().braketaux(),
                                      [](const Index& y_l, const Index& l) {
-                                       return includes(y_l.basis(), l.basis());
+                                       return includes(y_l.space(), l.space());
                                      });
     }
     if (matched && !held)

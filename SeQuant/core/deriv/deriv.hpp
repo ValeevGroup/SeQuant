@@ -61,7 +61,9 @@ namespace sequant::deriv {
 /// transforms by their overlap, `t{a<1>;i} = Σ_b s{a<1>;b<2>} t{b<2>;i}`, and
 /// the overlap is a factor of the derivative where one basis has a Kronecker
 /// delta. A leaf over another instance that has protoindices, or where one of
-/// the two bases has a general metric, is rejected.
+/// the two bases has a general metric, is rejected. An index without a basis
+/// instance stands for any basis of its space, so such a leaf is taken in the
+/// basis of x: the derivative of `t{a;i} g{i;a}` by `t{a<2>;i}` is `g{i;a<2>}`.
 ///
 /// Powers. A leaf of x under a TensorPower of exponent e is differentiated
 /// element by element: its derivative is e times the leaf raised to e − 1, and
@@ -123,7 +125,9 @@ namespace sequant::deriv {
 /// space that overlaps that slot's and as many protoindices. A leaf with the
 /// label of a zeroed tensor vanishes if it lies inside that one tensor: if it
 /// matches an equivalent form of the tensor or of its adjoint and each of its
-/// slots lies within the index space of that equivalent form's slot. The result
+/// slots lies within the index space of that equivalent form's slot, whatever
+/// the basis instances of the two: in another basis of the space the elements
+/// of the leaf are linear in those of the tensor. The result
 /// is a flat sum of products with its scalars combined and its summands that
 /// are equal as written, up to their scalar, merged, also with @p zero_vars
 /// empty (unlike differentiate(E, {}), which returns @p E as it is); it is not

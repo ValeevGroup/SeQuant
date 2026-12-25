@@ -81,7 +81,7 @@ back with ``g{a_1,i_2;i_1,a_2}``, not in core's canonical form ``g{i,a;i,a}`` of
 
 ``at_zero`` uses the same equivalent forms, of each listed tensor and of its adjoint whatever the index spaces: it drops
 a term with a leaf that matches some equivalent form and lies inside it, each slot within the index space of the
-equivalent form's slot, and it rejects a leaf that matches some equivalent form and lies inside none, since setting the
+equivalent form's slot whatever the basis instances, and it rejects a leaf that matches some equivalent form and lies inside none, since setting the
 tensor to zero would leave that leaf neither zero nor unchanged.
 
 Summed and external indices

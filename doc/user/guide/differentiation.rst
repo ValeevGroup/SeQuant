@@ -108,8 +108,9 @@ Kronecker delta. A leaf whose index is in an instance other than that of the equ
 still an occurrence: it is the same tensor in another orthonormal basis of that space. Each such slot transforms by the
 overlap of the two bases, :math:`t^{a^{(1)}}_i = \sum_b s^{a^{(1)}}_{b^{(2)}} t^{b^{(2)}}_i`, so the derivative of
 ``k{a_1<;1>;i_1}`` by ``k{a_2<;2>;i_2}`` has that overlap (:func:`sequant::make_overlap`) where one basis has a
-Kronecker delta. The space's own basis includes all its instances: a leaf in it is an occurrence of a differentiation variable in
-any instance, and the reverse, and which of the two runs over more decides, as above, whether a delta is summed away.
+Kronecker delta. An index without a basis instance stands for any basis of its space, so a leaf written with one is
+taken in the basis of the differentiation variable: the derivative of ``t{a_1;i_1} g{i_1;a_1}`` by ``t{a_2<;2>;i_2}`` is
+``g{i_2;a_2<;2>}``.
 
 The symmetry of the differentiation variable
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -208,8 +209,9 @@ For a tensor the factor need not be written as the tensor is. Take ``k{p_2;i_2}`
 with any orbital in the bra and an occupied one in the ket. The leaf ``k{a_1;i_1}`` holds only such elements, whatever
 its index names, so its terms are dropped. For ``k{a_2;i_2}``, with a virtual orbital in the bra, the leaf
 ``k{p_1;i_1}`` holds elements of that tensor and elements outside it: setting the tensor to zero would leave that leaf
-neither zero nor unchanged, and ``at_zero`` rejects the leaf. Here ``k`` has no bra-ket symmetry (``:N-N-N``), and the
-leaf ``k{i_1;a_1}`` holds no element of either tensor or of their adjoints and stays. With ``BraKetSymmetry::Conjugate``
+neither zero nor unchanged, and ``at_zero`` rejects the leaf. The basis instances of the two do not matter: in another
+basis of an index space the elements of the leaf are those of the tensor, transformed. Here ``k`` has no bra-ket
+symmetry (``:N-N-N``), and the leaf ``k{i_1;a_1}`` holds no element of either tensor or of their adjoints and stays. With ``BraKetSymmetry::Conjugate``
 or ``Symm`` the adjoint of each is written as ``k{i_2;p_2}`` or ``k{i_2;a_2}``, and the leaf, which lies inside it,
 vanishes.
 

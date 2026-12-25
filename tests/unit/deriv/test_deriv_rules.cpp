@@ -1109,8 +1109,12 @@ TEST_CASE("deriv/rules/basis-instances", "[deriv][rules]") {
     // an external index of the function keeps its overlap too
     REQUIRE_THAT(differentiate(T(L"t{a_1<;1>;i_1}:N-N-N"), t2),
                  EquivalentTo(L"s{a_1<;1>;a_7<;2>}:N-C-S δ{i_7;i_1}:N-S-S"));
+    // a leaf without a basis instance stands for any basis of its space, so
+    // it is taken in that of the variable
+    REQUIRE_THAT(differentiate(T(L"t{a_1;i_1}:N-N-N g{i_1;a_1}:N-N-N"), t2),
+                 EquivalentTo(L"g{i_7;a_7<;2>}:N-N-N"));
     // every leaf counts: that of the variable's instance, that of another,
-    // and that of the space's own basis, which includes the variable's
+    // and that without an instance
     REQUIRE_THAT(
         differentiate(E + T(L"v{i_1;a_1<;2>}:N-N-N t{a_1<;2>;i_1}:N-N-N + "
                             L"u{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N"),
@@ -1286,6 +1290,30 @@ TEST_CASE("deriv/rules/at-zero", "[deriv][rules]") {
   REQUIRE_THROWS_WITH(
       at_zero(T(L"W{i_1;p_1}:N-N-N k{p_1;i_1}:N-N-N"),
               {T(L"k{a_2;i_2}:N-N-N")}),
+      Catch::Matchers::ContainsSubstring(
+          "deriv::at_zero: a leaf holds elements of a zeroed tensor and lies "
+          "inside none of the zeroed tensors"));
+  // a leaf over another basis instance holds the zeroed tensor's elements,
+  // transformed: it vanishes if its space lies inside the zeroed tensor's
+  for (const auto* x :
+       {L"k{a_2<;2>;i_2}:N-N-N", L"k{p_2<;2>;i_2}:N-N-N", L"k{a_2;i_2}:N-N-N"})
+    REQUIRE_THAT(
+        at_zero(T(L"W{i_1;a_1<;1>}:N-N-N k{a_1<;1>;i_1}:N-N-N + y"), {T(x)}),
+        EquivalentTo(L"y"));
+  for (const auto* x : {L"k{a_2<;2>;i_2}:N-N-N", L"k{a_2<;1>;i_2}:N-N-N"})
+    REQUIRE_THROWS_WITH(
+        at_zero(T(L"W{i_1;p_1<;1>}:N-N-N k{p_1<;1>;i_1}:N-N-N"), {T(x)}),
+        Catch::Matchers::ContainsSubstring(
+            "deriv::at_zero: a leaf holds elements of a zeroed tensor and lies "
+            "inside none of the zeroed tensors"));
+  // a leaf without a basis instance stands for any basis of its space, that
+  // of the zeroed tensor among them
+  for (const auto* x : {L"k{a_2<;2>;i_2}:N-N-N", L"k{p_2<;2>;i_2}:N-N-N"})
+    REQUIRE_THAT(at_zero(T(L"W{i_1;a_1}:N-N-N k{a_1;i_1}:N-N-N + y"), {T(x)}),
+                 EquivalentTo(L"y"));
+  REQUIRE_THROWS_WITH(
+      at_zero(T(L"W{i_1;p_1}:N-N-N k{p_1;i_1}:N-N-N"),
+              {T(L"k{a_2<;2>;i_2}:N-N-N")}),
       Catch::Matchers::ContainsSubstring(
           "deriv::at_zero: a leaf holds elements of a zeroed tensor and lies "
           "inside none of the zeroed tensors"));
