@@ -316,6 +316,14 @@ TEST_CASE("factorize", "[optimize]") {
     CHECK(same_value(input[0], after[0]));
   }
 
+  SECTION("shares of terms with a sign") {
+    check(
+        {L"R{a_1,a_2;i_1,i_2}:N-N-N = -1/4 g{a_2,i_3;i_2,i_1}:A-C-S * "
+         L"t{a_1;i_3}:N-N-S + g{a_1,i_3;i_2,i_1}:A-C-S * t{a_2;i_3}:N-N-S + "
+         L"1/2 g{i_3,i_5;i_1,a_4}:A-C-S * t{a_1;i_3}:N-N-S * "
+         L"t{a_4;i_2}:N-N-S * t{a_2;i_5}:N-N-S"});
+  }
+
   SECTION("a permuted form under a symmetrizer") {
     const auto after = check(
         {L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} (f{a1;a3} t{a3,a2;i1,i2}:N-N-S + "
@@ -429,5 +437,11 @@ TEST_CASE("factorize", "[optimize]") {
     CAPTURE(stats.cost, by_hand, stats.cost_single_term);
     REQUIRE(stats.cost < by_hand);
     REQUIRE(by_hand < stats.cost_single_term);
+    // contracting sums with sums, with shares of terms, saves a contraction of
+    // the ring terms
+    opt::FactorizationStats off;
+    (void)opt::factorize(parse(ccsd), factorize_options(), {.recombine = false},
+                         &off);
+    CHECK(stats.cost < 0.95 * off.cost);
   }
 }

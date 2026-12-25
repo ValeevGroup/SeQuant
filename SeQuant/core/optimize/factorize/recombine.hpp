@@ -5,9 +5,14 @@
 // factorize(). See doc/developer/fusion.rst
 
 #include <SeQuant/core/optimize/factorize/level.hpp>
+#include <SeQuant/core/optimize/permutations.hpp>
 #include <optional>
+#include <span>
 
 namespace sequant::opt::detail::factorization {
+
+/// the ways a symmetrizer permutes the external indices
+using Images = std::span<const detail::Image>;
 
 /// Replaces linearly dependent contractions of each sum within @p expr by
 /// fewer ones.
@@ -21,10 +26,12 @@ namespace sequant::opt::detail::factorization {
 /// are factorized anew.
 ///
 /// @param externals the open indices of @p expr
+/// @param images those of the symmetrizer that @p expr is under, if any; the
+/// summands of @p expr, not of the sums within it, count modulo these
 /// @returns the rewritten expression, nothing if there is nothing to replace
 std::optional<ExprPtr> recombined(const ExprPtr &expr,
                                   const Externals &externals,
-                                  const Prices &prices);
+                                  const Prices &prices, Images images);
 
 }  // namespace sequant::opt::detail::factorization
 

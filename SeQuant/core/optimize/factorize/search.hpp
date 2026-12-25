@@ -6,6 +6,7 @@
 
 #include <SeQuant/core/optimize/factorize/cost.hpp>
 #include <SeQuant/core/optimize/factorize/level.hpp>
+#include <SeQuant/core/optimize/factorize/recombine.hpp>
 #include <deque>
 #include <memory>
 #include <optional>
@@ -21,6 +22,8 @@ namespace sequant::opt::detail::factorization {
 struct Work {
   ResultExpr input;
   std::optional<ExprPtr> symmetrizer = {};
+  /// see detail::images_of(), empty without a symmetrizer
+  std::vector<detail::Image> images = {};
   /// the factorization of the flat summands; null: nothing to factorize
   std::unique_ptr<Level> level = {};
   /// the other summands, optimized
@@ -49,7 +52,7 @@ std::vector<std::pair<Tensors, std::size_t>> contractions_of(
 /// @returns the cost
 double settle(ResultExpr &result,
               const std::unordered_set<std::size_t> &computed,
-              const Prices &prices, bool recombine);
+              const Prices &prices, bool recombine, Images images);
 
 /// What the search of one result needs to know about another
 struct Profile {

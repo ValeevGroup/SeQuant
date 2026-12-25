@@ -270,12 +270,21 @@ every sum of the factorized expression, the inner ones first (``recombine``):
   same kind of contracted indices) are the entries of one table. Contracted and external indices are renamed to common
   names; the bijection onto the names of the external indices is the *placement* :math:`p` of the contraction. The table
   has a row per :math:`(p, L)` and a column per :math:`R_j`.
+- In the outermost sum of a symmetrized result, a contraction and its images under the symmetrizer are the same value.
+  One placement among the images stands for all, such that their rows are added up; images that would rename an
+  index which both operands have are not used. Without a symmetrizer every
+  placement keeps its own rows.
 - A contraction of a sum of left operands with a sum of terms, added with some weight for each placement, is a table of
   rank one whose columns are products of weights of placements and factors of left operands. Every vector that is
   confined to one placement or to one left operand is such a product. These are found by exact rational elimination in
   the space spanned by the columns, and as many as the rank of the table are chosen, the sparse ones first. With a single
   placement this is the plain rank of the table. Directions that are not confined in either way are not searched for, and
   if the confined ones do not span the columns, the rest is taken placement by placement.
+- Some terms fit more than one cell of a table, such as :math:`t \, (t g)` with either amplitude on the left, so that
+  their coefficient can be divided between the cells. If the columns without such terms span less than the whole table,
+  the shares that make every other column a combination of them are the solution of a linear system. It is solved
+  exactly, what it leaves open stays where it is, and the result is used if it gives fewer contractions. Only the full
+  reduction to the rank of the unambiguous columns is attempted, and not for tables of more than 4096 cells.
 - The table is replaced if this gives fewer contractions than it has. The new sums of terms are factorized like any sum.
   A result takes the rewritten form only if it costs less.
 

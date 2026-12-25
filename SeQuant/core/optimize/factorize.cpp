@@ -154,17 +154,18 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       const std::lock_guard lock(mutex);
       cost_single_term += single_cost.add(alone);
     }
+    if (w.symmetrizer)
+      w.images = detail::images_of((*w.symmetrizer)->as<Tensor>());
     w.best = w.input.clone();
     optimize(*w.best, fused);
-    w.cost = settle(*w.best, {}, prices, search.recombine);
+    w.cost = settle(*w.best, {}, prices, search.recombine, w.images);
 
     const ExprPtr &sum = w.input.expression();
     if (!sum->is<Sum>()) return;
     const IndexSet head = head_indices(w.input);
     const Externals externals(head.begin(), head.end());
-    std::vector<detail::Image> images{{}};
-    if (w.symmetrizer)
-      images = detail::images_of((*w.symmetrizer)->as<Tensor>());
+    std::vector<detail::Image> images = w.images;
+    if (images.empty()) images.push_back({});
     std::vector<Term> terms;
     for (const ExprPtr &summand : sum->as<Sum>().summands()) {
       const std::optional<Variant> flat = flat_term(summand);
@@ -242,7 +243,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
             // its own intermediates are part of what a result costs
             if (j != i) computed[i].insert(hash);
           }
-        work[i].cost = settle(*work[i].best, computed[i], prices, false);
+        work[i].cost = settle(*work[i].best, computed[i], prices, false, {});
       });
     }
 
@@ -276,7 +277,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
           assemble(w, w.level->solve(orders[i], ranking, search.seed,
                                      round ? &known[i] : nullptr, plan));
       const double cost =
-          settle(candidate, computed[i], prices, search.recombine);
+          settle(candidate, computed[i], prices, search.recombine, w.images);
       const std::lock_guard lock(mutex);
       if (cost < w.cost || (cost == w.cost && trial < w.trial)) {
         w.best = std::move(candidate);

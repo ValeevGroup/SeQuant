@@ -39,7 +39,7 @@ std::vector<std::pair<Tensors, std::size_t>> contractions_of(
 
 double settle(ResultExpr &result,
               const std::unordered_set<std::size_t> &computed,
-              const Prices &prices, bool recombine) {
+              const Prices &prices, bool recombine, Images images) {
   const auto cost_of = [&](const ResultExpr &form) {
     SharedCost cost(prices);
     cost.assume(computed);
@@ -49,7 +49,7 @@ double settle(ResultExpr &result,
   if (!recombine) return cost;
   const IndexSet head = head_indices(result);
   auto expr = recombined(result.expression(),
-                         Externals(head.begin(), head.end()), prices);
+                         Externals(head.begin(), head.end()), prices, images);
   if (!expr) return cost;
   ResultExpr other = result;
   other.expression() = std::move(*expr);
@@ -195,7 +195,7 @@ void share(std::deque<Work> &work, std::vector<Profile> &profiles,
           assemble(w, w.level->solve(w.level->orders(&known), proposal.trial,
                                      seed, &known, plan));
       proposal.steps[a] = std::move(plan.taken);
-      settle(*proposal.results[a], computed, prices, recombine);
+      settle(*proposal.results[a], computed, prices, recombine, w.images);
     }
 
     // the cost of the affected results, with the new forms of those in use.
@@ -290,7 +290,7 @@ void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
     Available known(networks, available);
     const Level::Orders orders = w.level->orders(&known);
     Level::Cache cache;
-    double best = settle(*w.best, computed, prices, false);
+    double best = settle(*w.best, computed, prices, false, {});
     bool changed = false;
 
     for (std::size_t b = 0; b < batches_per_visit && moves > 0; ++b) {
@@ -323,7 +323,8 @@ void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
       run_in_parallel(n, [&](std::size_t k) {
         candidates[k] = assemble(w, w.level->solve(orders, trials[k], seed,
                                                    &known, plans[k], &cache));
-        costs[k] = settle(*candidates[k], computed, prices, recombine);
+        costs[k] =
+            settle(*candidates[k], computed, prices, recombine, w.images);
       });
       const std::size_t k = static_cast<std::size_t>(
           std::ranges::min_element(costs) - costs.begin());

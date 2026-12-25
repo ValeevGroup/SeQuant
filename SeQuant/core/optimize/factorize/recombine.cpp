@@ -5,6 +5,7 @@
 #include <SeQuant/core/utility/indices.hpp>
 #include <algorithm>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -358,8 +359,10 @@ class Tables {
   }
 
   /// @returns @p o with its indices renamed to those of @p c, in the way that
-  /// finds most of its terms in the table already
-  static std::optional<Cell> cell(const Orientation &o, const Class &c) {
+  /// finds most of its terms in the table already, placed as the first of its
+  /// @p images
+  static std::optional<Cell> cell(const Orientation &o, const Class &c,
+                                  Images images) {
     // per group of indices: what they are, and in which order they are named
     std::vector<Group> from;
     for (const auto *side : {&o.left_outer, &o.right_outer})
@@ -381,6 +384,8 @@ class Tables {
     IndexSet outside;
     for (const Index &idx : c.frame.named)
       if (!taken.contains(idx)) outside.insert(idx);
+    for (const auto &[_, group] : o.contracted)
+      outside.insert(group.begin(), group.end());
     const auto aside = fusion::fresh_names(own, taken, outside);
     std::size_t namings = 1;
     for (const Group &group : from)
@@ -418,6 +423,8 @@ class Tables {
           result.columns.push_back({expr, std::move(key), term.coefficient});
       }
 
+      fold(result, images);
+
       std::size_t found = c.lefts.find(result.left_key).has_value();
       std::vector<std::size_t> hashes;
       for (const auto &column : result.columns) {
@@ -439,6 +446,39 @@ class Tables {
   }
 
  private:
+  /// Under a symmetrizer a contraction can be placed as any of its images;
+  /// the same one is taken for all, such that they share their rows
+  static void fold(Cell &cell, Images images) {
+    const auto image_of = [](const Index &idx, const auto &map) {
+      const auto it = map.find(idx);
+      return it == map.end() ? idx : it->second;
+    };
+    std::vector<Index> least = cell.placement;
+    const detail::Image *chosen = nullptr;
+    for (const detail::Image &image : images) {
+      // an image that moves an index which both operands have would have to
+      // rename it within them
+      if (!std::ranges::all_of(image.map, [&](const auto &moved) {
+            return moved.first == moved.second ||
+                   std::ranges::find(cell.placement, moved.first) !=
+                       cell.placement.end();
+          }))
+        continue;
+      std::vector<Index> placed;
+      for (const Index &idx : cell.placement)
+        placed.push_back(image_of(idx, image.map));
+      if (std::ranges::lexicographical_compare(placed, least)) {
+        least = std::move(placed);
+        chosen = &image;
+      }
+    }
+    if (!chosen) return;
+    cell.placement = std::move(least);
+    for (auto &[_, to] : cell.back) to = image_of(to, chosen->map);
+    for (auto &column : cell.columns)
+      column.coefficient *= Scalar(chosen->sign);
+  }
+
   static bool next_naming(std::vector<Group> &from) {
     for (auto &group : from)
       if (std::ranges::next_permutation(group).found) return true;
@@ -482,6 +522,19 @@ class Echelon {
     const std::size_t pivot = v.begin()->first;
     rows_.emplace(pivot, std::pair{std::move(v), std::move(own)});
     return true;
+  }
+
+  /// @returns what is left of @p v after removing all pivot entries, which is
+  /// zero exactly if @p v is a combination of the added vectors
+  Vector modulo(Vector v) const {
+    // a row has entries at and after its pivot only, hence one pass
+    for (const auto &[pivot, row] : rows_) {
+      const auto it = v.find(pivot);
+      if (it == v.end()) continue;
+      const Scalar factor = it->second / row.first.begin()->second;
+      add_scaled(v, row.first, -factor);
+    }
+    return v;
   }
 
   std::size_t size() const { return rows_.size(); }
@@ -626,15 +679,187 @@ std::pair<Scalar, ExprPtr> factorized(
   return {Scalar(1), ex<Sum>(sum.begin(), sum.end())};
 }
 
+/// the number of cells of a table beyond which none of its terms is shared out
+constexpr std::size_t max_shared_cells = 4096;
+
+/// @returns whether the product of @p tensors is a valid tensor network with
+/// the open indices @p externals: any other index is in one bra and one ket
+/// slot at most, or in any two if a tensor it is on is symmetric under their
+/// exchange. Rows and columns of a table that do not meet in an entry need not
+/// fit each other.
+bool is_network(const Tensors &tensors, const Externals &externals) {
+  for (const Index &idx : fusion::indices_of(tensors)) {
+    if (externals.contains(idx)) continue;
+    std::size_t bra = 0, ket = 0;
+    bool symmetric = false;
+    for (const ExprPtr &t : tensors) {
+      const auto &tensor = t->as<Tensor>();
+      const auto in =
+          static_cast<std::size_t>(std::ranges::count(tensor.bra(), idx));
+      const auto out =
+          static_cast<std::size_t>(std::ranges::count(tensor.ket(), idx));
+      bra += in;
+      ket += out;
+      symmetric |=
+          in + out > 0 && tensor.braket_symmetry() == BraKetSymmetry::Symm;
+    }
+    if (symmetric ? bra + ket > 2 : bra > 1 || ket > 1) return false;
+  }
+  return true;
+}
+
+/// A combination of entries of a table that has the value zero
+struct Identity {
+  /// rows and columns
+  std::array<std::pair<std::size_t, std::size_t>, 2> cells;
+  std::array<Scalar, 2> factors;
+};
+
+/// @returns the identities among the cells of @p c that involve an entry of
+/// @p columns
+std::vector<Identity> identities_of(const Class &c,
+                                    const std::vector<Vector> &columns,
+                                    const Externals &externals, Images images) {
+  if (c.rows.size() * columns.size() > max_shared_cells) return {};
+  const IndexSet named(c.frame.named.begin(), c.frame.named.end());
+  struct Cells {
+    /// row, column, and the value of the cell in terms of the key
+    std::vector<std::tuple<std::size_t, std::size_t, Scalar>> cells;
+    bool used = false;
+  };
+  Values values;
+  std::vector<Cells> found;
+  for (std::size_t r = 0; r < c.rows.size(); ++r) {
+    const auto [p, l] = c.rows[r];
+    const ExprPtr &left = c.lefts[l].first;
+    for (std::size_t col = 0; col < columns.size(); ++col) {
+      ExprPtr right = c.columns[col].first;
+      if (const auto fresh =
+              fusion::fresh_names(indices_in(right), indices_in(left), named);
+          !fresh.empty())
+        right = transform_expr(right, fresh);
+      Tensors tensors;
+      Scalar scalar = 1;
+      collect_tensors(left, tensors, scalar);
+      collect_tensors(right, tensors, scalar);
+      const ExprPtr term = transform_expr(product_of(tensors), c.back[p]);
+      Tensors placed;
+      Scalar ignored = 1;
+      collect_tensors(term, placed, ignored);
+      if (!is_network(placed, externals)) continue;
+      // the same value for all images, under a symmetrizer
+      Key key = key_of(term, externals);
+      for (const detail::Image &image : images) {
+        if (image.map.empty()) continue;
+        Key other = key_of(transform_expr(term, image.map), externals);
+        if (other.expr->hash_value() < key.expr->hash_value()) {
+          other.factor *= Scalar(image.sign);
+          key = std::move(other);
+        }
+      }
+      if (key.factor == 0) continue;
+      const auto [id, factor] = values.add(key, term, Scalar(1));
+      if (id == found.size()) found.emplace_back();
+      found[id].cells.emplace_back(r, col, scalar * factor);
+      found[id].used |= columns[col].contains(r);
+    }
+  }
+  std::vector<Identity> result;
+  for (const Cells &same : found) {
+    if (!same.used) continue;
+    const auto &[r0, c0, f0] = same.cells.front();
+    for (std::size_t i = 1; i < same.cells.size(); ++i) {
+      const auto &[r, col, f] = same.cells[i];
+      result.push_back({.cells = {{{r0, c0}, {r, col}}},
+                        .factors = {Scalar(1) / f0, Scalar(-1) / f}});
+    }
+  }
+  return result;
+}
+
+/// Moves shares of the terms that fit several cells between them, such that all
+/// columns are combinations of those that have no such term.
+/// @returns the new columns, nothing if there are none or the rank stays
+std::optional<std::vector<Vector>> shared_out(
+    const Class &c, const std::vector<Vector> &columns,
+    const Externals &externals, Images images) {
+  Echelon all;
+  for (const Vector &column : columns) all.add(column);
+  if (all.size() < 2) return std::nullopt;
+  const std::vector<Identity> identities =
+      identities_of(c, columns, externals, images);
+  if (identities.empty()) return std::nullopt;
+
+  std::vector<char> ambiguous(columns.size(), false);
+  for (const Identity &i : identities)
+    for (const auto &[r, col] : i.cells) ambiguous[col] = true;
+  Echelon basis;
+  for (std::size_t col = 0; col < columns.size(); ++col)
+    if (!ambiguous[col]) basis.add(columns[col]);
+  if (basis.size() == 0 || basis.size() >= all.size()) return std::nullopt;
+
+  // the condition that every column is a combination of the basis, which is
+  // linear in the shares moved along the identities: per column and row an
+  // equation in them, its constant at the end
+  const std::size_t n = identities.size();
+  std::map<std::pair<std::size_t, std::size_t>, Vector> equations;
+  for (std::size_t col = 0; col < columns.size(); ++col)
+    for (const auto &[r, value] : basis.modulo(columns[col]))
+      equations[{col, r}].emplace(n, value);
+  for (std::size_t j = 0; j < n; ++j) {
+    std::map<std::size_t, Vector> change;
+    for (const std::size_t k : {0, 1}) {
+      const auto &[r, col] = identities[j].cells[k];
+      add_scaled(change[col], {{r, identities[j].factors[k]}}, Scalar(1));
+    }
+    for (const auto &[col, v] : change)
+      for (const auto &[r, value] : basis.modulo(v))
+        equations[{col, r}].emplace(j, value);
+  }
+  Echelon system;
+  for (auto &[_, equation] : equations) system.add(std::move(equation));
+
+  // what is not determined stays where it is
+  std::vector<Scalar> moved(n, Scalar(0));
+  for (auto it = system.rows().rbegin(); it != system.rows().rend(); ++it) {
+    const auto &[pivot, row] = *it;
+    if (pivot == n) return std::nullopt;  // contradictory
+    Scalar sum = 0;
+    for (const auto &[j, value] : row.first)
+      if (j == n)
+        sum += value;
+      else if (j != pivot)
+        sum += value * moved[j];
+    moved[pivot] = -sum / row.first.begin()->second;
+  }
+
+  std::vector<Vector> result = columns;
+  for (std::size_t j = 0; j < n; ++j) {
+    if (moved[j] == 0) continue;
+    for (const std::size_t k : {0, 1}) {
+      const auto &[r, col] = identities[j].cells[k];
+      add_scaled(result[col], {{r, identities[j].factors[k]}}, moved[j]);
+    }
+  }
+  return result;
+}
+
 /// appends the contractions that replace the summands of @p c to @p result
 /// @returns false if there would not be fewer of them
-bool contract(const Class &c, const Prices &prices,
-              std::vector<ExprPtr> &result) {
+bool contract(const Class &c, const Externals &externals, Images images,
+              const Prices &prices, std::vector<ExprPtr> &result) {
   std::vector<Vector> columns(c.columns.size());
   for (std::size_t r = 0; r < c.entries.size(); ++r)
     for (const auto &[col, value] : c.entries[r])
       if (value != 0) columns[col].emplace(r, value);
-  const std::vector<Vector> found = directions(c, columns);
+  std::vector<Vector> found = directions(c, columns);
+  if (auto other = shared_out(c, columns, externals, images)) {
+    std::vector<Vector> fewer = directions(c, *other);
+    if (fewer.size() < found.size()) {
+      found = std::move(fewer);
+      columns = std::move(*other);
+    }
+  }
   // a table that cancels altogether is left as it is
   if (found.empty() || found.size() >= c.summands.size()) return false;
 
@@ -677,7 +902,7 @@ bool contract(const Class &c, const Prices &prices,
 /// nothing if there are none
 std::optional<std::vector<ExprPtr>> recombine_sum(
     const std::vector<ExprPtr> &sum, const Externals &externals,
-    const Prices &prices) {
+    const Prices &prices, Images images) {
   if (sum.size() < 2) return std::nullopt;
   Tables tables(externals);
 
@@ -694,7 +919,7 @@ std::optional<std::vector<ExprPtr>> recombine_sum(
     }
     if (const auto o = orientation_of(*summand, first ? 1 : 0, externals)) {
       Class &c = tables.class_of(*o);
-      if (const auto cell = Tables::cell(*o, c)) c.add(*cell, s);
+      if (const auto cell = Tables::cell(*o, c, images)) c.add(*cell, s);
     }
   }
   // either operand of the others can be on the left: the one that is there
@@ -713,7 +938,7 @@ std::optional<std::vector<ExprPtr>> recombine_sum(
         continue;
       }
       known = true;
-      auto made = Tables::cell(*o, it->second);
+      auto made = Tables::cell(*o, it->second, images);
       if (!made) continue;
       Cell &cell = *made;
       int score = 0;
@@ -731,14 +956,15 @@ std::optional<std::vector<ExprPtr>> recombine_sum(
       chosen->first->add(chosen->second, s);
     } else if (!known && first) {  // the first summand of a pattern
       Class &c = tables.class_of(*first);
-      if (const auto cell = Tables::cell(*first, c)) c.add(*cell, s);
+      if (const auto cell = Tables::cell(*first, c, images)) c.add(*cell, s);
     }
   }
 
   std::vector<char> replaced(sum.size(), false);
   std::vector<ExprPtr> added;
   for (const auto &[_, c] : tables.classes) {
-    if (c.summands.size() < 2 || !contract(c, prices, added)) continue;
+    if (c.summands.size() < 2 || !contract(c, externals, images, prices, added))
+      continue;
     for (const std::size_t s : c.summands) replaced[s] = true;
   }
   if (std::ranges::none_of(replaced, [](char r) { return r; }))
@@ -755,16 +981,16 @@ std::optional<std::vector<ExprPtr>> recombine_sum(
 
 std::optional<ExprPtr> recombined(const ExprPtr &expr,
                                   const Externals &externals,
-                                  const Prices &prices) {
+                                  const Prices &prices, Images images) {
   if (expr->is<Sum>()) {
     std::vector<ExprPtr> summands;
     bool changed = false;
     for (const ExprPtr &summand : expr->as<Sum>().summands()) {
-      auto inner = recombined(summand, externals, prices);
+      auto inner = recombined(summand, externals, prices, {});
       changed |= inner.has_value();
       summands.push_back(inner ? std::move(*inner) : summand);
     }
-    if (auto outer = recombine_sum(summands, externals, prices)) {
+    if (auto outer = recombine_sum(summands, externals, prices, images)) {
       summands = std::move(*outer);
       changed = true;
     }
@@ -787,7 +1013,7 @@ std::optional<ExprPtr> recombined(const ExprPtr &expr,
           indices_in(g < f ? result->factors()[g] : product.factors()[g]);
       open.insert(others.begin(), others.end());
     }
-    auto inner = recombined(product.factors()[f], open, prices);
+    auto inner = recombined(product.factors()[f], open, prices, {});
     changed |= inner.has_value();
     result->append(1, inner ? std::move(*inner) : product.factors()[f],
                    Product::Flatten::No);
