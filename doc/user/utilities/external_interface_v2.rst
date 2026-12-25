@@ -863,7 +863,7 @@ tensor contractions, chosen so as to minimize the configured :code:`objective`.
      - Chooses the evaluation order of every summand together with the factors it shares with others, for all expressions of an input at once,
        keeping symmetrizers (see :func:`sequant::opt::factorize`). It replaces the optimization of each summand on its own and can not be combined with
        :code:`global`, :code:`replay` or :code:`DenseTimeSpaceBatched`. :code:`true` selects the defaults, otherwise an object with the
-       properties :code:`trials` and :code:`rounds` (the search effort, see :class:`sequant::opt::FactorizationOptions`), :code:`seed`,
+       properties :code:`trials`, :code:`rounds` and :code:`moves` (the search effort, see :class:`sequant::opt::FactorizationOptions`), :code:`seed`,
        :code:`merge_inputs` (factorize several inputs together, as for the :code:`cse` step), :code:`report` (print the costs to stderr) and
        :code:`flops_per_element_access` (as for :code:`global`).
      - false

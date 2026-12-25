@@ -20,6 +20,10 @@ struct FactorizationOptions {
   /// previous one as computed already, which favors the factors that build on
   /// them. The search stops early once a round brings no noticeable gain.
   std::size_t rounds = 6;
+  /// After the rounds, factorizations of single results tried by undoing some
+  /// of the factors taken out and choosing others, judged by the cost of all
+  /// results together. Run time is proportional to it.
+  std::size_t moves = 4000;
   /// Runs with equal seeds give equal results
   std::uint64_t seed = 0;
 };

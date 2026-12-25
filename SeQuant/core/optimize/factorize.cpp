@@ -292,6 +292,24 @@ struct Ranking {
   }
 };
 
+/// A factor taken out of a sum
+struct Step {
+  /// see Level::Candidate::group
+  std::size_t group;
+  /// the trial whose ranking factorized the sum of what was left
+  std::size_t ranking;
+};
+
+/// How to factorize a sum, as far as it is prescribed, and what was done
+struct Plan {
+  /// factors to take first, in this order, as far as they still pay off
+  std::vector<Step> forced = {};
+  /// factors not to take
+  std::vector<std::size_t> banned = {};
+  /// the factors taken
+  std::vector<Step> taken = {};
+};
+
 /// The factorization of one sum
 class Level {
  public:
@@ -345,17 +363,39 @@ class Level {
     num_groups_ = groups.size();
   }
 
+  /// per term and variant
+  using Orders = std::vector<std::vector<Order>>;
+
+  /// The factors formed already, for solve() calls that have the same orders
+  struct Cache {
+    std::mutex mutex;
+    /// by the ranking and the members of the group
+    std::map<std::vector<std::size_t>, ExprPtr> products;
+  };
+
+  /// @returns the cheapest orders, given what @p available has
+  Orders orders(Available *available) const {
+    Orders result(terms_.size());
+    for (std::size_t t = 0; t < terms_.size(); ++t)
+      for (std::size_t v = 0; v < terms_[t].size(); ++v)
+        result[t].emplace_back(shapes_[t][v], terms_[t][v].tensors, prices_,
+                               available);
+    return result;
+  }
+
+  /// @param orders see orders()
+  /// @param trial the trial whose ranking chooses the factors beyond those
+  /// prescribed by @p plan
   /// @returns the summands of the factorized sum
-  std::vector<ExprPtr> solve(const Ranking &ranking,
-                             Available *available) const {
+  std::vector<ExprPtr> solve(const Orders &orders, std::size_t trial,
+                             std::uint64_t seed, Available *available,
+                             Plan &plan, Cache *cache = nullptr) const {
+    const Ranking ranking = Ranking::of(trial, seed);
     const std::size_t n_terms = terms_.size();
-    std::vector<std::vector<Order>> orders(n_terms);
     std::vector<double> alone(n_terms);
     std::vector<std::size_t> best(n_terms, 0);
     for (std::size_t t = 0; t < n_terms; ++t)
       for (std::size_t v = 0; v < terms_[t].size(); ++v) {
-        orders[t].emplace_back(shapes_[t][v], terms_[t][v].tensors, prices_,
-                               available);
         const double c = orders[t][v].cost.back();
         if (v == 0 || c < alone[t]) alone[t] = c, best[t] = v;
       }
@@ -418,21 +458,34 @@ class Level {
     }
 
     std::vector<ExprPtr> result;
-    while (!queue.empty()) {
-      const auto [priority, g] = queue.top();
-      queue.pop();
-      const double now = gain(groups[g]);
-      if (!(now > 0)) continue;
-      if (now * weight[g] < priority * (1 - 1e-12)) {
-        queue.push({now * weight[g], g});
-        continue;
-      }
+    std::vector<char> closed(groups.size(), false);
+    const auto take = [&](std::size_t g, std::size_t nested) {
       std::vector<const Candidate *> members;
       for (const Member &m : groups[g].members)
         if (!used[m.candidate->term]) members.push_back(m.candidate);
       for (const Candidate *m : members) used[m->term] = true;
-      if (ExprPtr product = take_out(members, orders, ranking, available))
-        result.push_back(std::move(product));
+      ExprPtr product = cached(cache, members, nested, [&] {
+        return take_out(members, orders, nested, seed, available);
+      });
+      if (product) result.push_back(std::move(product));
+      closed[g] = true;
+      plan.taken.push_back({g, nested});
+    };
+    for (const std::size_t g : plan.banned)
+      if (g < closed.size()) closed[g] = true;
+    for (const Step &step : plan.forced)
+      if (!closed[step.group] && gain(groups[step.group]) > 0)
+        take(step.group, step.ranking);
+    while (!queue.empty()) {
+      const auto [priority, g] = queue.top();
+      queue.pop();
+      const double now = gain(groups[g]);
+      if (closed[g] || !(now > 0)) continue;
+      if (now * weight[g] < priority * (1 - 1e-12)) {
+        queue.push({now * weight[g], g});
+        continue;
+      }
+      take(g, trial);
     }
 
     for (std::size_t t = 0; t < n_terms; ++t) {
@@ -470,6 +523,28 @@ class Level {
     /// the open indices of the factor, in canonical order
     container::svector<std::uint8_t> slots;
   };
+
+  /// @returns a copy of what @p form returns for these arguments
+  template <typename Form>
+  ExprPtr cached(Cache *cache, const std::vector<const Candidate *> &members,
+                 std::size_t trial, const Form &form) const {
+    if (!cache) return form();
+    std::vector<std::size_t> key{trial};
+    for (const Candidate *m : members)
+      key.push_back(static_cast<std::size_t>(m - candidates_.data()));
+    {
+      const std::lock_guard lock(cache->mutex);
+      if (const auto it = cache->products.find(key);
+          it != cache->products.end())
+        return it->second ? it->second->clone() : nullptr;
+    }
+    // equal keys give equal results, hence a race only repeats work
+    ExprPtr product = form();
+    const std::lock_guard lock(cache->mutex);
+    cache->products.emplace(std::move(key),
+                            product ? product->clone() : nullptr);
+    return product;
+  }
 
   /// @returns the open indices of the factor of @p c, in canonical order
   container::svector<Index> slot_indices(const Candidate &c) const {
@@ -509,8 +584,8 @@ class Level {
   /// @returns the factor of @p members times the factorized sum of what is
   /// left of them, or null if that sum vanishes
   ExprPtr take_out(const std::vector<const Candidate *> &members,
-                   const std::vector<std::vector<Order>> &orders,
-                   const Ranking &ranking, Available *available) const {
+                   const Orders &orders, std::size_t trial, std::uint64_t seed,
+                   Available *available) const {
     const Candidate &first = *members.front();
     const Tensors &tensors = terms_[first.term][first.variant].tensors;
     const Order &order = orders[first.term][first.variant];
@@ -589,9 +664,11 @@ class Level {
     }
     if (terms.empty()) return nullptr;
 
-    std::vector<ExprPtr> sum = Level(std::move(terms), std::move(externals),
-                                     std::move(forbidden), prices_)
-                                   .solve(ranking, available);
+    const Level inner(std::move(terms), std::move(externals),
+                      std::move(forbidden), prices_);
+    Plan unprescribed;
+    std::vector<ExprPtr> sum = inner.solve(inner.orders(available), trial, seed,
+                                           available, unprescribed);
     auto product = std::make_shared<Product>();
     product->append(1, order.expr(tensors, first.factor), Product::Flatten::No);
     if (sum.size() == 1) {
@@ -799,11 +876,173 @@ struct Work {
   std::vector<ExprPtr> others = {};
   /// the best found so far, without the symmetrizer
   std::optional<ResultExpr> best = {};
+  /// the factors that the best takes out of the sum, empty if it is not a
+  /// factorization of level
+  std::vector<Step> steps = {};
   /// what the best costs on top of the intermediates of other results
   double cost = 0;
   /// the trial that found it, to break ties
   std::size_t trial = 0;
 };
+
+/// @returns the result of @p w with @p summands as its factorization
+ResultExpr assemble(const Work &w, std::vector<ExprPtr> summands) {
+  for (const ExprPtr &other : w.others) summands.push_back(other->clone());
+  ResultExpr result = w.input.clone();
+  result.expression() = summands.empty() ? ex<Constant>(0)
+                        : summands.size() == 1
+                            ? summands.front()
+                            : ex<Sum>(summands.begin(), summands.end());
+  return result;
+}
+
+/// @returns the binary contractions of tensors in @p result whose value has at
+/// least @p threshold elements, with the hashes of their values
+std::vector<std::pair<Tensors, std::size_t>> contractions_of(
+    const ResultExpr &result, double threshold, const Prices &prices) {
+  std::vector<std::pair<Tensors, std::size_t>> found;
+  if (is_trivial(result)) return found;
+  tree_of(result).visit(
+      [&](const Node &node) {
+        if (node.leaf() || node->op_type() != EvalOp::Product ||
+            !node.left().leaf() || !node.right().leaf() ||
+            !node.left()->is_tensor() || !node.right()->is_tensor())
+          return;
+        Tensors operands{node.left()->expr()->clone(),
+                         node.right()->expr()->clone()};
+        if (prices.volume(fusion::indices_of(operands)) < threshold) return;
+        found.emplace_back(std::move(operands), hash::value(*node));
+      },
+      TreeTraversal::PreOrder);
+  return found;
+}
+
+/// What the search of one result needs to know about another
+struct Profile {
+  /// the hashes of all values it computes
+  std::vector<std::size_t> values = {};
+  /// its expensive binary contractions
+  std::vector<Tensors> expensive = {};
+  /// its cost on its own
+  double cost = 0;
+};
+
+Profile profile_of(const ResultExpr &result, double threshold,
+                   const Prices &prices) {
+  Profile profile;
+  if (is_trivial(result)) return profile;
+  const Node tree = tree_of(result);
+  tree.visit(
+      [&](const Node &node) {
+        if (!node.leaf()) profile.values.push_back(hash::value(*node));
+      },
+      TreeTraversal::PreOrder);
+  for (auto &[operands, _] : contractions_of(result, threshold, prices))
+    profile.expensive.push_back(std::move(operands));
+  profile.cost = SharedCost(prices).add(tree);
+  return profile;
+}
+
+/// Improves the best of the results by undoing some of the factors taken out of
+/// one of them and choosing others. A change is kept if the cost of all results
+/// together does not grow.
+///
+/// This is a large neighborhood search (P. Shaw, CP 1998,
+/// doi:10.1007/3-540-49481-2_30; S. Ropke, D. Pisinger, Transp. Sci. 40, 455
+/// (2006), doi:10.1287/trsc.1050.0135).
+///
+/// @param moves the number of factorizations to try
+/// @param threshold see contractions_of()
+void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
+             double threshold, const Prices &prices) {
+  /// tried at once; fixed, such that results do not depend on the threads
+  constexpr std::size_t batch = 32;
+  /// batches spent on a result before another one is picked
+  constexpr std::size_t batches_per_visit = 4;
+
+  std::vector<Profile> profiles(work.size());
+  run_in_parallel(work.size(), [&](std::size_t i) {
+    profiles[i] = profile_of(*work[i].best, threshold, prices);
+  });
+
+  std::mt19937_64 rng(seed + 1);
+  // the rankings of the rounds are not tried again
+  std::size_t trial = 1'000'000;
+  while (moves > 0) {
+    // results are picked in proportion to what they cost
+    std::vector<double> weights;
+    for (std::size_t i = 0; i < work.size(); ++i)
+      weights.push_back(work[i].level ? profiles[i].cost : 0);
+    if (std::ranges::none_of(weights, [](double w) { return w > 0; })) return;
+    const std::size_t i = std::discrete_distribution<std::size_t>(
+        weights.begin(), weights.end())(rng);
+    Work &w = work[i];
+
+    std::unordered_set<std::size_t> computed;
+    std::vector<Tensors> available;
+    for (std::size_t j = 0; j < work.size(); ++j) {
+      if (j == i) continue;
+      computed.insert(profiles[j].values.begin(), profiles[j].values.end());
+      for (const Tensors &t : profiles[j].expensive) available.push_back(t);
+    }
+    // the cost that the others do not cover, which is what a change of this
+    // result changes in the cost of all of them
+    const auto cost_of = [&](const ResultExpr &result) {
+      SharedCost cost(prices);
+      cost.assume(computed);
+      return cost.add(result);
+    };
+    Available known(available);
+    const Level::Orders orders = w.level->orders(&known);
+    Level::Cache cache;
+    double best = cost_of(*w.best);
+    bool changed = false;
+
+    for (std::size_t b = 0; b < batches_per_visit && moves > 0; ++b) {
+      const std::size_t n = std::min(batch, moves);
+      moves -= n;
+      std::vector<Plan> plans(n);
+      std::vector<std::size_t> trials(n);
+      for (std::size_t k = 0; k < n; ++k) {
+        trials[k] = trial++;
+        const std::vector<Step> &steps = w.steps;
+        // some start from scratch, which finds what lies far from the best
+        if (steps.empty() || rng() % 8 == 0) continue;
+        std::vector<char> drop(steps.size(), false);
+        const std::size_t count =
+            1 + rng() % std::min(steps.size(), 1 + steps.size() / 4);
+        // a run of consecutive choices or scattered ones
+        const bool run = rng() % 2;
+        const std::size_t at = rng() % steps.size();
+        for (std::size_t d = 0; d < count; ++d)
+          drop[run ? (at + d) % steps.size() : rng() % steps.size()] = true;
+        for (std::size_t s = 0; s < steps.size(); ++s) {
+          if (!drop[s])
+            plans[k].forced.push_back(steps[s]);
+          else if (rng() % 2)
+            plans[k].banned.push_back(steps[s].group);
+        }
+      }
+      std::vector<std::optional<ResultExpr>> candidates(n);
+      std::vector<double> costs(n);
+      run_in_parallel(n, [&](std::size_t k) {
+        candidates[k] = assemble(w, w.level->solve(orders, trials[k], seed,
+                                                   &known, plans[k], &cache));
+        costs[k] = cost_of(*candidates[k]);
+      });
+      const std::size_t k = static_cast<std::size_t>(
+          std::ranges::min_element(costs) - costs.begin());
+      // equally good ones are accepted to move on from where the search is
+      if (costs[k] <= best) {
+        best = costs[k];
+        w.best = std::move(candidates[k]);
+        w.steps = std::move(plans[k].taken);
+        changed = true;
+      }
+    }
+    if (changed) profiles[i] = profile_of(*w.best, threshold, prices);
+  }
+}
 
 }  // namespace
 
@@ -903,6 +1142,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
   // same round, hence the best state of all results is remembered
   double best_total = 0;
   std::vector<ResultExpr> snapshot;
+  std::vector<std::vector<Step>> snapshot_steps;
   /// @returns whether the current results are noticeably better than any
   /// before
   const auto remember = [&] {
@@ -913,7 +1153,11 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
     const bool noticeably = cost < best_total * (1 - 1e-3);
     best_total = cost;
     snapshot.clear();
-    for (const Work &w : work) snapshot.push_back(*w.best);
+    snapshot_steps.clear();
+    for (const Work &w : work) {
+      snapshot.push_back(*w.best);
+      snapshot_steps.push_back(w.steps);
+    }
     return noticeably;
   };
   remember();
@@ -932,21 +1176,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       std::vector<std::vector<std::pair<Tensors, std::size_t>>> expensive(
           work.size());
       run_in_parallel(work.size(), [&](std::size_t i) {
-        if (is_trivial(*work[i].best)) return;
-        tree_of(*work[i].best)
-            .visit(
-                [&](const Node &node) {
-                  if (node.leaf() || node->op_type() != EvalOp::Product ||
-                      !node.left().leaf() || !node.right().leaf() ||
-                      !node.left()->is_tensor() || !node.right()->is_tensor())
-                    return;
-                  const Tensors operands{node.left()->expr()->clone(),
-                                         node.right()->expr()->clone()};
-                  if (prices.volume(fusion::indices_of(operands)) < threshold)
-                    return;
-                  expensive[i].emplace_back(operands, hash::value(*node));
-                },
-                TreeTraversal::PreOrder);
+        expensive[i] = contractions_of(*work[i].best, threshold, prices);
       });
       run_in_parallel(work.size(), [&](std::size_t i) {
         for (std::size_t j = 0; j < work.size(); ++j)
@@ -960,6 +1190,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
     }
 
     std::deque<Available> known;
+    std::vector<Level::Orders> orders(work.size());
     std::vector<std::pair<std::size_t, std::size_t>> jobs;
     for (std::size_t i = 0; i < work.size(); ++i) {
       known.emplace_back(available[i]);
@@ -967,6 +1198,10 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       for (std::size_t t = 0; t < search.trials; ++t)
         jobs.emplace_back(round * search.trials + t, i);
     }
+    run_in_parallel(work.size(), [&](std::size_t i) {
+      if (work[i].level && search.trials > 0)
+        orders[i] = work[i].level->orders(round ? &known[i] : nullptr);
+    });
     // the large results first, for a better balance of the threads
     std::ranges::stable_sort(jobs, {}, [&work](const auto &job) {
       return -static_cast<std::ptrdiff_t>(
@@ -979,23 +1214,30 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       std::size_t ranking = trial % search.trials;
       if (ranking > 1) ranking += (trial / search.trials) * 7919;
       Work &w = work[i];
-      std::vector<ExprPtr> summands = w.level->solve(
-          Ranking::of(ranking, search.seed), round ? &known[i] : nullptr);
-      for (const ExprPtr &other : w.others) summands.push_back(other->clone());
-      ResultExpr candidate = w.input.clone();
-      candidate.expression() = summands.empty() ? ex<Constant>(0)
-                               : summands.size() == 1
-                                   ? summands.front()
-                                   : ex<Sum>(summands.begin(), summands.end());
+      Plan plan;
+      ResultExpr candidate =
+          assemble(w, w.level->solve(orders[i], ranking, search.seed,
+                                     round ? &known[i] : nullptr, plan));
       const double cost = cost_of(candidate, computed[i]);
       const std::lock_guard lock(mutex);
       if (cost < w.cost || (cost == w.cost && trial < w.trial)) {
         w.best = std::move(candidate);
+        w.steps = std::move(plan.taken);
         w.cost = cost;
         w.trial = trial;
       }
     });
     if (!remember() && round > 0) break;
+  }
+
+  if (search.moves > 0) {
+    for (std::size_t i = 0; i < work.size(); ++i) {
+      work[i].best = snapshot[i];
+      work[i].steps = std::move(snapshot_steps[i]);
+    }
+    const double threshold = 1e-4 * best_total;
+    improve(work, search.moves, search.seed, threshold, prices);
+    remember();
   }
 
   std::vector<ResultExpr> out;

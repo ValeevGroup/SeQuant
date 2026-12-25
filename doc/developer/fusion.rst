@@ -264,6 +264,14 @@ factors and contraction orders that build on them attractive. A round may make a
 one counted on, hence the best set of all results seen between rounds is returned, starting with that of
 :func:`sequant::opt::fuse` after single-term optimization.
 
+Last, single results are improved by a large neighborhood search (P. Shaw, CP 1998,
+`doi:10.1007/3-540-49481-2_30 <https://doi.org/10.1007/3-540-49481-2_30>`_; S. Ropke, D. Pisinger, *Transp. Sci.*
+**40** (4), 455 (2006), `doi:10.1287/trsc.1050.0135 <https://doi.org/10.1287/trsc.1050.0135>`_). A move keeps most of
+the factors that a result takes out of its sum, forbids some of the others and lets the greedy choice complete it, or
+starts from scratch. It is accepted if the values that no other result computes do not get more expensive, which is the
+change in the cost of all results together. Unlike the rounds, this judges a factor by everything it leads to, including
+what can be shared. Moves are tried in batches of fixed size, hence results do not depend on the number of threads.
+
 The work per term grows as :math:`3^n` with its number of tensors :math:`n`, terms with more than ten tensors are left
 out. The candidates and the open indices of all subsets are kept for all trials; they dominate the memory use.
 
