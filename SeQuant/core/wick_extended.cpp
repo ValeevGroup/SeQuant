@@ -48,18 +48,6 @@ namespace {
 
 using Blocks = container::svector<container::svector<std::size_t>>;
 
-/// @return a factory of indices whose labels differ from those of every index
-/// of @p expr; Index::make_tmp_index does not guarantee that, since the
-/// dummies named by reduction and canonicalization come from IndexFactory
-/// objects that count from the same ordinal
-IndexFactory fresh_index_factory(const Expr &expr) {
-  container::set<std::wstring> labels;
-  for (const auto &idx : get_used_indices(expr)) labels.emplace(idx.label());
-  return IndexFactory([labels = std::move(labels)](const Index &idx) {
-    return !labels.contains(std::wstring(idx.label()));
-  });
-}
-
 /// the core (R minus U), active (R ∩ U) and virtual (U minus R) parts of
 /// the space, where R is the reference-occupied and U the vacuum-unoccupied
 /// space
@@ -242,7 +230,7 @@ template <Statistics S>
 container::svector<ExprPtr> separate_shared_indices(Expr &term) {
   container::svector<ExprPtr> deltas;
   container::set<Index> seen;
-  auto idxfac = fresh_index_factory(term);
+  IndexFactory idxfac(unused_label_validator(term));
   auto separate = [&](NormalOperator<S> &nop) {
     container::svector<Op<S>> ops;
     bool renamed = false;
@@ -447,7 +435,7 @@ container::svector<std::shared_ptr<Product>> split_mixed_spaces(
   // the factors of the prefactor come first
   const std::size_t num_input_factors =
       ex<Product>(ExprPtrList{prefactor})->as<Product>().factors().size();
-  auto idxfac = fresh_index_factory(*product);
+  IndexFactory idxfac(unused_label_validator(*product));
   auto is_density = [](const ExprPtr &f) {
     if (!f->is<Tensor>()) return false;
     const auto &t = f->as<Tensor>();
@@ -992,7 +980,7 @@ void pin_symmetrizer_bases(ExprPtr &expr) {
     container::map<Index, Index> replacements;
     // the variance that the slots summed with a new index take
     container::map<Index, SlotVariance> variances;
-    auto idxfac = detail::fresh_index_factory(*term);
+    IndexFactory idxfac(unused_label_validator(*term));
     for (const auto &[idx, type] : held) {
       const Pin &pin = pins.at(idx.space());
       if (idx.basis().has_basis_instance() || !pin.basis) continue;
