@@ -24,6 +24,8 @@
 #include <optional>
 #include <queue>
 #include <random>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -88,71 +90,103 @@ Tensors pick(const Tensors &tensors, Subset m) {
   return result;
 }
 
+/// @returns the indices that occur once among the tensors in @p m
+IndexSet lone_indices(const Tensors &tensors, Subset m) {
+  container::map<Index, std::size_t> uses;
+  for (const ExprPtr &x : pick(tensors, m))
+    for (const Index &idx : fusion::indices_of(Tensors{x})) ++uses[idx];
+  IndexSet result;
+  for (const auto &[idx, n] : uses)
+    if (n == 1) result.insert(idx);
+  return result;
+}
+
+/// @returns what identifies the product of the tensors in @p m, which leaves
+/// @p open open, up to the names of all its indices, if it has an identity
+std::optional<std::size_t> network_id(fusion::ValueTable &values,
+                                      const Tensors &tensors, Subset m,
+                                      const IndexSet &open) {
+  fusion::IndexColors colors;
+  for (const Index &idx : open) colors.emplace(idx, 1);
+  const auto node = node_of(tensors, m);
+  try {
+    return values.value(*node, *node, colors).id;
+  } catch (const Exception &) {
+    return std::nullopt;
+  }
+}
+
+/// a hash of the labels and index spaces of the tensors in @p m
+std::size_t shape_hash(const Tensors &tensors, Subset m) {
+  std::size_t result = 0;
+  for (std::size_t t = 0; t < tensors.size(); ++t) {
+    if (!(m >> t & 1)) continue;
+    const auto &tensor = tensors[t]->as<Tensor>();
+    std::size_t one = std::hash<std::wstring_view>{}(tensor.label());
+    // independent of the order of the slots, which symmetries may change
+    for (const Index &idx : tensor.braketaux())
+      if (idx.nonnull())
+        one += std::hash<std::wstring_view>{}(idx.space().base_key()) * 31;
+    // independent of the order of the tensors
+    result += one * 0x9e3779b97f4a7c15ULL;
+  }
+  return result;
+}
+
+/// A product that is computed, identified once for all its uses
+struct Computed {
+  /// see network_id()
+  std::size_t id;
+  /// see shape_hash()
+  std::size_t shape;
+};
+
+/// Identities of products that are shared by all who ask. Thread safe.
+class Networks {
+ public:
+  std::optional<std::size_t> id(const Tensors &tensors, Subset m,
+                                const IndexSet &open) {
+    const std::lock_guard lock(mutex_);
+    return network_id(values_, tensors, m, open);
+  }
+
+  std::optional<Computed> computed(const Tensors &product) {
+    if (product.size() > max_tensors) return std::nullopt;
+    const Subset all = (Subset{1} << product.size()) - 1;
+    const auto i = id(product, all, lone_indices(product, all));
+    if (!i) return std::nullopt;
+    return Computed{.id = *i, .shape = shape_hash(product, all)};
+  }
+
+ private:
+  std::mutex mutex_;
+  fusion::ValueTable values_;
+};
+
 /// The values that are computed already. Thread safe.
 class Available {
  public:
-  /// @param products tensor networks that are computed
-  explicit Available(const std::vector<Tensors> &products) {
-    for (const Tensors &t : products) {
-      if (t.size() > max_tensors) continue;
-      container::map<Index, std::size_t> uses;
-      for (const ExprPtr &x : t)
-        for (const Index &idx : fusion::indices_of(Tensors{x})) ++uses[idx];
-      IndexSet open;
-      for (const auto &[idx, n] : uses)
-        if (n == 1) open.insert(idx);
-      if (auto id = this->id(t, (Subset{1} << t.size()) - 1, open)) {
-        ids_.insert(*id);
-        shapes_.insert(shape(t, (Subset{1} << t.size()) - 1));
-      }
+  Available(Networks &networks, const std::vector<Computed> &products)
+      : networks_(networks) {
+    for (const Computed &c : products) {
+      ids_.insert(c.id);
+      shapes_.insert(c.shape);
     }
   }
 
   template <typename Shape>
-  bool contains(const Shape &shape_of, const Tensors &tensors, Subset m) {
+  bool contains(const Shape &shape, const Tensors &tensors, Subset m) const {
     // canonicalizing is expensive and serialized, most products can be ruled
     // out by the tensors they are made of
-    if (!shapes_.contains(shape(tensors, m))) return false;
-    const auto id = this->id(tensors, m, shape_of.open_indices(m));
+    if (!shapes_.contains(shape_hash(tensors, m))) return false;
+    const auto id = networks_.id(tensors, m, shape.open_indices(m));
     return id && ids_.contains(*id);
   }
 
  private:
-  /// identifies a product up to the names of all its indices
-  std::optional<std::size_t> id(const Tensors &tensors, Subset m,
-                                const IndexSet &open) {
-    fusion::IndexColors colors;
-    for (const Index &idx : open) colors.emplace(idx, 1);
-    const auto node = node_of(tensors, m);
-    const std::lock_guard lock(mutex_);
-    try {
-      return values_.value(*node, *node, colors).id;
-    } catch (const Exception &) {
-      return std::nullopt;
-    }
-  }
-
-  std::mutex mutex_;
-  fusion::ValueTable values_;
+  Networks &networks_;
   std::unordered_set<std::size_t> ids_;
   std::unordered_set<std::size_t> shapes_;
-
-  /// a hash of the labels and index spaces of the tensors in @p m
-  static std::size_t shape(const Tensors &tensors, Subset m) {
-    std::size_t result = 0;
-    for (std::size_t t = 0; t < tensors.size(); ++t) {
-      if (!(m >> t & 1)) continue;
-      const auto &tensor = tensors[t]->as<Tensor>();
-      std::size_t one = std::hash<std::wstring_view>{}(tensor.label());
-      // independent of the order of the slots, which symmetries may change
-      for (const Index &idx : tensor.braketaux())
-        if (idx.nonnull())
-          one += std::hash<std::wstring_view>{}(idx.space().base_key()) * 31;
-      // independent of the order of the tensors
-      result += one * 0x9e3779b97f4a7c15ULL;
-    }
-    return result;
-  }
 };
 
 /// Which indices every part of a product leaves open
@@ -298,11 +332,15 @@ struct Step {
   std::size_t group;
   /// the trial whose ranking factorized the sum of what was left
   std::size_t ranking;
+  /// taken for what other sums get out of it, hence it need not pay off for
+  /// this one alone
+  bool shared = false;
 };
 
 /// How to factorize a sum, as far as it is prescribed, and what was done
 struct Plan {
-  /// factors to take first, in this order, as far as they still pay off
+  /// factors to take first, in this order, as far as two terms have them and,
+  /// unless shared, they still pay off
   std::vector<Step> forced = {};
   /// factors not to take
   std::vector<std::size_t> banned = {};
@@ -361,6 +399,40 @@ class Level {
       }
     }
     num_groups_ = groups.size();
+  }
+
+  /// A product of some of the tensors of a term
+  struct Part {
+    std::size_t term;
+    Tensors tensors;
+    /// see network_id()
+    std::size_t id;
+  };
+
+  /// What taking out the factors of a group leaves over
+  struct Rest {
+    std::size_t group;
+    std::size_t id;
+  };
+
+  /// appends to @p parts the products within the terms, and to @p rests what
+  /// the factors leave of them
+  void networks(fusion::ValueTable &values, std::vector<Part> &parts,
+                std::vector<Rest> &rests) const {
+    std::map<std::tuple<std::size_t, std::size_t, Subset>, std::size_t> ids;
+    for (const Candidate &c : candidates_) {
+      const Tensors &tensors = terms_[c.term][c.variant].tensors;
+      const Subset rest = ((Subset{1} << tensors.size()) - 1) ^ c.factor;
+      const auto [it, inserted] = ids.try_emplace({c.term, c.variant, rest}, 0);
+      if (inserted) {
+        const auto id =
+            network_id(values, tensors, rest, lone_indices(tensors, rest));
+        it->second = id ? *id + 1 : 0;
+        if (id && std::popcount(rest) > 1)
+          parts.push_back({c.term, pick(tensors, rest), *id});
+      }
+      if (it->second) rests.push_back({c.group, it->second - 1});
+    }
   }
 
   /// per term and variant
@@ -459,7 +531,7 @@ class Level {
 
     std::vector<ExprPtr> result;
     std::vector<char> closed(groups.size(), false);
-    const auto take = [&](std::size_t g, std::size_t nested) {
+    const auto take = [&](std::size_t g, std::size_t nested, bool shared) {
       std::vector<const Candidate *> members;
       for (const Member &m : groups[g].members)
         if (!used[m.candidate->term]) members.push_back(m.candidate);
@@ -469,13 +541,21 @@ class Level {
       });
       if (product) result.push_back(std::move(product));
       closed[g] = true;
-      plan.taken.push_back({g, nested});
+      plan.taken.push_back({g, nested, shared});
     };
     for (const std::size_t g : plan.banned)
       if (g < closed.size()) closed[g] = true;
-    for (const Step &step : plan.forced)
-      if (!closed[step.group] && gain(groups[step.group]) > 0)
-        take(step.group, step.ranking);
+    for (const Step &step : plan.forced) {
+      if (closed[step.group]) continue;
+      const Group &group = groups[step.group];
+      const bool wanted =
+          step.shared ? std::ranges::count_if(group.members,
+                                              [&](const Member &m) {
+                                                return !used[m.candidate->term];
+                                              }) > 1
+                      : gain(group) > 0;
+      if (wanted) take(step.group, step.ranking, step.shared);
+    }
     while (!queue.empty()) {
       const auto [priority, g] = queue.top();
       queue.pop();
@@ -485,7 +565,7 @@ class Level {
         queue.push({now * weight[g], g});
         continue;
       }
-      take(g, trial);
+      take(g, trial, false);
     }
 
     for (std::size_t t = 0; t < n_terms; ++t) {
@@ -935,25 +1015,237 @@ std::vector<std::pair<Tensors, std::size_t>> contractions_of(
 
 /// What the search of one result needs to know about another
 struct Profile {
+  /// of the result; building it modifies the expression, hence it can not be
+  /// done by several threads
+  std::optional<Node> tree = {};
   /// the hashes of the values it is charged for, see SharedCost::values()
   std::vector<std::size_t> values = {};
   /// its expensive binary contractions
-  std::vector<Tensors> expensive = {};
+  std::vector<Computed> expensive = {};
   /// its cost on its own
   double cost = 0;
 };
 
 Profile profile_of(const ResultExpr &result, double threshold,
-                   const Prices &prices) {
+                   const Prices &prices, Networks &networks) {
   Profile profile;
   if (is_trivial(result)) return profile;
-  const Node tree = tree_of(result);
-  for (auto &[operands, _] : contractions_of(result, threshold, prices))
-    profile.expensive.push_back(std::move(operands));
+  profile.tree.emplace(tree_of(result));
+  for (const auto &[operands, _] : contractions_of(result, threshold, prices))
+    if (const auto c = networks.computed(operands))
+      profile.expensive.push_back(*c);
   SharedCost cost(prices);
-  profile.cost = cost.add(tree);
+  profile.cost = cost.add(*profile.tree);
   profile.values.assign(cost.values().begin(), cost.values().end());
   return profile;
+}
+
+/// The values that results could share, found by what their sums have in common
+class Targets {
+ public:
+  /// a group of factors of the sum of a result, see Level::Candidate::group
+  using Group = std::pair<std::size_t, std::size_t>;
+
+  /// A change of several results at once
+  struct Target {
+    std::vector<std::size_t> results;
+    /// the groups to take out of them, for a shared sum
+    std::vector<Group> groups;
+    /// the product to take as computed, for a shared product
+    std::optional<Computed> product;
+  };
+
+  /// results that are affected by one target at most
+  static constexpr std::size_t max_results = 16;
+
+  Targets(const std::deque<Work> &work, Networks &networks) {
+    fusion::ValueTable values;
+    std::unordered_map<std::size_t, std::size_t> products;
+    for (std::size_t i = 0; i < work.size(); ++i) {
+      if (!work[i].level) continue;
+      std::vector<Level::Part> parts;
+      std::vector<Level::Rest> rests;
+      work[i].level->networks(values, parts, rests);
+      for (Level::Part &part : parts) {
+        const auto [it, inserted] =
+            products.try_emplace(part.id, products_.size());
+        if (inserted) products_.push_back({.tensors = std::move(part.tensors)});
+        SharedProduct &product = products_[it->second];
+        ++product.uses;
+        if (product.results.empty() || product.results.back() != i)
+          product.results.push_back(i);
+      }
+      std::map<std::size_t, std::set<std::size_t>> left;
+      for (const Level::Rest &rest : rests) left[rest.group].insert(rest.id);
+      for (const auto &[group, ids] : left) {
+        if (ids.size() < 2) continue;
+        for (const std::size_t id : ids) by_rest_[id].push_back({i, group});
+        groups_.push_back({{i, group}, {ids.begin(), ids.end()}});
+      }
+    }
+    std::erase_if(products_, [](const SharedProduct &p) { return p.uses < 2; });
+    for (SharedProduct &p : products_) {
+      p.computed = networks.computed(p.tensors);
+      p.tensors = {};
+    }
+  }
+
+  /// @returns a target picked at random, or nothing if none was found
+  std::optional<Target> pick(std::mt19937_64 &rng) const {
+    constexpr std::size_t attempts = 32;
+    if (!products_.empty() && (groups_.empty() || rng() % 2)) {
+      const SharedProduct &product = products_[rng() % products_.size()];
+      Target target{.results = product.results,
+                    .groups = {},
+                    .product = product.computed};
+      if (target.results.size() > max_results) {
+        std::ranges::shuffle(target.results, rng);
+        target.results.resize(max_results);
+      }
+      return target;
+    }
+    for (std::size_t a = 0; a < attempts && !groups_.empty(); ++a) {
+      const auto &[group, ids] = groups_[rng() % groups_.size()];
+      const std::size_t first = rng() % ids.size();
+      const std::size_t second =
+          (first + 1 + rng() % (ids.size() - 1)) % ids.size();
+      const std::vector<Group> &x = by_rest_.at(ids[first]);
+      const std::vector<Group> &y = by_rest_.at(ids[second]);
+      Target target;
+      std::ranges::set_intersection(x, y, std::back_inserter(target.groups));
+      if (target.groups.size() < 2) continue;
+      std::ranges::shuffle(target.groups, rng);
+      if (target.groups.size() > max_results) target.groups.resize(max_results);
+      for (const Group &g : target.groups)
+        if (std::ranges::find(target.results, g.first) == target.results.end())
+          target.results.push_back(g.first);
+      return target;
+    }
+    return std::nullopt;
+  }
+
+ private:
+  struct SharedProduct {
+    Tensors tensors;
+    std::optional<Computed> computed = {};
+    std::size_t uses = 0;
+    std::vector<std::size_t> results = {};
+  };
+
+  std::vector<SharedProduct> products_;
+  std::vector<std::pair<Group, std::vector<std::size_t>>> groups_;
+  /// the groups that leave a network over, in ascending order
+  std::unordered_map<std::size_t, std::vector<Group>> by_rest_;
+};
+
+/// Changes several results at once, such that they share a value that may not
+/// pay off for any of them alone
+///
+/// @param moves the number of factorizations that may be tried; reduced by
+/// those that were
+void share(std::deque<Work> &work, std::vector<Profile> &profiles,
+           const Targets &targets, std::size_t &moves, std::size_t &trial,
+           std::mt19937_64 &rng, std::uint64_t seed, double threshold,
+           const Prices &prices, Networks &networks) {
+  /// targets tried at once, against the same results
+  constexpr std::size_t batch = 16;
+
+  struct Proposal {
+    Targets::Target target;
+    std::size_t trial;
+    /// per affected result, the new form if it is to be taken
+    std::vector<std::optional<ResultExpr>> results = {};
+    std::vector<std::vector<Step>> steps = {};
+    double gain = 0;
+  };
+  std::vector<Proposal> proposals;
+  for (std::size_t k = 0; k < batch && moves > 0; ++k) {
+    std::optional<Targets::Target> target = targets.pick(rng);
+    if (!target) continue;
+    moves -= std::min(moves, target->results.size());
+    // equal rankings factorize equal sums equally
+    proposals.push_back(
+        {.target = std::move(*target), .trial = rng() % 2 ? 0 : trial++});
+  }
+
+  run_in_parallel(proposals.size(), [&](std::size_t p) {
+    Proposal &proposal = proposals[p];
+    const Targets::Target &target = proposal.target;
+    const std::size_t n = target.results.size();
+    const auto affected = [&target](std::size_t j) {
+      return std::ranges::find(target.results, j) != target.results.end();
+    };
+    std::unordered_set<std::size_t> computed;
+    for (std::size_t j = 0; j < work.size(); ++j)
+      if (!affected(j))
+        computed.insert(profiles[j].values.begin(), profiles[j].values.end());
+
+    proposal.results.resize(n);
+    proposal.steps.resize(n);
+    for (std::size_t a = 0; a < n; ++a) {
+      const std::size_t i = target.results[a];
+      const Work &w = work[i];
+      std::vector<Computed> available;
+      if (target.product) available.push_back(*target.product);
+      for (std::size_t j = 0; j < work.size(); ++j)
+        if (!affected(j))
+          available.insert(available.end(), profiles[j].expensive.begin(),
+                           profiles[j].expensive.end());
+      Available known(networks, available);
+      Plan plan;
+      for (const auto &[result, group] : target.groups)
+        if (result == i)
+          plan.forced.push_back({group, proposal.trial, /*shared=*/true});
+      plan.forced.insert(plan.forced.end(), w.steps.begin(), w.steps.end());
+      proposal.results[a] =
+          assemble(w, w.level->solve(w.level->orders(&known), proposal.trial,
+                                     seed, &known, plan));
+      proposal.steps[a] = std::move(plan.taken);
+    }
+
+    // the cost of the affected results, with the new forms of those in use.
+    // Forming a tree is far more expensive than pricing it, hence only once.
+    std::vector<std::optional<Node>> after(n);
+    for (std::size_t a = 0; a < n; ++a) {
+      if (!is_trivial(*proposal.results[a]))
+        after[a].emplace(tree_of(*proposal.results[a]));
+    }
+    std::vector<char> use(n, false);
+    const auto total = [&] {
+      SharedCost cost(prices);
+      cost.assume(computed);
+      double result = 0;
+      for (std::size_t a = 0; a < n; ++a)
+        if (const auto &tree =
+                use[a] ? after[a] : profiles[target.results[a]].tree)
+          result += cost.add(*tree);
+      return result;
+    };
+    const double old = total();
+    use.assign(n, true);
+    double best = total();
+    for (std::size_t a = 0; a < n; ++a) {
+      use[a] = false;
+      if (const double c = total(); c < best)
+        best = c;
+      else
+        use[a] = true;
+    }
+    proposal.gain = old - best;
+    for (std::size_t a = 0; a < n; ++a)
+      if (!use[a]) proposal.results[a].reset();
+  });
+
+  const auto best = std::ranges::max_element(proposals, {}, &Proposal::gain);
+  // only real gains, as the order of the additions alone would change the sum
+  if (best == proposals.end() || !(best->gain > 0)) return;
+  for (std::size_t a = 0; a < best->target.results.size(); ++a) {
+    if (!best->results[a]) continue;
+    const std::size_t i = best->target.results[a];
+    work[i].best = std::move(best->results[a]);
+    work[i].steps = std::move(best->steps[a]);
+    profiles[i] = profile_of(*work[i].best, threshold, prices, networks);
+  }
 }
 
 /// Improves the best of the results by undoing some of the factors taken out of
@@ -967,7 +1259,7 @@ Profile profile_of(const ResultExpr &result, double threshold,
 /// @param moves the number of factorizations to try
 /// @param threshold see contractions_of()
 void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
-             double threshold, const Prices &prices) {
+             double threshold, const Prices &prices, Networks &networks) {
   /// tried at once; fixed, such that results do not depend on the threads
   constexpr std::size_t batch = 32;
   /// batches spent on a result before another one is picked
@@ -975,13 +1267,21 @@ void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
 
   std::vector<Profile> profiles(work.size());
   run_in_parallel(work.size(), [&](std::size_t i) {
-    profiles[i] = profile_of(*work[i].best, threshold, prices);
+    profiles[i] = profile_of(*work[i].best, threshold, prices, networks);
   });
 
   std::mt19937_64 rng(seed + 1);
   // the rankings of the rounds are not tried again
   std::size_t trial = 1'000'000;
-  while (moves > 0) {
+  const Targets targets(work, networks);
+  for (std::size_t visit = 0; moves > 0; ++visit) {
+    if (visit % 4 == 1) {
+      // gains tend to open further ones
+      for (std::size_t b = 0; b < batches_per_visit && moves > 0; ++b)
+        share(work, profiles, targets, moves, trial, rng, seed, threshold,
+              prices, networks);
+      continue;
+    }
     // results are picked in proportion to what they cost
     std::vector<double> weights;
     for (std::size_t i = 0; i < work.size(); ++i)
@@ -992,11 +1292,12 @@ void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
     Work &w = work[i];
 
     std::unordered_set<std::size_t> computed;
-    std::vector<Tensors> available;
+    std::vector<Computed> available;
     for (std::size_t j = 0; j < work.size(); ++j) {
       if (j == i) continue;
       computed.insert(profiles[j].values.begin(), profiles[j].values.end());
-      for (const Tensors &t : profiles[j].expensive) available.push_back(t);
+      available.insert(available.end(), profiles[j].expensive.begin(),
+                       profiles[j].expensive.end());
     }
     // the cost that the others do not cover, which is what a change of this
     // result changes in the cost of all of them
@@ -1005,7 +1306,7 @@ void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
       cost.assume(computed);
       return cost.add(result);
     };
-    Available known(available);
+    Available known(networks, available);
     const Level::Orders orders = w.level->orders(&known);
     Level::Cache cache;
     double best = cost_of(*w.best);
@@ -1053,7 +1354,7 @@ void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
         changed = true;
       }
     }
-    if (changed) profiles[i] = profile_of(*w.best, threshold, prices);
+    if (changed) profiles[i] = profile_of(*w.best, threshold, prices, networks);
   }
 }
 
@@ -1175,10 +1476,11 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
   };
   remember();
 
+  Networks networks;
   for (std::size_t round = 0; round < search.rounds; ++round) {
     // what each result may take as computed: the intermediates of its own best
     // and the expensive ones of the others
-    std::vector<std::vector<Tensors>> available(work.size());
+    std::vector<std::vector<Computed>> available(work.size());
     std::vector<std::unordered_set<std::size_t>> computed(work.size());
     if (round > 0) {
       double whole = 0;
@@ -1191,10 +1493,15 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       run_in_parallel(work.size(), [&](std::size_t i) {
         expensive[i] = contractions_of(*work[i].best, threshold, prices);
       });
+      std::vector<std::vector<std::optional<Computed>>> identified(work.size());
+      for (std::size_t j = 0; j < work.size(); ++j)
+        for (const auto &[tensors, _] : expensive[j])
+          identified[j].push_back(networks.computed(tensors));
       run_in_parallel(work.size(), [&](std::size_t i) {
         for (std::size_t j = 0; j < work.size(); ++j)
-          for (const auto &[tensors, hash] : expensive[j]) {
-            available[i].push_back(tensors);
+          for (std::size_t e = 0; e < expensive[j].size(); ++e) {
+            const auto &[tensors, hash] = expensive[j][e];
+            if (identified[j][e]) available[i].push_back(*identified[j][e]);
             // its own intermediates are part of what a result costs
             if (j != i) computed[i].insert(hash);
           }
@@ -1206,7 +1513,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
     std::vector<Level::Orders> orders(work.size());
     std::vector<std::pair<std::size_t, std::size_t>> jobs;
     for (std::size_t i = 0; i < work.size(); ++i) {
-      known.emplace_back(available[i]);
+      known.emplace_back(networks, available[i]);
       if (!work[i].level) continue;
       for (std::size_t t = 0; t < search.trials; ++t)
         jobs.emplace_back(round * search.trials + t, i);
@@ -1249,7 +1556,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       work[i].steps = std::move(snapshot_steps[i]);
     }
     const double threshold = 1e-4 * best_total;
-    improve(work, search.moves, search.seed, threshold, prices);
+    improve(work, search.moves, search.seed, threshold, prices, networks);
     remember();
   }
 

@@ -272,6 +272,12 @@ starts from scratch. It is accepted if the values that no other result computes 
 change in the cost of all results together. Unlike the rounds, this judges a factor by everything it leads to, including
 what can be shared. Moves are tried in batches of fixed size, hence results do not depend on the number of threads.
 
+Some values pay only if several results adopt them together, which no change to a single result finds. For
+:math:`R_1 = ACE + ADE` and :math:`R_2 = ACF + ADF`, forming :math:`U = A(C+D)` gains nothing in either alone but saves a
+contraction in both. Hence some moves change several results at once. They take out, wherever two terms allow it, factors
+that leave the same summands behind, which forms their sum once; or they factorize all results that contain some product
+as if it were computed. Each result takes its new form only if that lowers the cost of all together.
+
 The work per term grows as :math:`3^n` with its number of tensors :math:`n`, terms with more than ten tensors are left
 out. The candidates and the open indices of all subsets are kept for all trials; they dominate the memory use.
 

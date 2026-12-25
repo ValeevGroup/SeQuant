@@ -130,8 +130,8 @@ The latter need memory in the gigabytes.
 - ``trials`` is the number of factorizations tried per result and round. It is the first to lower for a quick run.
 - ``rounds`` is the number of passes over all results. Every pass after the first can build on the expensive
   intermediates of the previous one, which gains much more than additional trials.
-- ``moves`` is the number of changes to the factorization of single results that are tried after the rounds, each
-  judged by the cost of all results together. It gains much more than trials as well, and takes most of the run time of
+- ``moves`` is the number of changes to factorizations that are tried after the rounds, to single results or to several
+  that could share a value, each judged by the cost of all results together. It gains much more than trials as well, and takes most of the run time of
   large inputs. Set it to 0 for a quick run.
 
 The work is spread over :func:`sequant::num_threads` threads. Results only depend on ``seed``, not on the number of

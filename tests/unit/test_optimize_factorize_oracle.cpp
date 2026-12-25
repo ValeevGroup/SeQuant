@@ -284,11 +284,8 @@ TEST_CASE("factorize against all factorizations", "[optimize]") {
     const double cost = opt::detail::factorized_cost(output, oracle_options());
     CAPTURE(toUtf8(serialize(output[0].expression())),
             toUtf8(serialize(output[1].expression())), best, cost);
-    // Sample 10 needs the same sums formed for both results, which pays for
-    // neither alone: with U = A (C + D) and V = B C they are U E + V F and
-    // U F + V E. Results are factorized one at a time, hence this is missed.
-    // Tighten as the search improves.
-    CHECK(cost <= best * (sample == 10 ? 1.8 : 1.03));
+    // the search is not exhaustive: sample 3 misses the optimum by 2.5%
+    CHECK(cost <= best * 1.03);
 
     Evaluator evaluate;
     for (std::size_t r = 0; r < 2; ++r) {
