@@ -8,8 +8,8 @@ terms, without leaving SeQuant's symbolic form. Both are declared in ``SeQuant/c
 CMake target of their own, ``SeQuant::deriv``. ``SeQuant::SeQuant`` links it; ``SeQuant::core`` does not, so a program
 that links only ``SeQuant::core`` must link ``SeQuant::deriv`` as well.
 
-The examples below assume this setup. Each ends with ``require_equivalent``, which throws unless the result and the
-expected expression have the same canonical form:
+The examples below assume this setup. Most end with ``require_equivalent``, which throws unless the result and the
+expected expression have the same canonical form; those that show a rejection compare its message:
 
 .. literalinclude:: /examples/user/differentiation.cpp
    :language: cpp
