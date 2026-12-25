@@ -4,6 +4,7 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/rational.hpp>
+#include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/string.hpp>
@@ -99,6 +100,11 @@ void check_taylor_series(const ExprPtr& expr, std::wstring_view label,
   if (!expr || !strength) reject("null argument");
   if (label.empty() || is_adjoint_label(label))
     reject("the label must be nonempty and not an adjoint label");
+  if (label == reserved::kronecker_label() ||
+      reserved::is_symmetrizer_label(label))
+    reject(
+        "the label must not be that of a Kronecker delta or of a "
+        "symmetrizer, which do not depend on the strength");
   const bool scalar = strength->is<Variable>();
   const auto* s = strength->is<Tensor>() ? &strength->as<Tensor>() : nullptr;
   if (!scalar &&

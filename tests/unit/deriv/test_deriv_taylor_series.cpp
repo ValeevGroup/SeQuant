@@ -3,6 +3,7 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
+#include <SeQuant/core/reserved.hpp>
 #include <SeQuant/domain/mbpt/op.hpp>
 #include <SeQuant/domain/mbpt/taylor_series.hpp>
 
@@ -251,48 +252,68 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
   SECTION("rejections") {
     const auto scope = with_batching_spaces();
     const auto E = T(L"h{p_1;p_2}:N-C-S D{p_2;p_1}:N-N-N");
+    const auto rejects = [&](const ExprPtr& e, std::wstring_view label,
+                             const ExprPtr& strength, const std::string& text,
+                             std::size_t order = 1) {
+      REQUIRE_THROWS_WITH(mbpt::taylor_series(e, label, strength, order),
+                          "mbpt::taylor_series: " + text);
+    };
+    const std::string not_a_strength =
+        "the strength must be a Variable or a tensor with one auxiliary "
+        "index and no other slot";
     for (const auto& strength :
          {T(L"ε{p_1;p_2}:N-N-N"), T(L"ε{;;z_1,z_2}:N-N-N"), ex<Constant>(2)}) {
       INFO(deriv::test::text_of(strength));
-      REQUIRE_THROWS_WITH(mbpt::taylor_series(E, L"h", strength, 1),
-                          StartsWith("mbpt::taylor_series: "));
+      rejects(E, L"h", strength, not_a_strength);
     }
-    REQUIRE_THROWS_WITH(mbpt::taylor_series(E, L"h", eps, 10),
-                        StartsWith("mbpt::taylor_series: "));
+    rejects(E, L"h", eps, "the order must be at most 9, not 10", 10);
     REQUIRE_NOTHROW(mbpt::taylor_series(E, L"h", eps, 9));
-    const auto rejects = [&](const ExprPtr& e, std::wstring_view label,
-                             const ExprPtr& strength, std::size_t order = 1) {
-      REQUIRE_THROWS_WITH(mbpt::taylor_series(e, label, strength, order),
-                          StartsWith("mbpt::taylor_series: "));
-    };
-    rejects(nullptr, L"h", eps);
-    rejects(E, L"h", nullptr);
-    rejects(E, L"", eps);
-    rejects(E, L"h⁺", eps);
-    rejects(E, L"h", adjoint(eps));
-    rejects(E, L"h", T(L"ε{;;z_1<p_1>}:N-N-N"));
+    rejects(nullptr, L"h", eps, "null argument");
+    rejects(E, L"h", nullptr, "null argument");
+    const std::string not_a_label =
+        "the label must be nonempty and not an adjoint label";
+    rejects(E, L"", eps, not_a_label);
+    rejects(E, L"h⁺", eps, not_a_label);
+    // a Kronecker delta and a symmetrizer do not depend on the strength
+    for (const auto& label :
+         {reserved::kronecker_label(), reserved::antisymm_label(),
+          reserved::symm_label()})
+      rejects(E, label, eps,
+              "the label must not be that of a Kronecker delta or of a "
+              "symmetrizer, which do not depend on the strength");
+    rejects(E, L"h", adjoint(eps), "the strength must not be conjugated");
+    rejects(E, L"h", T(L"ε{;;z_1<p_1>}:N-N-N"),
+            "the index of the strength must not carry protoindices");
     // a strength labelled like the leaves or a coefficient
-    rejects(E, L"h", T(L"h{;;z_1}:N-N-N"));
-    rejects(E * T(L"ε{;;z_2}:N-N-N"), L"ε", T(L"ε{;;z_1}:N-N-N"));
-    rejects(E, L"h", T(L"h¹{;;z_1}:N-N-N"));
-    rejects(E, L"h", ex<Variable>(L"h"));
-    rejects(E, L"h", ex<Variable>(L"h²"), 2);
+    const std::string like_a_tensor =
+        "the strength must not be labelled like a tensor to expand or a "
+        "coefficient";
+    rejects(E, L"h", T(L"h{;;z_1}:N-N-N"), like_a_tensor);
+    rejects(E * T(L"ε{;;z_2}:N-N-N"), L"ε", T(L"ε{;;z_1}:N-N-N"),
+            like_a_tensor);
+    rejects(E, L"h", T(L"h¹{;;z_1}:N-N-N"), like_a_tensor);
+    rejects(E, L"h", ex<Variable>(L"h"), like_a_tensor);
+    rejects(E, L"h", ex<Variable>(L"h²"), like_a_tensor, 2);
     // input taylor_series() would return unchanged: operators, a Variable of
     // the label
     REQUIRE_THROWS_WITH(mbpt::taylor_series(mbpt::op::t(1), L"t", eps, 1),
                         "mbpt::taylor_series: the expression holds operators; "
                         "expand its tensor form");
-    rejects(ex<Variable>(L"h") * E, L"h", eps);
-    rejects(ex<Power>(ex<Variable>(L"h"), 2) * E, L"h", eps);
+    rejects(ex<Variable>(L"h") * E, L"h", eps,
+            "the expression holds a Variable labelled h");
+    rejects(ex<Power>(ex<Variable>(L"h"), 2) * E, L"h", eps,
+            "the expression holds a Variable labelled h");
     REQUIRE_THROWS_WITH(
         mbpt::taylor_series(
             ex<TensorPower>(T(L"t{a_1;i_1}:N-N-N"), 2) * T(L"f{i_1;a_1}:N-C-S"),
             L"t", eps, 1),
         "mbpt::taylor_series: a tensor to expand stands under a power");
     // a coefficient label already in use: two meanings of h¹ (h²⁺)
-    rejects(E + T(L"h¹{p_1;p_2}:N-C-S W{p_2;p_1}:N-N-N"), L"h", eps);
+    rejects(E + T(L"h¹{p_1;p_2}:N-C-S W{p_2;p_1}:N-N-N"), L"h", eps,
+            "the expression already holds a tensor labelled h¹");
     const auto h2_adjoint = adjoint(T(L"h²{p_1;p_2}:N-N-N"));
-    rejects(E + h2_adjoint * T(L"W{p_1;p_2}:N-N-N"), L"h", eps, 2);
+    rejects(E + h2_adjoint * T(L"W{p_1;p_2}:N-N-N"), L"h", eps,
+            "the expression already holds a tensor labelled h²⁺", 2);
     REQUIRE_NOTHROW(mbpt::taylor_series(E + h2_adjoint * T(L"W{p_1;p_2}:N-N-N"),
                                         L"h", eps, 1));
   }

@@ -187,10 +187,15 @@ TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf]") {
   }
 
   SECTION("rejections") {
-    const auto rejects = [] {
+    const std::string where = "mbpt::hf::rotated_energy: ";
+    const auto rejects = [&where] {
       REQUIRE_THROWS_WITH(mbpt::hf::rotated_energy(1),
-                          StartsWith("mbpt::hf::rotated_energy: "));
+                          where +
+                              "the vacuum must be SingleProduct and the "
+                              "reference the vacuum");
     };
+    REQUIRE_THROWS_WITH(mbpt::hf::rotated_energy(10),
+                        where + "the order must be at most 9, not 10");
     // κ̂ registered other than as the rotation needs it
     for (int how = 0; how != 3; ++how) {
       auto registry = mbpt::make_legacy_registry();
@@ -208,8 +213,9 @@ TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf]") {
           mbpt::Context({.op_registry_ptr = registry}));
       REQUIRE_THROWS_WITH(
           mbpt::hf::rotated_energy(1),
-          StartsWith("mbpt::hf::rotated_energy: ") &&
-              Catch::Matchers::ContainsSubstring("κ̂ is registered"));
+          where +
+              "the operator label κ̂ is registered, but not as a "
+              "non-Hermitian excitation operator without basis grants");
     }
     {
       // the reference is not the Wick vacuum
@@ -228,10 +234,8 @@ TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf]") {
       auto context = get_default_context();
       context.set(mbpt::make_legacy_spaces());
       const auto scope = set_scoped_default_context(context);
-      REQUIRE_THROWS_WITH(
-          mbpt::hf::rotated_energy(1),
-          StartsWith("mbpt::hf::rotated_energy: ") &&
-              Catch::Matchers::ContainsSubstring("unoccupied space"));
+      REQUIRE_THROWS_WITH(mbpt::hf::rotated_energy(1),
+                          where + "the unoccupied space is not registered");
     }
     {
       // pair-specific orbitals
@@ -240,8 +244,9 @@ TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf]") {
                          .op_registry_ptr = mbpt::make_legacy_registry()}));
       REQUIRE_THROWS_WITH(
           mbpt::hf::rotated_energy(1),
-          StartsWith("mbpt::hf::rotated_energy: ") &&
-              Catch::Matchers::ContainsSubstring("pair-specific"));
+          where +
+              "orbital rotations with pair-specific orbitals are not "
+              "supported");
     }
   }
 }
@@ -406,42 +411,52 @@ TEST_CASE("deriv/hf/nuclear", "[deriv][hf]") {
   }
 
   SECTION("rejections") {
-    const auto rejects = [&](const ExprPtr& e) {
+    const auto rejects = [&](const ExprPtr& e, const std::string& text) {
       REQUIRE_THROWS_WITH(mbpt::hf::orthonormalized(e, eps, 1),
-                          StartsWith("mbpt::hf::orthonormalized: "));
+                          "mbpt::hf::orthonormalized: " + text);
     };
-    rejects(mbpt::hf::rotated_energy(1));
-    rejects(ex<TensorPower>(T(L"f{m_1;m_1}:A-C-S"), -1));
-    rejects(mbpt::op::H());
-    rejects(adjoint(T(L"h{e_1;m_1}:A-N-S")));
-    rejects(adjoint(T(L"g{e_1,e_2;m_1,m_2}:A-N-S")));
+    const std::string holds_f = "the expression holds f; write it in h and g";
+    rejects(mbpt::hf::rotated_energy(1), holds_f);
+    rejects(ex<TensorPower>(T(L"f{m_1;m_1}:A-C-S"), -1), holds_f);
+    rejects(mbpt::op::H(),
+            "the expression holds operators; expand its tensor form");
+    rejects(adjoint(T(L"h{e_1;m_1}:A-N-S")), "the expression holds h⁺ or g⁺");
+    rejects(adjoint(T(L"g{e_1,e_2;m_1,m_2}:A-N-S")),
+            "the expression holds h⁺ or g⁺");
     // pair-specific orbitals, spin orbitals of one spin
-    rejects(T(L"h{e_1<m_2>;m_1}:A-C-S"));
-    rejects(T(L"g{m_1,m_2;m_1,e_1<m_3>}:A-C-S"));
-    rejects(T(L"h{m↑_1;m↑_1}:A-C-S"));
+    const std::string leg = "a leg of h or g carries protoindices or a spin";
+    rejects(T(L"h{e_1<m_2>;m_1}:A-C-S"), leg);
+    rejects(T(L"g{m_1,m_2;m_1,e_1<m_3>}:A-C-S"), leg);
+    rejects(T(L"h{m↑_1;m↑_1}:A-C-S"), leg);
+    // the factors X are written without variances
+    rejects(T(L"h{˅p_1;˄p_2}:A-C-S D{˅p_2;˄p_1}:N-N-N"),
+            "a slot of h or g has a variance");
     for (const auto* leaf : {L"h{m_1;m_1}:A-C-S", L"g{m_1,m_2;m_1,m_2}:A-C-S"})
       REQUIRE_THROWS_WITH(
           mbpt::hf::orthonormalized(
               T(L"h{m_3;m_3}:A-C-S") * ex<TensorPower>(T(leaf), -1), eps, 1),
-          StartsWith("mbpt::taylor_series: "));
+          "mbpt::taylor_series: a tensor to expand stands under a power");
     REQUIRE_THROWS_WITH(mbpt::hf::orthonormalized(nullptr, eps, 1),
-                        StartsWith("mbpt::taylor_series: "));
+                        "mbpt::taylor_series: null argument");
     const auto h = T(L"h{p_1;p_2}:A-C-S D{p_2;p_1}:N-N-N");
     REQUIRE_THROWS_WITH(
         mbpt::hf::orthonormalized(h + T(L"h¹{p_1;p_2}:A-C-S"), eps, 1),
-        StartsWith("mbpt::taylor_series: "));
+        "mbpt::taylor_series: the expression already holds a tensor labelled "
+        "h¹");
     {
       const auto scope = deriv::test::with_batching_spaces();
       REQUIRE_THROWS_WITH(
           mbpt::hf::orthonormalized(h, T(L"ε{p_1;p_2}:N-N-N"), 1),
-          StartsWith("mbpt::taylor_series: "));
+          "mbpt::taylor_series: the strength must be a Variable or a tensor "
+          "with one auxiliary index and no other slot");
     }
     {
       auto context = get_default_context();
       context.set(SPBasis::Spinfree);
       const auto scope = set_scoped_default_context(context);
-      REQUIRE_THROWS_WITH(mbpt::hf::energy(1),
-                          StartsWith("mbpt::hf::energy: "));
+      REQUIRE_THROWS_WITH(
+          mbpt::hf::energy(1),
+          "mbpt::hf::energy: the basis must be the spin-orbital one");
     }
     {
       // orthonormalized does not need the spaces of the rotation
@@ -449,7 +464,8 @@ TEST_CASE("deriv/hf/nuclear", "[deriv][hf]") {
           mbpt::Context({.csv = mbpt::CSV::Yes,
                          .op_registry_ptr = mbpt::make_legacy_registry()}));
       REQUIRE_THROWS_WITH(mbpt::hf::energy(1),
-                          StartsWith("mbpt::hf::energy: "));
+                          "mbpt::hf::energy: orbital rotations with "
+                          "pair-specific orbitals are not supported");
       REQUIRE_NOTHROW(mbpt::hf::orthonormalized(h, eps, 1));
     }
     {

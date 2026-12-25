@@ -71,6 +71,10 @@ Context rotation_context(std::string_view function) {
 
 ExprPtr rotated(std::string_view function, std::size_t order,
                 const std::pair<IndexSpace, IndexSpace>& s) {
+  // the series does not end, and its terms multiply with the order
+  if (order > 9)
+    reject(function,
+           "the order must be at most 9, not " + std::to_string(order));
   const auto scope =
       set_scoped_default_mbpt_context(rotation_context(function));
   const auto K = ex<op_t>(
@@ -89,7 +93,7 @@ ExprPtr rotated(std::string_view function, std::size_t order,
 /// the integral tensor of the @p k -body part of op::H()
 Tensor integral(std::size_t k) {
   ExprPtr result;
-  [[maybe_unused]] std::size_t found = 0;
+  std::size_t found = 0;
   tensor::h(k)->visit(
       [&](const ExprPtr& e) {
         if (!e->is<Tensor>()) return;
@@ -97,7 +101,9 @@ Tensor integral(std::size_t k) {
         ++found;
       },
       /*atoms_only=*/true);
-  SEQUANT_ASSERT(found == 1, "the k-body part of op::H() must hold one tensor");
+  if (found != 1)
+    throw Exception(
+        "mbpt::hf: the k-body part of op::H() must hold one tensor");
   return result->as<Tensor>();
 }
 
@@ -167,6 +173,9 @@ ExprPtr orthonormalized(const ExprPtr& expr, const ExprPtr& strength,
       for (const auto& leg : t.braket_indices())
         if (leg.has_proto_indices() || leg.space().qns() != complete.qns())
           reject(function, "a leg of h or g carries protoindices or a spin");
+      // the factors X are written without variances
+      if (t.slot_variances().specified())
+        reject(function, "a slot of h or g has a variance");
     });
   const auto& overlap = reserved::overlap_label();
   for (const auto l : {h_label, g.label()})

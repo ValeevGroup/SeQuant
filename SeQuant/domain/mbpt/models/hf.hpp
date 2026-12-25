@@ -21,8 +21,10 @@ namespace sequant::mbpt::hf {
 /// @throw Exception if the vacuum is not Vacuum::SingleProduct, the reference
 /// is not the vacuum, the unoccupied space is not registered, the mbpt
 /// context has CSV::Yes (orbital rotations with pair-specific orbitals are not
-/// supported), or the operator registry holds κ̂ other than as a
-/// non-Hermitian excitation operator without basis grants
+/// supported), the operator registry holds κ̂ other than as a
+/// non-Hermitian excitation operator without basis grants, or
+/// @p order exceeds 9 (the series does not end, and the number of its terms
+/// about triples with each order)
 [[nodiscard]] ExprPtr rotated_energy(std::size_t order);
 
 /// @return the Hartree-Fock energy through @p order in κ, written in h and
@@ -47,7 +49,8 @@ namespace sequant::mbpt::hf {
 /// the rotation
 /// @throw Exception if @p expr holds an mbpt::Operator, f (unless it is
 /// labelled h), h⁺ or g⁺ (also under a TensorPower), or an h or g with a leg
-/// that carries protoindices or a spin, and what taylor_series() throws for
+/// that carries protoindices or a spin or a slot that has a variance (the
+/// factors X have none), and what taylor_series() throws for
 /// @p expr , @p strength and @p order with h, g or the overlap, but for a
 /// Variable labelled like the overlap or an overlap under a TensorPower
 [[nodiscard]] ExprPtr orthonormalized(const ExprPtr& expr,
