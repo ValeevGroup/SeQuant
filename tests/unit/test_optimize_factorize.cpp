@@ -11,6 +11,7 @@
 #include <SeQuant/core/runtime.hpp>
 #include <SeQuant/core/utility/expr.hpp>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -240,6 +241,129 @@ const std::vector<std::wstring> ccsd_by_hand{
     L"Wvoov{a1,i5;i3,a6}:N-S-N t{a2,a6;i5,i4}:N-N-S - "
     L"Wvovo{a2,i5;a6,i3}:N-S-N t{a1,a6;i5,i4}:N-N-S"};
 
+/// the same as factorized by hand by D. A. Matthews and J. F. Stanton,
+/// doi:10.1063/1.4907278, eqs. 29, 30, 33-40 and 43-49 without T3 and T4, with
+/// the diagonal of the Fock matrix kept in the intermediates. R2 is to be
+/// symmetrized.
+const std::vector<std::wstring> ccsd_matthews{
+    L"tau{a1,a2;i1,i2} = t{a1,a2;i1,i2}:N-N-S + t{a1;i1}:N-N-S "
+    L"t{a2;i2}:N-N-S",
+    L"Fme{i1;a1} = f{i1;a1}:N-C-S + (2 g{i6,i1;a6,a1}:N-C-S - "
+    L"g{i1,i6;a6,a1}:N-C-S) t{a6;i6}:N-N-S",
+    L"Fmi{i1;i2} = f{i1;i2}:N-C-S + Fme{i1;a5}:N-N-N t{a5;i2}:N-N-S + (2 "
+    L"g{i6,i1;a6,a5}:N-C-S - g{i1,i6;a6,a5}:N-C-S) t{a6,a5;i6,i2}:N-N-S + "
+    L"(2 g{i6,i1;a6,i2}:N-C-S - g{i1,i6;a6,i2}:N-C-S) t{a6;i6}:N-N-S",
+    L"Fae{a1;a2} = f{a1;a2}:N-C-S - Fme{i5;a2}:N-N-N t{a1;i5}:N-N-S - (2 "
+    L"g{i6,i5;a6,a2}:N-C-S - g{i5,i6;a6,a2}:N-C-S) t{a6,a1;i6,i5}:N-N-S + "
+    L"(2 g{i5,a1;a6,a2}:N-C-S - g{a1,i5;a6,a2}:N-C-S) t{a6;i5}:N-N-S",
+    L"Wmnej{i1,i2;a1,i3} = g{i1,i2;a1,i3}:N-C-S + g{i1,i2;a1,a6}:N-C-S "
+    L"t{a6;i3}:N-N-S",
+    L"Wamij{a1,i3;i1,i2} = g{a1,i3;i1,i2}:N-C-S + g{a1,i3;a5,i2}:N-C-S "
+    L"t{a5;i1}:N-N-S + g{a1,i3;i1,a5}:N-C-S t{a5;i2}:N-N-S + "
+    L"g{a1,i3;a5,a6}:N-C-S tau{a5,a6;i1,i2}:N-N-N",
+    L"Wmaei{i1,a1;a2,i2} = g{i1,a1;a2,i2}:N-C-S - "
+    L"Wmnej{i1,i6;a2,i2}:N-N-N t{a1;i6}:N-N-S + g{i1,a1;a2,a6}:N-C-S "
+    L"t{a6;i2}:N-N-S + 1/4 (2 g{i6,i1;a6,a2}:N-C-S - "
+    L"g{i1,i6;a6,a2}:N-C-S) (2 t{a6,a1;i6,i2}:N-N-S - "
+    L"t{a1,a6;i6,i2}:N-N-S) - 1/4 g{i6,i1;a2,a6}:N-C-S "
+    L"t{a6,a1;i2,i6}:N-N-S",
+    L"Wmaie{i1,a1;i2,a2} = g{i1,a1;i2,a2}:N-C-S - "
+    L"Wmnej{i6,i1;a2,i2}:N-N-N t{a1;i6}:N-N-S + g{i1,a1;a6,a2}:N-C-S "
+    L"t{a6;i2}:N-N-S - 1/2 g{i6,i1;a2,a6}:N-C-S t{a6,a1;i2,i6}:N-N-S",
+    L"Vmnij{i1,i2;i3,i4} = 1/2 g{i1,i2;i3,i4}:N-C-S + "
+    L"g{i1,i2;i3,a5}:N-C-S t{a5;i4}:N-N-S + 1/2 g{i1,i2;a5,a6}:N-C-S "
+    L"tau{a5,a6;i3,i4}:N-N-N",
+    L"Wmnij{i1,i2;i3,i4} = Vmnij{i1,i2;i3,i4}:N-N-N + "
+    L"Vmnij{i2,i1;i4,i3}:N-N-N",
+    L"R1{a1;i1} = f{a1;i1}:N-C-S + f{a1;a5}:N-C-S t{a5;i1}:N-N-S - "
+    L"Fmi{i5;i1}:N-N-N t{a1;i5}:N-N-S + (2 g{i5,a1;a5,i1}:N-C-S - "
+    L"g{a1,i5;a5,i1}:N-C-S) t{a5;i5}:N-N-S + Fme{i5;a5}:N-N-N (2 "
+    L"t{a5,a1;i5,i1}:N-N-S - t{a1,a5;i5,i1}:N-N-S) + g{i5,a1;a5,a6}:N-C-S "
+    L"(2 tau{a5,a6;i5,i1}:N-N-N - tau{a6,a5;i5,i1}:N-N-N) - (2 "
+    L"Wmnej{i5,i6;a5,i1}:N-N-N - Wmnej{i6,i5;a5,i1}:N-N-N) "
+    L"t{a5,a1;i5,i6}:N-N-S",
+    L"R2{a1,a2;i1,i2} = 1/2 g{a1,a2;i1,i2}:N-C-S + g{a1,a2;i1,a5}:N-C-S "
+    L"t{a5;i2}:N-N-S - Wamij{a1,i5;i1,i2}:N-N-N t{a2;i5}:N-N-S + "
+    L"Fae{a1;a5}:N-N-N t{a5,a2;i1,i2}:N-N-S - Fmi{i5;i1}:N-N-N "
+    L"t{a1,a2;i5,i2}:N-N-S + 1/2 (2 Wmaei{i5,a1;a5,i1}:N-N-N - "
+    L"Wmaie{i5,a1;i1,a5}:N-N-N) (2 t{a5,a2;i5,i2}:N-N-S - "
+    L"t{a2,a5;i5,i2}:N-N-S) - 1/2 Wmaie{i5,a1;i1,a5}:N-N-N "
+    L"t{a5,a2;i2,i5}:N-N-S - Wmaie{i5,a2;i1,a5}:N-N-N "
+    L"t{a5,a1;i2,i5}:N-N-S + 1/2 Wmnij{i5,i6;i1,i2}:N-N-N "
+    L"tau{a1,a2;i5,i6}:N-N-N + 1/2 g{a1,a2;a5,a6}:N-C-S "
+    L"tau{a5,a6;i1,i2}:N-N-N"};
+
+/// @returns @p expr with every tensor that @p intermediates defines replaced by
+/// its definition, the dummies of which are numbered from @p next
+ExprPtr inlined(const ExprPtr &expr,
+                const std::map<std::wstring, ResultExpr> &intermediates,
+                std::size_t &next) {
+  if (expr->is<Sum>()) {
+    // summands may reuse each other's names, which are limited in number
+    std::vector<ExprPtr> summands;
+    std::size_t end = next;
+    for (const ExprPtr &s : *expr) {
+      std::size_t own = next;
+      summands.push_back(inlined(s, intermediates, own));
+      end = std::max(end, own);
+    }
+    next = end;
+    return ex<Sum>(summands.begin(), summands.end());
+  }
+  if (expr->is<Product>()) {
+    auto product = std::make_shared<Product>();
+    product->scale(expr->as<Product>().scalar());
+    for (const ExprPtr &f : expr->as<Product>().factors())
+      product->append(1, inlined(f, intermediates, next), Product::Flatten::No);
+    return product;
+  }
+  if (!expr->is<Tensor>()) return expr->clone();
+  const auto &tensor = expr->as<Tensor>();
+  const auto it = intermediates.find(std::wstring(tensor.label()));
+  if (it == intermediates.end()) return expr->clone();
+
+  const ResultExpr &definition = it->second;
+  container::map<Index, Index> map;
+  for (std::size_t k = 0; k < definition.bra().size(); ++k)
+    map.emplace(definition.bra()[k], tensor.bra()[k]);
+  for (std::size_t k = 0; k < definition.ket().size(); ++k)
+    map.emplace(definition.ket()[k], tensor.ket()[k]);
+  ExprPtr result = definition.expression()->clone();
+  result->visit(
+      [&](ExprPtr &atom) {
+        if (!atom->is<Tensor>()) return;
+        for (const Index &idx : atom->as<Tensor>().const_braket_indices())
+          if (!map.contains(idx))
+            map.emplace(idx, Index(std::wstring(idx.space().base_key()) + L"_" +
+                                   std::to_wstring(next++)));
+      },
+      /*atoms_only=*/true);
+  result->visit(
+      [&map](ExprPtr &atom) {
+        if (atom->is<Tensor>()) atom->as<Tensor>().transform_indices(map);
+      },
+      /*atoms_only=*/true);
+  return inlined(result, intermediates, next);
+}
+
+/// @returns the results among @p equations, which are those named R..., with
+/// all intermediates inlined
+std::vector<ResultExpr> inlined_results(
+    const std::vector<std::wstring> &equations) {
+  std::map<std::wstring, ResultExpr> intermediates;
+  std::vector<ResultExpr> results;
+  for (ResultExpr &equation : parse(equations))
+    if (equation.label().starts_with(L"R"))
+      results.push_back(std::move(equation));
+    else
+      intermediates.emplace(equation.label(), std::move(equation));
+  for (ResultExpr &result : results) {
+    std::size_t next = 10;
+    result.expression() = inlined(result.expression(), intermediates, next);
+  }
+  return results;
+}
+
 }  // namespace
 
 TEST_CASE("factorize", "[optimize]") {
@@ -443,5 +567,25 @@ TEST_CASE("factorize", "[optimize]") {
     (void)opt::factorize(parse(ccsd), factorize_options(), {.recombine = false},
                          &off);
     CHECK(stats.cost < 0.95 * off.cost);
+  }
+
+  SECTION("CCSD by Matthews and Stanton is our CCSD") {
+    const std::vector<ResultExpr> ours = parse(ccsd),
+                                  theirs = inlined_results(ccsd_matthews);
+    REQUIRE(theirs.size() == ours.size());
+    // our doubles residual is twice theirs
+    const std::vector<int> scale{1, 2};
+    for (std::size_t i = 0; i < ours.size(); ++i) {
+      CAPTURE(i);
+      ResultExpr scaled = theirs[i].clone();
+      scaled.expression() = ex<Constant>(scale[i]) * scaled.expression();
+      CHECK(same_value(ours[i], scaled));
+    }
+    const double by_them = opt::detail::factorized_cost(parse(ccsd_matthews),
+                                                        factorize_options()),
+                 by_hand = opt::detail::factorized_cost(parse(ccsd_by_hand),
+                                                        factorize_options());
+    CAPTURE(by_them, by_hand);
+    CHECK(by_them < by_hand);
   }
 }
