@@ -204,7 +204,8 @@ TEST_CASE("optimize step: factorize", "[extint]") {
   ExecutionContext ctx;
   ctx.set_data("in", 0,
                ProcessingData{test_support::expr_data(
-                   {L"R{i1;i2} = A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2}"})});
+                   {L"R{i1;i2} = A{i1;a1} B{a1;i2} + A{i1;a1} C{a1;i2} "
+                    L"+ A{i1;a1} D{a1;i2} + A{i1;a1} E{a1;i2}"})});
   step.run("opt", ctx, {"in.0"});
 
   const ExpressionData &data =

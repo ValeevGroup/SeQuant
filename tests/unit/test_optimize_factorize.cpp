@@ -1,10 +1,16 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "catch2_sequant.hpp"
 #include "equal_after_expansion.hpp"
 
+#include <SeQuant/core/export/export.hpp>
+#include <SeQuant/core/export/expression_group.hpp>
+#include <SeQuant/core/export/text_generator.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
+#include <SeQuant/core/optimize/common_subexpression_elimination.hpp>
+#include <SeQuant/core/optimize/cost_model.hpp>
 #include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/permutations.hpp>
@@ -366,6 +372,82 @@ std::vector<ResultExpr> inlined_results(
 
 }  // namespace
 
+/// @returns the cost of the code exported for @p results with common
+/// subexpressions eliminated, counted statement by statement
+double exported_cost(const std::vector<ResultExpr> &results,
+                     const OptimizeOptions &opts) {
+  struct Counter : TextGenerator<TextGeneratorContext> {
+    const OptimizeOptions &opts;
+    double cost = 0;
+    explicit Counter(const OptimizeOptions &opts) : opts(opts) {}
+
+    void compute(const Expr &expression, const Variable &,
+                 const TextGeneratorContext &) override {
+      price(expression, nullptr);
+    }
+
+    void compute(const Expr &expression, const Tensor &result,
+                 const TextGeneratorContext &) override {
+      price(expression, &result);
+    }
+
+    /// @param result the tensor computed, unless the result is a scalar
+    void price(const Expr &expression, const Tensor *result) {
+      std::vector<const Tensor *> operands;
+      const auto collect = [&](const auto &self, const Expr &expr) -> void {
+        if (expr.is<Tensor>()) {
+          operands.push_back(&expr.as<Tensor>());
+        } else if (expr.is<Product>()) {
+          for (const ExprPtr &f : expr.as<Product>().factors()) self(self, *f);
+        } else {
+          REQUIRE((expr.is<Constant>() || expr.is<Variable>()));
+        }
+      };
+      collect(collect, expression);
+      REQUIRE(operands.size() <= 2);
+
+      std::vector<Index> all;
+      double traffic = 0;
+      const auto visit = [&](const Tensor &t) {
+        double size = 1;
+        for (const Index &idx : t.const_indices()) {
+          size *= static_cast<double>(opts.idx_to_extent(idx));
+          if (std::ranges::find(all, idx) == all.end()) all.push_back(idx);
+        }
+        traffic += size;
+      };
+      if (result)
+        visit(*result);
+      else
+        traffic += 1;
+      for (const Tensor *t : operands) visit(*t);
+      // a scalar is one element to read
+      if (operands.empty()) traffic += 1;
+      double flops = 1;
+      for (const Index &idx : all)
+        flops *= static_cast<double>(opts.idx_to_extent(idx));
+      cost +=
+          opt::detail::roofline_op_cost(flops, traffic, traffic, opts.roofline);
+    }
+  };
+
+  std::vector<ExportNode<>> trees;
+  for (const ResultExpr &result : results) {
+    ResultExpr bare = result.clone();
+    pop_symmetrizer(bare);
+    trees.push_back(to_export_tree(bare));
+  }
+  opt::eliminate_common_subexpressions(
+      trees, [](const auto &expr) { return to_export_tree(expr); },
+      opt::CSEOptions<ExportNode<>>{
+          .filter_predicate = opt::min_usage_filter<ExportNode<>>(2)});
+
+  Counter counter(opts);
+  ExpressionGroup<> group(std::move(trees), "all");
+  export_group(std::move(group), counter, TextGeneratorContext{});
+  return counter.cost;
+}
+
 TEST_CASE("factorize", "[optimize]") {
   SECTION("a factor of a more expensive contraction order") {
     // A (B C) + A (B D) -> (A B) (C + D), but B C alone is cheapest as B (A C)
@@ -587,5 +669,51 @@ TEST_CASE("factorize", "[optimize]") {
                                                         factorize_options());
     CAPTURE(by_them, by_hand);
     CHECK(by_them < by_hand);
+  }
+
+  SECTION("the cost is that of the exported code") {
+    for (const std::vector<std::wstring> &inputs :
+         {std::vector<std::wstring>{
+              L"R{i1;a1} = f{i1;a2} t{a2;a1} + 2 g{i1,a2;a1,a3} t{a3;a2} - "
+              L"f{i1;a1}"},
+          // a value that is a term of one sum and a factor in another
+          {L"R{i1;a1} = g{i1,a2;a1,a3} t{a3;a2} + f{i1;a1}",
+           L"S{i1;a1} = (g{i1,a3;a2,a4} t{a4;a3}) t{a2;a1}",
+           L"T{i1;a1} = 3 (g{i1,a2;a1,a3} t{a3;a2}) - f{i1;a1}"},
+          // variables as factors of tensors and of scalar results
+          {L"R{i1;a1} = x (f{i1;a2} t{a2;a1}) + y (f{i1;a2} t{a2;a1}) + "
+           L"f{i1;a1}",
+           L"S{i1;a1} = x (f{i1;a2} t{a2;a1})"},
+          {L"E = 2 x (g{i1,i2;a1,a2} t{a1,a2;i1,i2}) + y (f{i1;a1} t{a1;i1})",
+           L"F = y (g{i1,i2;a1,a2} t{a1,a2;i1,i2}) + x (f{i1;a1} t{a1;i1})"},
+          // equal sums, and sums with a partial sum in common
+          {L"R{i1;a1} = f{i1;a2} t{a2;a1} + g{i1;a2} t{a2;a1}",
+           L"S{i1;a1} = f{i1;a2} t{a2;a1} + g{i1;a2} t{a2;a1}"},
+          {L"R{i1;a1} = f{i1;a2} t{a2;a1} + g{i1;a2} t{a2;a1} + h{i1;a1}",
+           L"S{i1;a1} = f{i1;a2} t{a2;a1} + g{i1;a2} t{a2;a1} + k{i1;a1}"},
+          // computed scalars as factors
+          {L"R{i1;a1} = (g{i2,i3;a2,a3} t{a2,a3;i2,i3}) f{i1;a1}"},
+          {L"E = (g{i1,i2;a1,a2} t{a1,a2;i1,i2}) (g{i3,i4;a3,a4} "
+           L"t{a3,a4;i3,i4})",
+           L"F = x (g{i1,i2;a1,a2} t{a1,a2;i1,i2})"},
+          // a multiple by a computed scalar is computed by every user
+          {L"R{a1;a2} = (g{i1;a3} t{a3;i1}) u{a1;a2}",
+           L"S{a1;a2} = (g{i1;a3} t{a3;i1}) u{a1;a2}"},
+          // variables among themselves are free
+          {L"R{a1;a2} = x y t{a1;a2}", L"S{a1;a2} = y x u{a1;a2}"},
+          ccsd,
+          ccsd_by_hand,
+          ccsd_matthews}) {
+      CAPTURE(inputs.size());
+      const std::vector<ResultExpr> input = parse(inputs);
+      CHECK(opt::detail::factorized_cost(input, factorize_options()) ==
+            Catch::Approx(exported_cost(input, factorize_options()))
+                .epsilon(1e-12));
+    }
+    const std::vector<ResultExpr> output = opt::factorize(
+        parse(ccsd), factorize_options(), {.trials = 2, .moves = 100});
+    CHECK(opt::detail::factorized_cost(output, factorize_options()) ==
+          Catch::Approx(exported_cost(output, factorize_options()))
+              .epsilon(1e-12));
   }
 }

@@ -113,7 +113,8 @@ int main() {
 
     opt::FactorizationStats stats;
     const std::vector<ResultExpr> factorized =
-        opt::factorize({result}, /* options */ {}, {.trials = 8}, &stats);
+        opt::factorize({result}, {.roofline = {.flops_per_element_access = 1}},
+                       {.trials = 8}, &stats);
     // (A B) (C + D)
     std::wcout << serialize(factorized.front().expression()) << std::endl;
     // end-snippet-6

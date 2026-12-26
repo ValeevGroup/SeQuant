@@ -389,8 +389,6 @@ TEST_CASE("factorize where sharing and factoring compete", "[optimize]") {
     Wins wins;
     std::string spaces;
     std::vector<std::vector<Chain>> results;
-    /// how far factorize() stays above the optimum
-    double factorize = 1;
   };
   const auto chains = [](std::initializer_list<const char *> names) {
     std::vector<Chain> result;
@@ -400,23 +398,21 @@ TEST_CASE("factorize where sharing and factoring compete", "[optimize]") {
     return result;
   };
   const std::vector<Case> cases{
-      {Wins::sharing, "iiii", {chains({"ACE", "BCF"}), chains({"ACE", "BDE"})}},
       {Wins::sharing,
        "aaaa",
        {chains({"BDE", "ACF"}), chains({"ACF", "ACE", "BDE"})}},
       {Wins::factoring,
-       "iiia",
-       {chains({"BDF", "ADE", "BDE", "ADF"}), chains({"ADE", "ADF"})}},
+       "aiai",
+       {chains({"BDF", "ADE", "BCF"}), chains({"ACE", "BCE", "ADF", "ACF"})}},
       {Wins::factoring,
-       "aiaa",
-       {chains({"ACF", "BCE", "BCF", "BDE"}), chains({"BDF", "BCF"})}},
+       "iaaa",
+       {chains({"ADF", "ACE", "BCF"}), chains({"BDF", "ADF", "ACF"})}},
       {Wins::both,
        "aiia",
        {chains({"ADF", "ACF", "BCF"}), chains({"ACE", "BCE", "ACF", "BDF"})}},
       {Wins::both,
        "aaaa",
-       {chains({"BDE", "BDF"}), chains({"BDF", "BCF", "ACF", "ADE"})},
-       1.17}};
+       {chains({"BDE", "BDF"}), chains({"BDF", "BCF", "ACF", "ADE"})}}};
 
   for (std::size_t c = 0; c < cases.size(); ++c) {
     CAPTURE(c);
@@ -446,6 +442,6 @@ TEST_CASE("factorize where sharing and factoring compete", "[optimize]") {
         opt::factorize(input, oracle_options(), {.trials = 16, .moves = 400});
     check_values(input, output);
     CHECK(opt::detail::factorized_cost(output, oracle_options()) <=
-          best * std::max(cases[c].factorize, 1.005));
+          best * 1.005);
   }
 }

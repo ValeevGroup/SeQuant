@@ -21,7 +21,9 @@ bool is_trivial(const ResultExpr &result);
 /// in export, which allows any pair of slots to be contracted.
 Node tree_of(const ResultExpr &result);
 
-/// The cost of evaluating expressions, every distinct intermediate once
+/// The cost of evaluating expressions as exported code does: every distinct
+/// intermediate once, each contraction accumulating into its target, and one
+/// addition for every other term of a sum, see doc/developer/fusion.rst
 class SharedCost {
  public:
   explicit SharedCost(const Prices &prices);
@@ -30,8 +32,7 @@ class SharedCost {
   void assume(const std::unordered_set<std::size_t> &computed);
 
   /// @returns the hashes of the values charged for or assumed so far. The
-  /// partial sums within a sum are not among them, as their additions are
-  /// charged to the whole sum only.
+  /// scaled values and the sums of results are not among them.
   const std::unordered_set<std::size_t> &values() const;
 
   /// @returns what evaluating @p result adds to the cost
@@ -44,11 +45,27 @@ class SharedCost {
   /// @returns @p node without a numerical factor
   static const Node *base(const Node &node);
 
-  static void collect_summands(const Node &node,
-                               std::vector<const Node *> &result);
+  /// @returns what adding the value of @p node to a target costs, computing
+  /// it included
+  double add_term(const Node &node);
+
+  /// @returns the cost of the operation of the product @p node
+  double contraction(const Node &node) const;
+
+  /// @returns whether any leaf of @p node is a tensor
+  static bool holds_tensors(const Node &node);
+
+  /// @returns whether @p node, without its numerical and variable factors, is a
+  /// tensor times a computed scalar
+  static bool is_multiple(const Node &node);
+
+  /// @returns the cost of one addition of a tensor of the shape of @p node
+  double addition(const Node &node) const;
 
   const Prices &prices_;
   std::unordered_set<std::size_t> seen_;
+  /// the values that so far went straight into the one target that uses them
+  std::unordered_set<std::size_t> accumulated_;
 };
 
 }  // namespace sequant::opt::detail::factorization

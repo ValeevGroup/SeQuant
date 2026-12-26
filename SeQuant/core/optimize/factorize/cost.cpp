@@ -24,59 +24,95 @@ const std::unordered_set<std::size_t> &SharedCost::values() const {
 }
 
 double SharedCost::add(const ResultExpr &result) {
-  return is_trivial(result) ? 0 : add(tree_of(result));
+  if (is_trivial(result)) return 0;
+  const Node tree = tree_of(result);
+  // the sum of a result is not shared as a whole, unlike its parts
+  if (!tree.leaf() && tree->op_type() == EvalOp::Sum)
+    return add_term(tree.left()) + add_term(tree.right());
+  return add_term(tree);
 }
 
 double SharedCost::add(const Node &node) {
+  // a numerical or variable factor costs nothing
+  if (const Node *unscaled = base(node); unscaled != &node)
+    return add(*unscaled);
+  if (!holds_tensors(node)) return 0;
+  // a multiple by a computed scalar is not stored: every user computes it
+  if (is_multiple(node))
+    return add(node.left()) + add(node.right()) + contraction(node);
+  if (node.leaf()) return 0;
   // values are identified by their hash alone, such that the trees need not
   // be kept; a collision would only distort the estimate
-  if (node.leaf() || !seen_.insert(hash::value(*node)).second) return 0;
-  if (node->op_type() == EvalOp::Sum) {
-    std::vector<const Node *> summands;
-    collect_summands(node, summands);
-    std::unordered_set<std::size_t> distinct;
-    double result = 0;
-    for (const Node *s : summands) {
-      distinct.insert(hash::value(**base(*s)));
-      result += add(*s);
-    }
-    const double size = prices_.volume(node->canon_indices());
-    const auto n = static_cast<double>(summands.size());
-    return result + sequant::opt::detail::roofline_op_cost(
-                        size * n,
-                        size * (n + static_cast<double>(distinct.size())),
-                        2 * size, prices_.roofline);
+  const std::size_t value = hash::value(*node);
+  if (!seen_.insert(value).second) {
+    // a second use: the value must be stored, hence also added to the target
+    // it was accumulated into
+    return accumulated_.erase(value) ? addition(node) : 0;
   }
+  if (node->op_type() == EvalOp::Sum)
+    return add_term(node.left()) + add_term(node.right());
   double result = add(node.left()) + add(node.right());
-  if (node->op_type() == EvalOp::Product && node.left()->is_tensor() &&
-      node.right()->is_tensor()) {
-    IndexSet all;
-    double traffic = 0;
-    for (const Node *n : {&node, &node.left(), &node.right()}) {
-      for (const Index &idx : (*n)->canon_indices()) all.insert(idx);
-      traffic += prices_.volume((*n)->canon_indices());
-    }
-    result += prices_.contraction(all, traffic);
-  }
+  if (node->op_type() == EvalOp::Product) result += contraction(node);
   return result;
 }
 
-const Node *SharedCost::base(const Node &node) {
-  if (!node.leaf() && node->op_type() == EvalOp::Product) {
-    if (node.left()->is_scalar()) return &node.right();
-    if (node.right()->is_scalar()) return &node.left();
+double SharedCost::contraction(const Node &node) const {
+  IndexSet all;
+  double traffic = prices_.volume(node->canon_indices());
+  bool scalars_only = true;
+  for (const Index &idx : node->canon_indices()) all.insert(idx);
+  for (const Node *n : {&node.left(), &node.right()}) {
+    if (!(*n)->is_tensor()) continue;
+    scalars_only = false;
+    for (const Index &idx : (*n)->canon_indices()) all.insert(idx);
+    traffic += prices_.volume((*n)->canon_indices());
   }
-  return &node;
+  // the scalars that are read count as one element
+  if (scalars_only) traffic += 1;
+  return prices_.contraction(all, traffic);
 }
 
-void SharedCost::collect_summands(const Node &node,
-                                  std::vector<const Node *> &result) {
-  if (!node.leaf() && node->op_type() == EvalOp::Sum) {
-    collect_summands(node.left(), result);
-    collect_summands(node.right(), result);
-  } else {
-    result.push_back(&node);
+bool SharedCost::holds_tensors(const Node &node) {
+  if (node.leaf()) return node->is_tensor();
+  return holds_tensors(node.left()) || holds_tensors(node.right());
+}
+
+bool SharedCost::is_multiple(const Node &node) {
+  return !node.leaf() && node->op_type() == EvalOp::Product &&
+         node.left()->is_tensor() != node.right()->is_tensor();
+}
+
+double SharedCost::add_term(const Node &node) {
+  const Node &value = *base(node);
+  if (value.leaf() || !holds_tensors(value)) return addition(value);
+  // the statement that computes a multiple adds it to the target
+  if (is_multiple(value)) return add(value);
+  const std::size_t hash = hash::value(*value);
+  const bool computed = seen_.contains(hash);
+  double result = add(value);
+  if (computed)
+    result += addition(value);
+  else
+    accumulated_.insert(hash);
+  return result;
+}
+
+double SharedCost::addition(const Node &node) const {
+  const double size = prices_.volume(node->canon_indices());
+  return sequant::opt::detail::roofline_op_cost(size, 2 * size, 2 * size,
+                                                prices_.roofline);
+}
+
+const Node *SharedCost::base(const Node &node) {
+  // only numbers and variables cost nothing; a computed scalar does not
+  const auto factor = [](const Node &n) { return !holds_tensors(n); };
+  const Node *result = &node;
+  while (!result->leaf() && (*result)->op_type() == EvalOp::Product) {
+    const bool left = factor(result->left()), right = factor(result->right());
+    if (left == right) break;
+    result = left ? &result->right() : &result->left();
   }
+  return result;
 }
 
 }  // namespace sequant::opt::detail::factorization

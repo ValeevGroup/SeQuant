@@ -248,6 +248,15 @@ Its parts live in ``optimize/factorize/``: the identities of tensor networks and
 sums with sums (``recombine``), the cost with every intermediate computed once (``cost``) and the moves that improve the
 results (``search``). The rounds over all results are in ``factorize.cpp``.
 
+The cost by which whole results are compared is that of the code exported for them after common-subexpression elimination:
+
+- Two values are the same if they agree up to the names of their indices and a numerical or variable factor; each is
+  computed once, and the factor costs nothing.
+- A contraction whose value is a term of one sum only is accumulated into that sum, which costs no addition.
+- Every other term of a sum costs one addition: a tensor of the input, and every use of a value that is stored because
+  something else uses it too.
+- Symmetrizers are not counted.
+
 For a sum:
 
 - Every subset of the tensors of every term, and of every permuted form of a term under a symmetrizer, is a candidate
