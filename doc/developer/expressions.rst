@@ -49,6 +49,13 @@ namespaces of different translation units have the same mangled name, so if both
 silently share an id. A type in an unnamed namespace therefore declares ``static_type_name()`` if another translation
 unit may define one of the same name.
 
+Order of a product
+---------------------
+
+``binarize`` folds the factors of a product from left to right. Where at least two of them are tensor expressions, the
+variables and powers among the factors are applied to the result, like the numerical factor, so that a contraction is the
+same value whatever multiplies it.
+
 Broadcast sums under a head
 -------------------------------
 

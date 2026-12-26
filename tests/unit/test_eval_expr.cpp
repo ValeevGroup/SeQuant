@@ -1471,15 +1471,18 @@ TEST_CASE("binarize-system", "[EvalExpr][inline]") {
     REQUIRE(res.consumed == Flags{true, false});
     Node const& root = res.trees[1];
     REQUIRE(root->op_type() == EvalOp::Product);
-    REQUIRE(contracted_indices(root) == Index::index_vector{Index{L"a_2"}});
-    // the inlined E is a boundary in the operand that carries a_2
-    Node const* inlined = find(root, variable(L"E", false));
+    // a variable multiplies the contraction rather than one of its operands
+    bool const left_has_it = find(root.left(), variable(L"E", false));
+    Node const& contraction = left_has_it ? root.right() : root.left();
+    Node const& scalar = left_has_it ? root.left() : root.right();
+    REQUIRE(contracted_indices(contraction) ==
+            Index::index_vector{Index{L"a_2"}});
+    REQUIRE(find(contraction, labelled(L"t", true)));
+    // the inlined E is a boundary
+    Node const* inlined = find(scalar, variable(L"E", false));
     REQUIRE(inlined);
     REQUIRE((*inlined)->is_equation_boundary());
     REQUIRE((*inlined)->op_type() == EvalOp::Product);
-    Node const& operand =
-        find(root.left(), variable(L"E", false)) ? root.left() : root.right();
-    REQUIRE(find(operand, labelled(L"t", true)));
   }
 
   SECTION("a scalar Power in a definition is inlined") {

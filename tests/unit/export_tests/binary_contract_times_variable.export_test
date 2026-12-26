@@ -54,21 +54,21 @@ tensor: Var[], Var
 tensor: A:ec[bk], A:ec
 tensor: B:ce[jb], B:ce
 tensor: I:cc[jk], I:cc
-tensor: I:ec[bk], !Create{type:plain}
+tensor: I2:cc[jk], !Create{type:plain}
 
 
 ---- code("unnamed")
 alloc I:cc[jk]
-alloc I:ec[bk]
-load Var[]
+alloc I2:cc[jk]
 load A:ec[bk]
-.I:ec[bk] += Var[] A:ec[bk]
-drop A:ec[bk]
-drop Var[]
 load B:ce[jb]
-.I:cc[jk] += 3 * I:ec[bk] B:ce[jb]
+.I2:cc[jk] += A:ec[bk] B:ce[jb]
 drop B:ce[jb]
-drop I:ec[bk]
+drop A:ec[bk]
+load Var[]
+.I:cc[jk] += 3 * I2:cc[jk] Var[]
+drop Var[]
+drop I2:cc[jk]
 store I:cc[jk]
 
 

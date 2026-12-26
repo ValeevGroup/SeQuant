@@ -701,15 +701,26 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
     return binarize(Constant(prod.scalar()));
   }
 
+  // variables, like the numerical factor, multiply what is contracted and not
+  // one of its operands, such that a contraction is the same value whatever
+  // multiplies it
+  container::svector<ExprPtr> ordered(prod.factors().begin(),
+                                      prod.factors().end());
+  auto const is_scalar_atom = [](ExprPtr const& x) {
+    return x->is<Variable>() || x->is<Power>() || x->is<Constant>();
+  };
+  if (std::ranges::count_if(ordered, is_scalar_atom) + 1 < std::ssize(ordered))
+    std::ranges::stable_partition(ordered, std::not_fn(is_scalar_atom));
+
   auto const ltr_uncontr_idxs = [&]() {
-    auto factor_idxs = prod.factors() |
+    auto factor_idxs = ordered |
                        transform([](auto&& xpr) { return all_indices(xpr); }) |
                        ranges::to_vector;
     return left_to_right_binarization_indices<Index, IndexSet>(factor_idxs,
                                                                uncontract);
   }();
 
-  auto factors = prod.factors()  //
+  auto factors = ordered  //
                  | transform([i = 0, &ltr_uncontr_idxs, &opts, &node_counter,
                               inline_ctx](ExprPtr const& x) mutable {
                      return impl::binarize(x, ltr_uncontr_idxs.children[i++],

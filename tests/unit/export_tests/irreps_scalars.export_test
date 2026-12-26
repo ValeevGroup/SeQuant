@@ -15,8 +15,8 @@ index-space: b, External, e
 tensor: E[], E
 tensor: c[], c
 
-tensor: I:ec[bl], !Create{type:plain; irrep:B1}
-tensor: I2:ec[bk], !Create{type:plain; irrep:B1}
+tensor: I:ec[bj], !Create{type:plain; irrep:B3}
+tensor: I2:ec[bl], !Create{type:plain; irrep:B1}
 tensor: R:ec[bj], R:ec // irrep:B3
 tensor: f:cc[kl], f:cc
 tensor: f:ce[jb], f:ce
@@ -26,21 +26,21 @@ tensor: v:cc[lj], v:cc // irrep:B2
 
 ---- code("unnamed")
 alloc R:ec[bj]
-alloc I:ec[bl]
-alloc I2:ec[bk]
-load c[]
+alloc I:ec[bj]
+alloc I2:ec[bl]
 load t:ec[bk]
-.I2:ec[bk] += c[] t:ec[bk]
-drop t:ec[bk]
-drop c[]
 load f:cc[kl]
-.I:ec[bl] += I2:ec[bk] f:cc[kl]
+.I2:ec[bl] += t:ec[bk] f:cc[kl]
 drop f:cc[kl]
-drop I2:ec[bk]
+drop t:ec[bk]
 load v:cc[lj]
-.R:ec[bj] += 1/2 * I:ec[bl] v:cc[lj]
+.I:ec[bj] += I2:ec[bl] v:cc[lj]
 drop v:cc[lj]
-drop I:ec[bl]
+drop I2:ec[bl]
+load c[]
+.R:ec[bj] += 1/2 * I:ec[bj] c[]
+drop c[]
+drop I:ec[bj]
 store R:ec[bj]
 
 alloc E[]

@@ -1693,16 +1693,21 @@ TEST_CASE("eval_inlined_equation_phase_btas", "[eval_btas][inline]") {
 
   // the scalar roots of a system, alone, with one cache and as one schedule,
   // against \p expected
+  // whether the operand of each root that carries the sign is the right one,
+  // where a variable is
   auto check = [&](container::svector<ResultExpr> const& sys,
-                   std::array<double, 2> const& expected) {
+                   std::array<double, 2> const& expected,
+                   bool right_operand = false) {
     auto const res = binarize<EvalExprBTAS>(sys);
     std::vector<EvalNode<EvalExprBTAS>> nodes;
     for (auto const& r : res.roots())
       if (r.get()->is_scalar()) nodes.push_back(r.get());
     REQUIRE(nodes.size() == 2);
     // the two consumers are one canonical value, of opposite phases
-    REQUIRE(nodes[0].left()->hash_value() == nodes[1].left()->hash_value());
-    REQUIRE(nodes[0].left()->canon_phase() == -nodes[1].left()->canon_phase());
+    auto const& first = right_operand ? nodes[0].right() : nodes[0].left();
+    auto const& second = right_operand ? nodes[1].right() : nodes[1].left();
+    REQUIRE(first->hash_value() == second->hash_value());
+    REQUIRE(first->canon_phase() == -second->canon_phase());
     auto cache = cache_manager(nodes);
     BatchPolicy ordered;
     ordered.scheduler = BatchScheduler::ordered;
@@ -1767,8 +1772,8 @@ TEST_CASE("eval_inlined_equation_phase_btas", "[eval_btas][inline]") {
 
   SECTION("scalar equations that differ by a sign") {
     // the two t W have one hash and opposite phases (see
-    // eval_cached_intermediate_of_reordered_leaf_btas), and a scalar is no
-    // factor of the network of its consumer
+    // eval_cached_intermediate_of_reordered_leaf_btas), and a variable
+    // multiplies the contraction X Y Z of its consumer
     auto t = [&](Labels b) {
       return ex<Tensor>(L"t", bra(b), ket{L"i_1", L"i_2"}, antisymm);
     };
@@ -1789,7 +1794,8 @@ TEST_CASE("eval_inlined_equation_phase_btas", "[eval_btas][inline]") {
                         E(written_first ? L"E1" : L"E2") * X * Y * Z),
              ResultExpr(Variable(L"R2"),
                         E(written_first ? L"E2" : L"E1") * X * Y * Z)},
-            {written_first ? e : -e, written_first ? -e : e});
+            {written_first ? e : -e, written_first ? -e : e},
+            /*right_operand=*/true);
     }
   }
 }
