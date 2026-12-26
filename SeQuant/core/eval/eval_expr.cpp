@@ -725,6 +725,15 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
                        EvalExprNode const& right) mutable -> EvalExpr {
     auto h = ranges::at(hs, ++i);
     auto const& uncontracted_idxs = ltr_uncontr_idxs.imed[i];
+    // a product with a scalar has no network of its own, hence the hashes of
+    // its operands, which hold theirs, identify it, in either order
+    if (left->is_scalar() || right->is_scalar()) {
+      std::size_t first = left->hash_value();
+      std::size_t second = right->hash_value();
+      if (second < first) std::swap(first, second);
+      h = first;
+      hash::combine(h, second);
+    }
     if (left->is_scalar() && right->is_scalar()) {
       // scalar * scalar
       return {

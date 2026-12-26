@@ -1106,6 +1106,21 @@ TEST_CASE("optimize", "[optimize]") {
       }
     }
 
+    SECTION("the order of the factors of a scaled product is kept apart") {
+      // x g f and x f g are different values, and so are the two products of
+      // the sums they are in
+      const auto trees = parse_inputs(std::vector<std::wstring>{
+          L"R1{a1;a2} = (x g{a1;a4} f{a4;a3} + h{a1;a3}) "
+          L"(x f{a3;a5} g{a5;a2} + h{a3;a2})",
+          L"R2{a1;a2} = (x g{a3;a4} f{a4;a2} + h{a3;a2}) "
+          L"(x f{a1;a5} g{a5;a3} + h{a1;a3})"});
+      CHECK(trees[0]->hash_value() != trees[1]->hash_value());
+      // and a variable may be on either side of a tensor
+      const auto sides = parse_inputs(std::vector<std::wstring>{
+          L"R1{a1;a2} = x t{a1;a2}", L"R2{a1;a2} = t{a1;a2} x"});
+      CHECK(sides[0]->hash_value() == sides[1]->hash_value());
+    }
+
     SECTION("standard") {
       for (bool force_hash_collisions : {false, true}) {
         CAPTURE(force_hash_collisions);
