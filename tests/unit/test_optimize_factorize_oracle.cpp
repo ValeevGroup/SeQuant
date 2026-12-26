@@ -107,6 +107,51 @@ Ways factorizations(const Shape &shape, std::vector<Chain> chains,
         combine(products, factorizations(shape, others, at));
       }
     }
+
+  // or with the first term as part of (l1 + l2 + ...) (r1 + r2 + ...), all
+  // products of which are terms of the sum
+  for (std::size_t length = 1; length < n; ++length) {
+    const auto left = [&](const Chain &c) {
+      return Chain(c.begin(), c.begin() + length);
+    };
+    const auto right = [&](const Chain &c) {
+      return Chain(c.begin() + length, c.end());
+    };
+    std::vector<Chain> lefts, rights;
+    for (const Chain &c : chains) {
+      if (left(c) != left(first) && right(c) == right(first))
+        lefts.push_back(left(c));
+      if (right(c) != right(first) && left(c) == left(first))
+        rights.push_back(right(c));
+    }
+    for (std::size_t lm = 1; lm < (std::size_t{1} << lefts.size()); ++lm)
+      for (std::size_t rm = 1; rm < (std::size_t{1} << rights.size()); ++rm) {
+        std::vector<Chain> ls{left(first)}, rs{right(first)};
+        for (std::size_t i = 0; i < lefts.size(); ++i)
+          if (lm >> i & 1) ls.push_back(lefts[i]);
+        for (std::size_t i = 0; i < rights.size(); ++i)
+          if (rm >> i & 1) rs.push_back(rights[i]);
+        std::vector<Chain> others = chains;
+        bool complete = true;
+        for (const Chain &l : ls)
+          for (const Chain &r : rs) {
+            Chain term = l;
+            term.insert(term.end(), r.begin(), r.end());
+            if (term == first) continue;
+            const auto it = std::ranges::find(others, term);
+            if (it == others.end())
+              complete = false;
+            else
+              others.erase(it);
+          }
+        if (!complete) continue;
+        Ways products;
+        for (const std::string &l : factorizations(shape, ls, at))
+          for (const std::string &r : factorizations(shape, rs, at + length))
+            products.push_back("((" + l + ") (" + r + "))");
+        combine(products, factorizations(shape, others, at));
+      }
+  }
   return result;
 }
 
@@ -222,6 +267,70 @@ class Evaluator {
   }
 };
 
+/// a result written in one way, and what it costs on its own
+struct Priced {
+  double cost;
+  ResultExpr result;
+};
+
+/// @returns @p ways of result @p which, the cheapest first
+std::vector<Priced> priced(const Shape &shape, std::size_t which,
+                           const Ways &ways) {
+  std::vector<Priced> result;
+  for (const std::string &way : ways) {
+    ResultExpr expr = result_of(shape, which, way);
+    const double cost = opt::detail::factorized_cost({expr}, oracle_options());
+    result.push_back({cost, std::move(expr)});
+  }
+  std::ranges::sort(result, {}, &Priced::cost);
+  return result;
+}
+
+/// @returns the cheapest pair of one way of each of two results, what they
+/// share computed once. A pair costs no less than either of them, which prunes
+/// the search without losing any optimum.
+std::pair<double, std::vector<ResultExpr>> cheapest(
+    const std::vector<Priced> &first, const std::vector<Priced> &second) {
+  std::pair<double, std::vector<ResultExpr>> best{-1, {}};
+  for (const Priced &x : first) {
+    if (best.first >= 0 && x.cost >= best.first) break;
+    for (const Priced &y : second) {
+      if (best.first >= 0 && y.cost >= best.first) break;
+      const double cost =
+          opt::detail::factorized_cost({x.result, y.result}, oracle_options());
+      if (best.first < 0 || cost < best.first)
+        best = {cost, {x.result, y.result}};
+    }
+  }
+  return best;
+}
+
+/// all ways to write the sum of @p chains without factoring anything out
+Ways unfactored(const Shape &shape, const std::vector<Chain> &chains) {
+  Ways result{""};
+  for (const Chain &chain : chains) {
+    Ways next;
+    for (const std::string &head : result)
+      for (const std::string &o : orders(shape, chain, 0, 0, chain.size()))
+        next.push_back(head.empty() ? o : head + " + " + o);
+    result = std::move(next);
+  }
+  return result;
+}
+
+/// checks that each of @p actual has the value of that of @p expected
+void check_values(const std::vector<ResultExpr> &expected,
+                  const std::vector<ResultExpr> &actual) {
+  Evaluator evaluate;
+  REQUIRE(actual.size() == expected.size());
+  for (std::size_t r = 0; r < expected.size(); ++r) {
+    const std::vector<double> x = evaluate(expected[r]),
+                              y = evaluate(actual[r]);
+    for (std::size_t k = 0; k < x.size(); ++k)
+      CHECK(std::abs(y[k] - x[k]) <= 1e-10 * std::abs(x[k]) + 1e-10);
+  }
+}
+
 }  // namespace
 
 TEST_CASE("factorize against all factorizations", "[optimize]") {
@@ -256,44 +365,87 @@ TEST_CASE("factorize against all factorizations", "[optimize]") {
             toUtf8(serialize(input[1].expression())), ways[0].size(),
             ways[1].size());
 
-    // the cheapest of all, with what the results share computed once: each
-    // result alone first, then those cheap enough to matter together
-    std::vector<std::vector<std::pair<double, ResultExpr>>> priced(2);
-    for (std::size_t r = 0; r < 2; ++r) {
-      for (const std::string &way : ways[r]) {
-        ResultExpr result = result_of(shape, r, way);
-        const double cost =
-            opt::detail::factorized_cost({result}, oracle_options());
-        priced[r].emplace_back(cost, std::move(result));
-      }
-      std::ranges::sort(priced[r], {}, [](const auto &p) { return p.first; });
-      if (priced[r].size() > 60)
-        priced[r].erase(priced[r].begin() + 60, priced[r].end());
-    }
-    double best = -1;
-    for (const auto &[first_cost, first] : priced[0])
-      for (const auto &[second_cost, second] : priced[1]) {
-        if (best >= 0 && std::max(first_cost, second_cost) >= best) continue;
-        const double cost =
-            opt::detail::factorized_cost({first, second}, oracle_options());
-        if (best < 0 || cost < best) best = cost;
-      }
+    const auto [best, optimum] =
+        cheapest(priced(shape, 0, ways[0]), priced(shape, 1, ways[1]));
+    check_values(input, optimum);
 
     const std::vector<ResultExpr> output =
         opt::factorize(input, oracle_options(), {.trials = 16, .moves = 400});
     const double cost = opt::detail::factorized_cost(output, oracle_options());
     CAPTURE(toUtf8(serialize(output[0].expression())),
             toUtf8(serialize(output[1].expression())), best, cost);
-    // the search is not exhaustive: sample 3 misses the optimum by 2.5%
+    // the search is not exhaustive
     CHECK(cost <= best * 1.03);
+    check_values(input, output);
+  }
+}
 
-    Evaluator evaluate;
+// Sharing intermediates and factoring can rule each other out. These are sums
+// found among random ones where only one of the two, or only a mix, reaches the
+// optimum.
+TEST_CASE("factorize where sharing and factoring compete", "[optimize]") {
+  enum class Wins { sharing, factoring, both };
+  struct Case {
+    Wins wins;
+    std::string spaces;
+    std::vector<std::vector<Chain>> results;
+    /// how far factorize() stays above the optimum
+    double factorize = 1;
+  };
+  const auto chains = [](std::initializer_list<const char *> names) {
+    std::vector<Chain> result;
+    for (const std::string name : names)
+      result.push_back(
+          {name.substr(0, 1), name.substr(1, 1), name.substr(2, 1)});
+    return result;
+  };
+  const std::vector<Case> cases{
+      {Wins::sharing, "iiii", {chains({"ACE", "BCF"}), chains({"ACE", "BDE"})}},
+      {Wins::sharing,
+       "aaaa",
+       {chains({"BDE", "ACF"}), chains({"ACF", "ACE", "BDE"})}},
+      {Wins::factoring,
+       "iiia",
+       {chains({"BDF", "ADE", "BDE", "ADF"}), chains({"ADE", "ADF"})}},
+      {Wins::factoring,
+       "aiaa",
+       {chains({"ACF", "BCE", "BCF", "BDE"}), chains({"BDF", "BCF"})}},
+      {Wins::both,
+       "aiia",
+       {chains({"ADF", "ACF", "BCF"}), chains({"ACE", "BCE", "ACF", "BDF"})}},
+      {Wins::both,
+       "aaaa",
+       {chains({"BDE", "BDF"}), chains({"BDF", "BCF", "ACF", "ADE"})},
+       1.17}};
+
+  for (std::size_t c = 0; c < cases.size(); ++c) {
+    CAPTURE(c);
+    const Shape shape{cases[c].spaces};
+    std::vector<ResultExpr> input;
+    std::vector<std::vector<Priced>> all, plain;
     for (std::size_t r = 0; r < 2; ++r) {
-      const std::vector<double> expected = evaluate(input[r]),
-                                actual = evaluate(output[r]);
-      for (std::size_t k = 0; k < expected.size(); ++k)
-        CHECK(std::abs(actual[k] - expected[k]) <=
-              1e-10 * std::abs(expected[k]) + 1e-10);
+      const std::vector<Chain> &terms = cases[c].results[r];
+      const Ways ways = unfactored(shape, terms);
+      input.push_back(result_of(shape, r, ways.front()));
+      plain.push_back(priced(shape, r, ways));
+      all.push_back(priced(shape, r, factorizations(shape, terms, 0)));
     }
+    const auto [best, optimum] = cheapest(all[0], all[1]);
+    check_values(input, optimum);
+
+    // sharing without factoring, and factoring each result on its own
+    const double sharing = cheapest(plain[0], plain[1]).first;
+    const double factoring = opt::detail::factorized_cost(
+        {all[0].front().result, all[1].front().result}, oracle_options());
+    CAPTURE(best, sharing, factoring);
+    const auto optimal = [best](double cost) { return cost <= best * 1.001; };
+    CHECK(optimal(sharing) == (cases[c].wins == Wins::sharing));
+    CHECK(optimal(factoring) == (cases[c].wins == Wins::factoring));
+
+    const std::vector<ResultExpr> output =
+        opt::factorize(input, oracle_options(), {.trials = 16, .moves = 400});
+    check_values(input, output);
+    CHECK(opt::detail::factorized_cost(output, oracle_options()) <=
+          best * std::max(cases[c].factorize, 1.005));
   }
 }
