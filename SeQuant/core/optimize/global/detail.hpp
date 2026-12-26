@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 /// Internals of the global optimization, shared between its translation units
@@ -244,18 +245,28 @@ class SearchState {
   /// this may in turn drop what they computed for others, and so on
   void repair(std::vector<Key> worklist, std::size_t exclude);
 
-  /// Replaces term \p ti as a whole
+  /// Replaces term \p ti as a whole. A rollback() restores only what
+  /// adopt_factorization() changes, and whether the term is active, hence \p t
+  /// must not differ from the term in anything else under a checkpoint
   void replace_term(std::size_t ti, Term&& t);
   /// Replaces only the factorization (nodes and result) of term \p ti
   void adopt_factorization(std::size_t ti, Term&& from);
 
-  /// Starts a new journal of the ownership changes of a tentative move; they
-  /// are recorded only if \p record is set
-  void start_journal(bool record = true);
-  void stop_journal() { journaling_ = false; }
-  /// Restores what the journaled changes of the usage and of the terms'
-  /// ownership altered
-  void rollback(const cost_t& old_total);
+  /// A point to return to, see checkpoint()
+  struct Checkpoint {
+    std::size_t position = 0;
+    cost_t total = 0;
+  };
+  /// Starts to log the changes that claim(), release(), repair(),
+  /// replace_term(), adopt_factorization() and alternative_move() make, such
+  /// that they can be undone. Checkpoints nest; each must be ended by exactly
+  /// one of commit() and rollback(), the last one first.
+  Checkpoint checkpoint();
+  /// Keeps the changes since \p start. An enclosing checkpoint can still undo
+  /// them
+  void commit(const Checkpoint& start);
+  /// Undoes the changes since \p start
+  void rollback(const Checkpoint& start);
 
   /// Whether the alternative \p a of the structure is selected
   bool selected(std::size_t a) const {
@@ -294,12 +305,32 @@ class SearchState {
     std::size_t count = 0;
     cost_t cost = 0;
   };
-  /// The ownership of a term before a journaled change
-  struct Saved {
+  // What is logged of a change: the state before it
+  struct UsageChange {
+    Key key;
+    std::optional<Usage> before;
+  };
+  struct OwnershipChange {
     std::size_t term;
     std::vector<Key> owned;
     std::vector<cost_t> owned_cost;
   };
+  struct TermChange {
+    std::size_t term;
+    ExprPtr flat, flat_saved, result;
+    bool active;
+    std::vector<SubnetPool::Entry> nodes;
+  };
+  /// Of what Structure::sum_charges is priced, see Alternative::charges
+  struct SumsChange {
+    std::vector<std::pair<std::size_t, std::size_t>> charges;
+  };
+  using Change =
+      std::variant<UsageChange, OwnershipChange, TermChange, SumsChange>;
+
+  bool logging() const { return n_checkpoints_ > 0; }
+  /// Logs the term before it is replaced or re-factorized
+  void log_term(std::size_t ti);
 
   std::size_t index_of(const Term& t) const {
     return static_cast<std::size_t>(&t - s_.terms.data());
@@ -309,8 +340,8 @@ class SearchState {
   /// Updates sums_ for what \p charges (see Alternative::charges) refers to
   void update_sums(
       const std::vector<std::pair<std::size_t, std::size_t>>& charges);
-  void touch(const Key& k);
-  void note(const Term& t);
+  void log_usage(const Key& k);
+  void log_ownership(const Term& t);
   /// Adds what \p t owns to the usage
   void pay(const Term& t);
   void index_term(std::size_t ti);
@@ -347,16 +378,15 @@ class SearchState {
   // Without sharing every term pays for all its nodes (a node of another term
   // is no help), so the keys under which a term owns nodes are its own
   std::map<std::pair<Key, std::size_t>, Key> own_keys_;
-  // key -> terms that have a node with this key
+  // key -> terms that have a node with this key. Undoing a change restores who
+  // is listed, not the order
   std::unordered_map<Key, std::vector<std::size_t>> users_;
   std::unordered_map<std::size_t, std::vector<std::size_t>> net_terms_;
 
-  bool journaling_ = false;
-  std::vector<Saved> journal_;
-  std::unordered_set<std::size_t> journaled_;
-  // The state of the usage entries before the journaled change. Restoring
-  // them (instead of re-deriving them) makes undoing exact
-  std::unordered_map<Key, std::optional<Usage>> usage_journal_;
+  // the changes since the outermost open checkpoint. Restoring the logged
+  // state (instead of re-deriving it) makes undoing exact
+  std::vector<Change> log_;
+  std::size_t n_checkpoints_ = 0;
 
   cost_t best_total_ = 0;
   std::vector<Term> best_terms_;

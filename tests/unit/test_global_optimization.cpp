@@ -26,6 +26,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1075,4 +1076,134 @@ TEST_CASE("SubnetPool records what the DP asked", "[optimize][global]") {
   REQUIRE(pool.answers_hold(pool.queries));
   pool.available.erase(sid);
   REQUIRE_FALSE(pool.answers_hold(pool.queries));
+}
+
+TEST_CASE("rolling back global optimization moves", "[optimize][global]") {
+  using namespace sequant;
+  namespace global = opt::detail::global;
+
+  const std::vector<ExprPtr> roots{
+      deserialize(
+          L"4 A{a3,a4;a2}:N-N-N T1{a2;i2}:N-N-N g{i2,i1;a3,a1}:N-S-S "
+          L"- 2 A{a3,a4;a2}:N-N-N T1{a2;i2}:N-N-N g{i1,i2;a3,a1}:N-S-S"),
+      deserialize(L"A{a1;a2} B{a2;a3} C{a3;a4} D{a4;i1} + "
+                  L"E{a1;a2} B{a2;a3} C{a3;a4} D{a4;i1}"),
+      deserialize(L"A{a1;a2} B{a2;a3} F{a3;i1} + G{a1;a2} B{a2;a3} C{a3;i1} + "
+                  L"A{a1;a2} B{a2;a3} C{a3;i1}")};
+  std::vector<IndexSet> externals;
+  for (const ResultExpr& r : as_results(roots)) {
+    IndexSet& indices = externals.emplace_back();
+    for (const auto& slots : {r.bra(), r.ket()})
+      for (const Index& i : slots) indices.insert(i);
+  }
+
+  OptimizeOptions opts = global_options();
+  opts.idx_to_extent = [](const Index& i) -> std::size_t {
+    return i.space().base_key() == L"i" ? 5 : 20;
+  };
+  opts.roofline.flops_per_element_access = 0;
+  opts.global->fuse = true;
+  global::Structure s;
+  global::collect_structure(s, roots, externals, opts);
+  global::price_sum_factors(s, opts);
+  REQUIRE(!s.alternatives.empty());
+
+  opt::GlobalOptimizationReport report;
+  global::SearchState state(s, opts, /*share=*/true, report);
+  state.optimize_sequentially();
+  state.find_shared_nets();
+
+  // every subnetwork of every term, to have different contraction orders to
+  // switch between
+  std::vector<std::vector<std::size_t>> nets(s.terms.size());
+  for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
+    if (!s.terms[ti].flat) continue;
+    const auto lattice = state.lattice(s.terms[ti]);
+    for (std::size_t n = 0; n < lattice.splits.size(); ++n)
+      if (!lattice.splits[n].empty()) nets[ti].push_back(lattice.net_ids[n]);
+  }
+  const auto number = [](const opt::detail::cost_t& c) {
+    const std::string digits = std::to_string(
+        static_cast<std::size_t>(c.template convert_to<sequant::intmax_t>()));
+    return std::wstring(digits.begin(), digits.end());
+  };
+  // everything that a rollback restores
+  const auto snapshot = [&] {
+    std::wstring text = number(state.total());
+    for (const global::Term& t : s.terms) {
+      text += t.active ? L"\n+" : L"\n-";
+      for (std::size_t k = 0; k < t.owned.size(); ++k)
+        text +=
+            L" " + std::to_wstring(t.owned[k]) + L":" + number(t.owned_cost[k]);
+      text += L" |";
+      for (const auto& n : t.nodes) text += L" " + std::to_wstring(n.sid);
+      if (t.result) text += L" | " + t.result->to_latex();
+    }
+    std::set<global::Key> available(state.pool().available.begin(),
+                                    state.pool().available.end());
+    for (global::Key k : available) text += L" " + std::to_wstring(k);
+    return text;
+  };
+
+  std::mt19937_64 rng(1);
+  const auto pick = [&rng](std::size_t n) { return rng() % n; };
+  const auto random_move = [&] {
+    if (pick(3) == 0) {
+      state.alternative_move(pick(s.alternatives.size()));
+      return;
+    }
+    const std::size_t ti = pick(s.terms.size());
+    global::Term& t = s.terms[ti];
+    if (!t.flat || nets[ti].empty()) return;
+    // forces a subnetwork into the term, whatever it costs
+    const std::vector<global::Key> old_owned = t.owned;
+    state.release(t);
+    global::Term candidate = t;
+    candidate.optimized.reset();
+    if (state.optimize_term_with_block(candidate,
+                                       nets[ti][pick(nets[ti].size())]))
+      state.adopt_factorization(ti, std::move(candidate));
+    state.claim(t);
+    state.repair(state.unavailable(old_owned), ti);
+  };
+  // the total is what the distinct nodes that terms own cost, and the sums
+  const auto recounted = [&] {
+    std::map<global::Key, opt::detail::cost_t> distinct;
+    for (const global::Term& t : s.terms)
+      for (std::size_t k = 0; k < t.owned.size(); ++k)
+        distinct.emplace(t.owned[k], t.owned_cost[k]);
+    opt::detail::cost_t total = state.sums();
+    for (const auto& [key, cost] : distinct) total += cost;
+    return total;
+  };
+
+  std::size_t n_changed = 0;
+  for (std::size_t round = 0; round < 100; ++round) {
+    CAPTURE(round);
+    const std::wstring before = snapshot();
+    const auto outer = state.checkpoint();
+    for (std::size_t i = pick(4); i-- > 0;) random_move();
+    const std::wstring between = snapshot();
+    const auto inner = state.checkpoint();
+    for (std::size_t i = 1 + pick(4); i-- > 0;) random_move();
+    CHECK((state.total() == recounted()));
+    if (snapshot() != between) ++n_changed;
+    if (pick(2) == 0) {
+      state.rollback(inner);
+      CHECK(snapshot() == between);
+    } else {
+      state.commit(inner);
+    }
+    if (pick(3) == 0) {
+      state.commit(outer);
+    } else {
+      state.rollback(outer);
+      CHECK(snapshot() == before);
+    }
+  }
+  // the moves did something
+  CHECK(n_changed > 5);
+  const auto total = state.total();
+  state.reclaim();
+  CHECK((state.total() == total));
 }

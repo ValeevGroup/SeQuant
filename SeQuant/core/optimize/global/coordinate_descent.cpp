@@ -32,8 +32,7 @@ bool block_move(SearchState& state, std::size_t net,
     return false;
 
   const cost_t old_total = state.total();
-  state.start_journal();
-  std::vector<std::pair<std::size_t, Term>> old_terms;
+  const SearchState::Checkpoint start = state.checkpoint();
   std::vector<Key> worklist;
   bool ok = true;
   state.pool().forced.clear();
@@ -41,7 +40,6 @@ bool block_move(SearchState& state, std::size_t net,
   try {
     for (std::size_t ti : targets) {
       Term& t = s.terms[ti];
-      old_terms.emplace_back(ti, t);
       for (const Key& k : state.release(t)) worklist.push_back(k);
       Term candidate = t;
       state.optimize_term(candidate);
@@ -55,14 +53,12 @@ bool block_move(SearchState& state, std::size_t net,
   if (ok)
     state.repair(state.unavailable(worklist),
                  std::numeric_limits<std::size_t>::max());
-  state.stop_journal();
 
-  if (ok && state.total() < old_total) return true;
-
-  // Undo
-  for (auto& [ti, old] : old_terms)
-    state.adopt_factorization(ti, std::move(old));
-  state.rollback(old_total);
+  if (ok && state.total() < old_total) {
+    state.commit(start);
+    return true;
+  }
+  state.rollback(start);
   return false;
 }
 
@@ -100,7 +96,9 @@ bool refactor_term(SearchState& state, std::size_t ti, const Acceptance& accept,
   std::vector<Key> old_owned = t.owned;
   std::vector<cost_t> old_owned_cost = t.owned_cost;
   const cost_t total_before = state.total();
-  state.start_journal(accept.guarded);
+  // only a guarded move may be undone
+  std::optional<SearchState::Checkpoint> start;
+  if (accept.guarded) start = state.checkpoint();
   state.release(t);
 
   const cost_t old_cost = state.marginal(t);
@@ -108,19 +106,16 @@ bool refactor_term(SearchState& state, std::size_t ti, const Acceptance& accept,
   state.optimize_term(candidate);
   const cost_t new_cost = state.marginal(candidate);
   if (!(new_cost < old_cost)) {
-    state.stop_journal();
     state.set_owned(t, std::move(old_owned), std::move(old_owned_cost));
+    if (start) state.commit(*start);
     return false;
   }
-  Term old_term;
-  if (accept.guarded) old_term = t;
 
   // Switch to the new factorization. Terms that relied on a node of the old
   // one that no one computes anymore have to pay for it now.
   state.replace_term(ti, std::move(candidate));
   state.claim(t);
   state.repair(state.unavailable(old_owned), ti);
-  state.stop_journal();
 
   // The new factorization is strictly cheaper for this term given what
   // the others compute. The total may still rise if others had to take
@@ -140,10 +135,7 @@ bool refactor_term(SearchState& state, std::size_t ti, const Acceptance& accept,
       keep = uniform(rng) < std::exp(-percent / accept.temperature);
     }
   }
-  if (!keep) {
-    state.adopt_factorization(ti, std::move(old_term));
-    state.rollback(total_before);
-  }
+  if (start) keep ? state.commit(*start) : state.rollback(*start);
   return keep;
 }
 

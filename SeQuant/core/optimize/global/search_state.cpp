@@ -148,23 +148,28 @@ Key SearchState::own_key(const Term& t, Key sid) {
       .first->second;
 }
 
-void SearchState::touch(const Key& k) {
-  if (!journaling_ || usage_journal_.contains(k)) return;
+void SearchState::log_usage(const Key& k) {
+  if (!logging()) return;
   auto it = usage_.find(k);
-  usage_journal_.emplace(
-      k, it == usage_.end() ? std::nullopt : std::optional<Usage>(it->second));
+  log_.push_back(UsageChange{
+      k, it == usage_.end() ? std::nullopt : std::optional<Usage>(it->second)});
 }
 
-void SearchState::note(const Term& t) {
-  if (!journaling_) return;
-  const std::size_t ti = index_of(t);
-  if (journaled_.insert(ti).second)
-    journal_.push_back({ti, t.owned, t.owned_cost});
+void SearchState::log_ownership(const Term& t) {
+  if (!logging()) return;
+  log_.push_back(OwnershipChange{index_of(t), t.owned, t.owned_cost});
+}
+
+void SearchState::log_term(std::size_t ti) {
+  if (!logging()) return;
+  const Term& t = s_.terms[ti];
+  log_.push_back(
+      TermChange{ti, t.flat, t.flat_saved, t.result, t.active, t.nodes});
 }
 
 void SearchState::pay(const Term& t) {
   for (std::size_t k = 0; k < t.owned.size(); ++k) {
-    touch(t.owned[k]);
+    log_usage(t.owned[k]);
     Usage& u = usage_[t.owned[k]];
     if (u.count++ == 0) {
       u.cost = t.owned_cost[k];
@@ -176,7 +181,7 @@ void SearchState::pay(const Term& t) {
 }
 
 void SearchState::claim(Term& t) {
-  note(t);
+  log_ownership(t);
   t.owned.clear();
   t.owned_cost.clear();
   for (std::size_t i : charged(t)) {
@@ -187,10 +192,10 @@ void SearchState::claim(Term& t) {
 }
 
 std::vector<Key> SearchState::release(Term& t) {
-  note(t);
+  log_ownership(t);
   std::vector<Key> dropped;
   for (const Key& k : t.owned) {
-    touch(k);
+    log_usage(k);
     auto it = usage_.find(k);
     SEQUANT_ASSERT(it != usage_.end() && it->second.count > 0);
     if (--it->second.count == 0) {
@@ -260,6 +265,7 @@ void SearchState::unindex_term(std::size_t ti) {
 }
 
 void SearchState::replace_term(std::size_t ti, Term&& t) {
+  log_term(ti);
   unindex_term(ti);
   s_.terms[ti] = std::move(t);
   index_term(ti);
@@ -267,36 +273,59 @@ void SearchState::replace_term(std::size_t ti, Term&& t) {
 
 void SearchState::adopt_factorization(std::size_t ti, Term&& from) {
   Term& t = s_.terms[ti];
+  log_term(ti);
   unindex_term(ti);
   t.nodes = std::move(from.nodes);
   t.result = std::move(from.result);
   index_term(ti);
 }
 
-void SearchState::start_journal(bool record) {
-  journaling_ = record;
-  journal_.clear();
-  // clear() is as expensive as the largest these have ever been
-  journaled_ = decltype(journaled_){};
-  usage_journal_ = decltype(usage_journal_){};
+SearchState::Checkpoint SearchState::checkpoint() {
+  ++n_checkpoints_;
+  return {.position = log_.size(), .total = total_};
 }
 
-void SearchState::rollback(const cost_t& old_total) {
-  for (auto& [k, state] : usage_journal_) {
-    if (state) {
-      usage_[k] = *state;
-      if (share_) pool_.available.insert(k);
-    } else {
-      usage_.erase(k);
-      pool_.available.erase(k);
+void SearchState::commit([[maybe_unused]] const Checkpoint& start) {
+  SEQUANT_ASSERT(logging() && start.position <= log_.size());
+  if (--n_checkpoints_ == 0) log_.clear();
+}
+
+void SearchState::rollback(const Checkpoint& start) {
+  SEQUANT_ASSERT(logging() && start.position <= log_.size());
+  struct Undo {
+    SearchState& state;
+    void operator()(UsageChange& c) const {
+      if (c.before) {
+        state.usage_[c.key] = *c.before;
+        if (state.share_) state.pool_.available.insert(c.key);
+      } else {
+        state.usage_.erase(c.key);
+        state.pool_.available.erase(c.key);
+      }
     }
+    void operator()(OwnershipChange& c) const {
+      Term& t = state.s_.terms[c.term];
+      t.owned = std::move(c.owned);
+      t.owned_cost = std::move(c.owned_cost);
+    }
+    void operator()(TermChange& c) const {
+      Term& t = state.s_.terms[c.term];
+      state.unindex_term(c.term);
+      t.flat = std::move(c.flat);
+      t.flat_saved = std::move(c.flat_saved);
+      t.result = std::move(c.result);
+      t.active = c.active;
+      t.nodes = std::move(c.nodes);
+      state.index_term(c.term);
+    }
+    void operator()(SumsChange& c) const { state.update_sums(c.charges); }
+  };
+  while (log_.size() > start.position) {
+    std::visit(Undo{*this}, log_.back());
+    log_.pop_back();
   }
-  for (Saved& saved : journal_) {
-    Term& t = s_.terms[saved.term];
-    t.owned = std::move(saved.owned);
-    t.owned_cost = std::move(saved.owned_cost);
-  }
-  total_ = old_total - sums_;
+  total_ = start.total;
+  --n_checkpoints_;
 }
 
 bool SearchState::alternative_move(std::size_t a) {
@@ -326,20 +355,11 @@ bool SearchState::alternative_move(std::size_t a) {
   if (from.empty() && to.empty()) return false;
 
   const cost_t old_total = total();
-  start_journal();
-  struct Old {
-    std::size_t term;
-    ExprPtr flat, flat_saved, result;
-    bool active;
-    std::vector<SubnetPool::Entry> nodes;
-  };
-  std::vector<Old> old_terms;
+  const Checkpoint start = checkpoint();
+  // logged first, such that it is undone once the terms are restored
+  log_.push_back(SumsChange{charges});
   for (const auto& side : {from, to})
-    for (std::size_t ti : side) {
-      const Term& t = s_.terms[ti];
-      old_terms.push_back(
-          {ti, t.flat, t.flat_saved, t.result, t.active, t.nodes});
-    }
+    for (std::size_t ti : side) log_term(ti);
   std::vector<Key> worklist;
   bool ok = true;
   try {
@@ -362,24 +382,13 @@ bool SearchState::alternative_move(std::size_t a) {
   }
   if (ok)
     repair(unavailable(worklist), std::numeric_limits<std::size_t>::max());
-  stop_journal();
   update_sums(charges);
 
-  if (ok && total() < old_total) return true;
-
-  // Undo
-  for (const Old& old : old_terms) {
-    Term& t = s_.terms[old.term];
-    unindex_term(old.term);
-    t.flat = old.flat;
-    t.flat_saved = old.flat_saved;
-    t.result = old.result;
-    t.active = old.active;
-    t.nodes = old.nodes;
-    index_term(old.term);
+  if (ok && total() < old_total) {
+    commit(start);
+    return true;
   }
-  update_sums(charges);
-  rollback(old_total);
+  rollback(start);
   return false;
 }
 
@@ -455,7 +464,7 @@ void SearchState::report_split_nets() {
 }
 
 void SearchState::reclaim() {
-  journaling_ = false;
+  SEQUANT_ASSERT(!logging());
   usage_.clear();
   users_.clear();
   pool_.available.clear();
