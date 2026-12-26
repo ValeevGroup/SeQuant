@@ -1141,6 +1141,7 @@ TEST_CASE("rolling back global optimization moves", "[optimize][global]") {
     }
     std::set<global::Key> available(state.pool().available.begin(),
                                     state.pool().available.end());
+    text += L"#";
     for (global::Key k : available) text += L" " + std::to_wstring(k);
     return text;
   };
@@ -1177,6 +1178,14 @@ TEST_CASE("rolling back global optimization moves", "[optimize][global]") {
     return total;
   };
 
+  // the terms only, which is what the best state holds
+  const auto terms = [&] {
+    std::wstring text = snapshot();
+    return text.substr(text.find(L'\n'), text.find(L'#') - text.find(L'\n'));
+  };
+  state.save_as_best();
+  std::wstring best = terms();
+
   std::size_t n_changed = 0;
   for (std::size_t round = 0; round < 100; ++round) {
     CAPTURE(round);
@@ -1200,10 +1209,21 @@ TEST_CASE("rolling back global optimization moves", "[optimize][global]") {
       state.rollback(outer);
       CHECK(snapshot() == before);
     }
+    // only the changed terms are copied
+    if (pick(8) == 0) {
+      state.save_as_best();
+      best = terms();
+    }
   }
   // the moves did something
   CHECK(n_changed > 5);
   const auto total = state.total();
   state.reclaim();
   CHECK((state.total() == total));
+
+  state.save_as_best();
+  best = terms();
+  for (std::size_t i = 0; i < 20; ++i) random_move();
+  state.restore_best();
+  CHECK(terms() == best);
 }

@@ -4,6 +4,7 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/optimize/options.hpp>
 #include <SeQuant/core/optimize/single_term_detail.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -297,7 +298,12 @@ class SearchState {
     if (total() < best_total_) save_as_best();
   }
   /// Sets the terms to the best state (without restoring the ownership)
-  void restore_best() { s_.terms = std::move(best_terms_); }
+  void restore_best() {
+    // reclaim() forgets the best terms, which must then be saved anew
+    SEQUANT_ASSERT(best_terms_.size() == s_.terms.size());
+    s_.terms = std::move(best_terms_);
+    best_terms_.clear();
+  }
   const cost_t& best_total() const { return best_total_; }
 
  private:
@@ -331,6 +337,8 @@ class SearchState {
   bool logging() const { return n_checkpoints_ > 0; }
   /// Logs the term before it is replaced or re-factorized
   void log_term(std::size_t ti);
+  /// Every change of a term is announced, see changed_
+  void mark_changed(std::size_t ti);
 
   std::size_t index_of(const Term& t) const {
     return static_cast<std::size_t>(&t - s_.terms.data());
@@ -390,6 +398,10 @@ class SearchState {
 
   cost_t best_total_ = 0;
   std::vector<Term> best_terms_;
+  // the terms in which best_terms_ may differ from the current ones, such that
+  // remembering a better state does not copy them all
+  std::vector<std::size_t> changed_;
+  std::vector<char> is_changed_;
 };
 
 /// Stage 2 by progressive freezing

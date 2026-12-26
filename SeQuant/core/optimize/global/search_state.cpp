@@ -155,12 +155,23 @@ void SearchState::log_usage(const Key& k) {
       k, it == usage_.end() ? std::nullopt : std::optional<Usage>(it->second)});
 }
 
+void SearchState::mark_changed(std::size_t ti) {
+  // a copy of a term must not claim or release
+  SEQUANT_ASSERT(ti < s_.terms.size());
+  if (is_changed_.size() <= ti) is_changed_.resize(s_.terms.size(), 0);
+  if (is_changed_[ti]) return;
+  is_changed_[ti] = 1;
+  changed_.push_back(ti);
+}
+
 void SearchState::log_ownership(const Term& t) {
+  mark_changed(index_of(t));
   if (!logging()) return;
   log_.push_back(OwnershipChange{index_of(t), t.owned, t.owned_cost});
 }
 
 void SearchState::log_term(std::size_t ti) {
+  mark_changed(ti);
   if (!logging()) return;
   const Term& t = s_.terms[ti];
   log_.push_back(
@@ -304,11 +315,13 @@ void SearchState::rollback(const Checkpoint& start) {
       }
     }
     void operator()(OwnershipChange& c) const {
+      state.mark_changed(c.term);
       Term& t = state.s_.terms[c.term];
       t.owned = std::move(c.owned);
       t.owned_cost = std::move(c.owned_cost);
     }
     void operator()(TermChange& c) const {
+      state.mark_changed(c.term);
       Term& t = state.s_.terms[c.term];
       state.unindex_term(c.term);
       t.flat = std::move(c.flat);
@@ -465,6 +478,8 @@ void SearchState::report_split_nets() {
 
 void SearchState::reclaim() {
   SEQUANT_ASSERT(!logging());
+  // the caller may have changed any term
+  best_terms_.clear();
   usage_.clear();
   users_.clear();
   pool_.available.clear();
@@ -546,7 +561,12 @@ void SearchState::price(std::size_t c) {
 
 void SearchState::save_as_best() {
   best_total_ = total();
-  best_terms_ = s_.terms;
+  if (best_terms_.size() != s_.terms.size())
+    best_terms_ = s_.terms;
+  else
+    for (std::size_t ti : changed_) best_terms_[ti] = s_.terms[ti];
+  for (std::size_t ti : changed_) is_changed_[ti] = 0;
+  changed_.clear();
 }
 
 }  // namespace sequant::opt::detail::global
