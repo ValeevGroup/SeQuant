@@ -682,6 +682,7 @@ TEST_CASE("factorize", "[optimize]") {
            L"T{i1;a1} = 3 (g{i1,a2;a1,a3} t{a3;a2}) - f{i1;a1}"},
           // a term that is neither contracted nor summed
           {L"R{a1;a2} = h{a1;a2} + t⁺{a1;a2}"},
+          {L"R{a1;a2} = t⁺{a1;a3} h{a3;a2}"},
           // variables as factors of tensors and of scalar results
           {L"R{i1;a1} = x (f{i1;a2} t{a2;a1}) + y (f{i1;a2} t{a2;a1}) + "
            L"f{i1;a1}",

@@ -52,7 +52,9 @@ double SharedCost::add(const Node &node) {
   if (node->op_type() == EvalOp::Sum)
     return add_term(node.left()) + add_term(node.right());
   double result = add(node.left()) + add(node.right());
-  if (node->op_type() == EvalOp::Product) result += contraction(node);
+  // what is not contracted, e.g. an adjoint, is formed by a statement
+  result +=
+      node->op_type() == EvalOp::Product ? contraction(node) : addition(node);
   return result;
 }
 
@@ -87,9 +89,6 @@ double SharedCost::add_term(const Node &node) {
   if (value.leaf() || !holds_tensors(value)) return addition(value);
   // the statement that computes a multiple adds it to the target
   if (is_multiple(value)) return add(value);
-  // what is neither contracted nor summed, e.g. an adjoint, is formed first
-  if (value->op_type() != EvalOp::Product && value->op_type() != EvalOp::Sum)
-    return add(value) + addition(value);
   const std::size_t hash = hash::value(*value);
   const bool computed = seen_.contains(hash);
   double result = add(value);
