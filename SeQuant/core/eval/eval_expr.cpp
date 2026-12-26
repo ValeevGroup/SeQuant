@@ -4,6 +4,7 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
 #include <SeQuant/core/eval/eval_node.hpp>
+#include <SeQuant/core/eval/eval_node_compare.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/index.hpp>
@@ -24,9 +25,11 @@
 #include <range/v3/view/filter.hpp>
 #include <range/v3/view/join.hpp>
 #include <range/v3/view/move.hpp>
+#include <range/v3/view/take.hpp>
 #include <range/v3/view/transform.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
@@ -363,6 +366,8 @@ auto imed_hashes(Rng const& rng) {
 struct ExprWithHash {
   ExprPtr expr;
   size_t hash;
+  /// set if expr only stands for the node, see factor_in_canonical_layout()
+  EvalExprNode const* stands_for = nullptr;
 };
 
 void all_indices(IndexSet& result, ExprPtr const& expr) {
@@ -435,6 +440,31 @@ ExprPtr factor_in_canonical_layout(EvalExprNode const& node) {
                     t.column_symmetry());
 }
 
+/// Factors of one label are one value to a network, but a label of
+/// factor_in_canonical_layout() is made of a hash, which values that differ can
+/// share. Relabels those that are not equal to an earlier factor of their label
+/// such that no other factor, in this network or another, has their label.
+void separate_hash_collisions(container::svector<ExprWithHash>& factors) {
+  static std::atomic<std::size_t> counter{0};
+  TreeNodeEqualityComparator<EvalExprNode> const equal;
+  for (std::size_t i = 1; i < factors.size(); ++i) {
+    auto& factor = factors[i];
+    if (!factor.stands_for) continue;
+    auto const& t = factor.expr->as<Tensor>();
+    bool const clashes = ranges::any_of(
+        factors | ranges::views::take(i), [&](ExprWithHash const& other) {
+          return other.stands_for &&
+                 other.expr->as<Tensor>().label() == t.label() &&
+                 !equal(*other.stands_for, *factor.stands_for);
+        });
+    if (!clashes) continue;
+    factor.expr =
+        ex<Tensor>(std::wstring{t.label()} + L'!' + std::to_wstring(counter++),
+                   bra(t.bra()), ket(t.ket()), aux(t.aux()), t.symmetry(),
+                   t.braket_symmetry(), t.column_symmetry());
+  }
+}
+
 ///
 /// \brief Collect tensors appearing as a factor at the leaf node of a product
 ///        sub-tree, or, at the root node of a sum sub-tree or of an inlined
@@ -462,7 +492,8 @@ void collect_tensor_factors(EvalExprNode const& node,  //
         !op || *op == EvalOp::Adjoint || node->is_equation_boundary();
     collect.emplace_back(ExprWithHash{
         .expr = as_written ? node->expr() : factor_in_canonical_layout(node),
-        .hash = node->hash_value()});
+        .hash = node->hash_value(),
+        .stands_for = as_written ? nullptr : &node});
     // The sign of the factor as written relative to what its expr() is in
     // the network:
     // - a leaf: its canonical spelling, hence leaf_phase;
@@ -777,6 +808,7 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
       std::int8_t factor_phase = 1;
       collect_tensor_factors(left, subfacs, factor_phase);
       collect_tensor_factors(right, subfacs, factor_phase);
+      separate_hash_collisions(subfacs);
       auto ts = subfacs | transform([](auto&& t) { return t.expr; });
       IndexGroups<IndexVec> const target_indices = [prod = ex<Product>(ts),
                                                     &uncontracted_idxs]() {
