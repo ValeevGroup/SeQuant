@@ -155,6 +155,50 @@ void SearchState::log_usage(const Key& k) {
       k, it == usage_.end() ? std::nullopt : std::optional<Usage>(it->second)});
 }
 
+std::size_t SearchState::add_alternative(std::size_t root,
+                                         SumAlternative alternative,
+                                         const IndexSet& externals) {
+  const AlternativeAdded added{.root = root,
+                               .n_nodes = s_.nodes.size(),
+                               .n_terms = s_.terms.size(),
+                               .n_alternatives = s_.alternatives.size(),
+                               .n_charges = s_.sum_charges.size()};
+  const std::size_t id =
+      attach_alternative(s_, opts_, root, std::move(alternative), externals);
+  price_sum_factors(s_, opts_, added.n_nodes);
+  if (logging()) log_.push_back(added);
+  for (std::size_t ti = added.n_terms; ti < s_.terms.size(); ++ti)
+    mark_changed(ti);
+  charged_.resize(s_.sum_charges.size());
+  for (std::size_t c = added.n_charges; c < s_.sum_charges.size(); ++c)
+    init_sum(c);
+  return id;
+}
+
+void SearchState::remove_alternative(const AlternativeAdded& added) {
+  for (std::size_t a = added.n_alternatives; a < s_.alternatives.size(); ++a) {
+    const Alternative& alternative = s_.alternatives[a];
+    for (std::size_t ti : alternative.affects)
+      if (ti < added.n_terms)
+        std::erase_if(s_.terms[ti].unless,
+                      [&](std::size_t b) { return b >= added.n_alternatives; });
+    for (std::size_t other : alternative.conflicts)
+      if (other < added.n_alternatives)
+        std::erase_if(s_.alternatives[other].conflicts,
+                      [&](std::size_t b) { return b >= added.n_alternatives; });
+  }
+  // what was added is not selected, hence costs nothing
+  for (std::size_t c = added.n_charges; c < charged_.size(); ++c)
+    SEQUANT_ASSERT(!charged_[c].cost);
+  std::erase_if(s_.nodes[added.root].children,
+                [&](std::size_t n) { return n >= added.n_nodes; });
+  s_.nodes.resize(added.n_nodes);
+  s_.terms.resize(added.n_terms);
+  s_.alternatives.resize(added.n_alternatives);
+  s_.sum_charges.resize(added.n_charges);
+  charged_.resize(added.n_charges);
+}
+
 void SearchState::mark_changed(std::size_t ti) {
   // a copy of a term must not claim or release
   SEQUANT_ASSERT(ti < s_.terms.size());
@@ -332,6 +376,7 @@ void SearchState::rollback(const Checkpoint& start) {
       state.index_term(c.term);
     }
     void operator()(SumsChange& c) const { state.update_sums(c.charges); }
+    void operator()(AlternativeAdded& c) const { state.remove_alternative(c); }
   };
   while (log_.size() > start.position) {
     std::visit(Undo{*this}, log_.back());
@@ -499,13 +544,15 @@ void SearchState::update_sums() {
   sums_ = 0;
   formed_sums_.clear();
   charged_.assign(s_.sum_charges.size(), {});
-  for (std::size_t c = 0; c < s_.sum_charges.size(); ++c) {
-    const SumCharge& charge = s_.sum_charges[c];
-    charged_[c].formed.assign(charge.tensor.size(), 0);
-    charged_[c].uses.assign(charge.n_tensors, 0);
-    for (std::size_t k = 0; k < charge.tensor.size(); ++k) form(c, k);
-    price(c);
-  }
+  for (std::size_t c = 0; c < s_.sum_charges.size(); ++c) init_sum(c);
+}
+
+void SearchState::init_sum(std::size_t c) {
+  const SumCharge& charge = s_.sum_charges[c];
+  charged_[c].formed.assign(charge.tensor.size(), 0);
+  charged_[c].uses.assign(charge.n_tensors, 0);
+  for (std::size_t k = 0; k < charge.tensor.size(); ++k) form(c, k);
+  price(c);
 }
 
 void SearchState::update_sums(
@@ -560,13 +607,38 @@ void SearchState::price(std::size_t c) {
 }
 
 void SearchState::save_as_best() {
+  SEQUANT_ASSERT(!logging());
   best_total_ = total();
-  if (best_terms_.size() != s_.terms.size())
+  if (best_terms_.empty()) {
     best_terms_ = s_.terms;
-  else
-    for (std::size_t ti : changed_) best_terms_[ti] = s_.terms[ti];
+  } else {
+    // terms that have been added since are changed ones
+    best_terms_.resize(s_.terms.size());
+    for (std::size_t ti : changed_)
+      if (ti < s_.terms.size()) best_terms_[ti] = s_.terms[ti];
+  }
   for (std::size_t ti : changed_) is_changed_[ti] = 0;
   changed_.clear();
+}
+
+void SearchState::restore_best() {
+  // reclaim() forgets the best terms, which must then be saved anew
+  SEQUANT_ASSERT(!best_terms_.empty() || s_.terms.empty());
+  SEQUANT_ASSERT(best_terms_.size() <= s_.terms.size());
+  for (std::size_t ti = 0; ti < s_.terms.size(); ++ti) {
+    Term& t = s_.terms[ti];
+    if (ti >= best_terms_.size()) {
+      set_active(t, false);
+      continue;
+    }
+    // what the structure is made of is not part of a state
+    Term& best = best_terms_[ti];
+    best.needs = std::move(t.needs);
+    best.unless = std::move(t.unless);
+    best.in_charges = std::move(t.in_charges);
+    t = std::move(best);
+  }
+  best_terms_.clear();
 }
 
 }  // namespace sequant::opt::detail::global

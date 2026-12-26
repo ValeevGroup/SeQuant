@@ -143,6 +143,7 @@ class Collector {
  public:
   Collector(Structure& s, const OptimizeOptions& opts)
       : s_(s),
+        is_volatile_(opts.batch_policy.is_volatile_leaf),
         fuse_(opts.global->fuse),
         candidate_options_{.idx_to_extent = opts.idx_to_extent,
                            .inner_pow = opts.inner_pow},
@@ -180,6 +181,7 @@ class Collector {
       Term& term = s_.terms[term_idx];
       term.externals = externals;
       for (const auto& [label, sum] : subs) {
+        note_volatility(label, sum);
         term.sub_labels.push_back(label);
         term.sub_exprs.push_back(sum);
       }
@@ -208,6 +210,18 @@ class Collector {
 
  private:
   bool alternatives() const { return fuse_ || rewrite_; }
+  /// Records whether the sum \p sum with the placeholder \p label is volatile,
+  /// which it is if any tensor of it is
+  void note_volatility(const std::wstring& label, const ExprPtr& sum) {
+    if (!is_volatile_) return;
+    bool result = false;
+    sum->visit(
+        [&](const ExprPtr& atom) {
+          result |= atom->is<Tensor>() && is_volatile_(atom->as<Tensor>());
+        },
+        /* atoms_only = */ true);
+    s_.volatile_sums.emplace(label, result);
+  }
   /// With alternatives single contractions count too, as they may be shared
   /// with a replacement or what is in one
   std::size_t min_tensors() const { return alternatives() ? 2 : 3; }
@@ -262,42 +276,58 @@ class Collector {
       }
     }
 
-    // summand -> the alternatives that replace it
-    std::vector<std::vector<std::size_t>> replaced(sum.size());
-    for (std::size_t f = 0; f < found.size(); ++f) {
-      SumAlternative& a = found[f];
-      sort_unique(a.summands);
-      if (a.summands.empty() || a.summands.back() >= sum.size() ||
-          !a.replacement || !a.replacement->is<Product>())
-        throw Exception(
-            "optimize: an alternative needs summands of its sum and a product "
-            "that replaces them");
-      for (std::size_t k : a.summands)
-        if (s_.nodes[s_.nodes[me].children[k]].kind != Node::Kind::Term)
-          throw Exception(
-              "optimize: an alternative can only replace summands that are "
-              "products");
+    for (std::size_t f = 0; f < found.size(); ++f)
+      attach(me, std::move(found[f]), externals, f < n_primary);
+  }
 
-      // collecting the replacement may add alternatives of its own sums
-      const std::size_t c = collect(a.replacement, externals);
-      s_.nodes[me].children.push_back(c);
-      const std::size_t id = s_.alternatives.size();
-      s_.alternatives.push_back(
-          {.replacement = s_.nodes[c].term, .primary = f < n_primary});
-      for_each_term(c, [&](Term& t) { t.needs.push_back(id); });
-      for (std::size_t k : a.summands) {
-        for_each_term(s_.nodes[me].children[k],
-                      [&](Term& t) { t.unless.push_back(id); });
-        for (std::size_t other : replaced[k]) {
-          s_.alternatives[id].conflicts.push_back(other);
-          s_.alternatives[other].conflicts.push_back(id);
-        }
-        replaced[k].push_back(id);
-      }
-      sort_unique(s_.alternatives[id].conflicts);
+ public:
+  /// Appends the replacement of \p a to the summands of the node \p me, see
+  /// attach_alternative(). \returns the alternative
+  std::size_t attach(std::size_t me, SumAlternative a,
+                     const IndexSet& externals, bool primary) {
+    sort_unique(a.summands);
+    if (a.summands.empty() ||
+        a.summands.back() >= s_.nodes[me].children.size() || !a.replacement ||
+        !a.replacement->is<Product>())
+      throw Exception(
+          "optimize: an alternative needs summands of its sum and a product "
+          "that replaces them");
+    for (std::size_t k : a.summands) {
+      const Node& child = s_.nodes[s_.nodes[me].children[k]];
+      if (child.kind != Node::Kind::Term)
+        throw Exception(
+            "optimize: an alternative can only replace summands that are "
+            "products");
+      if (!s_.terms[child.term].needs.empty())
+        throw Exception(
+            "optimize: an alternative can not replace a replacement");
     }
-    for (const auto& ids : replaced)
-      for (std::size_t id : ids) sort_unique(s_.alternatives[id].conflicts);
+
+    // collecting the replacement may add alternatives of its own sums
+    const std::size_t c = collect(a.replacement, externals);
+    const std::size_t id = s_.alternatives.size();
+    s_.alternatives.push_back(
+        {.replacement = s_.nodes[c].term, .primary = primary});
+    s_.nodes[me].children.push_back(c);
+    for_each_term(c, [&](Term& t) { t.needs.push_back(id); });
+    // those that replace one of the same summands, which each summand of a
+    // root node knows as what takes it out
+    std::vector<std::size_t> conflicts;
+    for (std::size_t k : a.summands) {
+      const Term& summand = s_.terms[s_.nodes[s_.nodes[me].children[k]].term];
+      conflicts.insert(conflicts.end(), summand.unless.begin(),
+                       summand.unless.end());
+    }
+    sort_unique(conflicts);
+    for (std::size_t other : conflicts) {
+      auto& of_other = s_.alternatives[other].conflicts;
+      of_other.insert(std::ranges::lower_bound(of_other, id), id);
+    }
+    s_.alternatives[id].conflicts = std::move(conflicts);
+    for (std::size_t k : a.summands)
+      for_each_term(s_.nodes[me].children[k],
+                    [&](Term& t) { t.unless.push_back(id); });
+    return id;
   }
 
   /// Calls \p f with every term of the node \p n and below
@@ -350,22 +380,10 @@ class Collector {
     }
   }
 
-  /// What a sum is equal to another by: the form of a permutation sum, the
-  /// expression of any other
-  struct SumIdentity {
-    std::wstring form = {};
-    ExprPtr expr = {};
-
-    bool operator==(const SumIdentity& other) const {
-      if (form != other.form || !expr != !other.expr) return false;
-      return !expr || *expr == *other.expr;
-    }
-  };
-
   /// @returns @p label, which is made of the hash of @p sum, extended if a
   /// different sum of this hash has been met before
   std::wstring distinct_label(std::wstring label, const SumIdentity& sum) {
-    std::vector<SumIdentity>& met = sums_[label];
+    std::vector<SumIdentity>& met = s_.sum_labels[label];
     const auto it = std::ranges::find(met, sum);
     const std::size_t n = it - met.begin();
     if (it == met.end()) met.push_back(sum);
@@ -399,33 +417,20 @@ class Collector {
   }
 
   Structure& s_;
-  std::unordered_map<std::wstring, std::vector<SumIdentity>> sums_;
+  const std::function<bool(const Tensor&)>& is_volatile_;
   bool fuse_;
   const FusionCandidateOptions candidate_options_;
   const SumRewriter& rewrite_;
 };
 
 /// @returns the predicate of the volatile leaves of \p is_volatile, extended
-/// by the placeholders of the sum factors of \p s: such a placeholder is
-/// volatile if any tensor of its sum is
+/// by the placeholders of the sum factors of \p s, which must outlive it
 std::function<bool(const Tensor&)> volatile_with_sums(
     const Structure& s, const std::function<bool(const Tensor&)>& is_volatile) {
   if (!is_volatile) return {};
-  auto sums = std::make_shared<std::unordered_map<std::wstring, bool>>();
-  for (const Term& t : s.terms)
-    for (std::size_t i = 0; i < t.sub_labels.size(); ++i) {
-      bool is_volatile_sum = false;
-      t.sub_exprs[i]->visit(
-          [&](const ExprPtr& atom) {
-            is_volatile_sum |=
-                atom->is<Tensor>() && is_volatile(atom->as<Tensor>());
-          },
-          /* atoms_only = */ true);
-      sums->emplace(t.sub_labels[i], is_volatile_sum);
-    }
-  return [sums, is_volatile](const Tensor& t) {
-    const auto it = sums->find(std::wstring(t.label()));
-    return it != sums->end() ? it->second : is_volatile(t);
+  return [&s, is_volatile](const Tensor& t) {
+    const auto it = s.volatile_sums.find(std::wstring(t.label()));
+    return it != s.volatile_sums.end() ? it->second : is_volatile(t);
   };
 }
 
@@ -444,10 +449,9 @@ std::vector<std::size_t> collect_structure(
     Structure& s, const std::vector<ExprPtr>& roots,
     const std::vector<IndexSet>& externals, const OptimizeOptions& opts) {
   SEQUANT_ASSERT(opts.global);
-  std::vector<std::size_t> root_nodes;
   Collector collector(s, opts);
   for (std::size_t i = 0; i < roots.size(); ++i)
-    root_nodes.push_back(collector.collect(roots[i], externals[i]));
+    s.roots.push_back(collector.collect(roots[i], externals[i]));
   // no alternative is selected yet
   for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
     Term& t = s.terms[ti];
@@ -455,7 +459,38 @@ std::vector<std::size_t> collect_structure(
       for (std::size_t a : *ids) s.alternatives[a].affects.push_back(ti);
     if (!t.needs.empty()) set_active(t, false);
   }
-  return root_nodes;
+  return s.roots;
+}
+
+std::size_t attach_alternative(Structure& s, const OptimizeOptions& opts,
+                               std::size_t root, SumAlternative alternative,
+                               const IndexSet& externals) {
+  SEQUANT_ENFORCE(std::ranges::find(s.roots, root) != s.roots.end() &&
+                  s.nodes[root].kind == Node::Kind::Sum);
+  // without them small terms are not factorized
+  SEQUANT_ENFORCE(opts.global->fuse || opts.global->rewrite_sum);
+  const std::size_t first_term = s.terms.size();
+  Collector collector(s, opts);
+  const std::vector<std::size_t> replaced = alternative.summands;
+  const std::size_t id = collector.attach(root, std::move(alternative),
+                                          externals, /*primary=*/true);
+
+  for (std::size_t ti = first_term; ti < s.terms.size(); ++ti) {
+    Term& t = s.terms[ti];
+    for (const auto* ids : {&t.needs, &t.unless})
+      for (std::size_t a : *ids) s.alternatives[a].affects.push_back(ti);
+    if (!t.needs.empty()) set_active(t, false);
+  }
+  Alternative& added = s.alternatives[id];
+  for (std::size_t k : replaced)
+    collector.for_each_term(s.nodes[root].children[k], [&](Term& t) {
+      added.affects.push_back(static_cast<std::size_t>(&t - s.terms.data()));
+      added.charges.insert(added.charges.end(), t.in_charges.begin(),
+                           t.in_charges.end());
+    });
+  sort_unique(added.affects);
+  sort_unique(added.charges);
+  return id;
 }
 
 CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts) {
@@ -465,12 +500,15 @@ CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts) {
   return cost;
 }
 
-void price_sum_factors(Structure& s, const OptimizeOptions& opts) {
+void price_sum_factors(Structure& s, const OptimizeOptions& opts,
+                       std::size_t first_node) {
   // sum_cost() is a time estimate, which does not add to memory sizes
   if (opts.objective_function == ObjectiveFunction::DenseSize) return;
   const auto is_volatile =
       volatile_with_sums(s, opts.batch_policy.is_volatile_leaf);
-  for (const Node& node : s.nodes) {
+  const std::size_t first_charge = s.sum_charges.size();
+  for (std::size_t n = first_node; n < s.nodes.size(); ++n) {
+    const Node& node = s.nodes[n];
     if (node.kind != Node::Kind::Term) continue;
     Term& t = s.terms[node.term];
     // whether an alternative can take a summand out of (or into) a sum of t
@@ -508,7 +546,7 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts) {
 
   // the tensors of the summands, and the alternatives that decide whether a
   // charge is paid and for what
-  for (std::size_t c = 0; c < s.sum_charges.size(); ++c) {
+  for (std::size_t c = first_charge; c < s.sum_charges.size(); ++c) {
     SumCharge& charge = s.sum_charges[c];
     const std::vector<std::size_t>& children = s.nodes[charge.node].children;
     std::unordered_map<std::wstring, std::size_t> tensors;
@@ -530,6 +568,7 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts) {
                 s.terms[term].unless.end());
       sort_unique(on);
       for (std::size_t a : on) s.alternatives[a].charges.emplace_back(c, k);
+      s.terms[term].in_charges.emplace_back(c, k);
     };
     depends(charge.term, Alternative::npos);
     for (std::size_t k = 0; k < children.size(); ++k)

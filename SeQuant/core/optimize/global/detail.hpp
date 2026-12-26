@@ -83,6 +83,9 @@ struct Term {
   /// Canonical subnetworks of the factors of this term that occur in at least
   /// two terms (sorted)
   std::vector<std::size_t> nets;
+  /// What of Structure::sum_charges depends on whether this term is part of
+  /// the result, see Alternative::charges
+  std::vector<std::pair<std::size_t, std::size_t>> in_charges;
 };
 
 /// A product that can replace some terms of a sum (see SumAlternative). It is
@@ -122,7 +125,27 @@ struct SumCharge {
   std::optional<double> volatile_weight;
 };
 
+/// What a sum is equal to another by: the form of a permutation sum, the
+/// expression of any other
+struct SumIdentity {
+  std::wstring form = {};
+  ExprPtr expr = {};
+
+  bool operator==(const SumIdentity& other) const {
+    if (form != other.form || !expr != !other.expr) return false;
+    return !expr || *expr == *other.expr;
+  }
+};
+
+/// Nodes, terms and alternatives are referred to by their positions, which
+/// stay the same: more are only appended
 struct Structure {
+  /// The nodes of the expressions that are optimized
+  std::vector<std::size_t> roots;
+  /// Per hash-made label of a placeholder the different sums that have it
+  std::unordered_map<std::wstring, std::vector<SumIdentity>> sum_labels;
+  /// Placeholder label -> whether its sum is volatile
+  std::unordered_map<std::wstring, bool> volatile_sums;
   std::vector<Node> nodes;
   std::vector<Term> terms;
   std::vector<Alternative> alternatives;
@@ -168,8 +191,18 @@ std::vector<std::size_t> collect_structure(
 /// leaf if the sum contains a volatile one
 CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts);
 
-/// Sets the cost of forming every sum factor of the terms
-void price_sum_factors(Structure& s, const OptimizeOptions& opts);
+/// Sets the cost of forming every sum factor of the terms of the nodes from
+/// \p first_node on. Those before must have been priced already
+void price_sum_factors(Structure& s, const OptimizeOptions& opts,
+                       std::size_t first_node = 0);
+
+/// Adds \p alternative to the sum of the root node \p root as a further
+/// summand, which takes part in the result once the alternative is selected.
+/// It must replace summands of the input, i.e. none that is itself a
+/// replacement. \returns the alternative
+std::size_t attach_alternative(Structure& s, const OptimizeOptions& opts,
+                               std::size_t root, SumAlternative alternative,
+                               const IndexSet& externals);
 
 /// Whether summand \p k of the sum of \p charge is formed if \p selected tells
 /// which alternatives are
@@ -278,6 +311,13 @@ class SearchState {
   /// whether the move was kept
   bool alternative_move(std::size_t a);
 
+  /// Adds an alternative to the sum of the root node \p root, see
+  /// attach_alternative(); it is not selected. A rollback() removes it again.
+  /// The genetic search can not take up alternatives added while it runs.
+  /// \returns the alternative
+  std::size_t add_alternative(std::size_t root, SumAlternative alternative,
+                              const IndexSet& externals);
+
   /// Fills the baselines of the report. Must precede optimize_sequentially
   void report_single_term();
 
@@ -292,18 +332,15 @@ class SearchState {
   /// Recomputes who pays for what from the factorizations of the terms
   void reclaim();
 
-  /// Remembers the current state as the best one
+  /// Remembers the current state as the best one. Not under a checkpoint, as a
+  /// rollback() would not undo it
   void save_as_best();
   void save_if_best() {
     if (total() < best_total_) save_as_best();
   }
-  /// Sets the terms to the best state (without restoring the ownership)
-  void restore_best() {
-    // reclaim() forgets the best terms, which must then be saved anew
-    SEQUANT_ASSERT(best_terms_.size() == s_.terms.size());
-    s_.terms = std::move(best_terms_);
-    best_terms_.clear();
-  }
+  /// Sets the terms to the best state (without restoring the ownership).
+  /// Those of alternatives added since are not part of it
+  void restore_best();
   const cost_t& best_total() const { return best_total_; }
 
  private:
@@ -331,8 +368,12 @@ class SearchState {
   struct SumsChange {
     std::vector<std::pair<std::size_t, std::size_t>> charges;
   };
-  using Change =
-      std::variant<UsageChange, OwnershipChange, TermChange, SumsChange>;
+  /// The sizes of the structure before an alternative was added to \p root
+  struct AlternativeAdded {
+    std::size_t root, n_nodes, n_terms, n_alternatives, n_charges;
+  };
+  using Change = std::variant<UsageChange, OwnershipChange, TermChange,
+                              SumsChange, AlternativeAdded>;
 
   bool logging() const { return n_checkpoints_ > 0; }
   /// Logs the term before it is replaced or re-factorized
@@ -343,6 +384,10 @@ class SearchState {
   std::size_t index_of(const Term& t) const {
     return static_cast<std::size_t>(&t - s_.terms.data());
   }
+  /// Undoes add_alternative()
+  void remove_alternative(const AlternativeAdded& added);
+  /// Records and prices what is formed of entry \p c, which is new
+  void init_sum(std::size_t c);
   /// Determines sums_ from the alternatives that are selected
   void update_sums();
   /// Updates sums_ for what \p charges (see Alternative::charges) refers to

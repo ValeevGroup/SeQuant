@@ -24,6 +24,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <random>
 #include <set>
@@ -1226,4 +1227,118 @@ TEST_CASE("rolling back global optimization moves", "[optimize][global]") {
   for (std::size_t i = 0; i < 20; ++i) random_move();
   state.restore_best();
   CHECK(terms() == best);
+}
+
+TEST_CASE("alternatives added during the global optimization",
+          "[optimize][global]") {
+  using namespace sequant;
+  namespace global = opt::detail::global;
+
+  const std::vector<ExprPtr> inputs{
+      // the replacement of the summands has a sum in a sum
+      deserialize(L"A{a1;a2} (B{a2;a3} + C{a2;a3}) D{a3;i1} + "
+                  L"A{a1;a2} E{a2;a3} D{a3;i1} + A{a1;a2} F{a2;i1}"),
+      deserialize(L"A{a1;a2} B{a2;a3} F{a3;i1} + G{a1;a2} B{a2;a3} C{a3;i1} + "
+                  L"A{a1;a2} B{a2;a3} C{a3;i1}")};
+  std::vector<IndexSet> externals;
+  for (const ResultExpr& r : as_results(inputs)) {
+    IndexSet& indices = externals.emplace_back();
+    for (const auto& slots : {r.bra(), r.ket()})
+      for (const Index& i : slots) indices.insert(i);
+  }
+
+  // what a structure, its search state and the choice of alternatives are
+  struct Search {
+    OptimizeOptions opts;
+    bool propose = true;
+    global::Structure s;
+    opt::GlobalOptimizationReport report;
+    std::unique_ptr<global::SearchState> state;
+
+    Search(const std::vector<ExprPtr>& roots,
+           const std::vector<IndexSet>& externals, bool from_start)
+        : opts(global_options()), propose(from_start) {
+      opts.idx_to_extent = [](const Index& i) -> std::size_t {
+        return i.space().base_key() == L"i" ? 5 : 20;
+      };
+      opts.global->rewrite_sum = [this](const ExprPtr& sum,
+                                        const IndexSet& ext) {
+        return propose ? factor_pairs(sum, ext)
+                       : std::vector<opt::SumAlternative>{};
+      };
+      global::collect_structure(s, roots, externals, opts);
+      global::price_sum_factors(s, opts);
+      state = std::make_unique<global::SearchState>(s, opts, /*share=*/true,
+                                                    report);
+      state->optimize_sequentially();
+      state->find_shared_nets();
+      propose = true;
+    }
+  };
+
+  Search reference(inputs, externals, /*from_start=*/true);
+  Search search(inputs, externals, /*from_start=*/false);
+  REQUIRE(search.s.alternatives.empty());
+  REQUIRE((search.state->total() == reference.state->total()));
+
+  struct Sizes {
+    std::size_t nodes, terms, alternatives, charges;
+    bool operator==(const Sizes&) const = default;
+  };
+  const auto sizes = [&] {
+    return Sizes{search.s.nodes.size(), search.s.terms.size(),
+                 search.s.alternatives.size(), search.s.sum_charges.size()};
+  };
+  const auto expressions = [](const global::Structure& s) {
+    std::wstring result;
+    for (std::size_t root : s.roots)
+      result += global::rebuild(s, root)->to_latex();
+    return result;
+  };
+
+  const Sizes before = sizes();
+  const auto total = search.state->total();
+  const std::wstring output = expressions(search.s);
+  std::size_t n_added = 0, n_kept = 0;
+  const auto checkpoint = search.state->checkpoint();
+  for (std::size_t r = 0; r < inputs.size(); ++r)
+    for (opt::SumAlternative& a : factor_pairs(inputs[r], externals[r])) {
+      const std::size_t id = search.state->add_alternative(
+          search.s.roots[r], std::move(a), externals[r]);
+      // added ones are not selected
+      CHECK_FALSE(search.state->selected(id));
+      ++n_added;
+    }
+  REQUIRE(n_added > 1);
+  // the alternatives of the roots, including those their replacements brought
+  CHECK(search.s.alternatives.size() == reference.s.alternatives.size());
+  CHECK(search.s.sum_charges.size() == reference.s.sum_charges.size());
+  CHECK((search.state->total() == total));
+
+  for (std::size_t a = 0; a < search.s.alternatives.size(); ++a) {
+    CAPTURE(a);
+    const bool kept = search.state->alternative_move(a);
+    CHECK(kept == reference.state->alternative_move(a));
+    n_kept += kept;
+    CHECK((search.state->total() == reference.state->total()));
+  }
+  CHECK(n_kept > 0);
+  CHECK(expressions(search.s) == expressions(reference.s));
+
+  search.state->rollback(checkpoint);
+  CHECK(sizes() == before);
+  CHECK((search.state->total() == total));
+  CHECK(expressions(search.s) == output);
+  for (const global::Term& t : search.s.terms) {
+    CHECK(t.needs.empty());
+    CHECK(t.unless.empty());
+  }
+  // what was removed can be added and selected again
+  for (std::size_t r = 0; r < inputs.size(); ++r)
+    for (opt::SumAlternative& a : factor_pairs(inputs[r], externals[r]))
+      search.state->add_alternative(search.s.roots[r], std::move(a),
+                                    externals[r]);
+  for (std::size_t a = 0; a < search.s.alternatives.size(); ++a)
+    search.state->alternative_move(a);
+  CHECK((search.state->total() == reference.state->total()));
 }
