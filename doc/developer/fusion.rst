@@ -344,7 +344,8 @@ possible way, :math:`2^{n-1}-1` of them for :math:`n` tensors (only single tenso
 table matches them by their networks alone. A vertex that several summands reach is a common factor :math:`F`, and yields
 the proposal :math:`F (R_1 + R_2 + \dots)`. A summand has many such splits and can be used in only one, which is a hard
 selection problem. It is therefore left to the search over alternatives, and the function only ranks the proposals by the
-number of summands and the size of the contraction with :math:`F`, keeping at most ``max_per_term`` per summand.
+number of summands and the size of the contraction with :math:`F`, keeping at most ``max_per_term`` per summand (the
+global optimization asks for all of them).
 
 With ``FusionCandidateOptions::horner`` a proposal is also made with the sum :math:`R_1 + R_2 + \dots` factored further:
 the most promising factor is taken out of it first, then the next among the summands left, and so on recursively. This is

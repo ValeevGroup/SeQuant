@@ -161,8 +161,9 @@ Alternatives and fusion
 *Candidates* (``fusion_candidates``, ``optimize/fusion/candidates.cpp``): for every sum, each split of a summand into two operands (only single
 tensors and their complements beyond ``max_factors`` tensors) is one edge of a :doc:`fusion graph <fusion>` with operands that are unordered sets of
 tensors. A vertex with several summands is a common factor, and yields one alternative: the factor times the sum of the residuals. The most
-promising vertices come first, ranked by the number of summands and the size of the contraction saved, and a summand takes part in at most
-``max_per_term`` of them.
+promising vertices come first, ranked by the number of summands and the size of the contraction saved. The function by default lets a summand
+take part in at most ``max_per_term`` of them; the global optimization lifts that limit, as the ranking can not tell which alternatives will pay off
+together.
 
 *Alternatives*: the collector adds the replacement of every alternative as an extra summand child of the sum. The terms of the replacement, including
 those of the sums inside it, need the alternative and start inactive (``flat_saved`` set, ``flat`` null); the terms of the replaced summands are

@@ -213,8 +213,9 @@ the total cost drops.
 The alternatives come from :func:`sequant::opt::fusion_candidates`, which looks for common factors irrespective of the order in which the summands
 are contracted: every way to split a summand into two operands counts (for summands of more than
 ``FusionCandidateOptions::max_factors`` tensors, 6, only those that set one tensor apart). This differs from :func:`sequant::opt::fuse` (see :doc:`fusion`), which
-keeps the contraction order. For every summand only the most promising alternatives are kept (``FusionCandidateOptions::max_per_term``, 4);
-for other settings, pass the function as ``rewrite_sum`` (below) with options of your choice and leave ``fuse`` off.
+keeps the contraction order. The global optimization offers the search all of them; the function by itself keeps only the most promising ones per
+summand (``FusionCandidateOptions::max_per_term``, 4). For other settings, pass it as ``rewrite_sum`` (below) with options of your choice and leave
+``fuse`` off.
 
 The search is greedy, so it works in two stages: it first settles the sums of one tensor in different index orders, then opens up all
 alternatives. In each stage:

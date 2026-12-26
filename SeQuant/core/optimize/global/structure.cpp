@@ -145,8 +145,10 @@ class Collector {
       : s_(s),
         is_volatile_(opts.batch_policy.is_volatile_leaf),
         fuse_(opts.global->fuse),
+        // the search selects from them, hence none are dropped up front
         candidate_options_{.idx_to_extent = opts.idx_to_extent,
-                           .inner_pow = opts.inner_pow},
+                           .inner_pow = opts.inner_pow,
+                           .max_per_term = 0},
         rewrite_(opts.global->rewrite_sum) {}
 
   std::size_t collect(const ExprPtr& expr, const IndexSet& externals) {
@@ -253,7 +255,6 @@ class Collector {
     if (fuse_) {
       FusionCandidateOptions permutations = candidate_options_;
       permutations.permutations_only = true;
-      permutations.max_per_term = 0;
       found = fusion_candidates(flat_sum, externals, permutations);
     }
     if (rewrite_)
