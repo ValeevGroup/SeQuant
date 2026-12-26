@@ -25,11 +25,9 @@
 #include <range/v3/view/filter.hpp>
 #include <range/v3/view/join.hpp>
 #include <range/v3/view/move.hpp>
-#include <range/v3/view/take.hpp>
 #include <range/v3/view/transform.hpp>
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
@@ -440,28 +438,53 @@ ExprPtr factor_in_canonical_layout(EvalExprNode const& node) {
                     t.column_symmetry());
 }
 
+/// Appends the factors of the network of which @p node is a part, in the order
+/// in which TreeNodeEqualityComparator visits them
+void factors_in_canonical_order(EvalExprNode const& node,
+                                container::svector<EvalExprNode const*>& out) {
+  if (node->op_type() == EvalOp::Product && !node.leaf() &&
+      !node->is_equation_boundary()) {
+    auto const& [first, second] = canonical_children(node);
+    factors_in_canonical_order(first, out);
+    factors_in_canonical_order(second, out);
+  } else {
+    out.push_back(&node);
+  }
+}
+
 /// Factors of one label are one value to a network, but a label of
 /// factor_in_canonical_layout() is made of a hash, which values that differ can
-/// share. Relabels those that are not equal to an earlier factor of their label
-/// such that no other factor, in this network or another, has their label.
-void separate_hash_collisions(container::svector<ExprWithHash>& factors) {
-  static std::atomic<std::size_t> counter{0};
+/// share. Those of one hash are numbered by how many different trees of it
+/// precede them among the factors of @p left and @p right, and all but the
+/// first tree get their number appended to the label.
+void separate_hash_collisions(EvalExprNode const& left,
+                              EvalExprNode const& right,
+                              container::svector<ExprWithHash>& factors) {
+  container::svector<EvalExprNode const*> nodes;
+  bool const swap = std::is_gt(canonical_operand_cmp(left, right));
+  factors_in_canonical_order(swap ? right : left, nodes);
+  factors_in_canonical_order(swap ? left : right, nodes);
+
   TreeNodeEqualityComparator<EvalExprNode> const equal;
-  for (std::size_t i = 1; i < factors.size(); ++i) {
-    auto& factor = factors[i];
-    if (!factor.stands_for) continue;
-    auto const& t = factor.expr->as<Tensor>();
-    bool const clashes = ranges::any_of(
-        factors | ranges::views::take(i), [&](ExprWithHash const& other) {
-          return other.stands_for &&
-                 other.expr->as<Tensor>().label() == t.label() &&
-                 !equal(*other.stands_for, *factor.stands_for);
-        });
-    if (!clashes) continue;
-    factor.expr =
-        ex<Tensor>(std::wstring{t.label()} + L'!' + std::to_wstring(counter++),
-                   bra(t.bra()), ket(t.ket()), aux(t.aux()), t.symmetry(),
-                   t.braket_symmetry(), t.column_symmetry());
+  container::svector<EvalExprNode const*> trees;  // the different ones
+  for (auto const* node : nodes) {
+    std::size_t ordinal = 0;
+    bool met = false;
+    for (auto const* tree : trees) {
+      if ((*tree)->hash_value() != (*node)->hash_value()) continue;
+      if ((met = equal(*tree, *node))) break;
+      ++ordinal;
+    }
+    if (!met) trees.push_back(node);
+    if (ordinal == 0) continue;
+    for (auto& factor : factors) {
+      if (factor.stands_for != node) continue;
+      auto const& t = factor.expr->as<Tensor>();
+      factor.expr =
+          ex<Tensor>(std::wstring{t.label()} + L'!' + std::to_wstring(ordinal),
+                     bra(t.bra()), ket(t.ket()), aux(t.aux()), t.symmetry(),
+                     t.braket_symmetry(), t.column_symmetry());
+    }
   }
 }
 
@@ -808,7 +831,7 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
       std::int8_t factor_phase = 1;
       collect_tensor_factors(left, subfacs, factor_phase);
       collect_tensor_factors(right, subfacs, factor_phase);
-      separate_hash_collisions(subfacs);
+      separate_hash_collisions(left, right, subfacs);
       auto ts = subfacs | transform([](auto&& t) { return t.expr; });
       IndexGroups<IndexVec> const target_indices = [prod = ex<Product>(ts),
                                                     &uncontracted_idxs]() {

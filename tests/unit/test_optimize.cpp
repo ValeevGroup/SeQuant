@@ -1147,6 +1147,17 @@ TEST_CASE("optimize", "[optimize]") {
       CHECK(sides[0]->hash_value() == sides[1]->hash_value());
     }
 
+    SECTION("sums that differ only in the order of their summands") {
+      // they have one hash, but are not equal as trees
+      const auto node = [] {
+        return binarize<EvalExpr>(deserialize<ResultExpr>(
+            L"R{a1;a2} = (h{a1;a3} + k{a1;a3}) (k{a3;a2} + h{a3;a2})"));
+      };
+      CHECK(hash::value(*node()) == hash::value(*node()));
+      CHECK(TreeNodeEqualityComparator<FullBinaryNode<EvalExpr>>{}(node(),
+                                                                   node()));
+    }
+
     SECTION("standard") {
       for (bool force_hash_collisions : {false, true}) {
         CAPTURE(force_hash_collisions);
