@@ -87,6 +87,9 @@ double SharedCost::add_term(const Node &node) {
   if (value.leaf() || !holds_tensors(value)) return addition(value);
   // the statement that computes a multiple adds it to the target
   if (is_multiple(value)) return add(value);
+  // what is neither contracted nor summed, e.g. an adjoint, is formed first
+  if (value->op_type() != EvalOp::Product && value->op_type() != EvalOp::Sum)
+    return add(value) + addition(value);
   const std::size_t hash = hash::value(*value);
   const bool computed = seen_.contains(hash);
   double result = add(value);
