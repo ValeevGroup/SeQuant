@@ -683,6 +683,9 @@ TEST_CASE("factorize", "[optimize]") {
           // a term that is neither contracted nor summed
           {L"R{a1;a2} = h{a1;a2} + t⁺{a1;a2}"},
           {L"R{a1;a2} = t⁺{a1;a3} h{a3;a2}"},
+          {L"R{a1;a2} = h{a1;a2} + t⁺{a1;a2}",
+           L"S{a1;a2} = k{a1;a2} + t⁺{a1;a2}"},
+          {L"R{a1;a2} = t⁺{a1;a3} h{a3;a2}", L"S{a1;a2} = t⁺{a1;a3} k{a3;a2}"},
           // variables as factors of tensors and of scalar results
           {L"R{i1;a1} = x (f{i1;a2} t{a2;a1}) + y (f{i1;a2} t{a2;a1}) + "
            L"f{i1;a1}",

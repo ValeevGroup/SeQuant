@@ -41,6 +41,8 @@ double SharedCost::add(const Node &node) {
   if (is_multiple(node))
     return add(node.left()) + add(node.right()) + contraction(node);
   if (node.leaf()) return 0;
+  // e.g. the adjoint of a tensor is not stored either: every user forms it
+  if (is_unary(*node->op_type()) && node.left().leaf()) return addition(node);
   // values are identified by their hash alone, such that the trees need not
   // be kept; a collision would only distort the estimate
   const std::size_t value = hash::value(*node);
@@ -88,7 +90,9 @@ double SharedCost::add_term(const Node &node) {
   const Node &value = *base(node);
   if (value.leaf() || !holds_tensors(value)) return addition(value);
   // the statement that computes a multiple adds it to the target
-  if (is_multiple(value)) return add(value);
+  if (is_multiple(value) ||
+      (is_unary(*value->op_type()) && value.left().leaf()))
+    return add(value);
   const std::size_t hash = hash::value(*value);
   const bool computed = seen_.contains(hash);
   double result = add(value);
