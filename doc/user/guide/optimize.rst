@@ -90,6 +90,10 @@ is counted once. This is the cost that a subsequent common-subexpression elimina
 set ``GlobalOptimizationOptions::share_subexpressions`` to false: every summand then pays for everything it computes, whether or not another
 summand computes the same.
 
+The elimination does not turn a multiple of a tensor, by a number or a variable, into an intermediate of its own: what is
+multiplied is the intermediate, and each use applies its factor. The same holds for a number or variable times a scalar
+computed from tensors.
+
 The global optimization does not support ``OptimizeOptions::term_batch_axes``, ``pinned`` and ``recording``;
 :class:`sequant::Exception` is thrown if one of them is set:
 

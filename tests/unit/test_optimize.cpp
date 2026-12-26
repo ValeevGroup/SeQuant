@@ -1106,6 +1106,32 @@ TEST_CASE("optimize", "[optimize]") {
       }
     }
 
+    SECTION("multiples are not stored") {
+      // the contraction is shared, each use applying its own factor, whether
+      // it is a number or a variable, and whether the value is a tensor
+      for (const auto& inputs : std::vector<std::vector<std::wstring>>{
+               {L"R1{a1;a2} = x (t{a1;i1} W{i1;a2})",
+                L"R2{a1;a2} = x (t{a1;i1} W{i1;a2})",
+                L"R3{a1;a2} = y (t{a1;i1} W{i1;a2})",
+                L"R4{a1;a2} = 2 (t{a1;i1} W{i1;a2})"},
+               // however the factors are placed in a flat product
+               {L"R1{a1;a2} = x t{a1;i1} W{i1;a2}",
+                L"R2{a1;a2} = t{a1;i1} y W{i1;a2}",
+                L"R3{a1;a2} = t{a1;i1} W{i1;a2} x y"},
+               {L"E1 = x (t{a1;i1} W{i1;a1})", L"E2 = x (t{a1;i1} W{i1;a1})",
+                L"E3 = y (t{a1;i1} W{i1;a1})",
+                L"E4 = 2 (t{a1;i1} W{i1;a1})"}}) {
+        std::vector<EvalNode<EvalExpr>> expressions = parse_inputs(inputs);
+        opt::eliminate_common_subexpressions(expressions, binarizer);
+        REQUIRE(expressions.size() == inputs.size() + 1);
+        std::size_t contractions = 0;
+        for (const auto& expression : expressions)
+          contractions += toUtf8(serialize(to_expr(expression))).find("t{") !=
+                          std::string::npos;
+        CHECK(contractions == 1);
+      }
+    }
+
     SECTION("the order of the factors of a scaled product is kept apart") {
       // x g f and x f g are different values, and so are the two products of
       // the sums they are in

@@ -44,8 +44,32 @@ class SubexpressionIdentifier {
             TreeNodeHasher<TreeNode, force_hash_collisions>{},
             TreeNodeEqualityComparator<TreeNode>(std::move(indices))) {}
 
+  /// @returns whether any leaf of @p tree is a tensor
+  static bool holds_tensors(const TreeNode &tree) {
+    if (tree.leaf()) return tree->is_tensor();
+    return holds_tensors(tree.left()) || holds_tensors(tree.right());
+  }
+
+  /// @returns whether @p tree is a tensor times a scalar, or a number or
+  /// variable times a scalar computed from tensors
+  static bool is_multiple(const TreeNode &tree) {
+    if (tree->op_type() != EvalOp::Product) return false;
+    if (tree.left()->is_scalar() != tree.right()->is_scalar()) return true;
+    const auto factor_of = [](const TreeNode &factor, const TreeNode &of) {
+      return factor.leaf() && factor->is_scalar() && !of.leaf() &&
+             holds_tensors(of);
+    };
+    return factor_of(tree.left(), tree.right()) ||
+           factor_of(tree.right(), tree.left());
+  }
+
   bool operator()(const TreeNode &tree) {
     using std::ranges::end;
+
+    // A multiple is no subexpression of its own: each of its users can apply
+    // the factor. Looking through it also counts every use of what is
+    // multiplied.
+    if (is_multiple(tree)) return true;
 
     if (auto it = intermediate_hashs.find(&tree);
         it != end(intermediate_hashs)) {
