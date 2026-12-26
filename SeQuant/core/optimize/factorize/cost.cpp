@@ -37,9 +37,9 @@ double SharedCost::add(const Node &node) {
   if (const Node *unscaled = base(node); unscaled != &node)
     return add(*unscaled);
   if (!holds_tensors(node)) return 0;
-  // a multiple by a computed scalar is not stored: every user computes it
-  if (is_multiple(node))
-    return add(node.left()) + add(node.right()) + contraction(node);
+  // a computed scalar, like a variable, multiplies within the operation on what
+  // it scales, which exported code does not always do, see SharedCost
+  if (is_multiple(node)) return add(node.left()) + add(node.right());
   if (node.leaf()) return 0;
   // e.g. the adjoint of a tensor is not stored either: every user forms it
   if (is_unary(*node->op_type()) && node.left().leaf()) return addition(node);
@@ -89,10 +89,13 @@ bool SharedCost::is_multiple(const Node &node) {
 double SharedCost::add_term(const Node &node) {
   const Node &value = *base(node);
   if (value.leaf() || !holds_tensors(value)) return addition(value);
-  // the statement that computes a multiple adds it to the target
-  if (is_multiple(value) ||
-      (is_unary(*value->op_type()) && value.left().leaf()))
-    return add(value);
+  if (is_multiple(value)) {
+    const bool left = value.left()->is_tensor();
+    return add(left ? value.right() : value.left()) +
+           add_term(left ? value.left() : value.right());
+  }
+  // the statement that computes it adds it to the target
+  if (is_unary(*value->op_type()) && value.left().leaf()) return add(value);
   const std::size_t hash = hash::value(*value);
   const bool computed = seen_.contains(hash);
   double result = add(value);

@@ -24,6 +24,10 @@ Node tree_of(const ResultExpr &result);
 /// The cost of evaluating expressions as exported code does: every distinct
 /// intermediate once, each contraction accumulating into its target, and one
 /// addition for every other term of a sum, see doc/developer/fusion.rst
+///
+/// A computed scalar factor is priced as part of the operation on what it
+/// scales. Exported code instead spends a statement on such a factor unless it
+/// is a variable there, see prune_scalar_factor() in core/export/export.hpp.
 class SharedCost {
  public:
   explicit SharedCost(const Prices &prices);

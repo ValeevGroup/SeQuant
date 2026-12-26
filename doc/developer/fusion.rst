@@ -255,6 +255,9 @@ The cost by which whole results are compared is that of the code exported for th
 - A contraction whose value is a term of one sum only is accumulated into that sum, which costs no addition.
 - Every other term of a sum costs one addition: a tensor of the input, and every use of a value that is stored because
   something else uses it too.
+- A computed scalar factor, such as a fully contracted product or a sum of variables, costs what forming it takes and
+  nothing more: it multiplies within the operation on what it scales. Exported code falls short of this in some cases,
+  see :doc:`export`.
 - Symmetrizers are not counted.
 
 For a sum:

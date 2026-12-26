@@ -671,6 +671,18 @@ TEST_CASE("factorize", "[optimize]") {
     CHECK(by_them < by_hand);
   }
 
+  SECTION("a computed scalar multiplies within a contraction") {
+    const auto cost = [](const std::wstring &input) {
+      return opt::detail::factorized_cost(parse({input}), factorize_options());
+    };
+    const double scalar = cost(L"E = g{i1;a3} t{a3;i1}");
+    const double contraction = cost(L"R{a1;a2} = u{a1;a4} v{a4;a2}");
+    CHECK(cost(L"R{a1;a2} = ((g{i1;a3} t{a3;i1}) u{a1;a4}) v{a4;a2}") ==
+          Catch::Approx(scalar + contraction));
+    CHECK(cost(L"R{a1;a2} = (x + y) (u{a1;a4} v{a4;a2})") ==
+          Catch::Approx(contraction));
+  }
+
   SECTION("the cost is that of the exported code") {
     for (const std::vector<std::wstring> &inputs :
          {std::vector<std::wstring>{
@@ -686,6 +698,9 @@ TEST_CASE("factorize", "[optimize]") {
           {L"R{a1;a2} = h{a1;a2} + t⁺{a1;a2}",
            L"S{a1;a2} = k{a1;a2} + t⁺{a1;a2}"},
           {L"R{a1;a2} = t⁺{a1;a3} h{a3;a2}", L"S{a1;a2} = t⁺{a1;a3} k{a3;a2}"},
+          // a stored scalar multiplies within a contraction
+          {L"R{a1;a2} = ((g{i1;a3} t{a3;i1}) u{a1;a4}) v{a4;a2}",
+           L"S{a1;a2} = (g{i1;a3} t{a3;i1}) w{a1;a2}"},
           // variables as factors of tensors and of scalar results
           {L"R{i1;a1} = x (f{i1;a2} t{a2;a1}) + y (f{i1;a2} t{a2;a1}) + "
            L"f{i1;a1}",

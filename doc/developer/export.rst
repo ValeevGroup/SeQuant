@@ -65,6 +65,12 @@ How much scalar pruning actually happens is itself a capability the generator re
 (``PrunableScalars::None``/``Constants``/``Variables``/``All``) — e.g. ITF only prunes ``Constants`` (it still needs ``Variable``
 factors represented as tensors), while the Julia backends prune ``All``.
 
+Pruning only takes leaves. A scalar that is computed within the tree, such as a fully contracted product or a sum of
+variables, stays an operand of its own, and scaling by it is a separate statement: ``(x + y) s w`` is exported as
+``I = s w`` followed by ``R += Z I``, where ``Z`` holds ``x + y``. A fully contracted product is folded only if
+common-subexpression elimination stores it, which makes it a variable leaf. The cost model of
+:doc:`factorization <fusion>` prices every computed scalar as folded, so it reports less than such code costs.
+
 A related, narrower trick handles ``Sum`` nodes without creating an intermediate for every ``+``: rather than encode addition of a
 non-leaf child explicitly, its computed result is "flushed downward" — the child ``ExportExpr`` takes on its parent's result
 tensor/name directly (``ExportExpr::set_expr``) — so only leaf children still contribute an explicit ``compute()`` call, relying on

@@ -449,6 +449,11 @@ class GenerationVisitor {
 /// makes subsequent visiting easier as scalar factors should simply be
 /// multiplied with the end result rather than creating intermediates
 /// themselves.
+///
+/// Only leaves are pruned. A scalar computed within the tree, e.g. a sum of
+/// variables or a fully contracted product that is not stored as a common
+/// subexpression, remains an operand, and scaling by it becomes a statement of
+/// its own, although backends could do it as part of another one.
 template <typename T>
 bool prune_scalar_factor(ExportNode<T> &node, PreprocessResult &result,
                          PrunableScalars prunable) {
