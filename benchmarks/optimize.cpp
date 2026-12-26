@@ -472,7 +472,7 @@ struct Baseline {
 // fitting (methods of the global optimization agree to 0.2%):
 //                                  CCSD           CCSDT          CCSDTQ
 //   global, CSE only           3.10 / 2.42 P   142 / 98.7 E   8.44 / 5.62 Y
-//   global with fusion         2.00 / 1.73 P  73.9 / 68.9 E   4.10 / 3.62 Y
+//   global with fusion         1.76 / 1.62 P  56.9 / 57.1 E   3.54 / 3.30 Y
 //   factorize, no recombination 1.562 / 1.601 P 56.8 / 56.8 E 3.53 / 3.28 Y
 //   factorize                  1.453 / 1.597 P 51.5 / 51.5 E 3.02 / 3.03 Y
 // Matthews and Stanton's CCSD costs 1.425 P, see the test of factorize().
@@ -484,8 +484,6 @@ static void baseline_cc_residuals(benchmark::State &state,
       symmetrized_cc_residuals(state.range(0), factorization);
   OptimizeOptions options = molecular_options();
   if (baseline.method) {
-    // the global optimization does not know symmetrizers
-    for (ResultExpr &residual : residuals) pop_symmetrizer(residual);
     options.reorder = ReorderSum::NoReorder;
     options.global = opt::GlobalOptimizationOptions{.method = *baseline.method,
                                                     .fuse = baseline.fuse};

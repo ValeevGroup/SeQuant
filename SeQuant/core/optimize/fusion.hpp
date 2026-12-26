@@ -106,6 +106,9 @@ struct FusionCandidateOptions {
   /// first, and so on within the sum and among the terms that are left. Such a
   /// proposal can pay off although none of its steps does on its own.
   bool horner = false;
+  /// If not empty, one value per summand: summands with equal values are ways
+  /// to write the same term, of which an alternative takes only one
+  std::vector<std::size_t> same_term = {};
 };
 
 /// Proposes common factors of the summands of @p sum, whatever order their

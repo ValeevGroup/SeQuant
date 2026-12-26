@@ -12,12 +12,14 @@
 #include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
+#include <SeQuant/core/optimize/permutations.hpp>
 #include <SeQuant/core/optimize/schedule_pin.hpp>
 #include <SeQuant/core/optimize/single_term.hpp>
 #include <SeQuant/core/optimize/sum.hpp>
 #include <SeQuant/core/runtime.hpp>
 #include <SeQuant/core/tensor_network.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 
@@ -542,6 +544,28 @@ ExprPtr optimize_impl(ExprPtr const& expr, OptimizeOptions const& opts,
 
 namespace {
 
+/// Removes the (anti)symmetrizer that \p expr is multiplied with as a whole,
+/// i.e. as a factor of it or of every one of its summands. \returns it, or null
+ExprPtr pop_overall_symmetrizer(ExprPtr& expr) {
+  const auto factor_of = [](const ExprPtr& e) -> ExprPtr {
+    if (e->is<Product>())
+      for (const ExprPtr& f : e->as<Product>().factors())
+        if (opt::detail::is_symmetrization_operator(f)) return f;
+    return {};
+  };
+  ExprPtr op;
+  if (expr->is<Sum>()) {
+    for (const ExprPtr& summand : expr->as<Sum>().summands()) {
+      const ExprPtr mine = factor_of(summand);
+      if (!mine || (op && *mine != *op)) return {};
+      op = mine;
+    }
+  } else
+    op = factor_of(expr);
+  if (!op) return {};
+  return pop_symmetrizer(expr).value();
+}
+
 /// Replaces every one of \p roots by its optimized version, all of them
 /// optimized jointly (opts.global must be set). \p externals are those of the
 /// \p roots.
@@ -550,14 +574,49 @@ opt::GlobalOptimizationReport optimize_jointly(
     std::vector<IndexSet> const& externals) {
   // the output must not share nodes with the input
   for (ExprPtr& root : roots) root = root->clone();
-  auto report = opt::detail::global::optimize_jointly(roots, opts, externals);
+  // kept apart, as the images of the summands under them can be fused too
+  std::vector<ExprPtr> symmetrizers(roots.size());
+  std::vector<Product::scalar_type> prefactors(roots.size(), 1);
+  if (opts.global->fuse)
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+      ExprPtr& root = roots[i];
+      symmetrizers[i] = pop_overall_symmetrizer(root);
+      // the sum must be the root for its images to be looked at
+      if (symmetrizers[i] && root->is<Product>() &&
+          root->as<Product>().factors().size() == 1 &&
+          root->as<Product>().factor(0)->is<Sum>()) {
+        prefactors[i] = root->as<Product>().scalar();
+        root = root->as<Product>().factor(0);
+      }
+    }
+  auto report = opt::detail::global::optimize_jointly(roots, opts, externals,
+                                                      symmetrizers);
   if (opts.reorder == ReorderSum::Reorder)
     for (std::size_t i = 0; i < roots.size(); ++i)
       if (roots[i]->is<Sum>())
         roots[i] =
             opt::detail::reorder_summands(roots[i]->as<Sum>(), &externals[i])
                 .first;
+  for (std::size_t i = 0; i < roots.size(); ++i)
+    if (symmetrizers[i]) {
+      const ExprPtrList factors{symmetrizers[i], roots[i]};
+      roots[i] = ex<Product>(prefactors[i], factors.begin(), factors.end(),
+                             Product::Flatten::No);
+    }
   return report;
+}
+
+/// \returns the indices and protoindices that \p expr leaves open
+IndexSet inferred_atoms(ExprPtr const& expr) {
+  IndexSet result = opt::exposed_atoms(expr);
+  // those of an (anti)symmetrizer occur in it and in what it multiplies
+  for (auto const& group : external_indices(expr))
+    for (SlottedIndex const& slot : group) {
+      result.insert(slot.index());
+      for (Index const& proto : slot.index().proto_indices())
+        result.insert(proto);
+    }
+  return result;
 }
 
 /// Optimizes \p expr (opts.idx_to_extent must be set); \p externals are its
@@ -566,8 +625,7 @@ OptimizeResult optimize_root(ExprPtr const& expr, OptimizeOptions const& opts,
                              IndexSet const* externals) {
   if (opts.global) {
     std::vector<ExprPtr> roots{expr};
-    std::vector<IndexSet> ext{externals ? *externals
-                                        : opt::exposed_atoms(expr)};
+    std::vector<IndexSet> ext{externals ? *externals : inferred_atoms(expr)};
     auto report = optimize_jointly(roots, opts, ext);
     return {std::move(roots.front()), std::move(report)};
   }

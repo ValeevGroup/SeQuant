@@ -181,10 +181,15 @@ void sort_unique(std::vector<T>& v) {
 
 /// Flattens \p roots into \p s. \p externals are the external indices of the
 /// roots, one set for each. The alternatives that \p opts ask for are
-/// collected too, none of them selected. \returns the node of every root
+/// collected too, none of them selected. \p symmetrizers are the
+/// (anti)symmetrizers (null: none) that the values of the roots are multiplied
+/// with afterwards, one for each root or none at all; with them fusion also
+/// looks for factors among the images of the summands. \returns the node of
+/// every root
 std::vector<std::size_t> collect_structure(
     Structure& s, const std::vector<ExprPtr>& roots,
-    const std::vector<IndexSet>& externals, const OptimizeOptions& opts);
+    const std::vector<IndexSet>& externals, const OptimizeOptions& opts,
+    const std::vector<ExprPtr>& symmetrizers = {});
 
 /// The cost knobs that \p opts implies for the terms of \p s: as
 /// cost_params(), except that the placeholder of a sum factor is a volatile
@@ -465,13 +470,14 @@ cost_t genetic_search(SearchState& state, const Genetic& method,
 /// replaces each root by its optimized version, which may share nodes with the
 /// input (see GlobalOptimizationOptions). \p opts.global and
 /// \p opts.idx_to_extent must be set. \p externals are the external indices of
-/// the \p roots, one set for each.
+/// the \p roots, one set for each. For \p symmetrizers see collect_structure().
 ///
 /// \throws sequant::Exception if \p opts does not allow a global optimization
 ///         or if \p externals does not have one entry per root
 GlobalOptimizationReport optimize_jointly(
     std::vector<ExprPtr>& roots, const OptimizeOptions& opts,
-    const std::vector<IndexSet>& externals);
+    const std::vector<IndexSet>& externals,
+    const std::vector<ExprPtr>& symmetrizers = {});
 
 }  // namespace sequant::opt::detail::global
 

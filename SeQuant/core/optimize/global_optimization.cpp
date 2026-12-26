@@ -72,7 +72,8 @@ namespace sequant::opt::detail::global {
 
 GlobalOptimizationReport optimize_jointly(
     std::vector<ExprPtr>& roots, const OptimizeOptions& opts,
-    const std::vector<IndexSet>& externals) {
+    const std::vector<IndexSet>& externals,
+    const std::vector<ExprPtr>& symmetrizers) {
   SEQUANT_ENFORCE(externals.size() == roots.size());
   SEQUANT_ASSERT(opts.global && opts.idx_to_extent);
   validate(opts);
@@ -81,7 +82,7 @@ GlobalOptimizationReport optimize_jointly(
 
   Structure s;
   const std::vector<std::size_t> root_nodes =
-      collect_structure(s, roots, externals, opts);
+      collect_structure(s, roots, externals, opts, symmetrizers);
   report.n_terms = s.terms.size();
   for (const Term& t : s.terms)
     if (t.flat) ++report.n_refactored;

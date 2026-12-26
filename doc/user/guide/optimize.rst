@@ -217,6 +217,11 @@ keeps the contraction order. The global optimization offers the search all of th
 summand (``FusionCandidateOptions::max_per_term``, 4). For other settings, pass it as ``rewrite_sum`` (below) with options of your choice and leave
 ``fuse`` off.
 
+With ``fuse``, an (anti)symmetrizer that multiplies a whole result (:math:`\hat{S}` or :math:`\hat{A}` as a factor of the expression or of each of
+its summands) is kept apart during the optimization and multiplied back onto the result. Since :math:`\hat{S} X` does not change if a term of
+:math:`X` is replaced by its image under one of the permutations of :math:`\hat{S}`, common factors are looked for among the images of the terms as
+well, which is where much of the gain for coupled cluster residuals comes from. Leave the symmetrizer on the expression to get this.
+
 The search is greedy, so it works in two stages: it first settles the sums of one tensor in different index orders, then opens up all
 alternatives. In each stage:
 

@@ -10,11 +10,13 @@
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/options.hpp>
+#include <SeQuant/core/optimize/permutations.hpp>
 #include <SeQuant/core/optimize/schedule_pin.hpp>
 #include <SeQuant/core/optimize/single_term.hpp>
 #include <SeQuant/core/optimize/single_term_detail.hpp>
 #include <SeQuant/core/optimize/sum.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 
@@ -1341,4 +1343,60 @@ TEST_CASE("alternatives added during the global optimization",
   for (std::size_t a = 0; a < search.s.alternatives.size(); ++a)
     search.state->alternative_move(a);
   CHECK((search.state->total() == reference.state->total()));
+}
+
+TEST_CASE("fusion under a symmetrizer uses the images of the summands",
+          "[optimize][global]") {
+  using namespace sequant;
+  // the second summand has T in common with the first one only under the
+  // permutation of the (anti)symmetrizer
+  const std::vector<std::wstring> inputs{
+      L"Ŝ{i1,i2;a1,a2} (A{a1;a3} T{a3,a2;i1,i2} + B{a2;a3} T{a3,a1;i2,i1})",
+      L"Â{i1,i2;a1,a2} (A{a1;a3} T{a3,a2;i1,i2} + B{a2;a3} T{a3,a1;i1,i2})"};
+  for (std::size_t k = 0; k < inputs.size(); ++k) {
+    CAPTURE(k);
+    const ExprPtr input = deserialize(inputs[k]);
+    OptimizeOptions opts = global_options();
+    opts.idx_to_extent = [](const Index&) -> std::size_t { return 100; };
+    opts.global->fuse = true;
+    // the indices of the (anti)symmetrizer occur twice in the input
+    ExprPtr written = input->clone();
+    const std::optional<ExprPtr> op = pop_symmetrizer(written);
+    REQUIRE(op);
+    const Tensor& s = (*op)->as<Tensor>();
+    const ResultExpr head(Tensor(L"R", bra(s.bra()), ket(s.ket())),
+                          input->clone());
+    std::vector<ResultExpr> results{head};
+    const auto optimized = optimize_result(results, opts);
+    CHECK(optimized.global->n_fused_groups == 1);
+
+    // the (anti)symmetrizer is still there, applied to the factored sum
+    ExprPtr output = optimized.results.front().expression()->clone();
+    REQUIRE(pop_symmetrizer(output) == op);
+
+    // equal under the (anti)symmetrizer, not term by term
+    const auto vanishes = [&op](const ExprPtr& a, const ExprPtr& b) {
+      ExprPtr difference = ex<Constant>(0);
+      for (const auto& image : opt::detail::images_of((*op)->as<Tensor>()))
+        difference +=
+            ex<Constant>(image.sign) *
+            (opt::detail::permuted(a, image) - opt::detail::permuted(b, image));
+      expand(difference);
+      rapid_simplify(difference);
+      simplify(difference);
+      return difference == ex<Constant>(0);
+    };
+    CHECK(vanishes(output, written));
+
+    // the externals are inferred if there is no head, and a prefactor of the
+    // whole does not keep the images from being used
+    const ExprPtr scaled = ex<Constant>(rational{1, 2}) * input->clone();
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    const auto headless = optimize_result(scaled, opts);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    CHECK(headless.global->n_fused_groups == 1);
+    ExprPtr bare = headless.expr->clone();
+    REQUIRE(pop_symmetrizer(bare) == op);
+    CHECK(vanishes(bare, ex<Constant>(rational{1, 2}) * written));
+  }
 }

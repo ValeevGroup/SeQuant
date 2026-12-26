@@ -3,6 +3,7 @@
 #include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
+#include <SeQuant/core/optimize/permutations.hpp>
 #include <SeQuant/core/optimize/sum_cost.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -151,7 +152,10 @@ class Collector {
                            .max_per_term = 0},
         rewrite_(opts.global->rewrite_sum) {}
 
-  std::size_t collect(const ExprPtr& expr, const IndexSet& externals) {
+  /// \p symmetrizer, if not null, is what the value of \p expr, a sum, is
+  /// multiplied with
+  std::size_t collect(const ExprPtr& expr, const IndexSet& externals,
+                      const ExprPtr& symmetrizer = {}) {
     const std::size_t me = s_.nodes.size();
     s_.nodes.emplace_back();
     if (expr->is<Sum>()) {
@@ -160,7 +164,7 @@ class Collector {
         const std::size_t c = collect(summand, externals);
         s_.nodes[me].children.push_back(c);
       }
-      if (alternatives()) add_alternatives(me, expr, externals);
+      if (alternatives()) add_alternatives(me, expr, externals, symmetrizer);
     } else if (expr->is<Product>()) {
       s_.nodes[me].kind = Node::Kind::Term;
       s_.nodes[me].term = s_.terms.size();
@@ -232,7 +236,7 @@ class Collector {
   /// The replacements become further summands, whose terms take part in the
   /// result once their alternative is selected
   void add_alternatives(std::size_t me, const ExprPtr& expr,
-                        const IndexSet& externals) {
+                        const IndexSet& externals, const ExprPtr& symmetrizer) {
     // The summands may have been factorized already; what is searched are
     // the flat products of tensors
     std::vector<ExprPtr> flat_summands;
@@ -276,6 +280,13 @@ class Collector {
           found.push_back(std::move(a));
       }
     }
+
+    // not primary, such that the search can only move down from what it finds
+    // without them
+    if (fuse_ && symmetrizer)
+      for (SumAlternative& a :
+           image_candidates(flat_sum, externals, symmetrizer->as<Tensor>()))
+        found.push_back(std::move(a));
 
     for (std::size_t f = 0; f < found.size(); ++f)
       attach(me, std::move(found[f]), externals, f < n_primary);
@@ -329,6 +340,41 @@ class Collector {
       for_each_term(s_.nodes[me].children[k],
                     [&](Term& t) { t.unless.push_back(id); });
     return id;
+  }
+
+  /// The alternatives for the summands of \p sum, multiplied with \p op, that
+  /// use the image of a summand: `op X` does not change if a summand of `X` is
+  /// replaced by its image under one of the permutations of `op`, and images
+  /// have factors in common that the summands as written do not have
+  std::vector<SumAlternative> image_candidates(const ExprPtr& sum,
+                                               const IndexSet& externals,
+                                               const Tensor& op) const {
+    const std::vector<Image> images = images_of(op);
+    const std::size_t n = sum->size();
+    // the summands under every image, the identity first
+    std::vector<ExprPtr> all;
+    all.reserve(n * images.size());
+    FusionCandidateOptions options = candidate_options_;
+    for (const Image& image : images)
+      for (const ExprPtr& summand : sum->as<Sum>().summands()) {
+        ExprPtr t = permuted(summand, image);
+        options.same_term.push_back(all.size() % n);
+        all.push_back(image.sign < 0 ? ex<Constant>(-1) * t : t);
+      }
+
+    std::vector<SumAlternative> result;
+    for (SumAlternative& a :
+         fusion_candidates(ex<Sum>(std::move(all)), externals, options)) {
+      // if all members are under the same image the group is the image of one
+      // of the summands as they are
+      const std::size_t first = a.summands.front() / n;
+      if (std::ranges::all_of(a.summands,
+                              [&](std::size_t k) { return k / n == first; }))
+        continue;
+      for (std::size_t& k : a.summands) k %= n;
+      result.push_back(std::move(a));
+    }
+    return result;
   }
 
   /// Calls \p f with every term of the node \p n and below
@@ -448,11 +494,15 @@ cost_t sum_size(const Tensor& placeholder, const OptimizeOptions& opts) {
 
 std::vector<std::size_t> collect_structure(
     Structure& s, const std::vector<ExprPtr>& roots,
-    const std::vector<IndexSet>& externals, const OptimizeOptions& opts) {
+    const std::vector<IndexSet>& externals, const OptimizeOptions& opts,
+    const std::vector<ExprPtr>& symmetrizers) {
   SEQUANT_ASSERT(opts.global);
+  SEQUANT_ASSERT(symmetrizers.empty() || symmetrizers.size() == roots.size());
   Collector collector(s, opts);
   for (std::size_t i = 0; i < roots.size(); ++i)
-    s.roots.push_back(collector.collect(roots[i], externals[i]));
+    s.roots.push_back(
+        collector.collect(roots[i], externals[i],
+                          symmetrizers.empty() ? ExprPtr{} : symmetrizers[i]));
   // no alternative is selected yet
   for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
     Term& t = s.terms[ti];

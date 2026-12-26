@@ -165,6 +165,11 @@ promising vertices come first, ranked by the number of summands and the size of 
 take part in at most ``max_per_term`` of them; the global optimization lifts that limit, as the ranking can not tell which alternatives will pay off
 together.
 
+*Images*: for a sum that is the whole of a result with an (anti)symmetrizer, the candidates are collected a second time over every summand under
+every permutation of the symmetrizer (with the sign of the permutation for :math:`\hat{A}`), at most one image of a summand per factor. Groups
+whose members all share one permutation are images of groups found before and are left out. The others are not primary, so the search only moves
+downwards with them.
+
 *Alternatives*: the collector adds the replacement of every alternative as an extra summand child of the sum. The terms of the replacement, including
 those of the sums inside it, need the alternative and start inactive (``flat_saved`` set, ``flat`` null); the terms of the replaced summands are
 taken out by it. These two conditions are all that nesting and overlap take: an alternative inside another one only has an effect while the outer

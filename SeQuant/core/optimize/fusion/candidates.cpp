@@ -215,9 +215,13 @@ std::vector<SumAlternative> fusion_candidates(
     // those of the summands that can take another alternative
     std::vector<std::pair<std::size_t, int>> members;
     std::vector<std::size_t> positions;
+    std::set<std::size_t> taken;
     for (const auto &[split, side] : group.members) {
       const std::size_t s = splittable[splits[split].term].summand;
       if (options.max_per_term && used[s] >= options.max_per_term) continue;
+      if (!options.same_term.empty() &&
+          !taken.insert(options.same_term.at(s)).second)
+        continue;
       members.emplace_back(split, side);
       positions.push_back(s);
     }
@@ -286,6 +290,7 @@ ExprPtr horner_scheme(const ExprPtr &sum, const IndexSet &externals,
   FusionCandidateOptions flat = options;
   flat.horner = false;
   flat.max_per_term = 0;
+  flat.same_term.clear();
   const std::vector<SumAlternative> found =
       fusion_candidates(sum, externals, flat);
 
