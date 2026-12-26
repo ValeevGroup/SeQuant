@@ -841,7 +841,22 @@ std::size_t OptimizationStep::run(std::string_view step_id,
   }
 
   if (global_.has_value()) {
+    // fusion looks at the images under the symmetrizers, which it hence needs
+    // to see
+    const auto for_each_expr = [&](auto &&f) {
+      std::size_t i = 0;
+      for (auto &input : working)
+        for (ResultExpr &expr : input.data.expressions) f(expr, i++);
+    };
+    if (global_->fuse)
+      for_each_expr([&](ResultExpr &expr, std::size_t i) {
+        push_symmetrizer(expr, std::move(symmetrizers.at(i)));
+      });
     apply_global(step_id, input_data, working);
+    if (global_->fuse)
+      for_each_expr([&](ResultExpr &expr, std::size_t i) {
+        symmetrizers.at(i) = pop_symmetrizer(expr);
+      });
   }
 
   for (std::size_t i = 0; i < working.size(); ++i) {
@@ -1071,14 +1086,20 @@ std::size_t OptimizationStep::run_global(
           }
         }
 
-        apply_global(step_id, datasets, working);
-
-        for (std::size_t i = 0; i < datasets.size(); ++i) {
-          for (std::size_t k = 0; k < working[i].data.expressions.size(); ++k) {
-            push_symmetrizer(working[i].data.expressions[k],
-                             std::move(symmetrizers[i][k]));
+        const auto push_all = [&] {
+          for (std::size_t i = 0; i < datasets.size(); ++i) {
+            for (std::size_t k = 0; k < working[i].data.expressions.size();
+                 ++k) {
+              push_symmetrizer(working[i].data.expressions[k],
+                               std::move(symmetrizers[i][k]));
+            }
           }
-        }
+        };
+        // fusion looks at the images under the symmetrizers, which it hence
+        // needs to see
+        if (global_->fuse) push_all();
+        apply_global(step_id, datasets, working);
+        if (!global_->fuse) push_all();
       });
 }
 

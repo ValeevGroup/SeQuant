@@ -971,6 +971,7 @@ With :code:`fuse_terms` the optimizer treats every such fusion as an alternative
 after each sweep it selects or gives up one at a time and keeps the change only if the total cost decreases. A selected fusion may change the order in
 which the terms are contracted. Unlike :ref:`factor_permuted_terms <external_interface_factor_permuted_terms>`, which only adds up one tensor in
 different index orders and does so unconditionally, this covers any common factor and keeps terms apart whose parts are needed elsewhere.
+For a symmetrized residual, common factors are also looked for among the images of its terms under the symmetrizer.
 
 Methods with a random component draw a seed if none is given and report it (with :code:`report`); fix the :code:`seed` for reproducible results.
 The optimized cost is the cost of all distinct subexpressions, which is what a following :code:`cse` step can exploit. Whether a lower operation count
