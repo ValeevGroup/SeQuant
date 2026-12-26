@@ -170,6 +170,12 @@ every permutation of the symmetrizer (with the sign of the permutation for :math
 whose members all share one permutation are images of groups found before and are left out. The others are not primary, so the search only moves
 downwards with them.
 
+*Common sums*: two candidates :math:`F S` and :math:`G S'` with :math:`S' = c S` also yield :math:`S (F + c G)`, as does a pair whose sums agree
+only under a permutation of the symmetrizer, which then applies to the whole of the second candidate. Sums are compared term by term, independently
+of the order of the terms and of the names of their dummy indices, after their number of terms and tensor labels agree under no permutation yet.
+Each candidate is combined with a bounded number of others, such that the number of results grows linearly. This is done once: the results are not
+combined again. Like images, these candidates are not primary.
+
 *Alternatives*: the collector adds the replacement of every alternative as an extra summand child of the sum. The terms of the replacement, including
 those of the sums inside it, need the alternative and start inactive (``flat_saved`` set, ``flat`` null); the terms of the replaced summands are
 taken out by it. These two conditions are all that nesting and overlap take: an alternative inside another one only has an effect while the outer

@@ -205,7 +205,8 @@ Summands with a common factor can be written as one product with a sum as a fact
 
    F\,R_1 + F\,R_2 \;\to\; F\,\bigl(R_1 + R_2\bigr),
 
-which replaces a contraction by a (much cheaper) addition. Whether this pays off depends on the rest of the expressions: the fused term cannot use
+which replaces a contraction by a (much cheaper) addition. Likewise, two such products whose sums agree up to a number are combined,
+:math:`F\,S + G\,(c\,S) \to S\,(F + c\,G)`. Whether this pays off depends on the rest of the expressions: the fused term cannot use
 a product of parts of ``F`` with parts of the individual ``R`` that another summand computes, so fusing can make the total more expensive. With
 ``GlobalOptimizationOptions::fuse`` the optimizer therefore treats every fusion as an alternative of the summands it replaces and keeps it only if
 the total cost drops.

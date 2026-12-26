@@ -1345,6 +1345,85 @@ TEST_CASE("alternatives added during the global optimization",
   CHECK((search.state->total() == reference.state->total()));
 }
 
+TEST_CASE("fusion factors out sums that two common factors leave behind",
+          "[optimize][global]") {
+  using namespace sequant;
+  // (f + c g) (t + u) takes one contraction, but is not found from the
+  // summands, each of which has only one tensor in common with another one
+  for (const std::wstring c : {L"", L"-2 "}) {
+    CAPTURE(toUtf8(c));
+    const ExprPtr input = deserialize(
+        std::wstring(L"f{a1;a2} t{a2;i1} + f{a1;a2} u{a2;i1} + ") +
+        (c.empty() ? L"g{a1;a2} t{a2;i1} + g{a1;a2} u{a2;i1}"
+                   : L"-2 g{a1;a2} t{a2;i1} - 2 g{a1;a2} u{a2;i1}"));
+    OptimizeOptions opts = global_options();
+    opts.idx_to_extent = [](const Index&) -> std::size_t { return 100; };
+    opts.global->fuse = true;
+    std::vector<ExprPtr> roots{input->clone()};
+    optimize_jointly(roots, opts);
+
+    // a single product of two sums
+    REQUIRE(roots.front()->is<Product>());
+    CHECK(ranges::count_if(roots.front()->as<Product>().factors(),
+                           [](const ExprPtr& f) { return f->is<Sum>(); }) == 2);
+    ExprPtr difference = roots.front()->clone() - input->clone();
+    expand(difference);
+    rapid_simplify(difference);
+    simplify(difference);
+    CHECK(difference == ex<Constant>(0));
+  }
+}
+
+TEST_CASE("factoring out common sums keeps signs and index names apart",
+          "[optimize][global]") {
+  using namespace sequant;
+  struct Case {
+    std::wstring head, input;
+  };
+  const std::vector<Case> cases{
+      // the images of an antisymmetrizer come with a sign
+      {L"R{i1,i2;a1,a2}",
+       L"Â{i1,i2;a1,a2} (y{i3;i1} M{a1,a2;i3,i2} + y{i3;i1} N{a1,a2;i3,i2} + "
+       L"z{i3;i2} M{a1,a2;i3,i1} + z{i3;i2} N{a1,a2;i3,i1})"},
+      // x1 and x2 are not private to the terms of the sums
+      {L"R{a1,a3;i1,i2}",
+       L"y{a1;a2;x1} t{a2;i1;x1} v{a3;i2;x1} + "
+       L"y{a1;a2;x1} u{a2;i1;x1} w{a3;i2;x1} + "
+       L"z{a1;a2;x2} t{a2;i1;x2} v{a3;i2;x2} + "
+       L"z{a1;a2;x2} u{a2;i1;x2} w{a3;i2;x2}"},
+      // both factors of the result use a4 as a dummy
+      {L"R{a1;i1}",
+       L"y{a1;a3} r{a3;a4} s{a4;i1} + y{a1;a3} h{a3;i1} + "
+       L"p{a1;a4} q{a4;a3} r{a3;a5} s{a5;i1} + p{a1;a4} q{a4;a3} h{a3;i1}"}};
+  for (std::size_t k = 0; k < cases.size(); ++k) {
+    CAPTURE(k);
+    const ExprPtr input = deserialize(cases[k].input);
+    OptimizeOptions opts = global_options();
+    opts.idx_to_extent = [](const Index&) -> std::size_t { return 100; };
+    opts.global->fuse = true;
+    ExprPtr written = input->clone();
+    const std::optional<ExprPtr> op = pop_symmetrizer(written);
+    const auto head = deserialize(cases[k].head)->as<Tensor>();
+    std::vector<ResultExpr> results{ResultExpr(head, input->clone())};
+    ExprPtr output =
+        optimize_result(results, opts).results.front().expression()->clone();
+    REQUIRE(pop_symmetrizer(output) == op);
+
+    const std::vector<opt::detail::Image> images =
+        op ? opt::detail::images_of((*op)->as<Tensor>())
+           : std::vector<opt::detail::Image>(1);
+    ExprPtr difference = ex<Constant>(0);
+    for (const opt::detail::Image& image : images)
+      difference +=
+          ex<Constant>(image.sign) * (opt::detail::permuted(output, image) -
+                                      opt::detail::permuted(written, image));
+    expand(difference);
+    rapid_simplify(difference);
+    simplify(difference);
+    CHECK(difference == ex<Constant>(0));
+  }
+}
+
 TEST_CASE("fusion under a symmetrizer uses the images of the summands",
           "[optimize][global]") {
   using namespace sequant;

@@ -1,10 +1,13 @@
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/hash.hpp>
+#include <SeQuant/core/io/serialization/serialization.hpp>
 #include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
+#include <SeQuant/core/optimize/fusion/graph.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/permutations.hpp>
 #include <SeQuant/core/optimize/sum_cost.hpp>
+#include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 
@@ -12,6 +15,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -283,10 +288,17 @@ class Collector {
 
     // not primary, such that the search can only move down from what it finds
     // without them
-    if (fuse_ && symmetrizer)
-      for (SumAlternative& a :
-           image_candidates(flat_sum, externals, symmetrizer->as<Tensor>()))
+    if (fuse_) {
+      const std::vector<Image> images =
+          symmetrizer ? images_of(symmetrizer->as<Tensor>())
+                      : std::vector<Image>(1);
+      if (symmetrizer)
+        for (SumAlternative& a : image_candidates(flat_sum, externals, images))
+          found.push_back(std::move(a));
+      for (SumAlternative& a : found) sort_unique(a.summands);
+      for (SumAlternative& a : common_sum_candidates(found, images, externals))
         found.push_back(std::move(a));
+    }
 
     for (std::size_t f = 0; f < found.size(); ++f)
       attach(me, std::move(found[f]), externals, f < n_primary);
@@ -346,10 +358,9 @@ class Collector {
   /// use the image of a summand: `op X` does not change if a summand of `X` is
   /// replaced by its image under one of the permutations of `op`, and images
   /// have factors in common that the summands as written do not have
-  std::vector<SumAlternative> image_candidates(const ExprPtr& sum,
-                                               const IndexSet& externals,
-                                               const Tensor& op) const {
-    const std::vector<Image> images = images_of(op);
+  std::vector<SumAlternative> image_candidates(
+      const ExprPtr& sum, const IndexSet& externals,
+      const std::vector<Image>& images) const {
     const std::size_t n = sum->size();
     // the summands under every image, the identity first
     std::vector<ExprPtr> all;
@@ -374,6 +385,209 @@ class Collector {
       for (std::size_t& k : a.summands) k %= n;
       result.push_back(std::move(a));
     }
+    return result;
+  }
+
+  /// A sum up to a common number
+  struct ScaledSum {
+    /// equal for two sums if and only if their terms are, up to that number
+    std::wstring key;
+    Product::scalar_type scale = 1;
+  };
+
+  /// \returns \p sum, a sum of products of tensors, in a form that does not
+  /// depend on the order of its terms or the names of their dummy indices
+  static ScaledSum scaled_sum(const Sum& sum) {
+    std::vector<std::pair<std::wstring, Product::scalar_type>> terms;
+    terms.reserve(sum.size());
+    for (const ExprPtr& summand : sum.summands()) {
+      ExprPtr term = summand->clone();
+      simplify(term);
+      Product::scalar_type scalar = 1;
+      if (term->is<Product>()) {
+        scalar = term->as<Product>().scalar();
+        term->as<Product>().scale(Product::scalar_type{1} / scalar);
+      }
+      terms.emplace_back(io::serialization::to_string(term), scalar);
+    }
+    std::ranges::sort(terms, {}, [](const auto& t) { return t.first; });
+    ScaledSum result{.key = {}, .scale = terms.front().second};
+    for (const auto& [term, scalar] : terms) {
+      const Product::scalar_type ratio = scalar / result.scale;
+      result.key += toUtf16(ratio.real().str() + "," + ratio.imag().str());
+      result.key += L'*';
+      result.key += term;
+      result.key += L'|';
+    }
+    return result;
+  }
+
+  /// The indices that occur in a sum, by the role they have in its terms
+  struct SumIndices {
+    /// in a slot of more than one tensor of some term, or twice in one
+    IndexSet repeated;
+    /// not in exactly one slot of some term in which they occur
+    IndexSet not_open;
+  };
+
+  static SumIndices indices_of_sum(const Sum& sum) {
+    SumIndices result;
+    for (const ExprPtr& term : sum.summands()) {
+      std::map<Index, std::size_t> n_slots;
+      term->visit(
+          [&n_slots](const ExprPtr& atom) {
+            if (!atom->is<Tensor>()) return;
+            for (const Index& idx : atom->as<Tensor>().const_braketaux()) {
+              if (!idx.nonnull()) continue;
+              ++n_slots[idx];
+              for (const Index& proto : idx.proto_indices())
+                n_slots.try_emplace(proto, 0);
+            }
+          },
+          /*atoms_only=*/true);
+      for (const auto& [idx, n] : n_slots) {
+        if (n > 1) result.repeated.insert(idx);
+        if (n != 1) result.not_open.insert(idx);
+      }
+    }
+    return result;
+  }
+
+  static container::svector<ExprPtr> tensors_of(const ExprPtr& expr) {
+    container::svector<ExprPtr> result;
+    expr->visit(
+        [&result](const ExprPtr& atom) {
+          if (atom->is<Tensor>()) result.push_back(atom);
+        },
+        /*atoms_only=*/true);
+    return result;
+  }
+
+  /// Factors a sum out of two of the \p candidates, `F S + G (c S)` to
+  /// `S (F + c G)`, where the sums may be equal only under one of the
+  /// \p images, which then applies to the whole of the second candidate
+  static std::vector<SumAlternative> common_sum_candidates(
+      const std::vector<SumAlternative>& candidates,
+      const std::vector<Image>& images, const IndexSet& externals) {
+    // how many candidates each one is combined with at most, which keeps the
+    // number of the results linear in that of the candidates
+    constexpr std::size_t max_partners = 8;
+
+    // the sum of a candidate is the last factor of its replacement
+    const auto sum_of = [](const ExprPtr& replacement) -> const ExprPtr& {
+      return replacement->as<Product>().factors().back();
+    };
+    // a candidate without the sum
+    const auto rest_of = [](const ExprPtr& replacement) {
+      const Product& product = replacement->as<Product>();
+      auto rest = std::make_shared<Product>();
+      rest->scale(product.scalar());
+      for (std::size_t f = 0; f + 1 < product.factors().size(); ++f)
+        rest->append(1, product.factor(f)->clone(), Product::Flatten::No);
+      return rest;
+    };
+    // whether the sum of a candidate can be taken apart from the rest of it
+    const auto separable = [&](const ExprPtr& replacement) {
+      if (!replacement->is<Product>() ||
+          replacement->as<Product>().factors().empty() ||
+          !sum_of(replacement)->is<Sum>())
+        return false;
+      // a symmetrizer applies to the sum as well, wherever it is written
+      for (const ExprPtr& t : tensors_of(replacement)) {
+        const auto label = t->as<Tensor>().label();
+        if (label == reserved::symm_label() ||
+            label == reserved::antisymm_label())
+          return false;
+      }
+      // the terms of the sum are compared one by one, which keeps the name of
+      // an index shared with the outside only if it is open in the term
+      IndexSet outer = fusion::indices_of(tensors_of(rest_of(replacement)));
+      outer.insert(externals.begin(), externals.end());
+      const SumIndices inner = indices_of_sum(sum_of(replacement)->as<Sum>());
+      return std::ranges::none_of(inner.not_open, [&outer](const Index& idx) {
+        return outer.contains(idx);
+      });
+    };
+    // cheap to compare and the same under every image
+    const auto shape = [&sum_of](const ExprPtr& replacement) {
+      std::vector<std::wstring> labels;
+      for (const ExprPtr& t : tensors_of(sum_of(replacement)))
+        labels.emplace_back(t->as<Tensor>().label());
+      std::ranges::sort(labels);
+      std::wstring result = std::to_wstring(sum_of(replacement)->size());
+      for (const std::wstring& label : labels) result += L' ' + label;
+      return result;
+    };
+    std::map<std::wstring, std::vector<std::size_t>> by_shape;
+    for (std::size_t i = 0; i < candidates.size(); ++i)
+      if (separable(candidates[i].replacement))
+        by_shape[shape(candidates[i].replacement)].push_back(i);
+
+    struct Member {
+      std::size_t candidate;
+      std::size_t image;  // under which the sums agree
+      Product::scalar_type scale;
+    };
+    std::map<std::wstring, std::vector<Member>> by_sum;
+    for (const auto& [unused, members] : by_shape) {
+      if (members.size() < 2) continue;
+      for (std::size_t i : members)
+        for (std::size_t k = 0; k < images.size(); ++k) {
+          const ExprPtr r = permuted(candidates[i].replacement, images[k]);
+          ScaledSum s = scaled_sum(sum_of(r)->as<Sum>());
+          std::vector<Member>& same = by_sum[std::move(s.key)];
+          if (same.empty() || same.back().candidate != i)
+            same.push_back({i, k, s.scale});
+        }
+    }
+
+    std::vector<SumAlternative> result;
+    std::set<std::pair<std::size_t, std::size_t>> combined;
+    std::vector<std::size_t> n_partners(candidates.size(), 0);
+    for (const auto& [unused, members] : by_sum)
+      for (std::size_t x = 0; x < members.size(); ++x)
+        for (std::size_t y = x + 1; y < members.size(); ++y) {
+          const Member &a = members[x], &b = members[y];
+          if (n_partners[a.candidate] == max_partners) break;
+          if (n_partners[b.candidate] == max_partners) continue;
+          std::vector<std::size_t> summands;
+          std::ranges::merge(candidates[a.candidate].summands,
+                             candidates[b.candidate].summands,
+                             std::back_inserter(summands));
+          // a summand can only be replaced once
+          if (std::ranges::adjacent_find(summands) != summands.end() ||
+              !combined.insert(std::minmax(a.candidate, b.candidate)).second)
+            continue;
+          ++n_partners[a.candidate];
+          ++n_partners[b.candidate];
+
+          const ExprPtr ra =
+              permuted(candidates[a.candidate].replacement, images[a.image]);
+          const ExprPtr rb =
+              permuted(candidates[b.candidate].replacement, images[b.image]);
+          const std::shared_ptr<Product> fa = rest_of(ra), fb = rest_of(rb);
+          fa->scale(images[a.image].sign);
+          fb->scale(images[b.image].sign);
+          fb->scale(b.scale / a.scale);
+
+          // the dummies of the second factor must avoid those of the sum
+          const container::map<Index, Index> fresh = fusion::fresh_names(
+              fusion::indices_of(tensors_of(fb)),
+              indices_of_sum(sum_of(ra)->as<Sum>()).repeated, externals);
+          if (!fresh.empty())
+            fb->visit(
+                [&fresh](ExprPtr& atom) {
+                  if (atom->is<Tensor>())
+                    atom->as<Tensor>().transform_indices(fresh);
+                },
+                /*atoms_only=*/true);
+
+          auto product = std::make_shared<Product>();
+          product->append(1, sum_of(ra)->clone(), Product::Flatten::No);
+          product->append(1, ex<Sum>(ExprPtrList{fa, fb}),
+                          Product::Flatten::No);
+          result.push_back({std::move(summands), std::move(product)});
+        }
     return result;
   }
 
