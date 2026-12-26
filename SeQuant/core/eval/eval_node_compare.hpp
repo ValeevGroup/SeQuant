@@ -6,6 +6,7 @@
 #include <SeQuant/core/utility/tensor.hpp>
 #include <SeQuant/external/bliss/graph.hh>
 
+#include <algorithm>
 #include <compare>
 #include <cstddef>
 #include <unordered_map>
@@ -197,6 +198,11 @@ struct TreeNodeEqualityComparator {
         return false;
       }
 
+      // e.g. a sum and a product of the same operands
+      if (lhs->op_type() != rhs->op_type()) {
+        return false;
+      }
+
       if (lhs->is_constant() || lhs->is_variable() || lhs->is_power()) {
         if (*lhs->expr() != *rhs->expr()) {
           return false;
@@ -272,6 +278,19 @@ struct TreeNodeEqualityComparator {
         return (*this)(lfirst, rfirst) && (*this)(lsecond, rsecond);
       }
 
+      // where an operand goes in the layout of a sum or broadcast, and the
+      // sign of a summand, are part of the value
+      if (lhs->op_type() == EvalOp::Sum ||
+          lhs->op_type() == EvalOp::Broadcast) {
+        if (!placed_alike(*lhs, *lhs.left(), *rhs, *rhs.left()) ||
+            !placed_alike(*lhs, *lhs.right(), *rhs, *rhs.right()))
+          return false;
+        if (lhs->op_type() == EvalOp::Sum &&
+            (lhs.left()->canon_phase() != rhs.left()->canon_phase() ||
+             lhs.right()->canon_phase() != rhs.right()->canon_phase()))
+          return false;
+      }
+
       // Non-Product internal node (Sum, scalar*tensor product, unary): its
       // left/right assignment is canonical (e.g. the in-place Sum tree is
       // left-folded; a unary node's right child is a sentinel), so operand
@@ -290,6 +309,20 @@ struct TreeNodeEqualityComparator {
   }
 
  private:
+  /// whether the indices of the operand @p a are found in those of the node
+  /// @p lhs where those of @p b are found in those of @p rhs
+  static bool placed_alike(const auto &lhs, const auto &a, const auto &rhs,
+                           const auto &b) {
+    const auto position = [](const auto &layout, const auto &index) {
+      return std::ranges::find(layout, index) - layout.begin();
+    };
+    return std::ranges::equal(a.canon_indices(), b.canon_indices(),
+                              [&](const auto &i, const auto &j) {
+                                return position(lhs.canon_indices(), i) ==
+                                       position(rhs.canon_indices(), j);
+                              });
+  }
+
   IndexSpecificTensorBlockEqualComparator block_comparator_;
 };
 

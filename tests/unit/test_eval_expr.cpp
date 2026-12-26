@@ -8,6 +8,7 @@
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
+#include <SeQuant/core/eval/eval_node_compare.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
@@ -1618,4 +1619,39 @@ TEST_CASE("to_expr of a leaf written out of canonical order", "[EvalExpr]") {
   REQUIRE(root->op_type() == EvalOp::Product);
   REQUIRE(root->leaf_phase() == 1);
   REQUIRE(root.left()->leaf_phase() == -1);
+}
+
+TEST_CASE("nodes of one hash are compared in full", "[EvalExpr]") {
+  using namespace sequant;
+  using Node = FullBinaryNode<EvalExpr>;
+  // nodes made to collide, over variables; the tensors' indices only serve to
+  // tell layouts apart
+  const Index i{L"i_1"}, j{L"i_2"};
+  const auto leaf = [](std::wstring_view label) {
+    return Node{EvalExpr{ex<Variable>(label).as<Variable>()}};
+  };
+  const auto node = [&](EvalOp op, std::int8_t phase, std::size_t hash,
+                        EvalExpr::index_vector indices, Node left, Node right) {
+    return Node{EvalExpr{op, ResultType::Scalar, ex<Variable>(L"I"),
+                         std::move(indices), phase, hash, nullptr},
+                std::move(left), std::move(right)};
+  };
+  const TreeNodeEqualityComparator<Node> equal;
+
+  const auto binary = [&](EvalOp op) {
+    return node(op, 1, 42, {}, leaf(L"x"), leaf(L"y"));
+  };
+  CHECK(equal(binary(EvalOp::Sum), binary(EvalOp::Sum)));
+  CHECK_FALSE(equal(binary(EvalOp::Sum), binary(EvalOp::Product)));
+
+  // a sum of a summand with the given sign and layout
+  const auto sum = [&](std::int8_t phase, EvalExpr::index_vector indices) {
+    return node(EvalOp::Sum, 1, 42, {i, j},
+                node(EvalOp::Product, 1, 7, {i, j}, leaf(L"x"), leaf(L"y")),
+                node(EvalOp::Product, phase, 8, std::move(indices), leaf(L"z"),
+                     leaf(L"w")));
+  };
+  CHECK(equal(sum(1, {i, j}), sum(1, {i, j})));
+  CHECK_FALSE(equal(sum(1, {i, j}), sum(-1, {i, j})));
+  CHECK_FALSE(equal(sum(1, {i, j}), sum(1, {j, i})));
 }
