@@ -1782,3 +1782,25 @@ TEST_CASE("export-sum-as-operand", "[export]") {
   const std::string code = generator.get_generated_code();
   CHECK_THAT(code, ContainsSubstring("Unload I["));
 }
+
+TEST_CASE("a factor on a sum reaches every summand", "[export]") {
+  using namespace sequant;
+  // among them those that accumulate into the result of the sum
+  const std::vector<std::pair<std::wstring, std::vector<std::string>>> cases{
+      {L"R{a1;a2} = x (h{a1;a3} v{a3;a2} + k{a1;a2}) + l{a1;a2}",
+       {"x h[", "x k[", " l["}},
+      {L"R{a1;a2} = x (h{a1;a3} v{a3;a2} + k{a1;a3} w{a3;a2}) + l{a1;a2}",
+       {"x h[", "x k[", " l["}},
+      {L"R{a1;a2} = x (h{a1;a3} v{a3;a2} + 2 (k{a1;a3} w{a3;a2} + "
+       L"m{a1;a3} w{a3;a2})) + y l{a1;a2}",
+       {"x h[", "2 x k[", "2 x m[", "y l["}}};
+  for (const auto &[text, terms] : cases) {
+    TextGenerator<TextGeneratorContext> generator;
+    export_expression(to_export_tree(deserialize<ResultExpr>(text)), generator,
+                      TextGeneratorContext{});
+    const std::string code = generator.get_generated_code();
+    CAPTURE(code);
+    for (const std::string &term : terms)
+      CHECK(code.find(term) != std::string::npos);
+  }
+}

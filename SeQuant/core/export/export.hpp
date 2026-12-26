@@ -342,8 +342,7 @@ class GenerationVisitor {
     // Account for any scalar prefactor(s) and if there are
     // variables among them, make sure to load them first
     container::svector<Variable> variables;
-    if (auto iter = m_scalarFactors.find(node->id());
-        iter != m_scalarFactors.end()) {
+    if (const ExprPtr factor = pending_factor(node)) {
       auto handle_factor = [&](const ExprPtr &current) {
         SEQUANT_ASSERT(current->is<Constant>() || current->is<Variable>() ||
                        current->is<Power>());
@@ -365,16 +364,16 @@ class GenerationVisitor {
         }
         m_variableUses[variables.back()]++;
       };
-      if (iter->second->template is<Product>()) {
-        for (const ExprPtr &current : iter->second->template as<Product>()) {
+      if (factor->is<Product>()) {
+        for (const ExprPtr &current : factor->as<Product>()) {
           handle_factor(current);
         }
       } else {
-        handle_factor(iter->second);
+        handle_factor(factor);
       }
 
       for (ExprPtr &current : expressions) {
-        current = iter->second * current;
+        current = factor * current;
       }
     }
 
@@ -405,6 +404,21 @@ class GenerationVisitor {
     }
     if (!adopts_parent_result(node.left())) {
       drop(*node.left()->expr());
+    }
+  }
+
+  /// @returns the product of the scalar factors pruned from @p node and from
+  /// the sums into whose result it accumulates, or null if there are none
+  ExprPtr pending_factor(const ExportNode<NodeData> &node) const {
+    ExprPtr factor;
+    const ExportNode<NodeData> *current = &node;
+    while (true) {
+      if (auto it = m_scalarFactors.find((*current)->id());
+          it != m_scalarFactors.end()) {
+        factor = factor ? factor * it->second : it->second;
+      }
+      if (!adopts_parent_result(*current)) return factor;
+      current = &current->parent();
     }
   }
 
