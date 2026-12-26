@@ -411,31 +411,44 @@ BENCHMARK_CAPTURE(global_optimize_df_cc_residuals, progressive_freeze,
                   opt::GlobalMethod{opt::ProgressiveFreeze{}})
     ->Arg(2);
 
-// opt::factorize on all residuals of a CC model, at the extents of a molecular
-// calculation whose costs are comparable to hand-written formulations
-static void factorize_cc_residuals(benchmark::State &state,
-                                   Factorization factorization) {
-  const auto context_resetter = with_factorization_spaces();
+/// the residuals of a CC model, symmetrizers included, with their integrals
+/// factorized. Requires with_factorization_spaces().
+static std::vector<ResultExpr> symmetrized_cc_residuals(
+    std::size_t cc_rank, Factorization factorization) {
   std::vector<ResultExpr> residuals;
-  for (std::size_t p = 1; p <= static_cast<std::size_t>(state.range(0)); ++p) {
-    ResultExpr residual =
-        bench::biorthogonal_cc_result(state.range(0), p).clone();
+  for (std::size_t p = 1; p <= cc_rank; ++p) {
+    ResultExpr residual = bench::biorthogonal_cc_result(cc_rank, p).clone();
     const std::optional<ExprPtr> symmetrizer = pop_symmetrizer(residual);
     residual.expression() = factorize(residual.expression(), factorization);
     push_symmetrizer(residual, symmetrizer);
     residuals.push_back(std::move(residual));
   }
-  const OptimizeOptions options{
-      .idx_to_extent = [](const Index &index) -> std::size_t {
-        switch (index.space().base_key().front()) {
-          case L'i':
-            return 80;
-          case L'Κ':
-            return 2000;
-          default:
-            return 600;
-        }
-      }};
+  return residuals;
+}
+
+// extents of a molecular calculation, at which costs are comparable to those of
+// hand-written formulations
+static OptimizeOptions molecular_options() {
+  return {.objective_function = ObjectiveFunction::DenseTimeSpace,
+          .idx_to_extent = [](const Index &index) -> std::size_t {
+            switch (index.space().base_key().front()) {
+              case L'i':
+                return 80;
+              case L'Κ':
+                return 2000;
+              default:
+                return 600;
+            }
+          }};
+}
+
+// opt::factorize on all residuals of a CC model
+static void factorize_cc_residuals(benchmark::State &state,
+                                   Factorization factorization) {
+  const auto context_resetter = with_factorization_spaces();
+  const std::vector<ResultExpr> residuals =
+      symmetrized_cc_residuals(state.range(0), factorization);
+  const OptimizeOptions options = molecular_options();
 
   opt::FactorizationStats stats;
   for (auto _ : state) {
@@ -444,6 +457,66 @@ static void factorize_cc_residuals(benchmark::State &state,
   state.counters["cost_single_term"] = stats.cost_single_term;
   state.counters["cost"] = stats.cost;
 }
+
+/// How a baseline optimizes: by the global optimization if it names a method,
+/// else by opt::factorize
+struct Baseline {
+  std::string name;
+  std::optional<opt::GlobalMethod> method;
+  /// see GlobalOptimizationOptions::fuse and FactorizationOptions::recombine
+  bool fuse = false;
+};
+
+// What the optimizers reach on the same residuals, priced by the same function,
+// as a reference for changes to them
+static void baseline_cc_residuals(benchmark::State &state,
+                                  Factorization factorization,
+                                  const Baseline &baseline) {
+  const auto context_resetter = with_factorization_spaces();
+  std::vector<ResultExpr> residuals =
+      symmetrized_cc_residuals(state.range(0), factorization);
+  OptimizeOptions options = molecular_options();
+  if (baseline.method) {
+    // the global optimization does not know symmetrizers
+    for (ResultExpr &residual : residuals) pop_symmetrizer(residual);
+    options.reorder = ReorderSum::NoReorder;
+    options.global = opt::GlobalOptimizationOptions{.method = *baseline.method,
+                                                    .fuse = baseline.fuse};
+  }
+
+  std::vector<ResultExpr> results;
+  for (auto _ : state) {
+    results = baseline.method ? optimize_result(residuals, options).results
+                              : opt::factorize(residuals, options,
+                                               {.recombine = baseline.fuse});
+  }
+  state.counters["cost"] = opt::detail::factorized_cost(results, options);
+}
+
+static const bool baselines_registered = [] {
+  const std::pair<const char *, opt::GlobalMethod> methods[] = {
+      {"coordinate_descent", opt::CoordinateDescent{}},
+      {"progressive_freeze", opt::ProgressiveFreeze{}},
+      {"genetic", opt::Genetic{.seed = 1}}};
+  std::vector<Baseline> baselines{{"factorize_without_recombination", {}},
+                                  {"factorize", {}, true}};
+  for (const auto &[name, method] : methods) {
+    baselines.push_back({std::string("global_cse_") + name, method});
+    baselines.push_back({std::string("global_fuse_") + name, method, true});
+  }
+  for (const auto &[label, factorization] :
+       {std::pair{"plain", Factorization::None},
+        std::pair{"df", Factorization::DF}})
+    for (const Baseline &baseline : baselines)
+      benchmark::RegisterBenchmark(
+          ("baseline_cc_residuals/" + std::string(label) + "/" + baseline.name)
+              .c_str(),
+          baseline_cc_residuals, factorization, baseline)
+          ->DenseRange(2, std::min<int>(4, bench::max_cc_rank))
+          ->Unit(benchmark::kMillisecond)
+          ->Iterations(1);
+  return true;
+}();
 
 BENCHMARK_CAPTURE(factorize_cc_residuals, plain, Factorization::None)
     ->DenseRange(2, std::min<int>(3, bench::max_cc_rank))
