@@ -558,6 +558,35 @@ ExprPtr fusible_sum(std::size_t n_terms) {
 
 }  // namespace
 
+// how the global optimization scales with the number of terms: chains of random
+// factors, few enough that many terms share a contraction
+static void global_optimize_random_terms(benchmark::State &state) {
+  const std::size_t n_terms = state.range(0);
+  std::mt19937 rng(2026);
+  std::uniform_int_distribution<std::size_t> factor(0, n_terms / 64);
+  const auto tensor = [&](const wchar_t *name, const Index &bra_index,
+                          const Index &ket_index) {
+    return ex<Tensor>(name + std::to_wstring(factor(rng)), bra{bra_index},
+                      ket{ket_index});
+  };
+  const Index i1(L"i_1"), i2(L"i_2"), a1(L"a_1"), a2(L"a_2"), a3(L"a_3");
+  auto sum = std::make_shared<Sum>();
+  for (std::size_t t = 0; t < n_terms; ++t)
+    sum->append(
+        ex<Product>(ExprPtrList{tensor(L"g", i1, a1), tensor(L"t", a1, a2),
+                                tensor(L"u", a2, a3), tensor(L"v", a3, i2)}));
+  const std::vector<ResultExpr> results{
+      ResultExpr(Tensor(L"R", bra{i1}, ket{i2}), ExprPtr(sum))};
+  global_optimize(state, results, opt::CoordinateDescent{});
+}
+
+BENCHMARK(global_optimize_random_terms)
+    ->ArgName("terms")
+    ->RangeMultiplier(4)
+    ->Range(1000, 64000)
+    ->Unit(benchmark::kMillisecond)
+    ->Iterations(1);
+
 static void fuse_random_sum(benchmark::State &state) {
   const ExprPtr expr = fusible_sum(state.range(0));
   opt::FusionStats stats;
