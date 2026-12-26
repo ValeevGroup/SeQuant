@@ -468,7 +468,14 @@ struct Baseline {
 };
 
 // What the optimizers reach on the same residuals, priced by the same function,
-// as a reference for changes to them
+// as a reference for changes to them. Recorded with plain integrals / density
+// fitting (methods of the global optimization agree to 0.2%):
+//                                  CCSD           CCSDT          CCSDTQ
+//   global, CSE only           3.10 / 2.42 P   142 / 99.0 E   8.46 / 5.65 Y
+//   global with fusion         2.02 / 2.40 P  75.7 / 85.0 E   4.28 / 4.74 Y
+//   factorize, no recombination 1.567 / 1.617 P 56.8 / 56.8 E 3.53 / 3.29 Y
+//   factorize                  1.458 / 1.609 P 51.5 / 51.5 E 3.02 / 3.03 Y
+// Matthews and Stanton's CCSD costs 1.425 P, see the test of factorize().
 static void baseline_cc_residuals(benchmark::State &state,
                                   Factorization factorization,
                                   const Baseline &baseline) {
