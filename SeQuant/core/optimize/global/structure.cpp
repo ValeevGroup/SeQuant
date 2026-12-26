@@ -42,6 +42,8 @@ std::wstring slot_key(const Tensor& t) {
 /// form that does not depend on the names of the indices
 struct PermutationSum {
   std::size_t hash;
+  /// What the hash is made of, which tells sums of one hash apart
+  std::wstring form;
   /// The slots of the tensor that all summands are expressed in
   Tensor reference;
 };
@@ -120,12 +122,19 @@ std::optional<PermutationSum> as_permutation_sum(const ExprPtr& expr) {
     hash::combine(hash, i.nonnull()
                             ? std::hash<std::wstring>{}(i.space().base_key())
                             : std::size_t{0});
+  std::wstring form(first.label());
+  for (std::size_t n : {first.bra().size(), first.ket().size()})
+    form += L';' + std::to_wstring(n);
+  for (const Index& i : reference.braketaux())
+    form += L';' + std::wstring(i.nonnull() ? i.space().base_key() : L"");
   for (const auto& [coefficient, perm] : *best) {
+    form += L'|' + coefficient;
+    for (std::size_t p : perm) form += L',' + std::to_wstring(p);
     hash::combine(hash, std::hash<std::wstring>{}(coefficient));
     for (std::size_t p : perm) hash::combine(hash, p);
     hash::combine(hash, std::size_t{0xfffffff});
   }
-  return PermutationSum{hash, reference};
+  return PermutationSum{hash, std::move(form), reference};
 }
 
 /// Collects the factors of (nested) products. Sums are replaced by
@@ -313,17 +322,20 @@ class Collector {
     } else if (expr->is<Sum>()) {
       if (auto perm = as_permutation_sum(expr)) {
         // Equal sums have equal placeholders whatever their indices are called
-        const std::wstring label =
-            std::wstring(placeholder_prefix) + std::to_wstring(perm->hash);
+        const std::wstring label = distinct_label(
+            std::wstring(placeholder_prefix) + std::to_wstring(perm->hash),
+            {.form = perm->form});
         const Tensor& ref = perm->reference;
         tensors.push_back(
             ex<Tensor>(label, bra(ref.bra()), ket(ref.ket()), aux(ref.aux())));
         placeholders.push_back(tensors.back());
         subs.emplace_back(label, expr);
       } else {
-        const std::wstring label =
+        const std::wstring label = distinct_label(
             std::wstring(placeholder_prefix) +
-            std::to_wstring(static_cast<std::size_t>(expr->equality_hash()));
+                std::to_wstring(
+                    static_cast<std::size_t>(expr->equality_hash())),
+            {.expr = expr});
         // the indices depend on the other factors: see make_placeholders
         deferred.emplace_back(tensors.size(), subs.size());
         tensors.push_back(nullptr);
@@ -336,6 +348,29 @@ class Collector {
       throw Exception("optimize: unsupported factor in a product: " +
                       toUtf8(expr->to_latex()));
     }
+  }
+
+  /// What a sum is equal to another by: the form of a permutation sum, the
+  /// expression of any other
+  struct SumIdentity {
+    std::wstring form = {};
+    ExprPtr expr = {};
+
+    bool operator==(const SumIdentity& other) const {
+      if (form != other.form || !expr != !other.expr) return false;
+      return !expr || *expr == *other.expr;
+    }
+  };
+
+  /// @returns @p label, which is made of the hash of @p sum, extended if a
+  /// different sum of this hash has been met before
+  std::wstring distinct_label(std::wstring label, const SumIdentity& sum) {
+    std::vector<SumIdentity>& met = sums_[label];
+    const auto it = std::ranges::find(met, sum);
+    const std::size_t n = it - met.begin();
+    if (it == met.end()) met.push_back(sum);
+    if (n > 0) label += L'_' + std::to_wstring(n);
+    return label;
   }
 
   /// Replaces the null entries of \p tensors and \p placeholders given by
@@ -364,6 +399,7 @@ class Collector {
   }
 
   Structure& s_;
+  std::unordered_map<std::wstring, std::vector<SumIdentity>> sums_;
   bool fuse_;
   const FusionCandidateOptions candidate_options_;
   const SumRewriter& rewrite_;
