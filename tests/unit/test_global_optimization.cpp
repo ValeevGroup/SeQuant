@@ -21,6 +21,7 @@
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
+#include <SeQuant/domain/mbpt/convention.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -2155,4 +2156,33 @@ TEST_CASE("sum factors with protoindices keep their dummies apart",
       CHECK(difference == ex<Constant>(0));
     }
   }
+}
+
+TEST_CASE("sum factors are placed in the slots that their contraction needs",
+          "[optimize][global]") {
+  using namespace sequant;
+  Context context = get_default_context();
+  context.set(mbpt::make_mr_spaces());
+  auto resetter = set_scoped_default_context(context);
+  // DF is bra-ket symmetric, so the first summand does not say which of the
+  // open indices are bra and which are ket
+  const std::wstring input =
+      L"R{u1;u4;i1} = Ym2{u1,u3;u2,u4}:N-N-S (DF{u3;u2;i1}:N-S-S"
+      L" - 2 T2{a2,u2;i3,u3}:N-N-S DF{i3;a2;i1}:N-S-S)";
+  OptimizeOptions opts = global_options();
+  const std::vector<ResultExpr> results{deserialize<ResultExpr>(input)};
+  for (const bool fuse : {false, true}) {
+    CAPTURE(fuse);
+    opts.global->fuse = fuse;
+    const auto optimized = optimize_result(results, opts);
+    ExprPtr difference = optimized.results.front().expression()->clone() -
+                         results.front().expression()->clone();
+    expand(difference);
+    rapid_simplify(difference);
+    simplify(difference);
+    CHECK(difference == ex<Constant>(0));
+  }
+  CHECK_NOTHROW(optimize_result(results.front(), global_options()));
+  opts.global.reset();
+  CHECK_NOTHROW(optimize_result(results, opts));
 }

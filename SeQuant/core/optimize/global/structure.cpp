@@ -36,6 +36,96 @@ using opt::detail::tensor_key;
 /// different sums different) placeholders.
 inline constexpr std::wstring_view placeholder_prefix = L"@__global_";
 
+/// Whether an index is in a bra (else a ket) slot
+using SlotSides = container::map<Index, bool>;
+
+/// Adds to \p sides where (or, if \p opposite, where not) the tensors of
+/// \p expr without bra-ket symmetry have their indices, keeping what is known
+void add_slot_sides(SlotSides& sides, const ExprPtr& expr, bool opposite) {
+  expr->visit(
+      [&sides, opposite](const ExprPtr& atom) {
+        if (!atom->is<Tensor>()) return;
+        const Tensor& t = atom->as<Tensor>();
+        if (t.braket_symmetry() == BraKetSymmetry::Symm) return;
+        for (const Index& i : t.bra())
+          if (i.nonnull()) sides.try_emplace(i, !opposite);
+        for (const Index& i : t.ket())
+          if (i.nonnull()) sides.try_emplace(i, opposite);
+      },
+      /*atoms_only=*/true);
+}
+
+/// \returns whether the slots of \p summand have its open indices on the \p
+/// sides
+bool has_sides(const ExprPtr& summand, const SlotSides& sides) {
+  const auto open = get_unique_indices(summand);
+  const auto on = [&sides](const auto& slots, bool is_bra) {
+    return std::ranges::all_of(slots, [&](const Index& i) {
+      const auto it = i.nonnull() ? sides.find(i) : sides.end();
+      return it == sides.end() || it->second == is_bra;
+    });
+  };
+  return on(open.bra, true) && on(open.ket, false);
+}
+
+/// \returns \p sum written such that its first summand, whose slots say what
+/// those of the sum are (e.g. to binarize()), has them on the \p sides
+ExprPtr leading_with_sides(const ExprPtr& sum, const SlotSides& sides) {
+  if (!sum->is<Sum>()) return sum;
+  std::vector<ExprPtr> summands(sum->as<Sum>().summands().begin(),
+                                sum->as<Sum>().summands().end());
+  if (has_sides(summands.front(), sides)) return sum;
+  const auto other = std::ranges::find_if(
+      summands, [&sides](const ExprPtr& s) { return has_sides(s, sides); });
+  if (other != summands.end()) {
+    std::rotate(summands.begin(), other, std::next(other));
+  } else {
+    // transpose the bra-ket symmetric tensors that are the wrong way round
+    ExprPtr first = summands.front()->clone();
+    first->visit(
+        [&sides](ExprPtr& atom) {
+          if (!atom->is<Tensor>()) return;
+          const Tensor& t = atom->as<Tensor>();
+          if (t.braket_symmetry() != BraKetSymmetry::Symm) return;
+          const auto wrong = [&sides](const auto& slots, bool is_bra) {
+            return std::ranges::any_of(slots, [&](const Index& i) {
+              const auto it = i.nonnull() ? sides.find(i) : sides.end();
+              return it != sides.end() && it->second != is_bra;
+            });
+          };
+          if (wrong(t.bra(), true) || wrong(t.ket(), false))
+            atom = ex<Tensor>(std::wstring(t.label()), bra(t.ket()),
+                              ket(t.bra()), aux(t.aux()), t.symmetry(),
+                              t.braket_symmetry(), t.column_symmetry());
+        },
+        /*atoms_only=*/true);
+    summands.front() = std::move(first);
+  }
+  return ex<Sum>(summands);
+}
+
+/// \returns the placeholder \p t with its bra and ket indices on the \p sides.
+/// If that changes it, its label says which slots moved, as the slots of
+/// placeholders with equal labels correspond by position
+ExprPtr on_sides(const Tensor& t, const SlotSides& sides) {
+  container::svector<Index> bra_, ket_;
+  std::wstring moved;
+  std::size_t position = 0;
+  const auto place = [&](const auto& slots, bool is_bra) {
+    for (const Index& i : slots) {
+      const auto it = i.nonnull() ? sides.find(i) : sides.end();
+      const bool to_bra = it == sides.end() ? is_bra : it->second;
+      if (to_bra != is_bra) moved += L"_" + std::to_wstring(position);
+      (to_bra ? bra_ : ket_).push_back(i);
+      ++position;
+    }
+  };
+  place(t.bra(), true);
+  place(t.ket(), false);
+  return ex<Tensor>(std::wstring(t.label()) + moved, bra(bra_), ket(ket_),
+                    aux(t.aux()));
+}
+
 /// The label of \p t and its indices regardless of their order
 /// The label of \p t and its slots in their order
 std::wstring slot_key(const Tensor& t) {
@@ -766,6 +856,21 @@ class Collector {
         placeholder =
             ex<Tensor>(label, bra(t.bra()), ket(t.ket()), aux(t.aux()));
       }
+      // the sum says which side an index is on, else what it is contracted with
+      SlotSides sides;
+      add_slot_sides(sides, sum, /*opposite=*/false);
+      for (std::size_t k = 0; k < tensors.size(); ++k)
+        if (k != pos) {
+          // those of the other sums that have no stand-in yet
+          const auto other = std::ranges::find_if(
+              deferred, [k](const auto& d) { return d.first == k; });
+          add_slot_sides(sides,
+                         tensors[k] ? tensors[k] : subs[other->second].second,
+                         /*opposite=*/true);
+        }
+      sum = leading_with_sides(sum, sides);
+      placeholder = on_sides(placeholder->as<Tensor>(), sides);
+      label = placeholder->as<Tensor>().label();
       for (const Index& i : placeholder->as<Tensor>().braketaux())
         if (i.nonnull()) stands_in.push_back(i);
       s_.stood_for.try_emplace(label, Structure::StoodFor{sum, stands_in});
