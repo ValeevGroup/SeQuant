@@ -90,10 +90,16 @@ summands. A placeholder carries the indices that the sum leaves open if the prod
 the other factors or the externals even if it uses them more than once (``placeholder_tensor``). A bare expression has no head: the externals
 that the global optimization is given for it are the indices that it exposes (used once).
 
-For a *permutation sum* (a sum of scalar multiples of one tensor in different index orders) the label is computed from a canonical form that
-does not depend on the names of the indices: tensor label, shape, spaces of the indices, and for each summand its coefficient and the positions
-that the indices of a reference summand take in it (the reference is the summand for which this description is minimal). Equal sums in
-different terms therefore have equal placeholders and equal keys. Other sums are labelled by the hash of the expression.
+The label stands for the *value* of the sum (``sum_value``, ``global/sum_value.cpp``), which does not depend on the order of the summands, the names of
+the indices or a common factor, so ``A B - C D`` and ``2 C D - 2 A B`` in two terms have the same placeholder. Every summand is identified with
+``fusion::ValueTable`` as one product of all its tensors (hence whatever its contraction order), with the open indices of the sum told apart by their
+position in a reference summand; the form of the sum is the sorted list of these identities with their coefficients relative to the reference. The
+reference is one of the summands of the smallest identity; among several (a permutation sum has many), those are kept relative to which the slots of the
+others are smallest, and of at most four of them the one giving the smallest form is taken, such that the work stays linear in the number of canonicalized
+summands. The form records which open index is in a bra, ket or aux slot. The factor of a sum relative to the first one of its form moves into the
+prefactor of the term (``Term::sub_scales``), and ``rebuild`` divides the summands of the sum by it, such that equal sums are exported identically and
+common subexpression elimination merges them. Equal sums of tensors with symmetries can get different forms, which only misses sharing. A sum that
+can't be identified like this (a sum or an operator inside a summand, or a slot that holds a proto index of an open index which the sum does not leave open) is labelled by the hash of the expression and compared as written.
 
 The single-term optimizer
 -------------------------

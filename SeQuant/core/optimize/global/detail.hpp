@@ -2,6 +2,7 @@
 #define SEQUANT_CORE_OPTIMIZE_GLOBAL_DETAIL_HPP
 
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/optimize/fusion/graph.hpp>
 #include <SeQuant/core/optimize/options.hpp>
 #include <SeQuant/core/optimize/single_term_detail.hpp>
 #include <SeQuant/core/utility/macros.hpp>
@@ -63,6 +64,9 @@ struct Term {
   /// The sum factors of the term (in the order of sub_labels) and what it costs
   /// to form each of them (key, cost)
   std::vector<ExprPtr> sub_exprs;
+  /// Each sum factor is this times what its placeholder stands for, which
+  /// equal sums up to a factor share. The factors are part of the prefactor
+  std::vector<Constant::scalar_type> sub_scales;
   std::vector<std::pair<Key, cost_t>> sum_costs;
   /// The current factorization (or the term with placeholders)
   ExprPtr result;
@@ -125,11 +129,14 @@ struct SumCharge {
   std::optional<double> volatile_weight;
 };
 
-/// What a sum is equal to another by: the form of a permutation sum, the
-/// expression of any other
+/// What a sum is equal to another by: its form (see SumValue), or, if it has
+/// none, its expression
 struct SumIdentity {
   std::wstring form = {};
   ExprPtr expr = {};
+  /// The factor of the first sum of this form (see SumValue::scale), which is
+  /// not part of what sums are compared by
+  Constant::scalar_type scale{1};
 
   bool operator==(const SumIdentity& other) const {
     if (form != other.form || !expr != !other.expr) return false;
@@ -142,6 +149,9 @@ struct SumIdentity {
 struct Structure {
   /// The nodes of the expressions that are optimized
   std::vector<std::size_t> roots;
+  /// The values that the forms of the sums refer to
+  std::shared_ptr<fusion::ValueTable> values =
+      std::make_shared<fusion::ValueTable>();
   /// Per hash-made label of a placeholder the different sums that have it
   std::unordered_map<std::wstring, std::vector<SumIdentity>> sum_labels;
   /// Placeholder label -> whether its sum is volatile

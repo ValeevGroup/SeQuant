@@ -5,6 +5,7 @@
 #include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/fusion/graph.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
+#include <SeQuant/core/optimize/global/sum_value.hpp>
 #include <SeQuant/core/optimize/permutations.hpp>
 #include <SeQuant/core/optimize/sum_cost.hpp>
 #include <SeQuant/core/reserved.hpp>
@@ -42,105 +43,6 @@ std::wstring slot_key(const Tensor& t) {
   for (const Index& i : t.braketaux())
     key += L"," + std::wstring(i.nonnull() ? i.full_label() : L"");
   return key;
-}
-
-/// A sum of the same tensor in different index orders (with coefficients) in a
-/// form that does not depend on the names of the indices
-struct PermutationSum {
-  std::size_t hash;
-  /// What the hash is made of, which tells sums of one hash apart
-  std::wstring form;
-  /// The slots of the tensor that all summands are expressed in
-  Tensor reference;
-};
-
-/// @returns the canonical form of \p expr if it is a sum of scalar multiples of
-/// the same tensor (with the same set of indices)
-std::optional<PermutationSum> as_permutation_sum(const ExprPtr& expr) {
-  if (!expr->is<Sum>()) return std::nullopt;
-  struct Summand {
-    const Tensor* tensor;
-    std::wstring coefficient;
-  };
-  std::vector<Summand> summands;
-  for (const ExprPtr& term : expr->as<Sum>().summands()) {
-    if (term->is<Tensor>()) {
-      summands.push_back({&term->as<Tensor>(), L"1"});
-    } else if (term->is<Product>() &&
-               term->as<Product>().factors().size() == 1 &&
-               term->as<Product>().factors()[0]->is<Tensor>()) {
-      const Product& prod = term->as<Product>();
-      summands.push_back({&prod.factors()[0]->as<Tensor>(),
-                          ex<Constant>(prod.scalar())->to_latex()});
-    } else {
-      return std::nullopt;
-    }
-  }
-  if (summands.size() < 2) return std::nullopt;
-
-  const auto slots = [](const Tensor& t) {
-    std::vector<std::wstring> labels;
-    for (const Index& i : t.braketaux())
-      labels.push_back(i.nonnull() ? std::wstring(i.full_label()) : L"");
-    return labels;
-  };
-  const Tensor& first = *summands.front().tensor;
-  std::vector<std::wstring> sorted_first = slots(first);
-  std::ranges::sort(sorted_first);
-  for (const Summand& sm : summands) {
-    const Tensor& t = *sm.tensor;
-    std::vector<std::wstring> sorted = slots(t);
-    std::ranges::sort(sorted);
-    if (t.label() != first.label() || t.bra().size() != first.bra().size() ||
-        t.ket().size() != first.ket().size() ||
-        t.aux().size() != first.aux().size() || sorted != sorted_first)
-      return std::nullopt;
-  }
-
-  // Express every summand by where the indices of the reference summand sit in
-  // it; the reference is chosen such that this is minimal
-  using SumKey =
-      std::vector<std::tuple<std::wstring, std::vector<std::size_t>>>;
-  std::optional<SumKey> best;
-  std::size_t best_ref = 0;
-  for (std::size_t r = 0; r < summands.size(); ++r) {
-    const std::vector<std::wstring> ref = slots(*summands[r].tensor);
-    SumKey key;
-    for (const Summand& sm : summands) {
-      std::vector<std::size_t> perm;
-      for (const std::wstring& label : slots(*sm.tensor))
-        perm.push_back(std::ranges::find(ref, label) - ref.begin());
-      key.emplace_back(sm.coefficient, std::move(perm));
-    }
-    std::ranges::sort(key);
-    if (!best || key < *best) {
-      best = std::move(key);
-      best_ref = r;
-    }
-  }
-  std::size_t hash = std::hash<std::wstring>{}(std::wstring(first.label()));
-  hash::combine(hash, first.bra().size());
-  hash::combine(hash, first.ket().size());
-  hash::combine(hash, first.aux().size());
-  // The cost of forming the sum depends on the spaces of the indices
-  const Tensor& reference = *summands[best_ref].tensor;
-  for (const Index& i : reference.braketaux())
-    hash::combine(hash, i.nonnull()
-                            ? std::hash<std::wstring>{}(i.space().base_key())
-                            : std::size_t{0});
-  std::wstring form(first.label());
-  for (std::size_t n : {first.bra().size(), first.ket().size()})
-    form += L';' + std::to_wstring(n);
-  for (const Index& i : reference.braketaux())
-    form += L';' + std::wstring(i.nonnull() ? i.space().base_key() : L"");
-  for (const auto& [coefficient, perm] : *best) {
-    form += L'|' + coefficient;
-    for (std::size_t p : perm) form += L',' + std::to_wstring(p);
-    hash::combine(hash, std::hash<std::wstring>{}(coefficient));
-    for (std::size_t p : perm) hash::combine(hash, p);
-    hash::combine(hash, std::size_t{0xfffffff});
-  }
-  return PermutationSum{hash, std::move(form), reference};
 }
 
 /// Collects the factors of (nested) products. Sums are replaced by
@@ -182,7 +84,9 @@ class Collector {
       std::vector<std::pair<std::size_t, std::size_t>> deferred;
       Product::scalar_type prefactor = 1;
       flatten(expr, tensors, scalars, subs, placeholders, deferred, prefactor);
-      make_placeholders(tensors, subs, placeholders, deferred, externals);
+      const std::vector<Constant::scalar_type> scales =
+          make_placeholders(tensors, subs, placeholders, deferred, externals);
+      for (const Constant::scalar_type& scale : scales) prefactor *= scale;
 
       container::svector<ExprPtr> factors;
       for (auto& f : tensors) factors.push_back(f);
@@ -196,6 +100,7 @@ class Collector {
         term.sub_labels.push_back(label);
         term.sub_exprs.push_back(sum);
       }
+      term.sub_scales = scales;
       term.sub_placeholders.assign(placeholders.begin(), placeholders.end());
       ExprPtr product = ex<Product>(Product{
           prefactor, factors.begin(), factors.end(), Product::Flatten::No});
@@ -611,28 +516,12 @@ class Collector {
       for (const ExprPtr& f : prod.factors())
         flatten(f, tensors, scalars, subs, placeholders, deferred, prefactor);
     } else if (expr->is<Sum>()) {
-      if (auto perm = as_permutation_sum(expr)) {
-        // Equal sums have equal placeholders whatever their indices are called
-        const std::wstring label = distinct_label(
-            std::wstring(placeholder_prefix) + std::to_wstring(perm->hash),
-            {.form = perm->form});
-        const Tensor& ref = perm->reference;
-        tensors.push_back(
-            ex<Tensor>(label, bra(ref.bra()), ket(ref.ket()), aux(ref.aux())));
-        placeholders.push_back(tensors.back());
-        subs.emplace_back(label, expr);
-      } else {
-        const std::wstring label = distinct_label(
-            std::wstring(placeholder_prefix) +
-                std::to_wstring(
-                    static_cast<std::size_t>(expr->equality_hash())),
-            {.expr = expr});
-        // the indices depend on the other factors: see make_placeholders
-        deferred.emplace_back(tensors.size(), subs.size());
-        tensors.push_back(nullptr);
-        placeholders.push_back(nullptr);
-        subs.emplace_back(label, expr);
-      }
+      // the label and the indices depend on the other factors: see
+      // make_placeholders
+      deferred.emplace_back(tensors.size(), subs.size());
+      tensors.push_back(nullptr);
+      placeholders.push_back(nullptr);
+      subs.emplace_back(std::wstring{}, expr);
     } else if (expr->is_scalar()) {
       scalars.push_back(expr);
     } else {
@@ -642,24 +531,29 @@ class Collector {
   }
 
   /// @returns @p label, which is made of the hash of @p sum, extended if a
-  /// different sum of this hash has been met before
-  std::wstring distinct_label(std::wstring label, const SumIdentity& sum) {
+  /// different sum of this hash has been met before, and the scale of the first
+  /// sum that is equal to @p sum
+  std::pair<std::wstring, Constant::scalar_type> distinct_label(
+      std::wstring label, const SumIdentity& sum) {
     std::vector<SumIdentity>& met = s_.sum_labels[label];
     const auto it = std::ranges::find(met, sum);
     const std::size_t n = it - met.begin();
     if (it == met.end()) met.push_back(sum);
     if (n > 0) label += L'_' + std::to_wstring(n);
-    return label;
+    return {label, met[n].scale};
   }
 
   /// Replaces the null entries of \p tensors and \p placeholders given by
-  /// \p deferred (positions in both) by the stand-ins of the sums
-  void make_placeholders(
+  /// \p deferred (positions in both) by the stand-ins of the sums, and labels
+  /// \p subs accordingly. \returns the factor of each sum, see
+  /// Term::sub_scales
+  std::vector<Constant::scalar_type> make_placeholders(
       container::svector<ExprPtr>& tensors,
-      const std::vector<std::pair<std::wstring, ExprPtr>>& subs,
+      std::vector<std::pair<std::wstring, ExprPtr>>& subs,
       container::svector<ExprPtr>& placeholders,
       const std::vector<std::pair<std::size_t, std::size_t>>& deferred,
       const IndexSet& externals) {
+    std::vector<Constant::scalar_type> scales(subs.size(), 1);
     for (const auto& [pos, sub] : deferred) {
       IndexSet rest;
       for (std::size_t k = 0; k < tensors.size(); ++k)
@@ -671,10 +565,35 @@ class Collector {
                                        ? tensors[k]
                                        : subs[other->second].second));
         }
-      placeholders[sub] = placeholder_tensor(subs[sub].first, subs[sub].second,
-                                             rest, &externals);
-      tensors[pos] = placeholders[sub];
+      auto& [label, sum] = subs[sub];
+      ExprPtr placeholder = placeholder_tensor(L"@", sum, rest, &externals);
+
+      // Equal sums, up to the names of the indices and a factor, have equal
+      // placeholders
+      const std::optional<SumValue> value =
+          sum_value(*s_.values, sum, placeholder->as<Tensor>());
+      const std::size_t hash =
+          value ? std::hash<std::wstring>{}(value->form)
+                : static_cast<std::size_t>(sum->equality_hash());
+      const auto [distinct, first_scale] = distinct_label(
+          std::wstring(placeholder_prefix) + std::to_wstring(hash),
+          value ? SumIdentity{.form = value->form, .scale = value->scale}
+                : SumIdentity{.expr = sum});
+      label = distinct;
+      if (value) {
+        // relative to the first such sum, which is hence kept as written
+        scales[sub] = value->scale / first_scale;
+        placeholder = ex<Tensor>(label, bra(value->bra), ket(value->ket),
+                                 aux(value->aux));
+      } else {
+        const Tensor& t = placeholder->as<Tensor>();
+        placeholder =
+            ex<Tensor>(label, bra(t.bra()), ket(t.ket()), aux(t.aux()));
+      }
+      placeholders[sub] = placeholder;
+      tensors[pos] = placeholder;
     }
+    return scales;
   }
 
   Structure& s_;
@@ -882,6 +801,29 @@ cost_t charge_sums(const Structure& s,
   return total;
 }
 
+namespace {
+
+/// \returns \p expr divided by \p scale, each summand on its own, such that
+/// equal sums are written alike
+ExprPtr divided(const ExprPtr& expr, const Constant::scalar_type& scale) {
+  if (scale == Constant::scalar_type{1}) return expr;
+  const Constant::scalar_type factor = Constant::scalar_type{1} / scale;
+  const auto scaled = [&factor](const ExprPtr& summand) -> ExprPtr {
+    if (!summand->is<Product>())
+      return ex<Product>(factor, ExprPtrList{summand});
+    ExprPtr result = summand->clone();
+    result->as<Product>().scale(factor);
+    return result;
+  };
+  if (!expr->is<Sum>()) return scaled(expr);
+  Sum::summands_type summands;
+  for (const ExprPtr& summand : expr->as<Sum>().summands())
+    summands.push_back(scaled(summand));
+  return ex<Sum>(std::move(summands));
+}
+
+}  // namespace
+
 ExprPtr rebuild(const Structure& s, std::size_t n) {
   const Node& node = s.nodes[n];
   switch (node.kind) {
@@ -902,17 +844,23 @@ ExprPtr rebuild(const Structure& s, std::size_t n) {
       const Term& term = s.terms[node.term];
       if (term.sub_labels.empty()) return term.result;
       // Equal sums share the label of their placeholder, so the slots tell the
-      // occurrences apart
-      std::unordered_map<std::wstring, ExprPtr> subs;
+      // occurrences apart. Occurrences with equal slots are equal, but their
+      // sums may name their dummy indices differently: each is used once
+      std::multimap<std::wstring, ExprPtr> subs;
       for (std::size_t i = 0; i < term.sub_labels.size(); ++i)
         subs.emplace(slot_key(term.sub_placeholders[i]->as<Tensor>()),
-                     rebuild(s, node.children[i]));
+                     divided(rebuild(s, node.children[i]), term.sub_scales[i]));
       ExprPtr result = term.result.clone();
       result->visit(
           [&subs](ExprPtr& out) {
             if (!out->is<Tensor>()) return;
-            auto it = subs.find(slot_key(out->as<Tensor>()));
-            if (it != subs.end()) out = it->second.clone();
+            auto it = subs.lower_bound(slot_key(out->as<Tensor>()));
+            if (it == subs.end() || it->first != slot_key(out->as<Tensor>()))
+              return;
+            out = it->second.clone();
+            // keep the last one for a placeholder that occurs more often
+            const auto next = std::next(it);
+            if (next != subs.end() && next->first == it->first) subs.erase(it);
           },
           /* atoms_only = */ true);
       return result;

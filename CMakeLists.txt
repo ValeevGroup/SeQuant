@@ -615,6 +615,8 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/global/progressive_freeze.cpp
         SeQuant/core/optimize/global/search_state.cpp
         SeQuant/core/optimize/global/structure.cpp
+        SeQuant/core/optimize/global/sum_value.cpp
+        SeQuant/core/optimize/global/sum_value.hpp
         SeQuant/core/optimize/global_optimization.cpp
         SeQuant/core/optimize/global_options.hpp
         SeQuant/core/optimize/single_term.hpp

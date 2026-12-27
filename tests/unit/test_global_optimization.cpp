@@ -7,6 +7,7 @@
 
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
+#include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/options.hpp>
@@ -693,8 +694,15 @@ TEST_CASE("sums that differ only in the order of their slots",
         if (self(self, f, sought)) return true;
     return false;
   };
-  for (const auto& sum : original.as<Product>().factors())
-    if (sum.is<Sum>()) REQUIRE(contains(contains, roots.front(), sum));
+  // the first sum is kept as written, and the second is written like it
+  REQUIRE(contains(contains, roots.front(), original.as<Product>().factor(1)));
+  ExprPtr expected = original->clone();
+  ExprPtr result = roots.front()->clone();
+  expand(expected);
+  expand(result);
+  ExprPtr difference = expected - result;
+  simplify(difference);
+  REQUIRE(difference == ex<Constant>(0));
 }
 
 TEST_CASE("global optimization needs the external indices of every root",
@@ -1513,4 +1521,138 @@ TEST_CASE("fusion under a symmetrizer uses the images of the summands",
     REQUIRE(pop_symmetrizer(bare) == op);
     CHECK(vanishes(bare, ex<Constant>(rational{1, 2}) * written));
   }
+}
+
+TEST_CASE("sums that are equal up to names and a factor are shared",
+          "[optimize][global]") {
+  using namespace sequant;
+
+  // the sum of the second term is -2 times that of the first, with other names
+  // of the indices and its summands in another order
+  const std::vector<std::wstring> input{
+      L"F{i1;a0} H{a0;a1} (A{a1;a3} B{a3;i2} - C{a1;a4} D{a4;i2})",
+      L"G{i1;a8} H{a8;a1} (2 C{a1;a6} D{a6;i2} - 2 A{a1;a7} B{a7;i2})"};
+  const auto optimize = [](const std::vector<std::wstring>& input) {
+    std::vector<ExprPtr> roots;
+    for (const std::wstring& s : input) roots.push_back(deserialize(s));
+    const auto report = optimize_jointly(roots);
+    return std::pair{roots, report.cost_global};
+  };
+
+  const auto [roots, cost] = optimize(input);
+  // a sum that is not a multiple of the first one is formed on its own
+  const auto [other_roots, other_cost] = optimize(
+      {input[0],
+       L"G{i1;a8} H{a8;a1} (2 C{a1;a6} D{a6;i2} - 3 A{a1;a7} B{a7;i2})"});
+  REQUIRE(cost < other_cost);
+
+  for (std::size_t i = 0; i < roots.size(); ++i) {
+    ExprPtr expected = deserialize(input[i]);
+    ExprPtr result = roots[i]->clone();
+    expand(expected);
+    expand(result);
+    ExprPtr difference = expected - result;
+    simplify(difference);
+    REQUIRE(difference == ex<Constant>(0));
+  }
+
+  // both outputs contain the sum written alike, such that common
+  // subexpression elimination can merge it
+  const auto sum_of = [](const auto& self, const ExprPtr& expr) -> ExprPtr {
+    if (expr->is<Sum>()) return expr;
+    if (expr->is<Product>())
+      for (const ExprPtr& factor : expr->as<Product>().factors())
+        if (ExprPtr sum = self(self, factor)) return sum;
+    return {};
+  };
+  const ExprPtr a = sum_of(sum_of, roots[0]), b = sum_of(sum_of, roots[1]);
+  REQUIRE(a);
+  REQUIRE(b);
+  ExprPtr difference = a->clone() - b->clone();
+  simplify(difference);
+  REQUIRE(difference == ex<Constant>(0));
+}
+
+TEST_CASE("equal sums get equal placeholders", "[optimize][global]") {
+  using namespace sequant;
+  namespace global = opt::detail::global;
+
+  // \returns the placeholder labels of the sums of F S, one S per root
+  const auto labels = [](const std::vector<std::wstring>& sums) {
+    global::Structure s;
+    std::vector<ExprPtr> roots;
+    std::vector<IndexSet> externals;
+    for (const std::wstring& sum : sums) {
+      roots.push_back(deserialize(L"F{a5;a6} (" + sum + L")"));
+      externals.push_back(opt::exposed_atoms(roots.back()));
+    }
+    global::collect_structure(s, roots, externals, global_options());
+    std::set<std::wstring> result;
+    for (const global::Term& t : s.terms)
+      for (const std::wstring& label : t.sub_labels) result.insert(label);
+    return result;
+  };
+
+  // one sum under different names and orders of indices and summands, of a
+  // tensor with symmetric columns
+  const std::wstring t = L"T{a1,a2;i1,i2}:N-C-S";
+  const std::wstring u = L"T{a1,a2;i2,i1}:N-C-S";
+  REQUIRE(labels({L"2 " + t + L" - " + u,
+                  L"2 T{a2,a3;i3,i1}:N-C-S - T{a2,a3;i1,i3}:N-C-S",
+                  L"- T{a7,a4;i2,i5}:N-C-S + 2 T{a7,a4;i5,i2}:N-C-S",
+                  L"4 T{a4,a3;i1,i2}:N-C-S - 2 T{a3,a4;i1,i2}:N-C-S"})
+              .size() == 1);
+  // and of a product with one
+  REQUIRE(labels({L"g{a1,a2;a3,a4}:N-C-S T{a3,a4;i1,i2}:N-C-S - " + t,
+                  L"g{a2,a1;a4,a3}:N-C-S T{a4,a3;i4,i3}:N-C-S - "
+                  L"T{a2,a1;i4,i3}:N-C-S",
+                  L"T{a8,a9;i2,i1}:N-C-S - g{a8,a9;a3,a7}:N-C-S "
+                  L"T{a3,a7;i2,i1}:N-C-S"})
+              .size() == 1);
+}
+
+TEST_CASE("sum placeholders keep slot kinds and tell proto indices apart",
+          "[optimize][global]") {
+  using namespace sequant;
+  namespace global = opt::detail::global;
+
+  // the summands of the second sum hold their indices on different sides, as
+  // braket symmetry allows; the first sum interns one of them first
+  std::vector<ExprPtr> roots{
+      deserialize(L"Z{i3;a3}:N-N Q{a3;i4}:N-N (k{i1;a1}:N-S + 2 h{i1;a1}:N-S) "
+                  "R{a1;i1}:N-N"),
+      deserialize(L"X{i1;a1}:N-N Y{i2;a2}:N-N (g{a1;i1}:N-S + h{i1;a1}:N-S) "
+                  "W{a2;i5}:N-N")};
+  REQUIRE_NOTHROW(optimize_jointly(roots));
+
+  // the sums depend on different proto indices
+  const auto n_labels = [](const std::vector<std::wstring>& input) {
+    global::Structure s;
+    std::vector<ExprPtr> proto;
+    std::vector<IndexSet> externals;
+    for (const std::wstring& root : input) {
+      proto.push_back(deserialize(root));
+      externals.push_back(opt::exposed_atoms(proto.back()));
+    }
+    global::collect_structure(s, proto, externals, global_options());
+    std::set<std::wstring> labels;
+    for (const global::Term& t : s.terms)
+      for (const std::wstring& label : t.sub_labels) labels.insert(label);
+    return labels.size();
+  };
+  // in a slot
+  REQUIRE(n_labels({L"X{i3;a1<i1,i2>} Y{i3;i4} (F{i1;i1} t{a1<i1,i2>;i3} + "
+                    "G{a1<i1,i2>;i3})",
+                    L"X{i3;a1<i1,i2>} Y{i3;i4} (F{i2;i2} t{a1<i1,i2>;i3} + "
+                    "G{a1<i1,i2>;i3})"}) == 2);
+  // or as a proto index of a summed one
+  REQUIRE(n_labels({L"X{i3;a1<i1,i2>} Y{i3;i4} (g{a1<i1,i2>;a3<i1>} "
+                    "t{a3<i1>;i3} + G{a1<i1,i2>;i3})",
+                    L"X{i3;a1<i1,i2>} Y{i3;i4} (g{a1<i1,i2>;a3<i2>} "
+                    "t{a3<i2>;i3} + G{a1<i1,i2>;i3})"}) == 2);
+  // a summed index that depends on what an open one does is no obstacle
+  REQUIRE(n_labels({L"X{i3;a1<i1,i2>} Y{i3;i4} (g{a1<i1,i2>;a3<i1,i2>} "
+                    "t{a3<i1,i2>;i3} + G{a1<i1,i2>;i3})",
+                    L"Z{i3;a1<i1,i2>} Y{i3;i4} (G{a1<i1,i2>;i3} + "
+                    "g{a1<i1,i2>;a4<i1,i2>} t{a4<i1,i2>;i3})"}) == 1);
 }
