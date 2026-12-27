@@ -2072,6 +2072,8 @@ TEST_CASE("global optimization can start from factorize() too",
       L" B{i3;a3;a9} t{a3;i3} + t{a2;i1} t{a1;i2} B{i2;a2;a9} B{i3;a3;a9}"
       L" t{a3;i3} + B{a1;i1;a9} B{i3;a3;a9} t{a3;i3}";
   OptimizeOptions opts = global_options();
+  // the outputs are compared by the cost of the exported code
+  opts.objective_function = ObjectiveFunction::DenseFLOPs;
   opts.global->fuse = true;
   opts.idx_to_extent = [](const Index& i) -> std::size_t {
     return i.space().base_key() == L"i" ? 8 : 40;

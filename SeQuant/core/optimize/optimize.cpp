@@ -709,8 +709,14 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
   result.global = jointly(result.results, opts);
   if (!factorized.empty()) {
     auto report = jointly(factorized, opts);
-    if (opt::detail::factorized_cost(factorized, opts) <
-        opt::detail::factorized_cost(result.results, opts)) {
+    // the exported code is priced in FLOPs with intermediates computed once;
+    // otherwise only the search itself knows what was asked for
+    const bool exported =
+        opts.objective_function == ObjectiveFunction::DenseFLOPs &&
+        opts.global->share_subexpressions;
+    if (exported ? opt::detail::factorized_cost(factorized, opts) <
+                       opt::detail::factorized_cost(result.results, opts)
+                 : report.cost_global < result.global->cost_global) {
       result.results = std::move(factorized);
       report.from_factorize = true;
       result.global = std::move(report);
