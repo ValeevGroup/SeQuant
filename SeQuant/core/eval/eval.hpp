@@ -18,10 +18,12 @@
 #include <SeQuant/core/logger.hpp>
 #include <SeQuant/core/meta.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
+#include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
+#include <range/v3/algorithm/none_of.hpp>
 #include <range/v3/range/operations.hpp>
 
 #include <algorithm>
@@ -734,7 +736,22 @@ template <meta::can_evaluate Node>
   SEQUANT_ASSERT(node->op_type() == EvalOp::Product);
   bool const de_nest =
       node.left()->tot() && node.right()->tot() && !node->tot();
-  return left->prod(*right, ann, de_nest ? DeNest::True : DeNest::False);
+  auto const de_nest_flag = de_nest ? DeNest::True : DeNest::False;
+  // a leaf that is a Kronecker delta of two plain indices
+  auto const kronecker = [](auto const& child) {
+    if (!child.leaf() || !child->is_tensor()) return false;
+    auto const& t = child->as_tensor();
+    return t.label() == reserved::kronecker_label() &&
+           ranges::none_of(t.const_braketaux(), &Index::has_proto_indices);
+  };
+  bool const left_kronecker = kronecker(node.left()),
+             right_kronecker = kronecker(node.right());
+  if (right_kronecker && !left_kronecker)
+    return left->prod_with_kronecker(*right, ann, de_nest_flag);
+  if (left_kronecker && !right_kronecker)
+    return right->prod_with_kronecker(*left, {ann[1], ann[0], ann[2]},
+                                      de_nest_flag);
+  return left->prod(*right, ann, de_nest_flag);
 }
 
 /// \brief Multiply a result by its node's canonicalization phase, with the

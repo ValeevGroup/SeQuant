@@ -1371,6 +1371,71 @@ class ResultTensorTA final : public Result {
     return eval_result<this_type>(std::move(result));
   }
 
+  /// The contraction of this tensor with a Kronecker delta over exactly one
+  /// mode, the other mode of the delta left in the result, is this tensor
+  /// retiled (TA::retile) to the range of that mode: the delta need not be
+  /// tiled as this tensor is. A contraction over both modes of the delta, and
+  /// any other product, is prod().
+  [[nodiscard]] ResultPtr prod_with_kronecker(
+      Result const& delta, std::array<std::any, 3> const& annot,
+      DeNest DeNestFlag) const override {
+    auto const a = annot_wrap{annot};
+    if (!delta.is<this_type>()) return prod(delta, annot, DeNestFlag);
+    auto const t_labels = detail::outer_annot_labels(a.lannot);
+    auto const delta_labels = detail::outer_annot_labels(a.rannot);
+    auto const result_labels = detail::outer_annot_labels(a.this_annot);
+    SEQUANT_ASSERT(delta_labels.size() == 2);
+    auto const has = [](auto const& labels, auto const& label) {
+      return ranges::find(labels, label) != ranges::end(labels);
+    };
+    // the mode of the delta that this tensor has, and the one it has not
+    std::size_t const shared = has(t_labels, delta_labels[0]) ? 0 : 1;
+    auto const& from = delta_labels[shared];
+    auto const& to = delta_labels[1 - shared];
+    if (!has(t_labels, from) || has(t_labels, to) ||
+        result_labels.size() != t_labels.size() || has(result_labels, from) ||
+        !has(result_labels, to))
+      return prod(delta, annot, DeNestFlag);
+    auto const mode = static_cast<std::size_t>(ranges::find(t_labels, from) -
+                                               ranges::begin(t_labels));
+
+    // the delta must be the array of ones on the diagonal, over the elements
+    // of the contracted mode: of the delta only its ranges are read
+    auto const& d = delta.as<this_type>();
+    auto const delta_trange = d.logical_trange();
+    if (d.scale() != numeric_type(1) ||
+        delta_trange.dim(shared).elements_range() !=
+            logical_trange().dim(mode).elements_range())
+      return prod(delta, annot, DeNestFlag);
+
+    detail::log_ta(a.lannot, " * ", a.rannot, " = ", a.this_annot, "\n");
+
+    auto const value = applied_value();
+    // TA::retile reads the tiles of its source as they are: none may be
+    // pending
+    value.world().gop.fence();
+    std::vector<TA::TiledRange1> dims(value.trange().begin(),
+                                      value.trange().end());
+    dims[mode] = delta_trange.dim(1 - shared);
+    TA::TiledRange const target(dims.begin(), dims.end());
+    auto const t0 = std::chrono::steady_clock::now();
+    ArrayT retiled = TA::retile(value, target);
+    ::sequant::detail::wait_for_lazy_cleanup(retiled);
+    detail::log_batch_op("Retile", std::chrono::steady_clock::now() - t0,
+                         retiled, a.lannot + " * " + a.rannot);
+    log_ta_tensor_host_memory_use();
+
+    std::string renamed;
+    for (std::size_t m = 0; m != t_labels.size(); ++m) {
+      if (m) renamed += ',';
+      renamed += m == mode ? to : t_labels[m];
+    }
+    auto result = eval_result<this_type>(std::move(retiled));
+    return renamed == a.this_annot
+               ? result
+               : result->permute({std::any{renamed}, std::any{a.this_annot}});
+  }
+
   /// A phase is a pending view: the factor is folded into the scaling.
   [[nodiscard]] ResultPtr mult_by_phase(std::int8_t factor) const override {
     auto const ann = dummy_annot();

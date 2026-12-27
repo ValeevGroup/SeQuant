@@ -276,6 +276,26 @@ class Result {
                                        DeNest DeNestFlag) const = 0;
 
   ///
+  /// \brief prod() with \p delta the value of a Kronecker delta: a matrix
+  ///        whose element (i, j), in the element coordinates of its two
+  ///        modes, is 1 if i == j and 0 otherwise. The two modes may cover
+  ///        different element ranges.
+  ///
+  /// The contraction of a tensor with a Kronecker delta over one mode renames
+  /// the mode and moves the tensor's elements to the element range of the
+  /// other mode of the delta: those outside it are dropped, and the rest of
+  /// the range is zero. A backend may override this to do that without
+  /// arithmetic; a product of any other form must still be evaluated.
+  ///
+  /// @note The annotations are [this, delta, result].
+  ///
+  [[nodiscard]] virtual ResultPtr prod_with_kronecker(
+      Result const& delta, std::array<std::any, 3> const& annot,
+      DeNest DeNestFlag) const {
+    return prod(delta, annot, DeNestFlag);
+  }
+
+  ///
   /// \brief Permute this object according to the annotations in the argument.
   ///
   /// @note In std::array<std::any, 2> is expected to be [pre,post] where

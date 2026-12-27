@@ -244,6 +244,12 @@ with a covariant slot removes, so ``δ`` can still take its place in a product w
 one, and the value of such a product does not depend on the choice of :math:`\mathbf{G}`; only the contravariant components that a
 result is left with do.
 
+In evaluation a leaf evaluator supplies ``δ`` as that array: element :math:`(i, j)` is one if :math:`i = j` in the element coordinates
+of its two indices and zero otherwise. The two indices may cover different ranges of elements, e.g. those of a space and of a subspace
+of it at its place in the space. The product of a tensor with a ``δ`` that sums over one index of the tensor then only renames that
+index and moves the elements of the tensor to the range of the other index of ``δ``; the TiledArray backend does this by retiling the
+tensor, without arithmetic. A sum over both indices of a ``δ`` is evaluated as any other product.
+
 .. literalinclude:: /examples/user/tensors.cpp
    :language: cpp
    :start-after: start-snippet-4
