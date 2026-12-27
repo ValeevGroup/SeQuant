@@ -295,8 +295,12 @@ cost_t charge_sums(const Structure& s,
                    const std::function<bool(std::size_t)>& selected, bool share,
                    const RooflineParams& roofline);
 
-/// Rebuilds the expression of node \p n from the (optimized) terms
-ExprPtr rebuild(const Structure& s, std::size_t n);
+/// Rebuilds the expression of node \p n from the (optimized) terms. Where sums
+/// are substituted for the placeholders that stand for them, their dummy
+/// indices are renamed away from \p externals and from what else is in the
+/// product, which the moves of the search need not take care of
+ExprPtr rebuild(const Structure& s, std::size_t n,
+                const IndexSet& externals = {});
 
 /// Decides which moves are kept, see opt::Acceptance. Moves are only annealed
 /// between heat() and cool()

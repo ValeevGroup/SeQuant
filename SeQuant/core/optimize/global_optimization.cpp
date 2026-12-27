@@ -121,7 +121,7 @@ GlobalOptimizationReport optimize_jointly(
 
   // Write back
   for (std::size_t r = 0; r < roots.size(); ++r)
-    roots[r] = rebuild(s, root_nodes[r]);
+    roots[r] = rebuild(s, root_nodes[r], s.root_externals[r]);
 
   return report;
 }

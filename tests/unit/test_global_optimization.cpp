@@ -2026,3 +2026,39 @@ TEST_CASE("joint factor moves keep dummies apart across nested sums",
   simplify(difference);
   CHECK(difference == ex<Constant>(0));
 }
+
+TEST_CASE("sum factors of the output keep their dummies apart",
+          "[optimize][global]") {
+  using namespace sequant;
+  const std::vector<std::wstring> inputs{
+      // the alternatives of both factors are there from the start
+      L"(K{a11;a20} N{a20;a12} + K{a11;a21} O{a21;a20} P{a20;a12})"
+      L" (K{a12;a30} N{a30;a13} + K{a12;a31} O{a31;a30} P{a30;a13})"
+      L" Y{a13;i1}",
+      // an alternative inside must avoid what is used around it
+      L"G{a1;a9} (K{a9;a20} N{a20;a2} + K{a9;a21} O{a21;a20} P{a20;a2}"
+      L" + K{a9;a22} Q{a22;a2}) Z{a2;i1}"};
+  for (const std::wstring& input : inputs) {
+    ExprPtr expected = deserialize(input);
+    expand(expected);
+    for (const bool factor_moves : {false, true}) {
+      OptimizeOptions opts = global_options();
+      opts.global->fuse = true;
+      opts.global->factor_moves = factor_moves;
+      opts.objective_function = ObjectiveFunction::DenseFLOPs;
+      opts.idx_to_extent = [](const Index& i) -> std::size_t {
+        return i.space().base_key() == L"i" ? 8 : 40;
+      };
+      std::vector<ExprPtr> roots{deserialize(input)};
+      optimize_jointly(roots, opts);
+      CAPTURE(factor_moves, toUtf8(serialize(roots.front())));
+
+      ExprPtr difference = roots.front()->clone();
+      expand(difference);
+      difference = difference - expected->clone();
+      rapid_simplify(difference);
+      simplify(difference);
+      CHECK(difference == ex<Constant>(0));
+    }
+  }
+}

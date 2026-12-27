@@ -1067,7 +1067,41 @@ ExprPtr divided(const ExprPtr& expr, const Constant::scalar_type& scale) {
 
 }  // namespace
 
-ExprPtr rebuild(const Structure& s, std::size_t n) {
+namespace {
+
+/// The sum \p sum as substituted for \p placeholder, with its dummy indices
+/// (those that are not slots of \p placeholder) named apart from \p used, to
+/// which all its indices are added
+ExprPtr substituted(const ExprPtr& sum, const Tensor& placeholder,
+                    IndexSet& used) {
+  IndexSet free;
+  for (const Index& i : placeholder.const_braketaux())
+    if (i.nonnull()) free.insert(i);
+  IndexSet all;
+  collect_tensor_indices(sum, all);
+  IndexSet clashing;
+  for (const Index& i : all)
+    if (used.contains(i) && !free.contains(i)) clashing.insert(i);
+  ExprPtr result = sum->clone();
+  if (!clashing.empty()) {
+    IndexSet taken = used;
+    taken.insert(all.begin(), all.end());
+    const auto names = fusion::fresh_names(clashing, taken, {});
+    result->visit(
+        [&names](ExprPtr& f) {
+          if (f->is<Tensor>()) f->as<Tensor>().transform_indices(names);
+        },
+        /*atoms_only=*/true);
+    all.clear();
+    collect_tensor_indices(result, all);
+  }
+  used.insert(all.begin(), all.end());
+  return result;
+}
+
+}  // namespace
+
+ExprPtr rebuild(const Structure& s, std::size_t n, const IndexSet& externals) {
   const Node& node = s.nodes[n];
   switch (node.kind) {
     case Node::Kind::Other:
@@ -1078,7 +1112,7 @@ ExprPtr rebuild(const Structure& s, std::size_t n) {
         const Node& child = s.nodes[c];
         if (child.kind == Node::Kind::Term && !s.terms[child.term].active)
           continue;
-        summands.push_back(rebuild(s, c));
+        summands.push_back(rebuild(s, c, externals));
       }
       if (summands.size() == 1) return summands.front();
       return ex<Sum>(std::move(summands));
@@ -1092,15 +1126,19 @@ ExprPtr rebuild(const Structure& s, std::size_t n) {
       std::multimap<std::wstring, ExprPtr> subs;
       for (std::size_t i = 0; i < term.sub_labels.size(); ++i)
         subs.emplace(slot_key(term.sub_placeholders[i]->as<Tensor>()),
-                     divided(rebuild(s, node.children[i]), term.sub_scales[i]));
+                     divided(rebuild(s, node.children[i], externals),
+                             term.sub_scales[i]));
+      IndexSet used = externals;
+      collect_tensor_indices(term.result, used);
       ExprPtr result = term.result.clone();
       result->visit(
-          [&subs](ExprPtr& out) {
+          [&subs, &used](ExprPtr& out) {
             if (!out->is<Tensor>()) return;
             auto it = subs.lower_bound(slot_key(out->as<Tensor>()));
             if (it == subs.end() || it->first != slot_key(out->as<Tensor>()))
               return;
-            out = it->second.clone();
+            const ExprPtr placeholder = out;
+            out = substituted(it->second, placeholder->as<Tensor>(), used);
             // keep the last one for a placeholder that occurs more often
             const auto next = std::next(it);
             if (next != subs.end() && next->first == it->first) subs.erase(it);

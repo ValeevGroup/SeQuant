@@ -168,6 +168,10 @@ If ``release_moves`` is set, *release moves* follow, the counterpart of the bloc
 widely shared first) all users release what they own before the first of them is re-optimized, and the result is judged by the total. Without them an
 intermediate that was worth computing for the terms that came first stays for good, as it is free to each user while the others still pay for it.
 
+The result is rebuilt from the terms (``rebuild``), substituting every sum factor for its placeholder. There, and only there, dummy indices are
+guaranteed to be unique within each product: moves name what they add apart as far as they need to reason about it, but any combination of
+alternatives can put two sums into one product.
+
 Alternatives and fusion
 -----------------------
 
