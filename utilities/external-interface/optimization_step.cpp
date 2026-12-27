@@ -1067,6 +1067,7 @@ void OptimizationStep::apply_global(
                     << report.n_shared_nets << " subnetworks in >= 2 terms, "
                     << report.n_shared_nets_split
                     << " of them factored in more than one way"
+                    << (report.from_factorize ? ", started from factorize" : "")
                     << (report.n_candidates
                             ? ", " + std::to_string(report.n_candidates) +
                                   " candidates, " +

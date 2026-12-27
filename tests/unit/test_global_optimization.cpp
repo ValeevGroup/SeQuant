@@ -2095,6 +2095,10 @@ TEST_CASE("global optimization can start from factorize() too",
   rapid_simplify(difference);
   simplify(difference);
   CHECK(difference == ex<Constant>(0));
+  // the baselines are those of the input, whichever start wins
+  CHECK(both.global->n_terms == plain.global->n_terms);
+  CHECK(both.global->cost_single_term == plain.global->cost_single_term);
+
   // factorize() does not support a symmetrizer on only some of the summands
   const std::vector<ResultExpr> mixed{deserialize<ResultExpr>(
       L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} f{a1;a3} t{a3,a2;i1,i2}"

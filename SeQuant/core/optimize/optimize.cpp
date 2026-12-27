@@ -708,7 +708,14 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
   }
   result.global = jointly(result.results, opts);
   if (!factorized.empty()) {
-    auto report = jointly(factorized, opts);
+    // the seed of the report reproduces both runs
+    OptimizeOptions seeded = opts;
+    if (auto* genetic = std::get_if<opt::Genetic>(&seeded.global->method))
+      genetic->seed = result.global->seed;
+    else if (auto* annealing =
+                 std::get_if<opt::Annealing>(&seeded.global->acceptance))
+      annealing->seed = result.global->seed;
+    auto report = jointly(factorized, seeded);
     // the exported code is priced in FLOPs with intermediates computed once;
     // otherwise only the search itself knows what was asked for
     const bool exported =
@@ -719,6 +726,12 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
                  : report.cost_global < result.global->cost_global) {
       result.results = std::move(factorized);
       report.from_factorize = true;
+      // the baselines are those of the input
+      report.n_terms = result.global->n_terms;
+      report.n_refactored = result.global->n_refactored;
+      report.cost_single_term = result.global->cost_single_term;
+      report.cost_single_term_cse = result.global->cost_single_term_cse;
+      report.cost_standalone = result.global->cost_standalone;
       result.global = std::move(report);
     }
   }
