@@ -686,6 +686,8 @@ class Evolution {
 cost_t genetic_search(SearchState& state, const Genetic& method,
                       std::mt19937_64& rng) {
   Evolution evolution(state, method, rng);
+  // the evolution works on a fixed set of alternatives
+  state.allow_factor_moves(false);
   evolution.find_initial_states();
   const Individual winner = evolution.run();
   state.report().n_changed += evolution.n_changed(winner.genes);
@@ -693,6 +695,7 @@ cost_t genetic_search(SearchState& state, const Genetic& method,
   state.reclaim();
   SEQUANT_ASSERT(state.total() == winner.cost);
   if (!method.polish) return winner.cost;
+  state.allow_factor_moves(true);
   state.save_as_best();
   coordinate_descent(state, CoordinateDescent{});
   state.restore_best();

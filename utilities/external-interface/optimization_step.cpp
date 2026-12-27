@@ -411,6 +411,12 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a non-negative number");
       }
       settings.flops_per_element_access = value.get<double>();
+    } else if (key == "factor_moves") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a boolean");
+      }
+      settings.factor_moves = value.get<bool>();
     } else if (key == "acceptance") {
       settings.acceptance = parse_acceptance(value, name);
     } else if (key == "method") {
@@ -1009,7 +1015,8 @@ void OptimizationStep::apply_global(
       .method = settings.method,
       .acceptance = settings.acceptance,
       .share_subexpressions = settings.share_subexpressions,
-      .fuse = settings.fuse};
+      .fuse = settings.fuse,
+      .factor_moves = settings.factor_moves};
   // the summands have been reordered by the optimization of each expression
   options.reorder = ReorderSum::NoReorder;
 

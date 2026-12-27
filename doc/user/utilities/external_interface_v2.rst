@@ -929,6 +929,10 @@ labels given in :code:`index_spaces`:
      - Description
      - Default
      - Required
+   * - :code:`factor_moves`
+     - With :code:`fuse_terms`, also factor what has been factored already, while searching.
+     - :code:`true`
+     - No
    * - :code:`acceptance`
      - Which moves of the search are kept: :code:`"strict"` (only those that lower the total cost) or :code:`"annealing"` (simulated annealing), or an
        object with :code:`name` :code:`annealing` and the options :code:`temperature` (10, in percent), :code:`cooling` (0.7, in (0, 1]),

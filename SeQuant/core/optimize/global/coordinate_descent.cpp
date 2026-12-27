@@ -153,6 +153,9 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
           if (annealing) state.save_if_best();
         }
       }
+      const std::size_t factored = state.factor_moves();
+      changed += factored;
+      report.n_fusion_moves += factored;
       if (method.block_moves) {
         const std::size_t kept = block_moves(state, method.block_move_options);
         changed += kept;

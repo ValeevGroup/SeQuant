@@ -1656,3 +1656,74 @@ TEST_CASE("sum placeholders keep slot kinds and tell proto indices apart",
                     L"Z{i3;a1<i1,i2>} Y{i3;i4} (G{a1<i1,i2>;i3} + "
                     "g{a1<i1,i2>;a4<i1,i2>} t{a4<i1,i2>;i3})"}) == 1);
 }
+
+TEST_CASE("factor moves propose from what has been factored",
+          "[optimize][global]") {
+  using namespace sequant;
+  namespace global = opt::detail::global;
+
+  // the dummy a5 is used on both sides of the factor that is taken out
+  const std::vector<std::wstring> summands{L"A{a1;a2} P{a2;a5} Q{a5;i1}",
+                                           L"A{a1;a2} Y{a2;i1}",
+                                           L"A{a1;a3} Z{a3;a5} W{a5;i1}"};
+  const ExprPtr input =
+      deserialize(summands[0] + L" + " + summands[1] + L" + " + summands[2]);
+  const IndexSet externals = opt::exposed_atoms(input);
+
+  OptimizeOptions opts = global_options();
+  opts.global->fuse = true;
+  opts.idx_to_extent = [](const Index& idx) {
+    return idx.space().base_key() == L"i" ? std::size_t{10} : std::size_t{50};
+  };
+  global::Structure s;
+  global::collect_structure(s, {input}, {externals}, opts);
+  global::price_sum_factors(s, opts);
+  opt::GlobalOptimizationReport report;
+  global::SearchState state(s, opts, /*share=*/true, report);
+  state.optimize_sequentially();
+
+  // nothing has been factored yet, so there is nothing new to offer
+  REQUIRE(global::factor_proposals(s, opts, 0).empty());
+  state.add_alternative(
+      s.roots[0],
+      {.summands = {0, 1},
+       .replacement = deserialize(L"A{a1;a2} (P{a2;a5} Q{a5;i1} + Y{a2;i1})")},
+      externals);
+  // selecting it pays off
+  REQUIRE(state.alternative_move(s.alternatives.size() - 1));
+
+  const auto proposals = global::factor_proposals(s, opts, 0);
+  REQUIRE_FALSE(proposals.empty());
+  for (const opt::SumAlternative& proposal : proposals) {
+    ExprPtr expected = ex<Constant>(0);
+    for (std::size_t k : proposal.summands)
+      expected = expected + deserialize(summands.at(k));
+    ExprPtr difference = proposal.replacement->clone();
+    expand(difference);
+    difference = difference - expected;
+    simplify(difference);
+    REQUIRE(difference == ex<Constant>(0));
+  }
+}
+
+TEST_CASE("every strategy factors the sums of the input further",
+          "[optimize][global]") {
+  using namespace sequant;
+
+  const ExprPtr input =
+      deserialize(L"A{a1;a10} (B{a10;i1} + C{a10;i1}) + A{a1;a11} D{a11;i1}");
+  for (const opt::GlobalMethod& method :
+       {opt::GlobalMethod{opt::CoordinateDescent{}},
+        opt::GlobalMethod{opt::ProgressiveFreeze{}},
+        opt::GlobalMethod{opt::Genetic{}}}) {
+    OptimizeOptions opts = global_options();
+    opts.global->method = method;
+    opts.global->fuse = true;
+    std::vector<ExprPtr> roots{input->clone()};
+    const auto report = optimize_jointly(roots, opts);
+    CAPTURE(method.index(), report.n_fusion_moves, report.n_changed,
+            toUtf8(serialize(roots[0])));
+    // one product, with A taken out of all of it
+    REQUIRE(roots[0]->is<Product>());
+  }
+}

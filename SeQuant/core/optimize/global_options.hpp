@@ -294,6 +294,12 @@ struct GlobalOptimizationOptions {
   /// The search first settles the sums of one tensor in different index
   /// orders, then opens up all other candidates.
   bool fuse = false;
+  /// Whether, with fuse, the search also takes factors out of the summands as
+  /// they then are, including what has been factored already (see
+  /// acceptance). CoordinateDescent tries this in every sweep,
+  /// ProgressiveFreeze in every round of its alternatives, Genetic in its
+  /// polish only
+  bool factor_moves = true;
   /// A source of further alternatives for the summands of every sum, which the
   /// method decides about as it does about fusion (see SumRewriter, and fuse,
   /// which is one built-in source). The result is expressed with the

@@ -96,6 +96,8 @@ struct Term {
 /// selected if the term \c replacement is active
 struct Alternative {
   std::size_t replacement = 0;
+  /// The positions of the summands of its sum that it replaces
+  std::vector<std::size_t> summands = {};
   /// Whether it is decided about in the first stage of the search, or only
   /// once the state is settled without it
   bool primary = true;
@@ -149,6 +151,16 @@ struct SumIdentity {
 struct Structure {
   /// The nodes of the expressions that are optimized
   std::vector<std::size_t> roots;
+  /// The external indices and the (anti)symmetrizer (or null) of every root
+  std::vector<IndexSet> root_externals;
+  std::vector<ExprPtr> root_symmetrizers;
+  /// Per label of a placeholder the first sum that has it, and the indices of
+  /// that sum in the order of the slots of its placeholder
+  struct StoodFor {
+    ExprPtr sum;
+    container::svector<Index> slots;
+  };
+  std::unordered_map<std::wstring, StoodFor> stood_for;
   /// The values that the forms of the sums refer to
   std::shared_ptr<fusion::ValueTable> values =
       std::make_shared<fusion::ValueTable>();
@@ -205,6 +217,15 @@ std::vector<std::size_t> collect_structure(
 /// cost_params(), except that the placeholder of a sum factor is a volatile
 /// leaf if the sum contains a volatile one
 CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts);
+
+/// Proposes alternatives for the summands of the sum of root \p r as they
+/// currently are, i.e. with the alternatives that are selected in place of what
+/// they replace and with a sum factor treated as the tensor that stands for it.
+/// This factors what has been factored already. \returns alternatives for the
+/// summands of the input, see attach_alternative()
+std::vector<SumAlternative> factor_proposals(Structure& s,
+                                             const OptimizeOptions& opts,
+                                             std::size_t r);
 
 /// Sets the cost of forming every sum factor of the terms of the nodes from
 /// \p first_node on. Those before must have been priced already
@@ -352,6 +373,14 @@ class SearchState {
   /// move was kept
   bool alternative_move(std::size_t a);
 
+  /// Factor moves, if the options ask for them: adds what factor_proposals()
+  /// offers for every root, one after the other, and keeps what the acceptor()
+  /// does. \returns the number kept
+  std::size_t factor_moves();
+  /// Whether factor_moves() may add to the structure, which the evolution of
+  /// the genetic search can not take up
+  void allow_factor_moves(bool allow) { allow_factor_moves_ = allow; }
+
   /// Adds an alternative to the sum of the root node \p root, see
   /// attach_alternative(); it is not selected. A rollback() removes it again.
   /// The genetic search can not take up alternatives added while it runs.
@@ -487,6 +516,7 @@ class SearchState {
 
   cost_t best_total_ = 0;
   bool has_best_ = false;
+  bool allow_factor_moves_ = true;
   std::vector<Term> best_terms_;
   // the terms in which best_terms_ may differ from the current ones, such that
   // remembering a better state does not copy them all

@@ -185,6 +185,13 @@ of the order of the terms and of the names of their dummy indices, after their n
 Each candidate is combined with a bounded number of others, such that the number of results grows linearly. This is done once: the results are not
 combined again. Like images, these candidates are not primary.
 
+*Factor moves*: the candidates above are made from the summands of the input, once. ``factor_proposals`` makes them again from the summands of a
+root as they currently are: the selected replacements in place of what they replace, with every sum factor treated as the tensor that stands for it.
+Only candidates that involve a factored summand are new; ``rewrite_sum`` is not asked, as it does not know the stand-ins. Their stand-ins are then replaced by the sums they stand for (the first sum of each label,
+``Structure::stood_for``, with its dummy indices renamed away from all others), and each becomes an alternative for the summands of the input that it
+covers. ``SearchState::factor_moves`` adds one at a time, selects it and, unless the acceptance keeps it, rolls both back. This reaches what the
+up-front candidates can not, such as a factor that a factored summand shares with one that is written out. Sums with proto indices are left out.
+
 *Alternatives*: the collector adds the replacement of every alternative as an extra summand child of the sum. The terms of the replacement, including
 those of the sums inside it, need the alternative and start inactive (``flat_saved`` set, ``flat`` null); the terms of the replaced summands are
 taken out by it. These two conditions are all that nesting and overlap take: an alternative inside another one only has an effect while the outer

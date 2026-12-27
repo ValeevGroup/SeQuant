@@ -191,8 +191,10 @@ void SearchState::remove_alternative(const AlternativeAdded& added) {
   // what was added is not selected, hence costs nothing
   for (std::size_t c = added.n_charges; c < charged_.size(); ++c)
     SEQUANT_ASSERT(!charged_[c].cost);
-  std::erase_if(s_.nodes[added.root].children,
-                [&](std::size_t n) { return n >= added.n_nodes; });
+  // what was added is at the end
+  auto& children = s_.nodes[added.root].children;
+  while (!children.empty() && children.back() >= added.n_nodes)
+    children.pop_back();
   s_.nodes.resize(added.n_nodes);
   s_.terms.resize(added.n_terms);
   s_.alternatives.resize(added.n_alternatives);
@@ -449,6 +451,26 @@ bool SearchState::alternative_move(std::size_t a) {
   }
   rollback(start);
   return false;
+}
+
+std::size_t SearchState::factor_moves() {
+  if (!allow_factor_moves_ || !opts_.global->factor_moves) return 0;
+  std::size_t kept = 0;
+  for (std::size_t r = 0; r < s_.roots.size(); ++r) {
+    for (SumAlternative& proposal : factor_proposals(s_, opts_, r)) {
+      const Checkpoint start = checkpoint();
+      const std::size_t a = add_alternative(s_.roots[r], std::move(proposal),
+                                            s_.root_externals[r]);
+      if (alternative_move(a)) {
+        commit(start);
+        ++kept;
+        if (acceptor_.annealing()) save_if_best();
+      } else {
+        rollback(start);
+      }
+    }
+  }
+  return kept;
 }
 
 void SearchState::report_single_term() {

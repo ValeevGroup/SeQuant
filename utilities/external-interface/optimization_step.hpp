@@ -64,6 +64,7 @@ class OptimizationStep
     bool report = false;
     bool share_subexpressions = true;
     bool fuse = false;
+    bool factor_moves = true;
     double flops_per_element_access = RooflineParams{}.flops_per_element_access;
   };
   std::optional<GlobalSettings> global_;

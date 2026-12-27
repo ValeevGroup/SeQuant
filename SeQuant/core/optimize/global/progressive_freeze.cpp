@@ -182,7 +182,8 @@ void progressive_freeze(SearchState& state, const ProgressiveFreeze& method) {
   const std::vector<Alternative>& alternatives = state.structure().alternatives;
   for (const bool all : {false, true}) {
     std::size_t round = 0;
-    for (bool again = !alternatives.empty(); again; ++round) {
+    // factor moves may find something even without any alternative up front
+    for (bool again = true; again; ++round) {
       acceptor.heat(round);
       bool changed = false;
       for (std::size_t a = 0; a < alternatives.size(); ++a)
@@ -192,7 +193,10 @@ void progressive_freeze(SearchState& state, const ProgressiveFreeze& method) {
           ++report.n_fusion_moves;
           if (acceptor.annealing()) state.save_if_best();
         }
-      again = changed || acceptor.hot();
+      const std::size_t factored = state.factor_moves();
+      report.n_changed += factored;
+      report.n_fusion_moves += factored;
+      again = changed || factored > 0 || acceptor.hot();
     }
   }
   acceptor.cool();
