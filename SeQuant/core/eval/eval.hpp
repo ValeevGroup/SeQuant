@@ -744,11 +744,10 @@ template <meta::can_evaluate Node>
     return t.label() == reserved::kronecker_label() &&
            ranges::none_of(t.const_braketaux(), &Index::has_proto_indices);
   };
-  bool const left_kronecker = kronecker(node.left()),
-             right_kronecker = kronecker(node.right());
-  if (right_kronecker && !left_kronecker)
+  // of two Kronecker deltas, the right one is the delta of the product
+  if (kronecker(node.right()))
     return left->prod_with_kronecker(*right, ann, de_nest_flag);
-  if (left_kronecker && !right_kronecker)
+  if (kronecker(node.left()))
     return right->prod_with_kronecker(*left, {ann[1], ann[0], ann[2]},
                                       de_nest_flag);
   return left->prod(*right, ann, de_nest_flag);

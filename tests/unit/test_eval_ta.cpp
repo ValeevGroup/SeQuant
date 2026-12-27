@@ -2531,6 +2531,14 @@ TEST_CASE("eval_kronecker_delta_ta", "[eval][ta]") {
   REQUIRE(
       equal_tarrays(eval(w * make_kronecker(p, a), "p_2,a_1"), block, "q,a"));
 
+  // two deltas that share an index: one is moved as a tensor is
+  TArrayD blocks;
+  blocks("p,q") = delta("p,a") * delta("q,a");
+  REQUIRE(equal_tarrays(
+      eval(make_kronecker(p, a) * make_kronecker(q, a), "p_1,p_2"), blocks,
+      "p,q"));
+  REQUIRE(TA::norm2(blocks) == Catch::Approx(std::sqrt(double(nvirt))));
+
   // a contraction over both indices of the delta
   auto const trace =
       evaluate(eval_node(w * make_kronecker(p, q)), yield)->get<double>();
