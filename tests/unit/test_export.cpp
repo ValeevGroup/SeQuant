@@ -1026,6 +1026,25 @@ TEST_CASE("export-index-letters-itf", "[export]") {
                ContainsSubstring("R:ec[{a9}j] += f:ee[{a9}h] t:ec[hj]"));
 }
 
+TEST_CASE("export-untagged-space-names-itf", "[export]") {
+  using Catch::Matchers::ContainsSubstring;
+
+  auto resetter = to_export_context();
+
+  ItfGenerator<ItfContext> generator;
+  ItfContext ctx;
+  configure_context_defaults(ctx);
+  ctx.set_tag(get_default_context().index_basis_registry()->retrieve_space("x"),
+              "");
+  // both intermediates would be called I:ec
+  export_expression(to_export_tree(deserialize<ResultExpr>(
+                        L"R{a_1;i_1} = (f{a_1;a_2} t{a_2;i_1}) v{;;x_1} + "
+                        L"(g{a_1;a_2;x_1} t{a_2;i_1}) w{;;x_1}")),
+                    generator, ctx);
+  REQUIRE_THAT(generator.get_generated_code(),
+               ContainsSubstring("tensor: IX2:ec"));
+}
+
 TEST_CASE("export-inline-sums-itf", "[export]") {
   using Catch::Matchers::ContainsSubstring;
 

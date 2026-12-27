@@ -189,6 +189,10 @@ class ItfGenerator : public Generator<Context> {
   std::string get_name(const Tensor &tensor, const Context &ctx) const {
     std::string name = toUtf8(tensor.label());
 
+    if (auto it = m_label_suffixes.find(tensor); it != m_label_suffixes.end()) {
+      name += it->second;
+    }
+
     if (tensor.num_indices() > 0) {
       name += ":";
       for (const Index &idx : tensor.const_indices()) {
@@ -381,11 +385,13 @@ class ItfGenerator : public Generator<Context> {
 
   void declare(const Tensor &tensor, UsageSet usage,
                const Context &ctx) override {
-    append("tensor: " + represent(tensor, ctx) + ", ");
-
     std::optional<std::string> import_name = ctx.import_name(tensor);
     bool needs_import = import_name.has_value() || usage == Usage::Terminal ||
                         usage == Usage::Result;
+
+    keep_name_unique(tensor, needs_import && !import_name.has_value(), ctx);
+
+    append("tensor: " + represent(tensor, ctx) + ", ");
 
     const AnyIrrepSet *irreps = ctx.irreps_of(tensor);
 
@@ -413,6 +419,27 @@ class ItfGenerator : public Generator<Context> {
     }
 
     append_line();
+  }
+
+  /// ITF tells tensors apart by name, which leaves out indices of spaces with
+  /// an empty tag (and what else two tensor blocks with equal tags differ in).
+  /// A block that would be named like one declared before gets another label
+  void keep_name_unique(const Tensor &tensor, bool named_by_label,
+                        const Context &ctx) {
+    const std::string name = get_name(tensor, ctx);
+    auto [it, inserted] = m_declared_names.try_emplace(name, tensor);
+    if (inserted || TensorBlockEqualComparator{}(it->second, tensor)) return;
+
+    if (named_by_label) {
+      throw Exception("ITF can't tell apart two inputs or results named '" +
+                      name + "'");
+    }
+
+    std::size_t n = 2;
+    do {
+      m_label_suffixes[tensor] = "X" + std::to_string(n++);
+    } while (
+        !m_declared_names.try_emplace(get_name(tensor, ctx), tensor).second);
   }
 
   /// @returns The ITF specification of the given tensor's IRREPs as
@@ -554,7 +581,11 @@ class ItfGenerator : public Generator<Context> {
     m_contractedBatchPending = false;
   }
 
-  void begin_export(const Context &) override { m_generated.clear(); }
+  void begin_export(const Context &) override {
+    m_generated.clear();
+    m_declared_names.clear();
+    m_label_suffixes.clear();
+  }
 
   void end_export(const Context &) override {
     end_batching();
@@ -566,6 +597,10 @@ class ItfGenerator : public Generator<Context> {
 
  private:
   std::string m_generated;
+  /// the tensor block declared under a name and, for those that would have
+  /// shared one, what is appended to their label
+  std::map<std::string, Tensor> m_declared_names;
+  std::map<Tensor, std::string, TensorBlockLessThanComparator> m_label_suffixes;
   std::size_t m_indent_level = 0;
   // Batching over contracted indices: the first tensor touched by an expression
   // is its result. It is allocated/loaded before and stored after the loop.
