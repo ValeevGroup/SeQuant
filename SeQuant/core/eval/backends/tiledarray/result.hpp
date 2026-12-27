@@ -1414,6 +1414,7 @@ class ResultTensorTA final : public Result {
     // TA::retile reads the tiles of its source as they are: none may be
     // pending
     value.world().gop.fence();
+    ::sequant::detail::note_fence();
     std::vector<TA::TiledRange1> dims(value.trange().begin(),
                                       value.trange().end());
     dims[mode] = delta_trange.dim(1 - shared);
