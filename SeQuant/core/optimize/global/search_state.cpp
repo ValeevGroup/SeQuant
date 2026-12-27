@@ -460,7 +460,8 @@ bool SearchState::alternative_move(std::size_t a) {
   return alternatives_move({a});
 }
 
-bool SearchState::alternatives_move(const std::vector<std::size_t>& as) {
+bool SearchState::alternatives_move(const std::vector<std::size_t>& as,
+                                    bool judged) {
   // a single one that is selected is given up
   const bool give_up = as.size() == 1 && selected(as.front());
   std::vector<std::size_t> flips;
@@ -522,12 +523,25 @@ bool SearchState::alternatives_move(const std::vector<std::size_t>& as) {
     repair(unavailable(worklist), std::numeric_limits<std::size_t>::max());
   update_sums(charges);
 
-  if (ok && acceptor_.keep(old_total, total())) {
+  if (ok && (!judged || acceptor_.keep(old_total, total()))) {
     commit(start);
     return true;
   }
   rollback(start);
   return false;
+}
+
+void SearchState::repair_sum(const SumSite& site, const IndexSet& added) {
+  // those given up by the move, and what has been factored in the meantime
+  for (std::size_t c : s_.nodes[site.sum].children) {
+    if (s_.nodes[c].kind != Node::Kind::Term) continue;
+    const std::size_t a = s_.terms[s_.nodes[c].term].replaces;
+    if (a != Alternative::npos && !selected(a)) alternative_move(a);
+  }
+  IndexSet reserved = site.reserved;
+  reserved.insert(added.begin(), added.end());
+  factor_moves(site.sum, site.externals, site.symmetrizer, site.owner,
+               /*all=*/true, reserved);
 }
 
 std::size_t SearchState::factor_moves(bool all) {
@@ -707,9 +721,11 @@ std::size_t SearchState::joint_factor_moves() {
 
   // the indices in use around every sum, to which those of what gets added
   // are added for all sums: they are few, being names of dummies
-  std::unordered_map<std::size_t, IndexSet> reserved;
-  for (SumSite& site : sum_sites(/*inactive=*/true))
-    reserved.emplace(site.sum, std::move(site.reserved));
+  std::unordered_map<std::size_t, SumSite> site_of;
+  for (SumSite& site : sum_sites(/*inactive=*/true)) {
+    const std::size_t sum = site.sum;
+    site_of.emplace(sum, std::move(site));
+  }
   IndexSet added;
 
   // many values have the same users
@@ -751,7 +767,7 @@ std::size_t SearchState::joint_factor_moves() {
     for (Candidate* c : chosen) {
       std::size_t a = c->id;
       if (a == Alternative::npos) {
-        IndexSet around = reserved.at(c->found.sum);
+        IndexSet around = site_of.at(c->found.sum).reserved;
         around.insert(in_group.begin(), in_group.end());
         SumAlternative alternative = c->found.alternative;
         if (ExprPtr renamed = without_clashes(alternative.replacement,
@@ -765,7 +781,32 @@ std::size_t SearchState::joint_factor_moves() {
       }
       if (!selected(a)) as.push_back(a);
     }
-    if (as.size() > 1 && alternatives_move(as)) {
+    bool keep = as.size() > 1 && alternatives_move(as);
+    if (!keep && as.size() > 1) {
+      // what the move leaves over may have to be factored anew before it pays.
+      // That proposes for whole sums, hence a heuristic restricts it to small
+      // ones, which annealing gets past
+      constexpr std::size_t small = 256;
+      std::set<std::size_t> sums;
+      std::size_t n_summands = 0;
+      for (const Candidate* c : chosen)
+        if (sums.insert(c->found.sum).second)
+          n_summands += s_.nodes[c->found.sum].children.size();
+      if (n_summands <= small || acceptor_.explore()) {
+        const cost_t old_total = total();
+        const Checkpoint repaired = checkpoint();
+        keep = alternatives_move(as, /*judged=*/false);
+        if (keep) {
+          for (std::size_t sum : sums) repair_sum(site_of.at(sum), in_group);
+          keep = acceptor_.keep(old_total, total());
+        }
+        if (keep)
+          commit(repaired);
+        else
+          rollback(repaired);
+      }
+    }
+    if (keep) {
       commit(start);
       kept += as.size();
       // other groups that have them must not add them again
@@ -882,7 +923,7 @@ std::size_t SearchState::factor_moves(std::size_t sum,
     if (alternative_move(a)) {
       commit(start);
       ++kept;
-      if (acceptor_.annealing()) save_if_best();
+      if (acceptor_.annealing() && !logging()) save_if_best();
     } else {
       rollback(start);
     }

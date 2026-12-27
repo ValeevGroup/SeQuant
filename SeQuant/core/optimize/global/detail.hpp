@@ -427,7 +427,10 @@ class SearchState {
   bool alternative_move(std::size_t a);
   /// alternative_move() for all of \p as at once, which only their joint effect
   /// is judged by. They must not conflict with each other
-  bool alternatives_move(const std::vector<std::size_t>& as);
+  /// With \p judged false it is kept in any case, for an enclosing checkpoint
+  /// to judge
+  bool alternatives_move(const std::vector<std::size_t>& as,
+                         bool judged = true);
 
   /// Factor moves, if the options ask for them: adds what factor_proposals()
   /// offers for every sum, of the roots and inside terms, one after the other,
@@ -436,10 +439,19 @@ class SearchState {
   /// is set (see GlobalOptimizationOptions::factored_first). Where the
   /// acceptor() explores, all are tried, in a random order
   std::size_t factor_moves(bool all);
+  /// A sum that takes part, with what factor_proposals() needs for it
+  struct SumSite {
+    std::size_t sum = 0, owner = Alternative::npos;
+    IndexSet externals = {}, reserved = {};
+    ExprPtr symmetrizer = {};
+  };
   /// Takes the same factor in several sums at once: what is shared between
   /// them may only pay off to give up once all its users have. \returns the
   /// number of alternatives that are kept
   std::size_t joint_factor_moves();
+  /// Factors the sum \p site and selects its alternatives where that pays,
+  /// given what a move has just changed in it
+  void repair_sum(const SumSite& site, const IndexSet& added);
   /// \returns a factor proposal for a sum picked at random, as the sums are
   /// now, or nothing. With probability \p bias it is picked among those that
   /// build on something factored, if there are any
@@ -455,12 +467,6 @@ class SearchState {
   /// indices \p reserved are in use
   std::size_t factor_inner_sums(std::size_t n, const IndexSet& reserved,
                                 bool all);
-  /// A sum that takes part, with what factor_proposals() needs for it
-  struct SumSite {
-    std::size_t sum = 0, owner = Alternative::npos;
-    IndexSet externals = {}, reserved = {};
-    ExprPtr symmetrizer = {};
-  };
   /// Those of terms that are active, or with \p inactive too those of all
   std::vector<SumSite> sum_sites(bool inactive = false) const;
   /// What is in use around the sum \p i of the term of node \p n, on top of

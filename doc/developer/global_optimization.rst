@@ -211,6 +211,10 @@ groups those that take the same tensor out, the same sum out, or the same factor
 only makes a group fail. Two sums of a group can be factors of one product (also through nesting), hence each new alternative avoids the dummy
 indices of those added before it.
 
+*Repair*: a group can only pay off once what it leaves over is factored anew, e.g. when it gives up a factorization that covered more summands. A
+group that is rejected is therefore applied once more, its sums are factored again (``repair_sum``) and the total is judged after that. As this
+proposes for whole sums, it is restricted to groups whose sums have few summands, unless an annealing sweep gets past that.
+
 An inner sum can get alternatives after it has been priced, so with factor moves all their additions are charged by what is formed of them
 (``SumCharge``). The new terms inherit from the term with the sum which alternatives they need and which take them out.
 

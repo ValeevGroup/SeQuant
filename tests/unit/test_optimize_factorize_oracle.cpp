@@ -331,18 +331,22 @@ void check_values(const std::vector<ResultExpr> &expected,
   }
 }
 
-/// the global optimization of @p input that starts from factorize() too comes
-/// as close to @p best. Its direct search alone does not yet on all of these
+/// the global optimization of @p input comes close to @p best by its own
+/// search, and closer if it starts from factorize() too
 void check_global(const std::vector<ResultExpr> &input, double best) {
-  OptimizeOptions options = oracle_options();
-  options.reorder = ReorderSum::NoReorder;
-  options.global = opt::GlobalOptimizationOptions{};
-  options.global->fuse = true;
-  options.global->factorize_start = true;
-  const std::vector<ResultExpr> output =
-      optimize_result(input, options).results;
-  check_values(input, output);
-  CHECK(opt::detail::factorized_cost(output, oracle_options()) <= best * 1.005);
+  for (const bool both : {false, true}) {
+    CAPTURE(both);
+    OptimizeOptions options = oracle_options();
+    options.reorder = ReorderSum::NoReorder;
+    options.global = opt::GlobalOptimizationOptions{};
+    options.global->fuse = true;
+    options.global->factorize_start = both;
+    const std::vector<ResultExpr> output =
+        optimize_result(input, options).results;
+    check_values(input, output);
+    CHECK(opt::detail::factorized_cost(output, oracle_options()) <=
+          best * (both ? 1.005 : 1.05));
+  }
 }
 
 }  // namespace
