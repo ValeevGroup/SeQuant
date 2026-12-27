@@ -2337,10 +2337,12 @@ TEST_CASE("eval_sum_in_place_shared_operand_ta", "[eval]") {
   }
 }
 
-TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]") {
+TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
+                   TA::TSpArrayD, TA::TArrayD, TA::TSpArrayZ) {
   using namespace sequant;
-  using TArrayD = TA::TSpArrayD;
+  using TArrayD = TestType;
   using ResultD = ResultTensorTA<TArrayD>;
+  using numeric_type = typename TArrayD::numeric_type;
   auto& world = TA::get_default_world();
   auto annot3 = [](std::string l, std::string r, std::string c) {
     return std::array<std::any, 3>{std::move(l), std::move(r), std::move(c)};
@@ -2352,8 +2354,10 @@ TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]") {
                         std::string const& result_annot) {
     auto const annot = annot3(t_annot, delta_annot, result_annot);
     return equal_tarrays(
-        t->prod_with_kronecker(*delta, annot, DeNest::False)->get<TArrayD>(),
-        t->prod(*delta, annot, DeNest::False)->get<TArrayD>(), result_annot);
+        t->prod_with_kronecker(*delta, annot, DeNest::False)
+            ->template get<TArrayD>(),
+        t->prod(*delta, annot, DeNest::False)->template get<TArrayD>(),
+        result_annot);
   };
 
   // T(a,b,u), u over the elements [3, 9)
@@ -2365,8 +2369,9 @@ TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]") {
   world.gop.fence();
   auto const rT = eval_result<ResultD>(T);
   // a view of T: scaled, its modes relabelled
-  auto const view = rT->prod(*eval_result<ResultScalar<double>>(2.),
-                             annot3("a,b,u", "", "b,u,a"), DeNest::False);
+  auto const view =
+      rT->prod(*eval_result<ResultScalar<numeric_type>>(numeric_type(2)),
+               annot3("a,b,u", "", "b,u,a"), DeNest::False);
   REQUIRE(view->is_buffer_alias());
 
   SECTION("a contraction over one mode moves the elements") {
@@ -2375,20 +2380,21 @@ TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]") {
     for (auto const& tr_p : {TA::TiledRange1{0, 5, 12}, TA::TiledRange1{4, 7},
                              TA::TiledRange1{7, 10, 13}}) {
       ResultPtr const delta =
-          eval_result<ResultD>(TA::diagonal_array<TArrayD, double>(
+          eval_result<ResultD>(TA::diagonal_array<TArrayD, numeric_type>(
               world, TA::TiledRange{tr_u, tr_p}));
       REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
       REQUIRE(same(rT, delta, "a,b,u", "u,p", "p,a,b"));
       REQUIRE(same(view, delta, "b,u,a", "u,p", "p,a,b"));
       auto const moved = rT->prod_with_kronecker(
           *delta, annot3("a,b,u", "u,p", "a,b,p"), DeNest::False);
-      REQUIRE(moved->get<TArrayD>().trange().dim(2) == tr_p);
+      REQUIRE(moved->template get<TArrayD>().trange().dim(2) == tr_p);
     }
   }
 
   SECTION("any other product is an ordinary one") {
-    ResultPtr const delta = eval_result<ResultD>(
-        TA::diagonal_array<TArrayD, double>(world, TA::TiledRange{tr_u, tr_u}));
+    ResultPtr const delta =
+        eval_result<ResultD>(TA::diagonal_array<TArrayD, numeric_type>(
+            world, TA::TiledRange{tr_u, tr_u}));
     // a contraction over both modes of the delta
     TArrayD G(world, TA::TiledRange{TA::TiledRange1{0, 3, 5}, tr_u, tr_u});
     G.fill_random();
@@ -2397,15 +2403,20 @@ TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]") {
     REQUIRE(same(rG, delta, "a,u,v", "u,v", "a"));
     REQUIRE(same(rG, delta, "a,u,v", "v,u", "a"));
     auto const annot = annot3("u,v", "u,v", "");
-    REQUIRE(delta->prod_with_kronecker(*delta, annot, DeNest::False)
-                ->get<double>() ==
-            Catch::Approx(
-                delta->prod(*delta, annot, DeNest::False)->get<double>()));
+    REQUIRE(std::abs(delta->prod_with_kronecker(*delta, annot, DeNest::False)
+                         ->template get<numeric_type>() -
+                     delta->prod(*delta, annot, DeNest::False)
+                         ->template get<numeric_type>()) < 1e-12);
+    // a delta with a factor is not one
+    auto const scaled =
+        delta->prod(*eval_result<ResultScalar<numeric_type>>(numeric_type(3)),
+                    annot3("u,v", "", "u,v"), DeNest::False);
+    REQUIRE(same(rT, scaled, "a,b,u", "u,v", "a,b,v"));
     // the mode of the tensor stays in the result
     REQUIRE(same(rT, delta, "a,b,u", "u,v", "a,b,u,v"));
     // two deltas contracted over one mode: either is a tensor to the other
     ResultPtr const wider =
-        eval_result<ResultD>(TA::diagonal_array<TArrayD, double>(
+        eval_result<ResultD>(TA::diagonal_array<TArrayD, numeric_type>(
             world, TA::TiledRange{tr_u, TA::TiledRange1{0, 5, 12}}));
     REQUIRE(same(delta, wider, "v,u", "u,p", "v,p"));
     REQUIRE(same(wider, delta, "u,p", "v,u", "v,p"));
@@ -2482,11 +2493,36 @@ TEST_CASE("eval_kronecker_delta_ta", "[eval][ta]") {
   // tensor is, which an ordinary product would reject, does as well
   retiled_deltas = true;
   n_deltas = 0;
-  REQUIRE(
-      equal_tarrays(eval(make_kronecker(p, a) * t, "p_1,i_1"), moved, "p,i"));
-  REQUIRE(
-      equal_tarrays(eval(t * make_kronecker(p, a), "p_1,i_1"), moved, "p,i"));
-  REQUIRE(n_deltas == 2);
+  // the delta is the left factor of one product and the right one of the
+  // other
+  std::size_t n_left = 0;
+  for (auto const& product :
+       {make_kronecker(p, a) * t, t * make_kronecker(p, a)}) {
+    auto const node = eval_node(product);
+    REQUIRE(node->op_type() == EvalOp::Product);
+    if (node.left()->is_tensor() &&
+        node.left()->as_tensor().label() == reserved::kronecker_label())
+      ++n_left;
+    REQUIRE(equal_tarrays(
+        evaluate(node, std::string("p_1,i_1"), yield)->get<TArrayD>(), moved,
+        "p,i"));
+    // the same through the ordered executor
+    BatchPolicy policy;
+    policy.scheduler = BatchScheduler::ordered;
+    auto cache = CacheManager<std::remove_cvref_t<decltype(node)>>::empty();
+    auto const aops = make_ta_array_ops<TArrayD>(
+        {{std::wstring(i.space().base_key()), range_of(i)},
+         {std::wstring(a.space().base_key()), range_of(a)},
+         {std::wstring(p.space().base_key()), range_of(p)}},
+        world);
+    cache.set_array_ops(&aops);
+    auto const ordered = evaluate_each(std::vector{node}, policy, yield, cache);
+    REQUIRE(ordered.size() == 1);
+    REQUIRE(equal_tarrays(ordered[0]->get<TArrayD>(), moved,
+                          node->annot() == "p_1,i_1" ? "p,i" : "i,p", "p,i"));
+  }
+  REQUIRE(n_left == 1);
+  REQUIRE(n_deltas == 4);
   retiled_deltas = false;
 
   // the unoccupied block of a tensor over p
