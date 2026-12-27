@@ -2182,6 +2182,15 @@ TEST_CASE("sum factors are placed in the slots that their contraction needs",
     simplify(difference);
     CHECK(difference == ex<Constant>(0));
   }
+  // a sum led by a bare symmetric tensor must be written the right way round,
+  // or the export takes its sides from it
+  const std::vector<ResultExpr> bare{deserialize<ResultExpr>(
+      L"R{u1;u2;i1} = Y{u1;u3}:N-N-S (DF{u2;u3;i1}:N-S-S"
+      L" + G{u2;a1;i1}:N-S-S D{a1;u3}:N-S-S)")};
+  opts.global->fuse = true;
+  const auto exported = optimize_result(bare, opts);
+  CHECK_NOTHROW(binarize(exported.results.front()));
+
   CHECK_NOTHROW(optimize_result(results.front(), global_options()));
   opts.global.reset();
   CHECK_NOTHROW(optimize_result(results, opts));

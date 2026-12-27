@@ -82,23 +82,27 @@ ExprPtr leading_with_sides(const ExprPtr& sum, const SlotSides& sides) {
   } else {
     // transpose the bra-ket symmetric tensors that are the wrong way round
     ExprPtr first = summands.front()->clone();
-    first->visit(
-        [&sides](ExprPtr& atom) {
-          if (!atom->is<Tensor>()) return;
-          const Tensor& t = atom->as<Tensor>();
-          if (t.braket_symmetry() != BraKetSymmetry::Symm) return;
-          const auto wrong = [&sides](const auto& slots, bool is_bra) {
-            return std::ranges::any_of(slots, [&](const Index& i) {
-              const auto it = i.nonnull() ? sides.find(i) : sides.end();
-              return it != sides.end() && it->second != is_bra;
-            });
-          };
-          if (wrong(t.bra(), true) || wrong(t.ket(), false))
-            atom = ex<Tensor>(std::wstring(t.label()), bra(t.ket()),
-                              ket(t.bra()), aux(t.aux()), t.symmetry(),
-                              t.braket_symmetry(), t.column_symmetry());
-        },
-        /*atoms_only=*/true);
+    const auto transpose = [&sides](ExprPtr& atom) {
+      if (!atom->is<Tensor>()) return;
+      const Tensor& t = atom->as<Tensor>();
+      if (t.braket_symmetry() != BraKetSymmetry::Symm) return;
+      // dummies count too: the sides of an intermediate come from its operands
+      const auto wrong = [&sides](const auto& slots, bool is_bra) {
+        return std::ranges::any_of(slots, [&](const Index& i) {
+          const auto it = i.nonnull() ? sides.find(i) : sides.end();
+          return it != sides.end() && it->second != is_bra;
+        });
+      };
+      if (wrong(t.bra(), true) || wrong(t.ket(), false))
+        atom = ex<Tensor>(std::wstring(t.label()), bra(t.ket()), ket(t.bra()),
+                          aux(t.aux()), t.symmetry(), t.braket_symmetry(),
+                          t.column_symmetry());
+    };
+    // visit() leaves out the expression itself
+    if (first->is<Tensor>())
+      transpose(first);
+    else
+      first->visit(transpose, /*atoms_only=*/true);
     summands.front() = std::move(first);
   }
   return ex<Sum>(summands);
@@ -115,7 +119,8 @@ ExprPtr on_sides(const Tensor& t, const SlotSides& sides) {
     for (const Index& i : slots) {
       const auto it = i.nonnull() ? sides.find(i) : sides.end();
       const bool to_bra = it == sides.end() ? is_bra : it->second;
-      if (to_bra != is_bra) moved += L"_" + std::to_wstring(position);
+      // not '_', which distinct_label() uses
+      if (to_bra != is_bra) moved += L"~" + std::to_wstring(position);
       (to_bra ? bra_ : ket_).push_back(i);
       ++position;
     }
