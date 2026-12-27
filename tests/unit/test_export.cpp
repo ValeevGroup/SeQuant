@@ -1043,6 +1043,14 @@ TEST_CASE("export-untagged-space-names-itf", "[export]") {
                     generator, ctx);
   REQUIRE_THAT(generator.get_generated_code(),
                ContainsSubstring("tensor: IX2:ec"));
+
+  // an input of that name keeps it, the intermediate gives way
+  export_expression(to_export_tree(deserialize<ResultExpr>(
+                        L"R{a_1;i_1} = (f{a_1;a_2} t{a_2;i_1}) v{;;x_1} + "
+                        L"I{a_1;i_1;x_1} w{;;x_1}")),
+                    generator, ctx);
+  REQUIRE_THAT(generator.get_generated_code(),
+               ContainsSubstring("tensor: IX2:ec"));
 }
 
 TEST_CASE("export-inline-sums-itf", "[export]") {

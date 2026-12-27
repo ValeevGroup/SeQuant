@@ -383,13 +383,24 @@ class ItfGenerator : public Generator<Context> {
     append_line();
   }
 
-  void declare(const Tensor &tensor, UsageSet usage,
-               const Context &ctx) override {
+  void declare(const Tensor &tensor, UsageSet usage, const Context &) override {
+    // written once all are known, as which of them keep their names depends on
+    // all of them
+    m_declarations.emplace_back(tensor, usage);
+  }
+
+  /// @returns whether ITF finds the tensor under its label
+  static bool named_by_label(const Tensor &tensor, UsageSet usage,
+                             const Context &ctx) {
+    return !ctx.import_name(tensor).has_value() &&
+           (usage == Usage::Terminal || usage == Usage::Result);
+  }
+
+  void write_declaration(const Tensor &tensor, UsageSet usage,
+                         const Context &ctx) {
     std::optional<std::string> import_name = ctx.import_name(tensor);
     bool needs_import = import_name.has_value() || usage == Usage::Terminal ||
                         usage == Usage::Result;
-
-    keep_name_unique(tensor, needs_import && !import_name.has_value(), ctx);
 
     append("tensor: " + represent(tensor, ctx) + ", ");
 
@@ -424,13 +435,13 @@ class ItfGenerator : public Generator<Context> {
   /// ITF tells tensors apart by name, which leaves out indices of spaces with
   /// an empty tag (and what else two tensor blocks with equal tags differ in).
   /// A block that would be named like one declared before gets another label
-  void keep_name_unique(const Tensor &tensor, bool named_by_label,
+  void keep_name_unique(const Tensor &tensor, UsageSet usage,
                         const Context &ctx) {
     const std::string name = get_name(tensor, ctx);
     auto [it, inserted] = m_declared_names.try_emplace(name, tensor);
     if (inserted || TensorBlockEqualComparator{}(it->second, tensor)) return;
 
-    if (named_by_label) {
+    if (named_by_label(tensor, usage, ctx)) {
       throw Exception("ITF can't tell apart two inputs or results named '" +
                       name + "'");
     }
@@ -482,7 +493,20 @@ class ItfGenerator : public Generator<Context> {
     }
   }
 
-  void all_tensors_declared(std::size_t amount, const Context &) override {
+  void all_tensors_declared(std::size_t amount, const Context &ctx) override {
+    // those found under their label come first, the others give way
+    for (const bool by_label : {true, false}) {
+      for (const auto &[tensor, usage] : m_declarations) {
+        if (named_by_label(tensor, usage, ctx) == by_label) {
+          keep_name_unique(tensor, usage, ctx);
+        }
+      }
+    }
+    for (const auto &[tensor, usage] : m_declarations) {
+      write_declaration(tensor, usage, ctx);
+    }
+    m_declarations.clear();
+
     if (amount > 0) {
       append_line();
     }
@@ -585,6 +609,7 @@ class ItfGenerator : public Generator<Context> {
     m_generated.clear();
     m_declared_names.clear();
     m_label_suffixes.clear();
+    m_declarations.clear();
   }
 
   void end_export(const Context &) override {
@@ -600,6 +625,7 @@ class ItfGenerator : public Generator<Context> {
   /// the tensor block declared under a name and, for those that would have
   /// shared one, what is appended to their label
   std::map<std::string, Tensor> m_declared_names;
+  std::vector<std::pair<Tensor, UsageSet>> m_declarations;
   std::map<Tensor, std::string, TensorBlockLessThanComparator> m_label_suffixes;
   std::size_t m_indent_level = 0;
   // Batching over contracted indices: the first tensor touched by an expression
