@@ -440,11 +440,21 @@ void SearchState::rollback(const Checkpoint& start) {
 }
 
 bool SearchState::alternative_move(std::size_t a) {
-  const bool give_up = selected(a);
-  std::vector<std::size_t> flips{a};
-  if (!give_up)
+  return alternatives_move({a});
+}
+
+bool SearchState::alternatives_move(const std::vector<std::size_t>& as) {
+  // a single one that is selected is given up
+  const bool give_up = as.size() == 1 && selected(as.front());
+  std::vector<std::size_t> flips;
+  for (std::size_t a : as) {
+    if (!give_up && selected(a)) continue;
+    flips.push_back(a);
+    if (give_up) continue;
     for (std::size_t other : s_.alternatives[a].conflicts)
       if (selected(other)) flips.push_back(other);
+  }
+  sort_unique(flips);
   std::vector<std::size_t> affected;
   std::vector<std::pair<std::size_t, std::size_t>> charges;
   for (std::size_t f : flips) {
@@ -520,6 +530,7 @@ std::size_t SearchState::factor_moves(bool all) {
         kept += factor_inner_sums(s_.nodes[root].children[k],
                                   s_.root_externals[r], all);
   }
+  if (all) kept += joint_factor_moves();
   return kept;
 }
 
@@ -576,6 +587,145 @@ std::size_t SearchState::factor_inner_sums(std::size_t n,
     kept += factor_moves(sum, externals, {}, owner, all, around);
     for (std::size_t k = 0; k < s_.nodes[sum].children.size(); ++k)
       kept += factor_inner_sums(s_.nodes[sum].children[k], around, all);
+  }
+  return kept;
+}
+
+namespace {
+
+/// What a proposal takes out, coarsely: only for grouping proposals that are
+/// then priced, hence two different factors may have the same
+std::vector<std::wstring> factor_kinds(const ExprPtr& replacement) {
+  std::vector<std::wstring> kinds;
+  if (!replacement->is<Product>()) return kinds;
+  for (const ExprPtr& f : replacement->as<Product>().factors()) {
+    if (!f->is<Tensor>()) continue;
+    const Tensor& t = f->as<Tensor>();
+    std::wstring kind(t.label());
+    for (const Index& i : t.const_braketaux()) {
+      kind += L' ';
+      if (i.nonnull()) kind += i.space().base_key();
+    }
+    kinds.push_back(std::move(kind));
+  }
+  sort_unique(kinds);
+  return kinds;
+}
+
+}  // namespace
+
+std::size_t SearchState::joint_factor_moves() {
+  // an alternative that a sum has already, or one that is proposed for it
+  struct Candidate {
+    Discovery found;
+    std::size_t id = Alternative::npos;
+  };
+  std::vector<Candidate> candidates;
+  // what a candidate takes out, and a value that the summands it replaces
+  // compute (0 for any): the users of a value are a group of their own
+  std::map<std::pair<Key, std::wstring>, std::vector<std::size_t>> groups;
+  const auto offer = [&](const SumSite& site, const ExprPtr& replacement,
+                         Candidate candidate) {
+    const SumAlternative& a = candidate.found.alternative;
+    std::vector<Key> values{0};
+    for (std::size_t k : a.summands) {
+      const Node& node = s_.nodes[s_.nodes[site.sum].children[k]];
+      if (node.kind != Node::Kind::Term) continue;
+      for (const SubnetPool::Entry& e : s_.terms[node.term].nodes)
+        values.push_back(e.sid);
+    }
+    sort_unique(values);
+    for (const std::wstring& kind : factor_kinds(replacement))
+      for (const Key& value : values)
+        groups[{value, kind}].push_back(candidates.size());
+    candidates.push_back(std::move(candidate));
+  };
+  for (const SumSite& site : sum_sites()) {
+    for (std::size_t c : s_.nodes[site.sum].children) {
+      if (s_.nodes[c].kind != Node::Kind::Term) continue;
+      const std::size_t a = s_.terms[s_.nodes[c].term].replaces;
+      if (a == Alternative::npos || selected(a)) continue;
+      Candidate existing;
+      existing.id = a;
+      existing.found.sum = site.sum;
+      existing.found.owner = site.owner;
+      existing.found.alternative.summands = s_.alternatives[a].summands;
+      offer(site, s_.alternatives[a].expr, std::move(existing));
+    }
+    for (SumAlternative& proposal :
+         factor_proposals(s_, opts_, site.sum, site.externals, site.symmetrizer,
+                          nullptr, site.reserved)) {
+      const ExprPtr replacement = proposal.replacement;
+      offer(site, replacement,
+            {.found = {.sum = site.sum,
+                       .owner = site.owner,
+                       .externals = site.externals,
+                       .alternative = std::move(proposal)}});
+    }
+  }
+
+  // many values have the same users
+  std::set<std::vector<std::size_t>> seen;
+  std::vector<std::vector<const Candidate*>> order;
+  for (const auto& [key, members] : groups) {
+    if (members.size() < 2 || !seen.insert(members).second) continue;
+    auto& group = order.emplace_back();
+    for (std::size_t p : members) group.push_back(&candidates[p]);
+  }
+  if (acceptor_.explore()) acceptor_.shuffle(order);
+  std::size_t kept = 0;
+  for (std::vector<const Candidate*>& group : order) {
+    if (acceptor_.explore()) acceptor_.shuffle(group);
+    // those that replace the most first, and no two of them the same summand,
+    // nor two sum factors of one term, whose dummy indices could clash
+    else
+      std::ranges::stable_sort(group, std::greater{}, [](const Candidate* c) {
+        return c->found.alternative.summands.size();
+      });
+    std::map<std::size_t, std::set<std::size_t>> taken;  // sum -> summands
+    std::map<std::size_t, std::size_t> sum_of_owner;
+    std::vector<const Candidate*> chosen;
+    for (const Candidate* p : group) {
+      const Discovery& d = p->found;
+      if (d.owner != Alternative::npos &&
+          sum_of_owner.try_emplace(d.owner, d.sum).first->second != d.sum)
+        continue;
+      std::set<std::size_t>& of_sum = taken[d.sum];
+      if (std::ranges::any_of(d.alternative.summands, [&of_sum](std::size_t k) {
+            return of_sum.contains(k);
+          }))
+        continue;
+      of_sum.insert(d.alternative.summands.begin(),
+                    d.alternative.summands.end());
+      chosen.push_back(p);
+    }
+    // one alone has been tried already
+    if (chosen.size() < 2) continue;
+    const Checkpoint start = checkpoint();
+    // an earlier group may have been kept, with its alternatives and their
+    // dummy indices
+    std::unordered_map<std::size_t, IndexSet> reserved;
+    for (SumSite& site : sum_sites(/*inactive=*/true))
+      reserved.emplace(site.sum, std::move(site.reserved));
+    std::vector<std::size_t> as;
+    for (const Candidate* c : chosen) {
+      const std::size_t a = c->id != Alternative::npos
+                                ? c->id
+                                : adopt(c->found, reserved.at(c->found.sum));
+      if (selected(a)) continue;
+      if (std::ranges::none_of(as, [this, a](std::size_t b) {
+            const auto& conflicts = s_.alternatives[a].conflicts;
+            return std::ranges::find(conflicts, b) != conflicts.end();
+          }))
+        as.push_back(a);
+    }
+    if (as.size() > 1 && alternatives_move(as)) {
+      commit(start);
+      kept += as.size();
+      if (acceptor_.annealing()) save_if_best();
+    } else {
+      rollback(start);
+    }
   }
   return kept;
 }
@@ -646,6 +796,11 @@ std::size_t SearchState::adopt(const Discovery& found) {
   // the term with the sum need not be active here
   for (const SumSite& site : sum_sites(/*inactive=*/true))
     if (site.sum == found.sum) reserved = site.reserved;
+  return adopt(found, reserved);
+}
+
+std::size_t SearchState::adopt(const Discovery& found,
+                               const IndexSet& reserved) {
   SumAlternative alternative = found.alternative;
   if (ExprPtr renamed =
           without_clashes(alternative.replacement, found.externals, reserved))

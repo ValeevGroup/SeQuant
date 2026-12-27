@@ -1955,3 +1955,48 @@ TEST_CASE("factor moves reach the sums of a single product",
   simplify(difference);
   CHECK(difference == ex<Constant>(0));
 }
+
+TEST_CASE("probe_gap", "[probe]") {
+  using namespace sequant;
+  OptimizeOptions opts = global_options();
+  opts.global->fuse = true;
+  opts.idx_to_extent = [](const Index& i) -> std::size_t {
+    if (i.space().base_key() == L"i") return 80;
+    return i.label().ends_with(L"9") ? 2400 : 800;
+  };
+  std::vector<ExprPtr> roots{
+      deserialize(L"t{a2,a3;i2,i3} (B{i3;i1;a9} B{a1;a4;a9} + B{a1;a4;a9} "
+                  L"(B{i3;a5;a9} t{a5;i1}))"
+                  L" + t{a2,a4;i4,i1} (B{i4;i2;a9} B{a1;a3;a9} + B{a1;a3;a9} "
+                  L"(B{i4;a5;a9} t{a5;i2}))")};
+  const auto report = optimize_jointly(roots, opts);
+  WARN(toUtf8(serialize(roots.front())) << "  moves " << report.n_fusion_moves);
+}
+
+TEST_CASE("sums that share a value are factored together",
+          "[optimize][global]") {
+  using namespace sequant;
+  // B{i;i} B{a;a} is computed once for both sums, hence factoring one of them
+  // alone saves nothing
+  const ExprPtr input = deserialize(
+      L"t{a2,a3;i2,i3} (B{i3;i1;a9} B{a1;a4;a9}"
+      L" + B{a1;a4;a9} (B{i3;a5;a9} t{a5;i1}))"
+      L" + t{a2,a4;i4,i1} (B{i4;i2;a9} B{a1;a3;a9}"
+      L" + B{a1;a3;a9} (B{i4;a5;a9} t{a5;i2}))");
+  OptimizeOptions opts = global_options();
+  opts.global->fuse = true;
+  opts.idx_to_extent = [](const Index& i) -> std::size_t {
+    if (i.space().base_key() == L"i") return 80;
+    return i.label().ends_with(L"9") ? 2400 : 800;
+  };
+  std::vector<ExprPtr> roots{input->clone()};
+  const auto report = optimize_jointly(roots, opts);
+  CAPTURE(toUtf8(serialize(roots.front())));
+  CHECK(report.n_fusion_moves >= 2);
+
+  ExprPtr difference = roots.front()->clone() - input->clone();
+  expand(difference);
+  rapid_simplify(difference);
+  simplify(difference);
+  CHECK(difference == ex<Constant>(0));
+}

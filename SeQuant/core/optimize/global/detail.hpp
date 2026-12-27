@@ -413,6 +413,9 @@ class SearchState {
   /// gives it up, and keeps that if the acceptor() does. \returns whether the
   /// move was kept
   bool alternative_move(std::size_t a);
+  /// alternative_move() for all of \p as at once, which only their joint effect
+  /// is judged by. They must not conflict with each other
+  bool alternatives_move(const std::vector<std::size_t>& as);
 
   /// Factor moves, if the options ask for them: adds what factor_proposals()
   /// offers for every sum, of the roots and inside terms, one after the other,
@@ -421,6 +424,10 @@ class SearchState {
   /// is set (see GlobalOptimizationOptions::factored_first). Where the
   /// acceptor() explores, all are tried, in a random order
   std::size_t factor_moves(bool all);
+  /// Takes the same factor in several sums at once: what is shared between
+  /// them may only pay off to give up once all its users have. \returns the
+  /// number of alternatives that are kept
+  std::size_t joint_factor_moves();
   /// \returns a factor proposal for a sum picked at random, as the sums are
   /// now, or nothing. With probability \p bias it is picked among those that
   /// build on something factored, if there are any
@@ -428,6 +435,8 @@ class SearchState {
   /// Adds what discover() found, unless it is there already. \returns the
   /// alternative
   std::size_t adopt(const Discovery& found);
+  /// adopt() with the indices in use around the sum of \p found at hand
+  std::size_t adopt(const Discovery& found, const IndexSet& reserved);
   /// factor_moves() for one sum
   std::size_t factor_moves(std::size_t sum, const IndexSet& externals,
                            const ExprPtr& symmetrizer, std::size_t owner,
