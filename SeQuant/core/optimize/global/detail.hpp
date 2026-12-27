@@ -234,6 +234,31 @@ cost_t charge_sums(const Structure& s,
 /// Rebuilds the expression of node \p n from the (optimized) terms
 ExprPtr rebuild(const Structure& s, std::size_t n);
 
+/// Decides which moves are kept, see opt::Acceptance. Moves are only annealed
+/// between heat() and cool()
+class Acceptor {
+ public:
+  explicit Acceptor(const opt::Acceptance& acceptance)
+      : annealing_(std::get_if<Annealing>(&acceptance)) {}
+
+  void seed(std::uint64_t seed) { rng_.seed(seed); }
+  bool annealing() const { return annealing_ != nullptr; }
+  /// The number of sweeps that are hot; 0 without annealing
+  std::size_t hot_sweeps() const { return annealing_ ? annealing_->sweeps : 0; }
+  /// Sets the temperature to that of sweep \p sweep
+  void heat(std::size_t sweep);
+  void cool() { temperature_ = 0; }
+  bool hot() const { return temperature_ > 0; }
+  /// Whether a move that changes the total cost from \p before to \p after is
+  /// kept
+  bool keep(const cost_t& before, const cost_t& after);
+
+ private:
+  const Annealing* annealing_;
+  double temperature_ = 0;
+  std::mt19937_64 rng_;
+};
+
 /// \brief The factorizations of the terms and what they cost together.
 ///
 /// Keeps track of which term pays for which node, such that total() is the
@@ -246,6 +271,7 @@ class SearchState {
   Structure& structure() { return s_; }
   GlobalOptimizationReport& report() { return report_; }
   SubnetPool& pool() { return pool_; }
+  Acceptor& acceptor() { return acceptor_; }
   const RooflineParams& roofline() const { return cost_.roofline; }
   bool share() const { return share_; }
   cost_t total() const { return total_ + sums_; }
@@ -312,8 +338,8 @@ class SearchState {
     return s_.terms[s_.alternatives[a].replacement].active;
   }
   /// Selects the alternative \p a (giving up those in conflict with it), or
-  /// gives it up, and keeps that only if the total cost decreases. \returns
-  /// whether the move was kept
+  /// gives it up, and keeps that if the acceptor() does. \returns whether the
+  /// move was kept
   bool alternative_move(std::size_t a);
 
   /// Adds an alternative to the sum of the root node \p root, see
@@ -341,8 +367,10 @@ class SearchState {
   /// rollback() would not undo it
   void save_as_best();
   void save_if_best() {
-    if (total() < best_total_) save_as_best();
+    if (!has_best_ || total() < best_total_) save_as_best();
   }
+  /// Makes the next save_if_best() remember its state, whatever it costs
+  void forget_best() { has_best_ = false; }
   /// Sets the terms to the best state (without restoring the ownership).
   /// Those of alternatives added since are not part of it
   void restore_best();
@@ -412,6 +440,7 @@ class SearchState {
   const bool share_;
 
   SubnetPool pool_;
+  Acceptor acceptor_;
   // Total cost and the cost-bearing nodes the terms pay for. pool_.available
   // is always the set of the keys with a non-zero count.
   std::unordered_map<Key, Usage> usage_;
@@ -447,6 +476,7 @@ class SearchState {
   std::size_t n_checkpoints_ = 0;
 
   cost_t best_total_ = 0;
+  bool has_best_ = false;
   std::vector<Term> best_terms_;
   // the terms in which best_terms_ may differ from the current ones, such that
   // remembering a better state does not copy them all
@@ -457,9 +487,8 @@ class SearchState {
 /// Stage 2 by progressive freezing
 void progressive_freeze(SearchState& state, const ProgressiveFreeze& method);
 
-/// Stage 2 by coordinate descent; \p rng is only used for annealing
-void coordinate_descent(SearchState& state, const CoordinateDescent& method,
-                        std::mt19937_64& rng);
+/// Stage 2 by coordinate descent
+void coordinate_descent(SearchState& state, const CoordinateDescent& method);
 
 /// Genetic algorithm, started from the current state of the terms, which it
 /// sets to the best state found. \returns the cost of that state

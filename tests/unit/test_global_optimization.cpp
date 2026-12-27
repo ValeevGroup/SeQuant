@@ -236,7 +236,7 @@ bool has_sum_of(const sequant::ExprPtr& expr, std::wstring_view label) {
 const std::vector<sequant::opt::GlobalMethod>& fusion_methods() {
   using namespace sequant::opt;
   static const std::vector<GlobalMethod> methods{
-      CoordinateDescent{}, CoordinateDescent{.temperature = 10.0, .seed = 1},
+      CoordinateDescent{}, CoordinateDescent{.monotone = true},
       ProgressiveFreeze{}, Genetic{.seed = 1}};
   return methods;
 }
@@ -499,34 +499,69 @@ TEST_CASE("block moves of subnetworks that no term computes",
 TEST_CASE("simulated annealing", "[optimize][global]") {
   using namespace sequant;
 
-  const auto run = [](std::optional<std::uint64_t> seed) {
+  const std::vector<opt::GlobalMethod> methods{
+      opt::CoordinateDescent{}, opt::ProgressiveFreeze{},
+      opt::Genetic{.generations = 2, .seed = 5}};
+  const auto run = [](const opt::GlobalMethod& method,
+                      std::optional<std::uint64_t> seed) {
     std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
                                deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
                                deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
     OptimizeOptions opts = global_options();
-    opts.global->method =
-        opt::CoordinateDescent{.temperature = 10.0, .seed = seed};
+    opts.global->method = method;
+    opts.global->fuse = true;
+    opts.global->acceptance = opt::Annealing{.temperature = 50, .seed = seed};
     return optimize_jointly(roots, opts);
   };
 
-  const auto first = run(7);
-  const auto second = run(7);
-  REQUIRE(first.seed == 7);
-  REQUIRE(first.cost_global == second.cost_global);
-  REQUIRE(first.cost_global <= first.cost_standalone);
-  OptimizeOptions bad = global_options();
-  opt::CoordinateDescent cold;
-  cold.temperature = 0.0;
-  bad.global->method = cold;
-  std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};
-  REQUIRE_THROWS_AS(optimize_jointly(roots, bad), sequant::Exception);
-  opt::CoordinateDescent heating;
-  heating.temperature = 10.0;
-  heating.cooling = 1.5;
-  bad.global->method = heating;
-  REQUIRE_THROWS_AS(optimize_jointly(roots, bad), sequant::Exception);
+  for (const opt::GlobalMethod& method : methods) {
+    const auto first = run(method, 7);
+    const auto second = run(method, 7);
+    REQUIRE(first.cost_global == second.cost_global);
+    REQUIRE(first.cost_global <= first.cost_standalone);
+  }
+  REQUIRE(run(methods[0], 7).seed == 7);
+  // the seed of the method is reported before that of the annealing
+  REQUIRE(run(methods[2], 7).seed == 5);
   // without a seed a random one is drawn (and reported)
-  REQUIRE(run(std::nullopt).seed != 0);
+  REQUIRE(run(methods[0], std::nullopt).seed != 0);
+  // 0 is a seed like any other
+  REQUIRE(run(opt::Genetic{.generations = 2, .seed = 0}, std::nullopt).seed ==
+          0);
+
+  // the moves after freezing can only go up here (the tiny temperature accepts
+  // little, the huge one anything), which must not lose the frozen state
+  const auto freeze = [](const opt::Acceptance& acceptance) {
+    std::vector<ExprPtr> roots{
+        deserialize(L"X{i1;a1} Y{a1;a2} Z{a2;i2}"),
+        deserialize(L"X{i1;a1} Y{a1;a2} W{a2;a3}"),
+        deserialize(L"A{a1;a2} D{a2;a3} F{a3;i1} + A{a1;a2} D{a2;a3} E{a3;i1}"
+                    " + A{a1;i2} C{i2;a3} E{a3;i1} + B{a1;a2} D{a2;i3} "
+                    "F{i3;i1}"),
+        deserialize(L"A{a1;i2} D{i2;a3} E{a3;i1} + B{a1;a2} C{a2;a3} E{a3;i1}"
+                    " + B{a1;i2} C{i2;a3} F{a3;i1} + A{a1;a2} D{a2;a3} "
+                    "E{a3;i1}")};
+    OptimizeOptions opts = global_options();
+    opts.idx_to_extent = [](const Index& idx) {
+      return idx.space().base_key() == L"i" ? std::size_t{10} : std::size_t{50};
+    };
+    opts.global->method = opt::ProgressiveFreeze{};
+    opts.global->fuse = true;
+    opts.global->acceptance = acceptance;
+    return optimize_jointly(roots, opts).cost_global;
+  };
+  const auto strict = freeze(opt::StrictAcceptance{});
+  for (std::uint64_t seed : {1, 2, 3}) {
+    REQUIRE(freeze(opt::Annealing{
+                .temperature = 1000, .sweeps = 2, .seed = seed}) <= strict);
+  }
+
+  std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};
+  OptimizeOptions bad = global_options();
+  bad.global->acceptance = opt::Annealing{.temperature = 0};
+  REQUIRE_THROWS_AS(optimize_jointly(roots, bad), sequant::Exception);
+  bad.global->acceptance = opt::Annealing{.cooling = 1.5};
+  REQUIRE_THROWS_AS(optimize_jointly(roots, bad), sequant::Exception);
 }
 
 TEST_CASE("genetic algorithm", "[optimize][global]") {

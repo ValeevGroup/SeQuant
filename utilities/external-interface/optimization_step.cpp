@@ -319,6 +319,54 @@ void OptimizationStep::set_factorize_options(const nlohmann::json &options) {
   factorize_ = std::move(settings);
 }
 
+namespace {
+
+/// The value of the option 'acceptance' of \p name
+opt::Acceptance parse_acceptance(const nlohmann::json &value,
+                                 const std::string &name) {
+  std::string criterion;
+  nlohmann::json options = nlohmann::json::object();
+  if (value.is_string()) {
+    criterion = value.get<std::string>();
+  } else if (value.is_object() && value.contains("name") &&
+             value.at("name").is_string()) {
+    criterion = value.at("name").get<std::string>();
+    options = value;
+    options.erase("name");
+  } else {
+    throw Exception("Value for option 'acceptance' for " + name +
+                    " must be a string or an object with a string 'name'");
+  }
+
+  if (criterion == "strict" && options.empty()) return opt::StrictAcceptance{};
+  if (criterion != "annealing") {
+    throw Exception("Unknown acceptance criterion or option for " + name +
+                    ": '" + criterion + "'");
+  }
+  opt::Annealing annealing;
+  for (const auto &[key, v] : options.items()) {
+    const std::string what = "Option '" + key + "' of annealing for " + name;
+    if (key == "temperature" || key == "cooling") {
+      if (!v.is_number() || !(v.get<double>() > 0))
+        throw Exception(what + " must be a positive number");
+      (key == "temperature" ? annealing.temperature : annealing.cooling) =
+          v.get<double>();
+    } else if (key == "sweeps" || key == "seed") {
+      if (!v.is_number_unsigned())
+        throw Exception(what + " must be an unsigned integer");
+      if (key == "sweeps")
+        annealing.sweeps = v.get<std::size_t>();
+      else
+        annealing.seed = v.get<std::uint64_t>();
+    } else {
+      throw Exception("Unknown option '" + key + "' of annealing for " + name);
+    }
+  }
+  return annealing;
+}
+
+}  // namespace
+
 void OptimizationStep::set_global_options(const nlohmann::json &options) {
   const std::string name = kind() + ".global";
   GlobalSettings settings;
@@ -363,6 +411,8 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a non-negative number");
       }
       settings.flops_per_element_access = value.get<double>();
+    } else if (key == "acceptance") {
+      settings.acceptance = parse_acceptance(value, name);
     } else if (key == "method") {
       std::string method_name;
       nlohmann::json method_options = nlohmann::json::object();
@@ -415,22 +465,6 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
             }
             (k == "block_moves" ? method.block_moves : method.monotone) =
                 v.get<bool>();
-          } else if (k == "temperature" || k == "cooling") {
-            if (!v.is_number() || !(v.get<double>() > 0)) {
-              throw Exception("Option '" + k + "' of method '" + method_name +
-                              "' for " + name + " must be a positive number");
-            }
-            if (k == "temperature") {
-              method.temperature = v.get<double>();
-            } else {
-              method.cooling = v.get<double>();
-            }
-          } else if (k == "seed") {
-            if (!v.is_number_unsigned()) {
-              throw Exception("Option 'seed' of method '" + method_name +
-                              "' for " + name + " must be an unsigned integer");
-            }
-            method.seed = v.get<std::uint64_t>();
           } else {
             throw Exception("Unknown option '" + k + "' for method '" +
                             method_name + "' of " + name);
@@ -976,6 +1010,7 @@ void OptimizationStep::apply_global(
   OptimizeOptions options = options_;
   options.global = opt::GlobalOptimizationOptions{
       .method = settings.method,
+      .acceptance = settings.acceptance,
       .share_subexpressions = settings.share_subexpressions,
       .fuse = settings.fuse};
   // the summands have been reordered by the optimization of each expression

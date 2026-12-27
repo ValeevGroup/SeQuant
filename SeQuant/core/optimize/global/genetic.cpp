@@ -109,13 +109,17 @@ class Evolution {
     if (method_.initial_states.sequential) initial_.push_back(snapshot());
     if (method_.initial_states.coordinate_descent) {
       state_.save_as_best();
-      coordinate_descent(state_, CoordinateDescent{}, rng_);
+      coordinate_descent(state_, CoordinateDescent{});
       state_.restore_best();
       state_.reclaim();
       initial_.push_back(snapshot());
     }
     if (method_.initial_states.progressive_freeze) {
+      // the best state of the freezing itself, not the one it ends in (which
+      // annealing may have left uphill)
+      state_.forget_best();
       progressive_freeze(state_, ProgressiveFreeze{});
+      state_.restore_best();
       state_.reclaim();
       initial_.push_back(snapshot());
     }
@@ -690,7 +694,7 @@ cost_t genetic_search(SearchState& state, const Genetic& method,
   SEQUANT_ASSERT(state.total() == winner.cost);
   if (!method.polish) return winner.cost;
   state.save_as_best();
-  coordinate_descent(state, CoordinateDescent{}, rng);
+  coordinate_descent(state, CoordinateDescent{});
   state.restore_best();
   return state.best_total();
 }

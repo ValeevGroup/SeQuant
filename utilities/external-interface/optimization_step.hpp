@@ -59,6 +59,7 @@ class OptimizationStep
   /// optimized jointly (see OptimizeOptions::global)
   struct GlobalSettings {
     opt::GlobalMethod method = opt::CoordinateDescent{};
+    opt::Acceptance acceptance = opt::StrictAcceptance{};
     MergeInputs merge;
     bool report = false;
     bool share_subexpressions = true;

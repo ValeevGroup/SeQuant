@@ -139,9 +139,12 @@ Coordinate descent
 
 One *sweep* visits the terms in order. For a term: release it, optimize a candidate against everything that is available, and switch if the candidate's
 ``marginal`` cost is strictly lower than that of the current factorization. After switching, ``repair`` makes terms that relied on a node of the old
-factorization pay for it, so the total may rise. If a sweep is *guarded* (``monotone`` or annealing), the switch is rolled back unless the total
-dropped; with annealing a change that leaves the total unchanged is always kept and one that raises it by p percent is kept with probability
-exp(-p/T), T = ``temperature * cooling^k`` in sweep k. Annealing runs ``max_iterations`` "hot" sweeps and at most 20 monotone ones after that.
+factorization pay for it, so the total may rise. If a sweep is *guarded* (``monotone`` or annealing), the switch is up to the acceptance.
+
+One ``Acceptor`` decides for every guarded switch, block move and alternative move of every method. It keeps what lowers the total; while it is hot
+(annealing, during the first ``sweeps`` sweeps of a stage) it also keeps what leaves the total unchanged and, with probability exp(-p/T), what raises it
+by p percent, T = ``temperature * cooling^k`` in sweep k. With annealing, at most ``sweeps + max_iterations`` sweeps are run per stage, and every
+kept move that reaches a new lowest total is remembered.
 
 After each sweep, if ``block_moves`` is set, *block moves* are tried in the order of the number of terms that have the net (descending) and net
 id: the terms that contain the net as a candidate block but do not compute it are re-optimized with the net in ``pool.forced`` and the result is kept if the
@@ -282,8 +285,8 @@ Ties are broken explicitly where the order of a container would otherwise matter
 Termination
 -----------
 
-Block and alternative moves, and the switches of guarded sweeps, are accepted only if the total strictly drops (annealing: with the probabilities above, bounded by its schedule followed by
-monotone sweeps). The total is a non-negative integer, so the number of accepted changes is finite. Sweeps are in addition limited by ``max_iterations``; ``repair`` has a
+Block and alternative moves, and the switches of guarded sweeps, are accepted only if the total strictly drops (annealing: with the probabilities
+above during the hot sweeps, of which there are finitely many). The total is a non-negative integer, so the number of accepted changes is finite. Sweeps are in addition limited by ``max_iterations``; ``repair`` has a
 guard against non-termination.
 
 Scaling

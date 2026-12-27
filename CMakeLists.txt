@@ -606,6 +606,7 @@ set(SeQuant_optimize_src
         SeQuant/core/optimize/representatives.hpp
         SeQuant/core/optimize/schedule_pin.cpp
         SeQuant/core/optimize/schedule_pin.hpp
+        SeQuant/core/optimize/global/acceptance.cpp
         SeQuant/core/optimize/global/candidates.cpp
         SeQuant/core/optimize/global/candidates.hpp
         SeQuant/core/optimize/global/coordinate_descent.cpp

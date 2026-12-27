@@ -241,3 +241,27 @@ TEST_CASE("optimize step: options of the block moves", "[extint]") {
   REQUIRE_THROWS_AS(set(json{{"nets", "all_shared"}}), Exception);
   REQUIRE_THROWS_AS(set("all_shared"), Exception);
 }
+
+TEST_CASE("optimize step: acceptance option of the global optimization",
+          "[extint]") {
+  const auto set = [](const json &acceptance) {
+    OptimizationStep step;
+    step.set_options(json{{"objective", "DenseFLOPs"},
+                          {"global", {{"acceptance", acceptance}}}});
+  };
+
+  REQUIRE_NOTHROW(set("strict"));
+  REQUIRE_NOTHROW(set("annealing"));
+  REQUIRE_NOTHROW(set(json{{"name", "annealing"},
+                           {"temperature", 5},
+                           {"cooling", 0.5},
+                           {"sweeps", 3u},
+                           {"seed", 0u}}));
+  REQUIRE_THROWS_AS(set("greedy"), Exception);
+  REQUIRE_THROWS_AS(set(json{{"name", "strict"}, {"seed", 1}}), Exception);
+  REQUIRE_THROWS_AS(set(json{{"name", "annealing"}, {"temperature", 0}}),
+                    Exception);
+  REQUIRE_THROWS_AS(set(json{{"name", "annealing"}, {"sweeps", -1}}),
+                    Exception);
+  REQUIRE_THROWS_AS(set(json{{"name", "annealing"}, {"heat", 1}}), Exception);
+}

@@ -35,6 +35,37 @@ struct BlockMoveOptions {
   Subnetworks subnetworks = Subnetworks::AlreadyComputed;
 };
 
+/// \brief Acceptance of the moves of the search: a move is kept only if it
+/// lowers the total cost
+struct StrictAcceptance {};
+
+/// \brief Acceptance of the moves of the search: simulated annealing
+/// (Metropolis acceptance, doi:10.1063/1.1699114; Kirkpatrick et al.,
+/// doi:10.1126/science.220.4598.671).
+///
+/// During the first \c sweeps sweeps a move that raises the total cost is
+/// still kept with probability exp(-p / temperature), where p is the increase
+/// of the total cost in percent (a temperature of 10 keeps a 10% increase with
+/// probability 1/e), and one that leaves it unchanged is always kept. After
+/// that only moves that lower the total cost are kept, until nothing changes.
+/// The best state seen is returned.
+struct Annealing {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Useful values are 1 to 100; it must be positive. The temperature of sweep
+  /// k is temperature * cooling^k
+  double temperature = 10;
+  /// Factor by which the temperature decreases with every sweep, in (0, 1]
+  double cooling = 0.7;
+  /// Number of sweeps that may keep moves that do not lower the cost
+  std::size_t sweeps = 10;
+  /// Seed of the random number generator. If not set, that of the method is
+  /// used, or a random one; the seed that was used is part of the report
+  std::optional<std::uint64_t> seed = {};
+};
+
+/// Which moves of the search are kept
+using Acceptance = std::variant<StrictAcceptance, Annealing>;
+
 /// \brief Global optimization method: coordinate descent over the summands.
 ///
 /// Every summand starts from its own optimum. Then the summands are
@@ -58,21 +89,6 @@ struct CoordinateDescent {
   /// cost decreases (rather than only the cost of this term given what the
   /// others compute). Guarantees termination.
   bool monotone = false;
-  /// Simulated annealing (Metropolis acceptance, doi:10.1063/1.1699114;
-  /// Kirkpatrick et al., doi:10.1126/science.220.4598.671): if set, a
-  /// re-factorization that raises the total cost is still kept with probability
-  /// exp(-p / temperature), where p is the increase of the total cost in
-  /// percent (a temperature of 10 keeps a 10% increase with probability 1/e).
-  /// Useful values are 1 to 100; it must be positive. The temperature of sweep
-  /// k is temperature * cooling^k. After max_iterations sweeps, further sweeps
-  /// without uphill moves (monotone ones) follow until nothing changes. The
-  /// best state seen is returned.
-  std::optional<double> temperature;
-  /// Factor by which the temperature decreases with every sweep
-  double cooling = 0.7;
-  /// Seed of the random number generator. Random if not set; the seed that was
-  /// used is part of the report, so that a run can be reproduced.
-  std::optional<std::uint64_t> seed;
 };
 
 /// \brief Global optimization method: progressive freezing of the summands
@@ -258,6 +274,11 @@ using SumRewriter = std::function<std::vector<SumAlternative>(
 struct GlobalOptimizationOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
   GlobalMethod method = CoordinateDescent{};
+  /// Which moves are kept: alternative and block moves and, for
+  /// CoordinateDescent with \c monotone or annealing, re-factorizations of
+  /// terms. The evolution of Genetic has its own selection; this applies to the
+  /// optimizers that provide its initial states and to its polish
+  Acceptance acceptance = StrictAcceptance{};
   /// Whether a subexpression that several terms have in common is computed
   /// once, i.e. is free for all but the first term (what a subsequent common
   /// subexpression elimination achieves). If false, the terms are independent
@@ -285,7 +306,8 @@ struct GlobalOptimizationOptions {
 
 /// The costs are exact, in units of the objective function.
 struct GlobalOptimizationReport {
-  /// Seed of the random number generator (0 if none was used)
+  /// Seed of the random number generator (0 if none was used): that of the
+  /// genetic method, else that of the annealing
   std::uint64_t seed = 0;
   /// Total number of summands considered
   std::size_t n_terms = 0;

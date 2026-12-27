@@ -13,7 +13,8 @@ SearchState::SearchState(Structure& s, const OptimizeOptions& opts, bool share,
       report_(report),
       opts_(opts),
       cost_(global_cost_params(s, opts)),
-      share_(share) {
+      share_(share),
+      acceptor_(opts.global->acceptance) {
   update_sums();
 }
 
@@ -442,7 +443,7 @@ bool SearchState::alternative_move(std::size_t a) {
     repair(unavailable(worklist), std::numeric_limits<std::size_t>::max());
   update_sums(charges);
 
-  if (ok && total() < old_total) {
+  if (ok && acceptor_.keep(old_total, total())) {
     commit(start);
     return true;
   }
@@ -609,6 +610,7 @@ void SearchState::price(std::size_t c) {
 void SearchState::save_as_best() {
   SEQUANT_ASSERT(!logging());
   best_total_ = total();
+  has_best_ = true;
   if (best_terms_.empty()) {
     best_terms_ = s_.terms;
   } else {

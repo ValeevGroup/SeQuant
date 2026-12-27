@@ -39,27 +39,17 @@ void validate(const OptimizeOptions& opts) {
       throw Exception("optimize: invalid parameters of the genetic method");
     }
   }
-  const auto* descent = std::get_if<CoordinateDescent>(&options.method);
-  if (descent && descent->temperature &&
-      !(*descent->temperature > 0 && descent->cooling > 0 &&
-        descent->cooling <= 1)) {
+  if (options.acceptance.valueless_by_exception())
+    throw Exception("optimize: unknown acceptance criterion");
+  const auto* annealing = std::get_if<Annealing>(&options.acceptance);
+  if (annealing && !(annealing->temperature > 0 && annealing->cooling > 0 &&
+                     annealing->cooling <= 1)) {
     throw Exception(
         "optimize: temperature must be positive and cooling in (0, 1]");
   }
 }
 
-/// The seed of the random number generator: the one given by the method, else a
-/// random one; 0 if the method does not use one
-std::uint64_t seed_of(const GlobalMethod& method) {
-  std::optional<std::uint64_t> given;
-  if (const auto* descent = std::get_if<CoordinateDescent>(&method);
-      descent && descent->temperature)
-    given = descent->seed;
-  else if (const auto* genetic = std::get_if<Genetic>(&method))
-    given = genetic->seed;
-  else
-    return 0;
-  if (given) return *given;
+std::uint64_t random_seed() {
   std::random_device device;
   return (static_cast<std::uint64_t>(device()) << 32) | device();
 }
@@ -100,18 +90,27 @@ GlobalOptimizationReport optimize_jointly(
   // can shift cost onto other terms, so the total is not monotone; the best
   // state seen at the end of a sweep (stage 1 included) is what is returned.
   state.save_as_best();
-  report.seed = seed_of(options.method);
-  std::mt19937_64 rng(report.seed);
+  std::optional<std::uint64_t> method_seed;
+  if (const auto* genetic = std::get_if<Genetic>(&options.method))
+    method_seed = genetic->seed ? *genetic->seed : random_seed();
+  report.seed = method_seed.value_or(0);
+  if (const auto* annealing = std::get_if<Annealing>(&options.acceptance)) {
+    const std::uint64_t seed = annealing->seed ? *annealing->seed
+                               : method_seed   ? *method_seed
+                                               : random_seed();
+    state.acceptor().seed(seed);
+    if (!method_seed) report.seed = seed;
+  }
   cost_t cost = 0;
   if (const auto* genetic = std::get_if<Genetic>(&options.method)) {
     // runs the optimizers that provide its initial states itself
+    std::mt19937_64 rng(report.seed);
     cost = genetic_search(state, *genetic, rng);
   } else {
     if (const auto* freeze = std::get_if<ProgressiveFreeze>(&options.method))
       progressive_freeze(state, *freeze);
     else
-      coordinate_descent(state, std::get<CoordinateDescent>(options.method),
-                         rng);
+      coordinate_descent(state, std::get<CoordinateDescent>(options.method));
     state.restore_best();
     cost = state.best_total();
   }

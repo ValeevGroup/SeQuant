@@ -109,7 +109,19 @@ Sums nested in products stay sums; their summands take part as summands of their
 Modes
 ~~~~~
 
-The mode is selected by ``GlobalOptimizationOptions::method``. None of them guarantees a global optimum; a lower operation count does not
+The mode is selected by ``GlobalOptimizationOptions::method``, and ``GlobalOptimizationOptions::acceptance`` says which moves of the search are
+kept, whatever the mode:
+
+- ``StrictAcceptance`` (default): only moves that lower the total cost.
+- ``Annealing``: simulated annealing (Metropolis acceptance, N. Metropolis et al., J. Chem. Phys. 21, 1087 (1953),
+  `doi:10.1063/1.1699114 <https://doi.org/10.1063/1.1699114>`_; geometric cooling, S. Kirkpatrick et al., Science 220, 671 (1983),
+  `doi:10.1126/science.220.4598.671 <https://doi.org/10.1126/science.220.4598.671>`_). In the first ``sweeps`` (10) sweeps a move that raises
+  the total cost by p percent is still kept with probability exp(-p / temperature) (useful values: 1 to 100), the temperature of sweep k being
+  ``temperature * cooling^k``. The best state seen is returned. The ``seed`` of the random number generator is that of the mode if not given,
+  or random, and is reported (``GlobalOptimizationReport::seed``) so that a run can be reproduced.
+
+The moves are changes of the factorization of one summand (kept without asking, if cheaper for that summand, unless ``monotone`` or annealing), of
+a block in several summands, and of fusion. None of them guarantees a global optimum; a lower operation count does not
 necessarily mean a shorter runtime, and how much a mode gains depends on the expressions at hand.
 
 ``CoordinateDescent`` (default)
@@ -124,12 +136,6 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
     concerned, per shared subnetwork. Off by default for that reason.
   - ``monotone`` (false): a new factorization of a summand is kept only if the *total* cost drops (by default it is kept if it is cheaper for the
     summand given what the others compute, which can make other summands more expensive). Guarantees termination.
-  - ``temperature``, ``cooling``, ``seed``: simulated annealing (Metropolis acceptance, N. Metropolis et al., J. Chem. Phys. 21, 1087 (1953),
-    `doi:10.1063/1.1699114 <https://doi.org/10.1063/1.1699114>`_; geometric cooling, S. Kirkpatrick et al., Science 220, 671 (1983),
-    `doi:10.1126/science.220.4598.671 <https://doi.org/10.1126/science.220.4598.671>`_). With a ``temperature``, a change that raises the total
-    cost by p percent is still kept with probability exp(-p / temperature) (useful values: 1 to 100), the temperature of sweep k being
-    ``temperature * cooling^k``. The best state seen is returned. The seed of the random number generator is chosen at random if not given and
-    is reported (``GlobalOptimizationReport::seed``) so that a run can be reproduced.
 
 ``ProgressiveFreeze``
   Fixes the factorization of the summands one after the other, the most expensive first (A. Hartono et al., ICCS 2006,
@@ -226,8 +232,8 @@ well, which is where much of the gain for coupled cluster residuals comes from. 
 The search is greedy, so it works in two stages: it first settles the sums of one tensor in different index orders, then opens up all
 alternatives. In each stage:
 
-- ``CoordinateDescent`` selects or gives up one alternative at a time after each sweep (with annealing as well; these moves are only kept if the
-  total cost drops).
+- ``CoordinateDescent`` selects or gives up one alternative at a time after each sweep (these moves are kept as the
+  ``acceptance`` option says).
 - ``Genetic`` starts from the results of the other methods and has one more gene for every alternative (selected or not). Mutation flips it and
   crossover inherits it like the choice of a factorization; the terms of the side that is not selected do not contribute to the cost of a state.
   It has no stages.
