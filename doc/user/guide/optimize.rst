@@ -138,8 +138,8 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
     subnetworks the moves are tried for: with ``Subnetworks::AllShared`` also those that no summand computes yet (a saving that needs several
     summands to switch at once and that none of them gains from alone is found then), at the price of one move, which re-optimizes all the summands
     concerned, per shared subnetwork. Off by default for that reason.
-  - ``release_moves`` (true): after each sweep, all summands that use the same intermediate are re-optimized at once, which is kept only if the
-    total cost drops. An intermediate that is already paid for is free to every summand that uses it, hence none of them gives it up on its own, even
+  - ``release_moves`` (true): after each sweep, all summands that use the same intermediate are re-optimized at once, which ``acceptance``
+    judges. An intermediate that is already paid for is free to every summand that uses it, hence none of them gives it up on its own, even
     if all of them have cheaper ways without it.
 
 ``ProgressiveFreeze``

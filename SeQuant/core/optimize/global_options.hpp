@@ -90,8 +90,8 @@ struct CoordinateDescent {
   /// What the block moves (if enabled) are tried for
   BlockMoveOptions block_move_options = {};
   /// Whether every sweep also re-optimizes, for each intermediate that several
-  /// summands share, all of them at once (accepted only if the total cost
-  /// decreases). This gives up an intermediate that none of them gains by
+  /// summands share, all of them at once (the acceptance decides whether to
+  /// keep that). This gives up an intermediate that none of them gains by
   /// giving up alone
   bool release_moves = true;
 };
