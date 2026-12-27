@@ -66,6 +66,7 @@ class OptimizationStep
     bool fuse = false;
     bool factor_moves = true;
     bool factored_first = true;
+    bool factorize_start = false;
     double flops_per_element_access = RooflineParams{}.flops_per_element_access;
   };
   std::optional<GlobalSettings> global_;

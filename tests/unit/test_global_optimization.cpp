@@ -8,6 +8,7 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/optimize/external_indices.hpp>
+#include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/options.hpp>
@@ -2061,4 +2062,35 @@ TEST_CASE("sum factors of the output keep their dummies apart",
       CHECK(difference == ex<Constant>(0));
     }
   }
+}
+
+TEST_CASE("global optimization can start from factorize() too",
+          "[optimize][global]") {
+  using namespace sequant;
+  const std::wstring input =
+      L"R{a1;i1} = t{a2;i2} B{i2;a2;a9} B{a1;i1;a9} + t{a2;i1} B{a1;a2;a9}"
+      L" B{i3;a3;a9} t{a3;i3} + t{a2;i1} t{a1;i2} B{i2;a2;a9} B{i3;a3;a9}"
+      L" t{a3;i3} + B{a1;i1;a9} B{i3;a3;a9} t{a3;i3}";
+  OptimizeOptions opts = global_options();
+  opts.global->fuse = true;
+  opts.idx_to_extent = [](const Index& i) -> std::size_t {
+    return i.space().base_key() == L"i" ? 8 : 40;
+  };
+  const std::vector<ResultExpr> results{deserialize<ResultExpr>(input)};
+  const auto cost = [&opts](const std::vector<ResultExpr>& r) {
+    return opt::detail::factorized_cost(r, opts);
+  };
+  const auto plain = optimize_result(results, opts);
+  const auto factorized = opt::factorize(results, opts, {.recombine = false});
+  opts.global->factorize_start = true;
+  const auto both = optimize_result(results, opts);
+
+  CHECK(cost(both.results) <= cost(plain.results));
+  CHECK(cost(both.results) <= cost(factorized));
+  ExprPtr difference = both.results.front().expression()->clone() -
+                       results.front().expression()->clone();
+  expand(difference);
+  rapid_simplify(difference);
+  simplify(difference);
+  CHECK(difference == ex<Constant>(0));
 }

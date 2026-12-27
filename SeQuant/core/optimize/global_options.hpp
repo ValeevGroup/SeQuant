@@ -321,6 +321,14 @@ struct GlobalOptimizationOptions {
   /// only once the search has settled without them. If unset, all are tried
   /// right away. Annealing disregards it at times, see Annealing::exploration
   bool factored_first = true;
+  /// With fuse, whether the results are optimized a second time starting from
+  /// what factorize() (without recombination) makes of them, keeping the
+  /// cheaper of the two by the cost of the exported code. The search does not
+  /// find all that factorize() does and vice versa. Off by default, as
+  /// factorize() takes much longer and more memory than the rest on large
+  /// expressions (minutes and gigabytes for a few thousand terms). Applies to
+  /// optimize_result() of several ResultExpr
+  bool factorize_start = false;
   /// A source of further alternatives for the summands of every sum, which the
   /// method decides about as it does about fusion (see SumRewriter, and fuse,
   /// which is one built-in source). The result is expressed with the
@@ -352,6 +360,9 @@ struct GlobalOptimizationReport {
   std::size_t n_block_moves = 0;
   /// Number of release moves of CoordinateDescent that were kept
   std::size_t n_release_moves = 0;
+  /// Whether the output is the one that started from factorize(), see
+  /// GlobalOptimizationOptions::factorize_start
+  bool from_factorize = false;
   /// Number of alternatives (see GlobalOptimizationOptions::fuse and
   /// rewrite_sum) that the result uses and the number of times one was
   /// selected or given up (included in n_changed)

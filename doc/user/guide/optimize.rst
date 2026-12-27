@@ -127,6 +127,10 @@ with ``factored_first`` (true) the proposals that build on earlier factorization
 annealing sweep disregards this with probability ``exploration`` (0.2) per sum, trying everything in a random order. None of them guarantees a global optimum; a lower operation count does not
 necessarily mean a shorter runtime, and how much a mode gains depends on the expressions at hand.
 
+The global search and :func:`sequant::opt::factorize` find different factorizations. With ``factorize_start`` (and ``fuse``) the results are optimized
+a second time starting from what ``factorize`` (without recombination) makes of them, and the cheaper output is kept, as priced on the exported
+code. It is off by default: on large expressions ``factorize`` takes far longer and far more memory than the search.
+
 ``CoordinateDescent`` (default)
   Every summand starts from its own optimum, given what the summands before it compute. Then the summands are re-optimized one after the other
   against what *all* the others compute (which is free for them; a factorization that is cheaper for its summand can still raise the total cost, which

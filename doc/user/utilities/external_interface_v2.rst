@@ -929,6 +929,11 @@ labels given in :code:`index_spaces`:
      - Description
      - Default
      - Required
+   * - :code:`factorize_start`
+     - With :code:`fuse_terms`, optimize a second time starting from what factorization of the results makes of them and keep the cheaper output.
+       Takes much longer and more memory on large expressions.
+     - :code:`false`
+     - No
    * - :code:`factor_moves`
      - With :code:`fuse_terms`, also factor what has been factored already, while searching.
      - :code:`true`

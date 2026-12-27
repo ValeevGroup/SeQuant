@@ -423,6 +423,12 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a boolean");
       }
       settings.factor_moves = value.get<bool>();
+    } else if (key == "factorize_start") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a boolean");
+      }
+      settings.factorize_start = value.get<bool>();
     } else if (key == "factored_first") {
       if (!value.is_boolean()) {
         throw Exception("Value for option '" + key + "' for " + name +
@@ -1034,7 +1040,8 @@ void OptimizationStep::apply_global(
       .share_subexpressions = settings.share_subexpressions,
       .fuse = settings.fuse,
       .factor_moves = settings.factor_moves,
-      .factored_first = settings.factored_first};
+      .factored_first = settings.factored_first,
+      .factorize_start = settings.factorize_start};
   // the summands have been reordered by the optimization of each expression
   options.reorder = ReorderSum::NoReorder;
 

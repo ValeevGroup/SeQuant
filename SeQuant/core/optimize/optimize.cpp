@@ -9,6 +9,7 @@
 #include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/optimize/cost_model.hpp>
 #include <SeQuant/core/optimize/external_indices.hpp>
+#include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
@@ -681,17 +682,35 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
       expr.expression() = optimize_result(expr, opts).expr;
     return result;
   }
-  std::vector<ExprPtr> roots;
-  std::vector<IndexSet> externals;
-  roots.reserve(result.results.size());
-  externals.reserve(result.results.size());
-  for (ResultExpr const& expr : result.results) {
-    roots.push_back(expr.expression());
-    externals.push_back(opt::head_indices(expr));
+  const auto jointly = [&opts](std::vector<ResultExpr>& results) {
+    std::vector<ExprPtr> roots;
+    std::vector<IndexSet> externals;
+    roots.reserve(results.size());
+    externals.reserve(results.size());
+    for (ResultExpr const& expr : results) {
+      roots.push_back(expr.expression());
+      externals.push_back(opt::head_indices(expr));
+    }
+    auto report = optimize_jointly(roots, opts, externals);
+    for (std::size_t i = 0; i < roots.size(); ++i)
+      results[i].expression() = std::move(roots[i]);
+    return report;
+  };
+  std::vector<ResultExpr> factorized;
+  if (opts.global->fuse && opts.global->factorize_start) {
+    // factorize() before the input is replaced by its optimized version
+    factorized = opt::factorize(result.results, opts, {.recombine = false});
   }
-  result.global = optimize_jointly(roots, opts, externals);
-  for (std::size_t i = 0; i < roots.size(); ++i)
-    result.results[i].expression() = std::move(roots[i]);
+  result.global = jointly(result.results);
+  if (!factorized.empty()) {
+    auto report = jointly(factorized);
+    if (opt::detail::factorized_cost(factorized, opts) <
+        opt::detail::factorized_cost(result.results, opts)) {
+      result.results = std::move(factorized);
+      report.from_factorize = true;
+      result.global = std::move(report);
+    }
+  }
   return result;
 }
 
