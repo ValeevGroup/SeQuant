@@ -1077,8 +1077,18 @@ void rename_clashes(ExprPtr& expr, const IndexSet& free, const IndexSet& used,
                     bool composite) {
   IndexSet all;
   collect_tensor_indices(expr, all);
+  // a dummy of the sum occurs in a slot; an index that the sum only depends on
+  // through a protoindex is bound outside
+  IndexSet slots;
+  expr->visit(
+      [&slots](const ExprPtr& atom) {
+        if (!atom->is<Tensor>()) return;
+        for (const Index& i : atom->as<Tensor>().const_braketaux())
+          if (i.nonnull()) slots.insert(i);
+      },
+      /*atoms_only=*/true);
   IndexSet clashing;
-  for (const Index& i : all)
+  for (const Index& i : slots)
     if (i.has_proto_indices() == composite && used.contains(i) &&
         !free.contains(i))
       clashing.insert(i);

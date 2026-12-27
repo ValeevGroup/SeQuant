@@ -2114,7 +2114,10 @@ TEST_CASE("sum factors with protoindices keep their dummies apart",
        L"(K{a1,i3;a3<i3>} p{a3<i3>;a2,i3} + M{a1;a2})"
        L" (N{a2,i3;a3<i3>} q{a3<i3>;a4,i3} + O{a2;a4})",
        L"(K{a1,i3;a3<i3>} p{a3<i3>;a2,i3} + M{a1;a2})"
-       L" (N{a2,i4;a5<i4>} q{a5<i4>;a4,i4} + O{a2;a4})"}};
+       L" (N{a2,i4;a5<i4>} q{a5<i4>;a4,i4} + O{a2;a4})"},
+      // the sum only depends on i3, which a single tensor outside binds
+      {L"R{a1;a4}", L"(K{a1;a3<i3>} p{a3<i3>;a2} + M{a1;a2}) g{a2,i3;a4,i3}",
+       L"(K{a1;a3<i3>} p{a3<i3>;a2} + M{a1;a2}) g{a2,i3;a4,i3}"}};
   for (const Case& c : cases) {
     for (const bool fuse : {false, true}) {
       OptimizeOptions opts = global_options();
