@@ -206,8 +206,8 @@ them early ends up dearer. A hot annealing sweep disregards this at random (``An
 
 *Joint factor moves*: an intermediate that several sums use is only gone once none of them does, so factoring one sum saves nothing and every single
 move is rejected. ``SearchState::joint_factor_moves`` therefore collects, of all sums, the alternatives that are not selected and the proposals, and
-groups those that take the same tensor out and replace summands that compute the same value (and, more coarsely, all that take the same tensor
-out). A group is selected under one checkpoint and judged by the total alone. The grouping is a heuristic, hence by coarse keys: a wrong member
+groups those that take the same tensor out, the same sum out, or the same factors altogether, and replace summands that compute the same value
+(and, more coarsely, all that share one of these regardless of values). A group is selected under one checkpoint and judged by the total alone. The grouping is a heuristic, hence by coarse keys: a wrong member
 only makes a group fail. Two sums of a group can be factors of one product (also through nesting), hence each new alternative avoids the dummy
 indices of those added before it.
 

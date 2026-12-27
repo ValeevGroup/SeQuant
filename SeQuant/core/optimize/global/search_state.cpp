@@ -610,22 +610,46 @@ std::size_t SearchState::factor_inner_sums(std::size_t n,
 
 namespace {
 
-/// What a proposal takes out, coarsely: only for grouping proposals that are
-/// then priced, hence two different factors may have the same
+/// The label of \p t and the spaces of its indices
+std::wstring kind_of(const Tensor& t) {
+  std::wstring kind(t.label());
+  for (const Index& i : t.const_braketaux()) {
+    kind += L' ';
+    if (i.nonnull()) kind += i.space().base_key();
+  }
+  return kind;
+}
+
+/// What a proposal is made of, coarsely: only for grouping proposals that are
+/// then priced, hence two different ones may have the same. One entry per
+/// tensor factor, one per sum factor, and one for all of them together
 std::vector<std::wstring> factor_kinds(const ExprPtr& replacement) {
   std::vector<std::wstring> kinds;
   if (!replacement->is<Product>()) return kinds;
   for (const ExprPtr& f : replacement->as<Product>().factors()) {
-    if (!f->is<Tensor>()) continue;
-    const Tensor& t = f->as<Tensor>();
-    std::wstring kind(t.label());
-    for (const Index& i : t.const_braketaux()) {
-      kind += L' ';
-      if (i.nonnull()) kind += i.space().base_key();
+    std::vector<std::wstring> tensors;
+    f->visit(
+        [&tensors](const ExprPtr& atom) {
+          if (atom->is<Tensor>())
+            tensors.push_back(kind_of(atom->as<Tensor>()));
+        },
+        /*atoms_only=*/true);
+    if (tensors.empty()) continue;
+    if (f->is<Tensor>()) {
+      kinds.push_back(std::move(tensors.front()));
+      continue;
     }
+    sort_unique(tensors);
+    std::wstring kind = L"(";
+    for (const std::wstring& t : tensors) kind += t + L',';
     kinds.push_back(std::move(kind));
   }
   sort_unique(kinds);
+  if (kinds.size() > 1) {
+    std::wstring all;
+    for (const std::wstring& kind : kinds) all += kind + L';';
+    kinds.push_back(std::move(all));
+  }
   return kinds;
 }
 
