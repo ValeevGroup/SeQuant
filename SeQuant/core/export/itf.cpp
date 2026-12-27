@@ -19,20 +19,20 @@ std::string ItfContext::index_name(const IndexSpace &space,
 
   std::string base_key = toUtf8(space.base_key());
 
-  char limit = [&]() -> char {
-    auto it = m_index_label_limits.find(space);
-    if (it == m_index_label_limits.end()) {
-      // Note that in between capital and lowercase letters there are symbols
-      // [,\,],^,_ and `. Hence, this default is not quite safe but should work
-      // in most cases anyway
-      return 'z';
-    }
+  if (base_key.size() != 1) return base_key + std::to_string(ordinal);
 
-    return it->second;
-  }();
+  // the letters of a space end where those of the next one start, as ITF tells
+  // indices apart by their name alone
+  const unsigned char first = base_key[0];
+  unsigned char limit = std::isupper(first) ? 'Z' : 'z';
+  for (const auto &[other, name] : m_space_names) {
+    const std::string other_key = toUtf8(other.base_key());
+    if (other_key.size() != 1) continue;
+    const unsigned char start = other_key[0];
+    if (start > first && start <= limit) limit = start - 1;
+  }
 
-  if (base_key.empty() || base_key.size() > 1 ||
-      base_key[0] + ordinal > limit) {
+  if (ordinal > std::size_t(limit - first)) {
     return base_key + std::to_string(ordinal);
   }
 

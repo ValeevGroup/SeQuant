@@ -1010,6 +1010,22 @@ TEST_CASE("export-broadcast-sum", "[export]") {
   }
 }
 
+TEST_CASE("export-index-letters-itf", "[export]") {
+  using Catch::Matchers::ContainsSubstring;
+
+  auto resetter = to_export_context();
+
+  ItfGenerator<ItfContext> generator;
+  ItfContext ctx;
+  configure_context_defaults(ctx);
+  // a_9 would be j, which the occupied space uses
+  export_expression(to_export_tree(deserialize<ResultExpr>(
+                        L"R{a_9;i_1} = f{a_9;a_7} t{a_7;i_1}")),
+                    generator, ctx);
+  REQUIRE_THAT(generator.get_generated_code(),
+               ContainsSubstring("R:ec[{a9}j] += f:ee[{a9}h] t:ec[hj]"));
+}
+
 TEST_CASE("export-inline-sums-itf", "[export]") {
   using Catch::Matchers::ContainsSubstring;
 

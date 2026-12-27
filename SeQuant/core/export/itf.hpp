@@ -120,7 +120,6 @@ class ItfContext : public ReorderingContext {
   TagMap m_tags;
   TensorImportMap m_tensor_imports;
   VariableImportMap m_variable_imports;
-  container::map<IndexSpace, char> m_index_label_limits;
   std::wstring m_integral_label = L"g";
   std::size_t m_idx_offset = 0;
   std::map<std::size_t, std::vector<Index>> m_batch_indices;
