@@ -193,8 +193,8 @@ alternative for the summands as written that it covers. ``SearchState::factor_mo
 keeps it, rolls both back. ``rewrite_sum`` is not asked, as it does not know the stand-ins. Sums with proto indices are left out.
 
 No move is excluded by a heuristic; heuristics only decide what is tried first. Proposals that involve something factored come first, those that
-don't are deferred to the second stage, as they compete with the former for the same summands and a greedy search that takes
-them early ends up dearer. A hot annealing sweep disregards this and tries everything in a random order.
+don't are deferred to the second stage (``factored_first``), as they compete with the former for the same summands and a greedy search that takes
+them early ends up dearer. A hot annealing sweep disregards this at random (``Annealing::exploration``).
 
 An inner sum can get alternatives after it has been priced, so with factor moves all their additions are charged by what is formed of them
 (``SumCharge``). The new terms inherit from the term with the sum which alternatives they need and which take them out.

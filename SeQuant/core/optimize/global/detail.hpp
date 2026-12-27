@@ -296,6 +296,12 @@ class Acceptor {
   void heat(std::size_t sweep);
   void cool() { temperature_ = 0; }
   bool hot() const { return temperature_ > 0; }
+  /// Whether to disregard the heuristics this once, which happens at random
+  /// while hot
+  bool explore() {
+    return hot() && std::uniform_real_distribution<double>(0.0, 1.0)(rng_) <
+                        annealing_->exploration;
+  }
   /// Puts \p moves in a random order
   template <typename T>
   void shuffle(std::vector<T>& moves) {
@@ -399,7 +405,8 @@ class SearchState {
   /// offers for every sum, of the roots and inside terms, one after the other,
   /// and keeps what the acceptor() does. \returns the number kept
   /// Proposals that involve nothing factored yet are deferred, unless \p all
-  /// is set or the acceptor() is hot, which also puts them in a random order
+  /// is set (see GlobalOptimizationOptions::factored_first). Where the
+  /// acceptor() explores, all are tried, in a random order
   std::size_t factor_moves(bool all);
   /// factor_moves() for one sum
   std::size_t factor_moves(std::size_t sum, const IndexSet& externals,

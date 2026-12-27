@@ -351,6 +351,10 @@ opt::Acceptance parse_acceptance(const nlohmann::json &value,
         throw Exception(what + " must be a positive number");
       (key == "temperature" ? annealing.temperature : annealing.cooling) =
           v.get<double>();
+    } else if (key == "exploration") {
+      if (!v.is_number() || !(v.get<double>() >= 0 && v.get<double>() <= 1))
+        throw Exception(what + " must be a number from 0 to 1");
+      annealing.exploration = v.get<double>();
     } else if (key == "sweeps" || key == "seed") {
       if (!v.is_number_unsigned())
         throw Exception(what + " must be an unsigned integer");
@@ -417,6 +421,12 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a boolean");
       }
       settings.factor_moves = value.get<bool>();
+    } else if (key == "factored_first") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a boolean");
+      }
+      settings.factored_first = value.get<bool>();
     } else if (key == "acceptance") {
       settings.acceptance = parse_acceptance(value, name);
     } else if (key == "method") {
@@ -1016,7 +1026,8 @@ void OptimizationStep::apply_global(
       .acceptance = settings.acceptance,
       .share_subexpressions = settings.share_subexpressions,
       .fuse = settings.fuse,
-      .factor_moves = settings.factor_moves};
+      .factor_moves = settings.factor_moves,
+      .factored_first = settings.factored_first};
   // the summands have been reordered by the optimization of each expression
   options.reorder = ReorderSum::NoReorder;
 

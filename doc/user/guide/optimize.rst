@@ -123,9 +123,8 @@ kept, whatever the mode:
 The moves are changes of the factorization of one summand, of a block in several summands, and of fusion. With ``fuse``, ``factor_moves`` (true)
 also lets the search take factors out of the summands as they currently are, with what has been factored in place of the summands it replaces:
 ``t (a + b) + t c`` becomes ``t (a + b + c)``. Which moves are tried first is a heuristic that biases the search, it does not exclude any:
-the proposals that build on
-earlier factorizations come first and the others once the search has settled, except in hot annealing sweeps, which try everything in a random
-order. None of them guarantees a global optimum; a lower operation count does not
+with ``factored_first`` (true) the proposals that build on earlier factorizations come first and the others once the search has settled. A hot
+annealing sweep disregards this with probability ``exploration`` (0.2) per sum, trying everything in a random order. None of them guarantees a global optimum; a lower operation count does not
 necessarily mean a shorter runtime, and how much a mode gains depends on the expressions at hand.
 
 ``CoordinateDescent`` (default)

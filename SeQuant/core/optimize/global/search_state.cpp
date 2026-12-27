@@ -577,9 +577,9 @@ std::size_t SearchState::factor_moves(std::size_t sum,
   std::vector<SumAlternative> proposals = factor_proposals(
       s_, opts_, sum, externals, symmetrizer, &n_factored, reserved);
   // which proposals come first is a heuristic, which annealing gets past
-  if (acceptor_.hot())
+  if (acceptor_.explore())
     acceptor_.shuffle(proposals);
-  else if (!all)
+  else if (!all && opts_.global->factored_first)
     proposals.resize(n_factored);
   for (SumAlternative& proposal : proposals) {
     const Checkpoint start = checkpoint();

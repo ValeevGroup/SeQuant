@@ -1843,3 +1843,26 @@ TEST_CASE("factoring inner sums keeps the dummies around them apart",
   simplify(difference);
   CHECK(difference == ex<Constant>(0));
 }
+
+TEST_CASE("the heuristics for factor moves can be turned off and explored past",
+          "[optimize][global]") {
+  using namespace sequant;
+  const ExprPtr input = deserialize(
+      L"A{a1;a10} (B{a10;i1} + C{a10;i1}) + A{a1;a11} D{a11;i1} "
+      L"+ E{a1;a12} D{a12;i1}");
+  for (const bool factored_first : {true, false}) {
+    CAPTURE(factored_first);
+    OptimizeOptions opts = global_options();
+    opts.global->fuse = true;
+    opts.global->factored_first = factored_first;
+    opts.global->acceptance = opt::Annealing{.seed = 7, .exploration = 1};
+    std::vector<ExprPtr> roots{input->clone()};
+    optimize_jointly(roots, opts);
+
+    ExprPtr difference = roots.front()->clone() - input->clone();
+    expand(difference);
+    rapid_simplify(difference);
+    simplify(difference);
+    CHECK(difference == ex<Constant>(0));
+  }
+}

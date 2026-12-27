@@ -61,6 +61,9 @@ struct Annealing {
   /// Seed of the random number generator. If not set, that of the method is
   /// used, or a random one; the seed that was used is part of the report
   std::optional<std::uint64_t> seed = {};
+  /// The probability with which a hot sweep disregards the heuristics for what
+  /// to try and in which order, e.g. factored_first, in [0, 1]
+  double exploration = 0.2;
 };
 
 /// Which moves of the search are kept
@@ -300,6 +303,11 @@ struct GlobalOptimizationOptions {
   /// ProgressiveFreeze in every round of its alternatives, Genetic in its
   /// polish only
   bool factor_moves = true;
+  /// A heuristic for the order of factor_moves: proposals that build on
+  /// something factored are tried first, those that involve nothing factored
+  /// only once the search has settled without them. If unset, all are tried
+  /// right away. Annealing disregards it at times, see Annealing::exploration
+  bool factored_first = true;
   /// A source of further alternatives for the summands of every sum, which the
   /// method decides about as it does about fusion (see SumRewriter, and fuse,
   /// which is one built-in source). The result is expressed with the
