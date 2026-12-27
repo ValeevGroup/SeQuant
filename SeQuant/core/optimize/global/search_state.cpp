@@ -510,10 +510,16 @@ std::size_t SearchState::factor_moves(bool all) {
     kept += factor_moves(s_.roots[r], s_.root_externals[r],
                          s_.root_symmetrizers[r], Alternative::npos, all);
   // the sums inside terms, including those of terms that the moves add
-  for (std::size_t r = 0; r < s_.roots.size(); ++r)
-    for (std::size_t k = 0; k < s_.nodes[s_.roots[r]].children.size(); ++k)
-      kept += factor_inner_sums(s_.nodes[s_.roots[r]].children[k],
-                                s_.root_externals[r], all);
+  for (std::size_t r = 0; r < s_.roots.size(); ++r) {
+    const std::size_t root = s_.roots[r];
+    // a root can be a single product, with sums inside
+    if (s_.nodes[root].kind == Node::Kind::Term)
+      kept += factor_inner_sums(root, s_.root_externals[r], all);
+    else
+      for (std::size_t k = 0; k < s_.nodes[root].children.size(); ++k)
+        kept += factor_inner_sums(s_.nodes[root].children[k],
+                                  s_.root_externals[r], all);
+  }
   return kept;
 }
 
@@ -592,10 +598,15 @@ std::vector<SearchState::SumSite> SearchState::sum_sites(bool inactive) const {
     }
   };
   for (std::size_t r = 0; r < s_.roots.size(); ++r) {
-    sites.push_back({.sum = s_.roots[r],
+    const std::size_t root = s_.roots[r];
+    if (s_.nodes[root].kind == Node::Kind::Term) {
+      visit(visit, root, s_.root_externals[r]);
+      continue;
+    }
+    sites.push_back({.sum = root,
                      .externals = s_.root_externals[r],
                      .symmetrizer = s_.root_symmetrizers[r]});
-    for (std::size_t c : s_.nodes[s_.roots[r]].children)
+    for (std::size_t c : s_.nodes[root].children)
       visit(visit, c, s_.root_externals[r]);
   }
   return sites;

@@ -1927,3 +1927,31 @@ TEST_CASE("discovered factorizations keep dummies of sum factors apart",
     CHECK(difference == ex<Constant>(0));
   }
 }
+
+TEST_CASE("factor moves reach the sums of a single product",
+          "[optimize][global]") {
+  using namespace sequant;
+  const ExprPtr input = deserialize(
+      L"G{a1;a9} (A{a9;a10} (B{a10;i1} + C{a10;i1}) + A{a9;a11} D{a11;i1})");
+  OptimizeOptions opts = global_options();
+  opts.global->fuse = true;
+  opts.idx_to_extent = [](const Index& i) -> std::size_t {
+    return i.space().base_key() == L"i" ? 8 : 40;
+  };
+  std::vector<ExprPtr> roots{input->clone()};
+  const auto report = optimize_jointly(roots, opts);
+  CAPTURE(toUtf8(serialize(roots.front())), report.n_fusion_moves);
+
+  // A is taken out of all of the inner sum
+  REQUIRE(roots.front()->is<Product>());
+  std::size_t n_tensors = 0;
+  roots.front()->visit(
+      [&n_tensors](const ExprPtr& atom) { n_tensors += atom->is<Tensor>(); },
+      /*atoms_only=*/true);
+  CHECK(n_tensors == 5);
+  ExprPtr difference = roots.front()->clone() - input->clone();
+  expand(difference);
+  rapid_simplify(difference);
+  simplify(difference);
+  CHECK(difference == ex<Constant>(0));
+}
