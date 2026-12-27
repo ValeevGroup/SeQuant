@@ -52,26 +52,12 @@ class MetaAwareIftContext : public ItfContext {
  public:
   MetaAwareIftContext(const ExportStep::ItfMeta &meta) : meta_(&meta) {
     set_index_id_offset(meta.idx_id_offset);
-  }
-
-  std::string get_tag(const IndexSpace &space) const override {
-    SEQUANT_ASSERT(meta_);
-    auto it = meta_->index_spaces.find(space);
-    if (it == meta_->index_spaces.end()) {
-      return ItfContext::get_tag(space);
+    // registered rather than looked up on demand, as index names depend on all
+    // spaces that there are
+    for (const auto &[space, entry] : meta.index_spaces) {
+      set_tag(space, entry.tag);
+      set_name(space, entry.name);
     }
-
-    return it->second.tag;
-  }
-
-  std::string get_name(const IndexSpace &space) const override {
-    SEQUANT_ASSERT(meta_);
-    auto it = meta_->index_spaces.find(space);
-    if (it == meta_->index_spaces.end()) {
-      return ItfContext::get_name(space);
-    }
-
-    return it->second.name;
   }
 
   std::string irrep_name(const AnyIrrep &irrep) const override {

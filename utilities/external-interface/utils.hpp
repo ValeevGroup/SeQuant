@@ -26,6 +26,10 @@ class IndexSpaceMeta {
 
   void registerSpace(sequant::IndexSpace space, Entry entry);
 
+  const std::map<sequant::IndexSpace, Entry> &entries() const {
+    return m_entries;
+  }
+
  private:
   std::map<sequant::IndexSpace, Entry> m_entries;
 };

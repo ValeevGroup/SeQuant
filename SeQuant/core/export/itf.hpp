@@ -65,7 +65,9 @@ class ItfContext : public ReorderingContext {
   /// tensors of unknown symmetry). By default, this is "*".
   virtual std::string any_irreps_name() const;
 
-  /// Sets the name of the given index space
+  /// Sets the name of the given index space. The letters that indices are named
+  /// by end where those of the next space with a name start, hence name all
+  /// spaces this way (rather than by overriding get_name)
   virtual void set_name(const IndexSpace &space, std::string name);
 
   /// Sets the name for the given index space

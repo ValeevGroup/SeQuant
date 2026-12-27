@@ -62,20 +62,14 @@ namespace sequant::util::extint {
 
 class ItfExportContext : public ItfContext {
  public:
-  ItfExportContext(const IndexSpaceMeta &meta) : m_meta(&meta) {}
-
-  std::string get_tag(const IndexSpace &space) const override {
-    SEQUANT_ASSERT(m_meta);
-    return m_meta->getTag(space);
+  ItfExportContext(const IndexSpaceMeta &meta) {
+    // registered rather than looked up on demand, as index names depend on all
+    // spaces that there are
+    for (const auto &[space, entry] : meta.entries()) {
+      set_tag(space, entry.tag);
+      set_name(space, entry.name);
+    }
   }
-
-  std::string get_name(const IndexSpace &space) const override {
-    SEQUANT_ASSERT(m_meta);
-    return m_meta->getName(space);
-  }
-
- private:
-  const IndexSpaceMeta *m_meta = nullptr;
 };
 
 ProcessingOptions extractProcessingOptions(
