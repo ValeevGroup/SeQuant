@@ -242,6 +242,19 @@ std::vector<SumAlternative> factor_proposals(
 /// after they have been priced
 bool all_sums_charged(const OptimizeOptions& opts);
 
+/// An alternative that a search has found but not added yet
+struct Discovery {
+  /// The sum and the term with it, or Alternative::npos for a root
+  std::size_t sum = 0, owner = Alternative::npos;
+  IndexSet externals;
+  SumAlternative alternative;
+};
+
+/// \returns \p expr with its indices among \p reserved, other than
+/// \p externals, renamed, or null if it has proto indices
+ExprPtr without_clashes(const ExprPtr& expr, const IndexSet& externals,
+                        const IndexSet& reserved);
+
 /// Sets the cost of forming every sum factor of the terms of the nodes from
 /// \p first_node on. Those before must have been priced already
 void price_sum_factors(Structure& s, const OptimizeOptions& opts,
@@ -408,6 +421,13 @@ class SearchState {
   /// is set (see GlobalOptimizationOptions::factored_first). Where the
   /// acceptor() explores, all are tried, in a random order
   std::size_t factor_moves(bool all);
+  /// \returns a factor proposal for a sum picked at random, as the sums are
+  /// now, or nothing. With probability \p bias it is picked among those that
+  /// build on something factored, if there are any
+  std::optional<Discovery> discover(std::mt19937_64& rng, double bias);
+  /// Adds what discover() found, unless it is there already. \returns the
+  /// alternative
+  std::size_t adopt(const Discovery& found);
   /// factor_moves() for one sum
   std::size_t factor_moves(std::size_t sum, const IndexSet& externals,
                            const ExprPtr& symmetrizer, std::size_t owner,
@@ -416,6 +436,19 @@ class SearchState {
   /// indices \p reserved are in use
   std::size_t factor_inner_sums(std::size_t n, const IndexSet& reserved,
                                 bool all);
+  /// A sum that takes part, with what factor_proposals() needs for it
+  struct SumSite {
+    std::size_t sum = 0, owner = Alternative::npos;
+    IndexSet externals = {}, reserved = {};
+    ExprPtr symmetrizer = {};
+  };
+  std::vector<SumSite> sum_sites() const;
+  /// What is in use around the sum \p i of the term of node \p n, on top of
+  /// \p reserved, which is in use around the term
+  IndexSet around_sum(std::size_t n, std::size_t i,
+                      const IndexSet& reserved) const;
+  /// The externals of the sum \p i of \p t
+  static IndexSet sum_externals(const Term& t, std::size_t i);
   /// Adds the indices of the tensors of node \p n and below it to \p indices
   void collect_indices(std::size_t n, IndexSet& indices) const;
   /// Whether factor_moves() may add to the structure, which the evolution of

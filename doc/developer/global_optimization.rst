@@ -290,6 +290,12 @@ Parents and children are sorted by cost (ties by genes), duplicates removed, and
 ``exchange`` percent drawn at random from the rest; the best state is always kept. Without improvement for ``patience`` generations all but the
 best quarter is renewed, ``restarts`` times, then the search stops.
 
+*Discovery*. A mutation may also ask for a factor proposal (``SearchState::discover``: a sum picked at random, as it is in the child) and note it
+on the child. The genes of a generation are fixed, so these are added after breeding: every individual is written to the terms, the proposals
+become alternatives (``adopt``, renaming dummy indices once more, as others may have been added), the candidates are enumerated anew — a new term
+can make a subexpression shared that was private before, and the costs must stay exact — and every individual is read back, with the new
+alternatives of a child selected. Only the order of attempts is heuristic (``discovery_bias``); any proposal can be drawn.
+
 The winner is improved by local search, written back to the terms, and finished off by a coordinate descent (``polish``). This last local
 search does most of the work on coupled-cluster-like inputs, which is why children are not searched by default (``local_search``).
 

@@ -16,6 +16,8 @@ using Genome = std::vector<std::uint32_t>;
 struct Individual {
   Genome genes;
   cost_t cost = 0;
+  /// Alternatives that mutation found for it, which are not added yet
+  std::vector<Discovery> found = {};
 };
 
 bool by_cost(const Individual& a, const Individual& b) {
@@ -90,6 +92,19 @@ class Evolution {
         s_(state.structure()),
         start_(std::chrono::steady_clock::now()),
         tally_(table_) {
+    reset();
+  }
+
+  /// Takes up the terms and alternatives of the structure
+  void reset() {
+    terms_.clear();
+    cands_.clear();
+    own_.clear();
+    nets_.clear();
+    own_nets_.clear();
+    users_.clear();
+    table_ = {};
+    tally_.clear();
     // Terms that can take part: the active ones and those that an alternative
     // activates
     for (std::size_t ti = 0; ti < s_.terms.size(); ++ti)
@@ -137,6 +152,10 @@ class Evolution {
       ++state_.report().generations;
       std::vector<Individual> all = population;
       breed(population, mutation_rate(gen), all);
+      if (std::ranges::any_of(all, [](const Individual& individual) {
+            return !individual.found.empty();
+          }))
+        take_up(all, population, best);
       population = select(std::move(all));
       if (population.front().cost < best.cost) {
         best = population.front();
@@ -152,6 +171,69 @@ class Evolution {
     // finish the best state off
     local_search(best.genes);
     return make(std::move(best.genes));
+  }
+
+  /// Adds what mutation has found, which changes the genes there are, and
+  /// carries \p all, \p population and \p best over to the new ones
+  void take_up(std::vector<Individual>& all,
+               std::vector<Individual>& population, Individual& best) {
+    struct Snapshot {
+      std::vector<char> selected;
+      std::vector<std::pair<ExprPtr, std::vector<SubnetPool::Entry>>> terms;
+    };
+    const auto save = [&](const Individual& individual) {
+      apply(individual.genes);
+      Snapshot result;
+      for (std::size_t a = 0; a < n_alt_; ++a)
+        result.selected.push_back(individual.genes[n_ + a] != 0);
+      for (const Term& t : s_.terms)
+        result.terms.emplace_back(t.result, t.nodes);
+      return result;
+    };
+    const auto restore = [&](const Snapshot& snapshot) {
+      const auto selected = [&](std::size_t a) {
+        return a < snapshot.selected.size() && snapshot.selected[a] != 0;
+      };
+      for (std::size_t ti = 0; ti < s_.terms.size(); ++ti) {
+        Term& t = s_.terms[ti];
+        set_active(t, is_live(t, selected));
+        if (ti < snapshot.terms.size())
+          std::tie(t.result, t.nodes) = snapshot.terms[ti];
+      }
+    };
+    std::vector<Snapshot> saved;
+    saved.reserve(all.size() + 2);
+    for (const Individual& individual : all) saved.push_back(save(individual));
+    saved.push_back(save(best));
+    saved.push_back(save(initial_.front()));
+
+    state_.reclaim();
+    const std::size_t n_before = s_.alternatives.size();
+    std::vector<std::vector<std::size_t>> wanted(all.size());
+    for (std::size_t i = 0; i < all.size(); ++i)
+      for (const Discovery& found : all[i].found)
+        wanted[i].push_back(state_.adopt(found));
+    state_.report().n_discovered += s_.alternatives.size() - n_before;
+    reset();
+
+    const auto carried = [&](const Snapshot& snapshot) {
+      restore(snapshot);
+      return this->snapshot();
+    };
+    best = carried(saved[all.size()]);
+    initial_ = {carried(saved[all.size() + 1])};
+    for (std::size_t i = 0; i < all.size(); ++i) {
+      all[i] = carried(saved[i]);
+      if (wanted[i].empty()) continue;
+      Genome g = all[i].genes;
+      count(g);
+      for (const std::size_t a : wanted[i])
+        if (!g[n_ + a]) toggle(g, a);
+      local_search(g);
+      all[i] = make(std::move(g));
+    }
+    // the parents are the first of all
+    std::copy_n(all.begin(), population.size(), population.begin());
   }
 
   /// Sets the terms to the state \p genes
@@ -462,7 +544,8 @@ class Evolution {
                : std::max(2.0, static_cast<double>(n_) / 1000.0);
   }
 
-  void mutate(Genome& g) {
+  /// \param found if not null, gets what discovery finds
+  void mutate(Genome& g, std::vector<Discovery>* found = nullptr) {
     const double mean = mutation_strength();
     const std::size_t n_events =
         1 +
@@ -487,6 +570,17 @@ class Evolution {
         optimize_gene(g, k);
       }
     }
+    if (found && all_sums_charged(state_.options()) &&
+        coin(method_.discovery / 100.0))
+      discover(g, *found);
+  }
+
+  /// Looks for a new alternative for a sum of the state \p g
+  void discover(const Genome& g, std::vector<Discovery>& found) {
+    const auto selected = [&](std::size_t a) { return g[n_ + a] != 0; };
+    for (Term& t : s_.terms) set_active(t, is_live(t, selected));
+    if (auto discovery = state_.discover(rng_, method_.discovery_bias / 100.0))
+      found.push_back(std::move(*discovery));
   }
 
   /// Improves \p g until no move of the chosen kinds helps (or time runs out)
@@ -611,12 +705,14 @@ class Evolution {
       const Genome& a = parent(population);
       const Genome& b = parent(population);
       Genome child = crossover(a, b);
+      std::vector<Discovery> found;
       if (coin(rate)) {
         count(child);
-        mutate(child);
+        mutate(child, &found);
       }
       if (coin(method_.local_search / 100.0)) local_search(child);
       all.push_back(make(std::move(child)));
+      all.back().found = std::move(found);
     }
   }
 

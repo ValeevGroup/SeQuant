@@ -192,6 +192,14 @@ struct Genetic {
   std::size_t generations = 50;
   /// New states per state of the population in every generation
   std::size_t reproduction = 2;
+  /// With GlobalOptimizationOptions::factor_moves: the probability in percent
+  /// with which a mutation also looks for a new factorization of one sum, as
+  /// that sum is in the mutated state, and selects it
+  double discovery = 20;
+  /// A heuristic for discovery: the probability in percent with which it picks
+  /// among the factorizations that build on something factored, if there are
+  /// any, instead of among all
+  double discovery_bias = 75;
   /// Mutation probability of a child in percent in the first generation; it
   /// decreases linearly to min_mutation (or stays, if that is larger)
   double mutation = 50;
@@ -332,6 +340,9 @@ struct GlobalOptimizationReport {
   /// generations it ran
   std::size_t n_candidates = 0;
   std::size_t generations = 0;
+  /// Number of alternatives that mutations of the genetic algorithm found
+  /// and added, see Genetic::discovery
+  std::size_t n_discovered = 0;
   /// Number of accepted block moves (included in n_changed)
   std::size_t n_block_moves = 0;
   /// Number of alternatives (see GlobalOptimizationOptions::fuse and

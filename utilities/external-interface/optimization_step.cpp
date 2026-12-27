@@ -78,6 +78,8 @@ opt::Genetic parse_genetic(const nlohmann::json &options,
       {"min_mutation", &Genetic::min_mutation},
       {"exchange", &Genetic::exchange},
       {"block_mutation", &Genetic::block_mutation},
+      {"discovery", &Genetic::discovery},
+      {"discovery_bias", &Genetic::discovery_bias},
       {"local_search", &Genetic::local_search}};
   static constexpr std::pair<const char *, Genetic::Candidates> spaces[] = {
       {"blocks", Genetic::Candidates::Blocks},
@@ -1052,7 +1054,10 @@ void OptimizationStep::apply_global(
               << (report.n_candidates
                       ? ", " + std::to_string(report.n_candidates) +
                             " candidates, " +
-                            std::to_string(report.generations) + " generations"
+                            std::to_string(report.generations) +
+                            " generations, " +
+                            std::to_string(report.n_discovered) +
+                            " fusions discovered"
                       : "")
               << (report.seed ? ", seed " + std::to_string(report.seed) : "")
               << "\n";

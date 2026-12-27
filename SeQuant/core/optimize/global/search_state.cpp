@@ -533,6 +533,29 @@ void SearchState::collect_indices(std::size_t n, IndexSet& indices) const {
   for (std::size_t c : node.children) collect_indices(c, indices);
 }
 
+IndexSet SearchState::around_sum(std::size_t n, std::size_t i,
+                                 const IndexSet& reserved) const {
+  // what the term and the other sums in it use
+  IndexSet around = reserved;
+  s_.terms[s_.nodes[n].term].result->visit(
+      [&around](const ExprPtr& atom) {
+        if (!atom->is<Tensor>()) return;
+        for (const Index& j : atom->as<Tensor>().const_braketaux())
+          if (j.nonnull()) around.insert(j);
+      },
+      /*atoms_only=*/true);
+  for (std::size_t j = 0; j < s_.nodes[n].children.size(); ++j)
+    if (j != i) collect_indices(s_.nodes[n].children[j], around);
+  return around;
+}
+
+IndexSet SearchState::sum_externals(const Term& t, std::size_t i) {
+  // what its placeholder carries
+  IndexSet externals;
+  carried_atoms(externals, t.sub_placeholders[i]->as<Tensor>().braketaux());
+  return externals;
+}
+
 std::size_t SearchState::factor_inner_sums(std::size_t n,
                                            const IndexSet& reserved, bool all) {
   if (s_.nodes[n].kind != Node::Kind::Term) return 0;
@@ -542,30 +565,89 @@ std::size_t SearchState::factor_inner_sums(std::size_t n,
   for (std::size_t i = 0; i < n_sums; ++i) {
     if (!s_.terms[owner].active) break;
     const std::size_t sum = s_.nodes[n].children[i];
-    // in use around the sum: what the term and the other sums in it use
-    IndexSet around = reserved;
-    {
-      const Term& t = s_.terms[owner];
-      t.result->visit(
-          [&around](const ExprPtr& atom) {
-            if (!atom->is<Tensor>()) return;
-            for (const Index& j : atom->as<Tensor>().const_braketaux())
-              if (j.nonnull()) around.insert(j);
-          },
-          /*atoms_only=*/true);
-    }
-    for (std::size_t j = 0; j < n_sums; ++j)
-      if (j != i) collect_indices(s_.nodes[n].children[j], around);
-    // the externals of the sum are what its placeholder carries
-    IndexSet externals;
-    carried_atoms(
-        externals,
-        s_.terms[owner].sub_placeholders[i]->as<Tensor>().braketaux());
+    const IndexSet around = around_sum(n, i, reserved);
+    const IndexSet externals = sum_externals(s_.terms[owner], i);
     kept += factor_moves(sum, externals, {}, owner, all, around);
     for (std::size_t k = 0; k < s_.nodes[sum].children.size(); ++k)
       kept += factor_inner_sums(s_.nodes[sum].children[k], around, all);
   }
   return kept;
+}
+
+std::vector<SearchState::SumSite> SearchState::sum_sites() const {
+  std::vector<SumSite> sites;
+  const auto visit = [&](const auto& self, std::size_t n,
+                         const IndexSet& reserved) -> void {
+    if (s_.nodes[n].kind != Node::Kind::Term) return;
+    const Term& t = s_.terms[s_.nodes[n].term];
+    if (!t.active) return;
+    for (std::size_t i = 0; i < s_.nodes[n].children.size(); ++i) {
+      const std::size_t sum = s_.nodes[n].children[i];
+      const IndexSet around = around_sum(n, i, reserved);
+      sites.push_back({.sum = sum,
+                       .owner = s_.nodes[n].term,
+                       .externals = sum_externals(t, i),
+                       .reserved = around});
+      for (std::size_t c : s_.nodes[sum].children) self(self, c, around);
+    }
+  };
+  for (std::size_t r = 0; r < s_.roots.size(); ++r) {
+    sites.push_back({.sum = s_.roots[r],
+                     .externals = s_.root_externals[r],
+                     .symmetrizer = s_.root_symmetrizers[r]});
+    for (std::size_t c : s_.nodes[s_.roots[r]].children)
+      visit(visit, c, s_.root_externals[r]);
+  }
+  return sites;
+}
+
+std::optional<Discovery> SearchState::discover(std::mt19937_64& rng,
+                                               double bias) {
+  if (!all_sums_charged(opts_)) return std::nullopt;
+  std::vector<SumSite> sites = sum_sites();
+  std::ranges::shuffle(sites, rng);
+  // looking at a sum is costly, hence only a few of them per call
+  constexpr std::size_t n_tries = 8;
+  for (std::size_t s = 0; s < std::min(n_tries, sites.size()); ++s) {
+    const SumSite& site = sites[s];
+    std::size_t n_factored = 0;
+    std::vector<SumAlternative> proposals =
+        factor_proposals(s_, opts_, site.sum, site.externals, site.symmetrizer,
+                         &n_factored, site.reserved);
+    if (proposals.empty()) continue;
+    const bool biased =
+        n_factored > 0 &&
+        std::uniform_real_distribution<double>(0.0, 1.0)(rng) < bias;
+    const std::size_t n = biased ? n_factored : proposals.size();
+    const std::size_t p =
+        std::uniform_int_distribution<std::size_t>(0, n - 1)(rng);
+    return Discovery{.sum = site.sum,
+                     .owner = site.owner,
+                     .externals = site.externals,
+                     .alternative = std::move(proposals[p])};
+  }
+  return std::nullopt;
+}
+
+std::size_t SearchState::adopt(const Discovery& found) {
+  // others may have been added since it was found, with their dummy indices
+  IndexSet reserved;
+  for (const SumSite& site : sum_sites())
+    if (site.sum == found.sum) reserved = site.reserved;
+  SumAlternative alternative = found.alternative;
+  for (std::size_t c : s_.nodes[found.sum].children) {
+    if (s_.nodes[c].kind != Node::Kind::Term) continue;
+    const std::size_t a = s_.terms[s_.nodes[c].term].replaces;
+    if (a != Alternative::npos &&
+        s_.alternatives[a].summands == alternative.summands &&
+        *s_.alternatives[a].expr == *alternative.replacement)
+      return a;
+  }
+  if (ExprPtr renamed =
+          without_clashes(alternative.replacement, found.externals, reserved))
+    alternative.replacement = std::move(renamed);
+  return add_alternative(found.sum, std::move(alternative), found.externals,
+                         found.owner);
 }
 
 std::size_t SearchState::factor_moves(std::size_t sum,

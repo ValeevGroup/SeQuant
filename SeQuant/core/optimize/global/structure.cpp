@@ -45,6 +45,23 @@ std::wstring slot_key(const Tensor& t) {
   return key;
 }
 
+/// Adds the indices of the tensors of \p e to \p into. \returns false if any of
+/// them has proto indices
+bool collect_tensor_indices(const ExprPtr& e, IndexSet& into) {
+  bool protos = false;
+  e->visit(
+      [&](const ExprPtr& atom) {
+        if (!atom->is<Tensor>()) return;
+        for (const Index& i : atom->as<Tensor>().const_braketaux()) {
+          if (!i.nonnull()) continue;
+          protos |= i.has_proto_indices();
+          into.insert(i);
+        }
+      },
+      /*atoms_only=*/true);
+  return !protos;
+}
+
 /// Collects the factors of (nested) products. Sums are replaced by
 /// placeholder tensors whose own structure is collected recursively.
 class Collector {
@@ -293,30 +310,13 @@ class Collector {
   }
 
  private:
-  /// Adds the indices of the tensors of \p e to \p into. \returns false if any
-  /// of them has proto indices
-  static bool collect_indices(const ExprPtr& e, IndexSet& into) {
-    bool protos = false;
-    e->visit(
-        [&](const ExprPtr& atom) {
-          if (!atom->is<Tensor>()) return;
-          for (const Index& i : atom->as<Tensor>().const_braketaux()) {
-            if (!i.nonnull()) continue;
-            protos |= i.has_proto_indices();
-            into.insert(i);
-          }
-        },
-        /*atoms_only=*/true);
-    return !protos;
-  }
-
   /// \returns \p expr with the sums in the place of the tensors that stand for
   /// them and no dummy index among \p reserved, or null if that can't be done
   ExprPtr without_placeholders(const ExprPtr& expr, const IndexSet& externals,
                                const IndexSet& reserved) const {
     IndexSet taken = externals;
     taken.insert(reserved.begin(), reserved.end());
-    if (!collect_indices(expr, taken)) return nullptr;
+    if (!collect_tensor_indices(expr, taken)) return nullptr;
 
     bool ok = true;
     // the sum that \p atom stands for, with its indices named to fit, or \p
@@ -336,7 +336,7 @@ class Collector {
       }
       ExprPtr sum = it->second.sum->clone();
       IndexSet own;
-      if (!collect_indices(sum, own)) {
+      if (!collect_tensor_indices(sum, own)) {
         ok = false;
         return atom->clone();
       }
@@ -390,21 +390,7 @@ class Collector {
 
     // dummy indices of the summands themselves, or those that factoring chose,
     // can be in use around the sum too
-    IndexSet used;
-    if (!collect_indices(result, used)) return nullptr;
-    IndexSet clashing;
-    for (const Index& i : used)
-      if (reserved.contains(i) && !externals.contains(i)) clashing.insert(i);
-    if (!clashing.empty()) {
-      taken.insert(used.begin(), used.end());
-      const auto names = fusion::fresh_names(clashing, taken, {});
-      result->visit(
-          [&names](ExprPtr& f) {
-            if (f->is<Tensor>()) f->as<Tensor>().transform_indices(names);
-          },
-          /*atoms_only=*/true);
-    }
-    return result;
+    return without_clashes(result, externals, reserved);
   }
 
  public:
@@ -907,6 +893,27 @@ std::vector<SumAlternative> factor_proposals(
     std::size_t* n_factored, const IndexSet& reserved) {
   return Collector(s, opts).proposals(sum, externals, symmetrizer, n_factored,
                                       reserved);
+}
+
+ExprPtr without_clashes(const ExprPtr& expr, const IndexSet& externals,
+                        const IndexSet& reserved) {
+  IndexSet used;
+  if (!collect_tensor_indices(expr, used)) return nullptr;
+  IndexSet clashing;
+  for (const Index& i : used)
+    if (reserved.contains(i) && !externals.contains(i)) clashing.insert(i);
+  if (clashing.empty()) return expr;
+  IndexSet taken = reserved;
+  taken.insert(used.begin(), used.end());
+  taken.insert(externals.begin(), externals.end());
+  const auto names = fusion::fresh_names(clashing, taken, {});
+  ExprPtr result = expr->clone();
+  result->visit(
+      [&names](ExprPtr& f) {
+        if (f->is<Tensor>()) f->as<Tensor>().transform_indices(names);
+      },
+      /*atoms_only=*/true);
+  return result;
 }
 
 bool all_sums_charged(const OptimizeOptions& opts) {

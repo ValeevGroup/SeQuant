@@ -1018,6 +1018,9 @@ The options of the method :code:`genetic` (see :ref:`optimize-global` for what t
    * - :code:`mutation`, :code:`min_mutation`, :code:`exchange`, :code:`block_mutation`, :code:`local_search`
      - percent
      - 50, 10, 20, 50, 0
+   * - :code:`discovery`, :code:`discovery_bias` (with :code:`fuse_terms` and :code:`factor_moves`)
+     - percent
+     - 20, 75
    * - :code:`genes_per_mutation`
      - integer, 0: scales with the number of terms
      - 0

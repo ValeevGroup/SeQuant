@@ -164,6 +164,9 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
   - ``mutation`` (50) and ``min_mutation`` (10): mutation probability of a child in percent in the first and the last generation.
   - ``genes_per_mutation``: mean number of changes per mutation (0: two, or one per thousand summands if that is more).
   - ``block_mutation`` (50): percent of the changes that switch a shared subexpression in all summands at once.
+  - ``discovery`` (20 percent): with ``fuse`` and ``factor_moves``, how often a mutation also asks for a new factorization of one sum, as that sum
+    is in the mutated state, and selects it, whether or not it pays off. ``discovery_bias`` (75 percent) is how often it picks among those that
+    build on something factored; the others remain possible.
   - ``local_search`` (0): probability in percent that a child is improved until no move helps; the best state gets such a local search in any
     case, and improving children too costs run time and rarely finds more. ``local_search_moves`` selects the moves: best candidate per
     summand (``Terms``), switching a shared subexpression in all summands (``Shared``), or ``Both`` (default).
@@ -236,7 +239,8 @@ alternatives. In each stage:
 
 - ``CoordinateDescent`` selects or gives up one alternative at a time after each sweep (these moves are kept as the
   ``acceptance`` option says).
-- ``Genetic`` starts from the results of the other methods and has one more gene for every alternative (selected or not). Mutation flips it and
+- ``Genetic`` starts from the results of the other methods and has one more gene for every alternative (selected or not), those its mutations
+  discover included. Mutation flips it and
   crossover inherits it like the choice of a factorization; the terms of the side that is not selected do not contribute to the cost of a state.
   It has no stages.
 - ``ProgressiveFreeze`` freezes the factorizations of the terms first (without any alternative), and then selects one alternative at a time

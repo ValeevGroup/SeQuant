@@ -1866,3 +1866,24 @@ TEST_CASE("the heuristics for factor moves can be turned off and explored past",
     CHECK(difference == ex<Constant>(0));
   }
 }
+
+TEST_CASE("mutations of the genetic algorithm discover factorizations",
+          "[optimize][global]") {
+  using namespace sequant;
+  const ExprPtr input = deserialize(
+      L"A{a1;a10} (B{a10;a11} C{a11;i1} + B{a10;a12} D{a12;i1}) "
+      L"+ A{a1;a13} E{a13;i1} + F{a1;a14} E{a14;i1}");
+  OptimizeOptions opts = global_options();
+  opts.global->fuse = true;
+  opts.global->method =
+      opt::Genetic{.generations = 10, .discovery = 100, .seed = 3};
+  std::vector<ExprPtr> roots{input->clone()};
+  const auto report = optimize_jointly(roots, opts);
+  CHECK(report.n_discovered > 0);
+
+  ExprPtr difference = roots.front()->clone() - input->clone();
+  expand(difference);
+  rapid_simplify(difference);
+  simplify(difference);
+  CHECK(difference == ex<Constant>(0));
+}
