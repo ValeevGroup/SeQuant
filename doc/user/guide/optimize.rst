@@ -129,7 +129,7 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
 
 The global search and :func:`sequant::opt::factorize` find different factorizations. With ``factorize_start`` (and ``fuse``) the results are optimized
 a second time starting from what ``factorize`` (without recombination) makes of them, and the cheaper output is kept, as priced on the exported
-code (with another objective than FLOPs, or without sharing, as priced by the search). Input that ``factorize`` does not support is optimized without
+code (with another objective than FLOPs, without sharing, or with volatile leaves, as priced by the search). Input that ``factorize`` does not support is optimized without
 it, and limits of the method such as a time limit apply to each of the two runs. It is off by default: on large expressions ``factorize`` takes far
 longer and far more memory than the search.
 

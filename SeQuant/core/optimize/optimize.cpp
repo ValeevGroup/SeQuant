@@ -720,7 +720,8 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
     // otherwise only the search itself knows what was asked for
     const bool exported =
         opts.objective_function == ObjectiveFunction::DenseFLOPs &&
-        opts.global->share_subexpressions;
+        opts.global->share_subexpressions &&
+        !opts.batch_policy.is_volatile_leaf;
     if (exported ? opt::detail::factorized_cost(factorized, opts) <
                        opt::detail::factorized_cost(result.results, opts)
                  : report.cost_global < result.global->cost_global) {
@@ -732,6 +733,10 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
       report.cost_single_term = result.global->cost_single_term;
       report.cost_single_term_cse = result.global->cost_single_term_cse;
       report.cost_standalone = result.global->cost_standalone;
+      report.n_shared_nets = result.global->n_shared_nets;
+      report.n_shared_nets_split = result.global->n_shared_nets_split;
+      report.cost_split_distinct = result.global->cost_split_distinct;
+      report.cost_split_best = result.global->cost_split_best;
       result.global = std::move(report);
     }
   }

@@ -329,9 +329,9 @@ struct GlobalOptimizationOptions {
   /// expressions (minutes and gigabytes for a few thousand terms). Applies to
   /// optimize_result() of several ResultExpr. Input that factorize() does not
   /// support is optimized without it. The outputs are compared by the cost of
-  /// the exported code with the DenseFLOPs objective and share_subexpressions,
-  /// else by what the search charges. Limits of the method, e.g.
-  /// Genetic::time_limit, apply to each of the two runs
+  /// the exported code with the DenseFLOPs objective, share_subexpressions and
+  /// no volatile leaves, else by what the search charges. Limits of the method,
+  /// e.g. Genetic::time_limit, apply to each of the two runs
   bool factorize_start = false;
   /// A source of further alternatives for the summands of every sum, which the
   /// method decides about as it does about fusion (see SumRewriter, and fuse,
