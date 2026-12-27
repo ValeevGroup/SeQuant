@@ -156,16 +156,28 @@ void SearchState::log_usage(const Key& k) {
       k, it == usage_.end() ? std::nullopt : std::optional<Usage>(it->second)});
 }
 
-std::size_t SearchState::add_alternative(std::size_t root,
+std::size_t SearchState::add_alternative(std::size_t sum,
                                          SumAlternative alternative,
-                                         const IndexSet& externals) {
-  const AlternativeAdded added{.root = root,
-                               .n_nodes = s_.nodes.size(),
-                               .n_terms = s_.terms.size(),
-                               .n_alternatives = s_.alternatives.size(),
-                               .n_charges = s_.sum_charges.size()};
-  const std::size_t id =
-      attach_alternative(s_, opts_, root, std::move(alternative), externals);
+                                         const IndexSet& externals,
+                                         std::size_t owner) {
+  AlternativeAdded added{.sum = sum,
+                         .n_nodes = s_.nodes.size(),
+                         .n_terms = s_.terms.size(),
+                         .n_alternatives = s_.alternatives.size(),
+                         .n_charges = s_.sum_charges.size()};
+  // the additions of an inner sum must be charged by what is formed of it
+  SEQUANT_ENFORCE(owner == Alternative::npos || all_sums_charged(opts_));
+  // the charge of the sum, which gets another summand
+  if (owner != Alternative::npos)
+    for (const auto& [c, k] : s_.terms[owner].in_charges)
+      if (k == Alternative::npos && s_.sum_charges[c].node == sum) {
+        added.charge = c;
+        added.n_summands = s_.sum_charges[c].tensor.size();
+        added.n_tensors = s_.sum_charges[c].n_tensors;
+      }
+  const std::size_t id = attach_alternative(
+      s_, opts_, sum, std::move(alternative), externals, owner);
+  if (added.charge != Alternative::npos) extend_charge(added.charge, id);
   price_sum_factors(s_, opts_, added.n_nodes);
   if (logging()) log_.push_back(added);
   for (std::size_t ti = added.n_terms; ti < s_.terms.size(); ++ti)
@@ -176,23 +188,61 @@ std::size_t SearchState::add_alternative(std::size_t root,
   return id;
 }
 
+void SearchState::extend_charge(std::size_t c, std::size_t id) {
+  SumCharge& charge = s_.sum_charges[c];
+  const std::size_t k = charge.tensor.size();
+  const std::size_t ti = s_.alternatives[id].replacement;
+  // the replacement of an alternative is a tensor of its own
+  charge.tensor.push_back(charge.n_tensors++);
+  Term& t = s_.terms[ti];
+  for (const auto* ids : {&t.needs, &t.unless})
+    for (std::size_t a : *ids) s_.alternatives[a].charges.emplace_back(c, k);
+  t.in_charges.emplace_back(c, k);
+  charged_[c].formed.push_back(0);
+  charged_[c].uses.push_back(0);
+}
+
 void SearchState::remove_alternative(const AlternativeAdded& added) {
+  const auto is_new_alternative = [&](std::size_t b) {
+    return b >= added.n_alternatives;
+  };
   for (std::size_t a = added.n_alternatives; a < s_.alternatives.size(); ++a) {
     const Alternative& alternative = s_.alternatives[a];
     for (std::size_t ti : alternative.affects)
       if (ti < added.n_terms)
-        std::erase_if(s_.terms[ti].unless,
-                      [&](std::size_t b) { return b >= added.n_alternatives; });
+        std::erase_if(s_.terms[ti].unless, is_new_alternative);
     for (std::size_t other : alternative.conflicts)
       if (other < added.n_alternatives)
-        std::erase_if(s_.alternatives[other].conflicts,
-                      [&](std::size_t b) { return b >= added.n_alternatives; });
+        std::erase_if(s_.alternatives[other].conflicts, is_new_alternative);
+  }
+  // those that take out the whole sum know the new terms and the new summand
+  std::vector<std::size_t> outer;
+  for (std::size_t ti = added.n_terms; ti < s_.terms.size(); ++ti)
+    for (const auto* ids : {&s_.terms[ti].needs, &s_.terms[ti].unless})
+      for (std::size_t a : *ids)
+        if (!is_new_alternative(a)) outer.push_back(a);
+  sort_unique(outer);
+  for (std::size_t a : outer) {
+    std::erase_if(s_.alternatives[a].affects,
+                  [&](std::size_t ti) { return ti >= added.n_terms; });
+    std::erase_if(s_.alternatives[a].charges, [&](const auto& part) {
+      return part.first >= added.n_charges ||
+             (part.first == added.charge && part.second != Alternative::npos &&
+              part.second >= added.n_summands);
+    });
   }
   // what was added is not selected, hence costs nothing
   for (std::size_t c = added.n_charges; c < charged_.size(); ++c)
     SEQUANT_ASSERT(!charged_[c].cost);
+  if (added.charge != Alternative::npos) {
+    SumCharge& charge = s_.sum_charges[added.charge];
+    charge.tensor.resize(added.n_summands);
+    charge.n_tensors = added.n_tensors;
+    charged_[added.charge].formed.resize(added.n_summands);
+    charged_[added.charge].uses.resize(added.n_tensors);
+  }
   // what was added is at the end
-  auto& children = s_.nodes[added.root].children;
+  auto& children = s_.nodes[added.sum].children;
   while (!children.empty() && children.back() >= added.n_nodes)
     children.pop_back();
   s_.nodes.resize(added.n_nodes);
@@ -453,21 +503,94 @@ bool SearchState::alternative_move(std::size_t a) {
   return false;
 }
 
-std::size_t SearchState::factor_moves() {
-  if (!allow_factor_moves_ || !opts_.global->factor_moves) return 0;
+std::size_t SearchState::factor_moves(bool all) {
+  if (!allow_factor_moves_ || !all_sums_charged(opts_)) return 0;
   std::size_t kept = 0;
-  for (std::size_t r = 0; r < s_.roots.size(); ++r) {
-    for (SumAlternative& proposal : factor_proposals(s_, opts_, r)) {
-      const Checkpoint start = checkpoint();
-      const std::size_t a = add_alternative(s_.roots[r], std::move(proposal),
-                                            s_.root_externals[r]);
-      if (alternative_move(a)) {
-        commit(start);
-        ++kept;
-        if (acceptor_.annealing()) save_if_best();
-      } else {
-        rollback(start);
-      }
+  for (std::size_t r = 0; r < s_.roots.size(); ++r)
+    kept += factor_moves(s_.roots[r], s_.root_externals[r],
+                         s_.root_symmetrizers[r], Alternative::npos, all);
+  // the sums inside terms, including those of terms that the moves add
+  for (std::size_t r = 0; r < s_.roots.size(); ++r)
+    for (std::size_t k = 0; k < s_.nodes[s_.roots[r]].children.size(); ++k)
+      kept += factor_inner_sums(s_.nodes[s_.roots[r]].children[k],
+                                s_.root_externals[r], all);
+  return kept;
+}
+
+void SearchState::collect_indices(std::size_t n, IndexSet& indices) const {
+  const Node& node = s_.nodes[n];
+  const auto add = [&indices](const ExprPtr& e) {
+    e->visit(
+        [&indices](const ExprPtr& atom) {
+          if (!atom->is<Tensor>()) return;
+          for (const Index& i : atom->as<Tensor>().const_braketaux())
+            if (i.nonnull()) indices.insert(i);
+        },
+        /*atoms_only=*/true);
+  };
+  if (node.kind == Node::Kind::Other) add(node.expr);
+  if (node.kind == Node::Kind::Term) add(s_.terms[node.term].result);
+  for (std::size_t c : node.children) collect_indices(c, indices);
+}
+
+std::size_t SearchState::factor_inner_sums(std::size_t n,
+                                           const IndexSet& reserved, bool all) {
+  if (s_.nodes[n].kind != Node::Kind::Term) return 0;
+  const std::size_t owner = s_.nodes[n].term;
+  const std::size_t n_sums = s_.nodes[n].children.size();
+  std::size_t kept = 0;
+  for (std::size_t i = 0; i < n_sums; ++i) {
+    if (!s_.terms[owner].active) break;
+    const std::size_t sum = s_.nodes[n].children[i];
+    // in use around the sum: what the term and the other sums in it use
+    IndexSet around = reserved;
+    {
+      const Term& t = s_.terms[owner];
+      t.result->visit(
+          [&around](const ExprPtr& atom) {
+            if (!atom->is<Tensor>()) return;
+            for (const Index& j : atom->as<Tensor>().const_braketaux())
+              if (j.nonnull()) around.insert(j);
+          },
+          /*atoms_only=*/true);
+    }
+    for (std::size_t j = 0; j < n_sums; ++j)
+      if (j != i) collect_indices(s_.nodes[n].children[j], around);
+    // the externals of the sum are what its placeholder carries
+    IndexSet externals;
+    carried_atoms(
+        externals,
+        s_.terms[owner].sub_placeholders[i]->as<Tensor>().braketaux());
+    kept += factor_moves(sum, externals, {}, owner, all, around);
+    for (std::size_t k = 0; k < s_.nodes[sum].children.size(); ++k)
+      kept += factor_inner_sums(s_.nodes[sum].children[k], around, all);
+  }
+  return kept;
+}
+
+std::size_t SearchState::factor_moves(std::size_t sum,
+                                      const IndexSet& externals,
+                                      const ExprPtr& symmetrizer,
+                                      std::size_t owner, bool all,
+                                      const IndexSet& reserved) {
+  std::size_t kept = 0, n_factored = 0;
+  std::vector<SumAlternative> proposals = factor_proposals(
+      s_, opts_, sum, externals, symmetrizer, &n_factored, reserved);
+  // which proposals come first is a heuristic, which annealing gets past
+  if (acceptor_.hot())
+    acceptor_.shuffle(proposals);
+  else if (!all)
+    proposals.resize(n_factored);
+  for (SumAlternative& proposal : proposals) {
+    const Checkpoint start = checkpoint();
+    const std::size_t a =
+        add_alternative(sum, std::move(proposal), externals, owner);
+    if (alternative_move(a)) {
+      commit(start);
+      ++kept;
+      if (acceptor_.annealing()) save_if_best();
+    } else {
+      rollback(start);
     }
   }
   return kept;

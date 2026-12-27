@@ -1683,7 +1683,7 @@ TEST_CASE("factor moves propose from what has been factored",
   state.optimize_sequentially();
 
   // nothing has been factored yet, so there is nothing new to offer
-  REQUIRE(global::factor_proposals(s, opts, 0).empty());
+  REQUIRE(global::factor_proposals(s, opts, s.roots[0], externals).empty());
   state.add_alternative(
       s.roots[0],
       {.summands = {0, 1},
@@ -1692,7 +1692,8 @@ TEST_CASE("factor moves propose from what has been factored",
   // selecting it pays off
   REQUIRE(state.alternative_move(s.alternatives.size() - 1));
 
-  const auto proposals = global::factor_proposals(s, opts, 0);
+  const auto proposals =
+      global::factor_proposals(s, opts, s.roots[0], externals);
   REQUIRE_FALSE(proposals.empty());
   for (const opt::SumAlternative& proposal : proposals) {
     ExprPtr expected = ex<Constant>(0);
@@ -1726,4 +1727,119 @@ TEST_CASE("every strategy factors the sums of the input further",
     // one product, with A taken out of all of it
     REQUIRE(roots[0]->is<Product>());
   }
+}
+
+TEST_CASE("alternatives can be added to sums inside terms",
+          "[optimize][global]") {
+  using namespace sequant;
+  namespace global = opt::detail::global;
+
+  // the summands of the inner sum have no factor in common, hence there is
+  // nothing to propose for it up front
+  const ExprPtr input = deserialize(
+      L"A{a1;a2} (B{a2;a3} C{a3;i1} + D{a2;a4} E{a4;i1}) + H{a1;a5} J{a5;i1}");
+  const std::vector<IndexSet> externals{opt::exposed_atoms(input)};
+  // not equal to what it replaces, which the structure does not care about
+  const auto cheaper = [] {
+    return opt::SumAlternative{
+        .summands = {0, 1}, .replacement = deserialize(L"F{a2;a6} G{a6;i1}")};
+  };
+
+  struct Search {
+    OptimizeOptions opts = global_options();
+    global::Structure s;
+    opt::GlobalOptimizationReport report;
+    std::unique_ptr<global::SearchState> state;
+    std::size_t owner = 0, sum = 0;
+    IndexSet inner;
+    bool propose;
+
+    Search(const ExprPtr& input, const std::vector<IndexSet>& externals,
+           const std::function<opt::SumAlternative()>& alternative,
+           bool from_start)
+        : propose(from_start) {
+      opts.idx_to_extent = [](const Index& i) -> std::size_t {
+        return i.space().base_key() == L"i" ? 5 : 20;
+      };
+      opts.global->fuse = true;
+      opts.global->rewrite_sum = [this, alternative](const ExprPtr& e,
+                                                     const IndexSet&) {
+        std::vector<opt::SumAlternative> result;
+        // the inner sum is the one without A
+        if (propose && to_latex(e).find(L"A") == std::wstring::npos)
+          result.push_back(alternative());
+        return result;
+      };
+      global::collect_structure(s, {input}, externals, opts);
+      global::price_sum_factors(s, opts);
+      state = std::make_unique<global::SearchState>(s, opts, /*share=*/true,
+                                                    report);
+      state->optimize_sequentially();
+      for (const global::Node& node : s.nodes) {
+        if (node.kind != global::Node::Kind::Term ||
+            s.terms[node.term].sub_exprs.empty())
+          continue;
+        owner = node.term;
+        sum = node.children.front();
+        for (const Index& i : s.terms[node.term]
+                                  .sub_placeholders.front()
+                                  ->as<Tensor>()
+                                  .braketaux())
+          inner.insert(i);
+      }
+    }
+  };
+
+  Search reference(input, externals, cheaper, /*from_start=*/true);
+  Search search(input, externals, cheaper, /*from_start=*/false);
+  REQUIRE(reference.s.alternatives.size() == 1);
+  REQUIRE(search.s.alternatives.empty());
+
+  const auto total = search.state->total();
+  const std::size_t n_terms = search.s.terms.size();
+  const std::wstring output =
+      to_latex(global::rebuild(search.s, search.s.roots.front()));
+  const auto checkpoint = search.state->checkpoint();
+
+  const std::size_t id = search.state->add_alternative(
+      search.sum, cheaper(), search.inner, search.owner);
+  CHECK((search.state->total() == total));
+  REQUIRE((reference.state->total() == total));
+  REQUIRE(reference.state->alternative_move(0));
+  REQUIRE(search.state->alternative_move(id));
+  CHECK((search.state->total() == reference.state->total()));
+  CHECK((search.state->total() < total));
+
+  search.state->rollback(checkpoint);
+  CHECK(search.s.terms.size() == n_terms);
+  CHECK(search.s.alternatives.empty());
+  CHECK((search.state->total() == total));
+  CHECK(to_latex(global::rebuild(search.s, search.s.roots.front())) == output);
+  // what was removed can be added again
+  REQUIRE(search.state->alternative_move(search.state->add_alternative(
+      search.sum, cheaper(), search.inner, search.owner)));
+  CHECK((search.state->total() == reference.state->total()));
+}
+
+TEST_CASE("factoring inner sums keeps the dummies around them apart",
+          "[optimize][global]") {
+  using namespace sequant;
+  const ExprPtr input = deserialize(
+      L"A{a1;a10} (B{a10;a14} (A{a14;a17} D{a17;i1} "
+      L"+ C{a14;a19} A{a19;a18} D{a18;i1}) + A{a10;a11} B{a11;i1}) "
+      L"+ A{a1;a10} B{a10;a19} B{a19;a21} A{a21;a18} D{a18;i1}");
+  OptimizeOptions opts = global_options();
+  opts.global->fuse = true;
+  opts.idx_to_extent = [](const Index& i) -> std::size_t {
+    return i.space().base_key() == L"i" ? 8 : 40;
+  };
+  std::vector<ExprPtr> roots{input->clone()};
+  optimize_jointly(roots, opts);
+
+  ExprPtr difference = roots.front()->clone() - input->clone();
+  // throws if a dummy is used by an inner sum and around it
+  expand(difference);
+  rapid_simplify(difference);
+  simplify(difference);
+  CHECK(difference == ex<Constant>(0));
 }

@@ -193,7 +193,7 @@ void progressive_freeze(SearchState& state, const ProgressiveFreeze& method) {
           ++report.n_fusion_moves;
           if (acceptor.annealing()) state.save_if_best();
         }
-      const std::size_t factored = state.factor_moves();
+      const std::size_t factored = state.factor_moves(all);
       report.n_changed += factored;
       report.n_fusion_moves += factored;
       again = changed || factored > 0 || acceptor.hot();

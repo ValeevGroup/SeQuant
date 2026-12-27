@@ -132,8 +132,10 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
       std::min(acceptor.hot_sweeps(),
                std::numeric_limits<std::size_t>::max() - method.max_iterations);
   // with alternatives that are not primary, a second stage opens those up
-  const bool staged = std::ranges::any_of(
-      s.alternatives, [](const Alternative& a) { return !a.primary; });
+  const bool staged =
+      all_sums_charged(state.options()) ||
+      std::ranges::any_of(s.alternatives,
+                          [](const Alternative& a) { return !a.primary; });
   for (const bool all : {false, true}) {
     if (all && !staged) break;
     for (std::size_t it = 0; it < n_sweeps; ++it) {
@@ -153,7 +155,7 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
           if (annealing) state.save_if_best();
         }
       }
-      const std::size_t factored = state.factor_moves();
+      const std::size_t factored = state.factor_moves(all);
       changed += factored;
       report.n_fusion_moves += factored;
       if (method.block_moves) {

@@ -56,6 +56,8 @@ struct Term {
   ExprPtr flat;
   /// Whether the term is part of the result, see is_live
   bool active = true;
+  /// The alternative it is the replacement of, or \c npos
+  std::size_t replaces = static_cast<std::size_t>(-1);
   /// The alternatives that have to be selected for the term to be part of the
   /// result, and those of which each takes it out
   std::vector<std::size_t> needs, unless;
@@ -96,6 +98,8 @@ struct Term {
 /// selected if the term \c replacement is active
 struct Alternative {
   std::size_t replacement = 0;
+  /// What it was made of, to tell a proposal that offers it again
+  ExprPtr expr = {};
   /// The positions of the summands of its sum that it replaces
   std::vector<std::size_t> summands = {};
   /// Whether it is decided about in the first stage of the search, or only
@@ -218,14 +222,25 @@ std::vector<std::size_t> collect_structure(
 /// leaf if the sum contains a volatile one
 CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts);
 
-/// Proposes alternatives for the summands of the sum of root \p r as they
+/// Proposes alternatives for the summands of the sum with the node \p sum, with
+/// the externals \p externals and, for a root, its symmetrizer, as they
 /// currently are, i.e. with the alternatives that are selected in place of what
 /// they replace and with a sum factor treated as the tensor that stands for it.
-/// This factors what has been factored already. \returns alternatives for the
-/// summands of the input, see attach_alternative()
-std::vector<SumAlternative> factor_proposals(Structure& s,
-                                             const OptimizeOptions& opts,
-                                             std::size_t r);
+/// This factors what has been factored already.
+/// \returns alternatives for the summands as written, see attach_alternative(),
+/// without those that the sum has already, the ones that involve something
+/// factored first
+/// \p reserved are the indices in use around the sum, which no dummy index of
+/// an alternative may be
+std::vector<SumAlternative> factor_proposals(
+    Structure& s, const OptimizeOptions& opts, std::size_t sum,
+    const IndexSet& externals, const ExprPtr& symmetrizer = {},
+    std::size_t* n_factored = nullptr, const IndexSet& reserved = {});
+
+/// Whether the additions of every sum factor are charged by which of its
+/// summands are formed (SumCharge), as needed for sums to get more summands
+/// after they have been priced
+bool all_sums_charged(const OptimizeOptions& opts);
 
 /// Sets the cost of forming every sum factor of the terms of the nodes from
 /// \p first_node on. Those before must have been priced already
@@ -237,8 +252,9 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts,
 /// It must replace summands of the input, i.e. none that is itself a
 /// replacement. \returns the alternative
 std::size_t attach_alternative(Structure& s, const OptimizeOptions& opts,
-                               std::size_t root, SumAlternative alternative,
-                               const IndexSet& externals);
+                               std::size_t sum, SumAlternative alternative,
+                               const IndexSet& externals,
+                               std::size_t owner = Alternative::npos);
 
 /// Whether summand \p k of the sum of \p charge is formed if \p selected tells
 /// which alternatives are
@@ -280,6 +296,11 @@ class Acceptor {
   void heat(std::size_t sweep);
   void cool() { temperature_ = 0; }
   bool hot() const { return temperature_ > 0; }
+  /// Puts \p moves in a random order
+  template <typename T>
+  void shuffle(std::vector<T>& moves) {
+    std::ranges::shuffle(moves, rng_);
+  }
   /// Whether a move that changes the total cost from \p before to \p after is
   /// kept
   bool keep(const cost_t& before, const cost_t& after);
@@ -303,6 +324,7 @@ class SearchState {
   GlobalOptimizationReport& report() { return report_; }
   SubnetPool& pool() { return pool_; }
   Acceptor& acceptor() { return acceptor_; }
+  const OptimizeOptions& options() const { return opts_; }
   const RooflineParams& roofline() const { return cost_.roofline; }
   bool share() const { return share_; }
   cost_t total() const { return total_ + sums_; }
@@ -374,19 +396,32 @@ class SearchState {
   bool alternative_move(std::size_t a);
 
   /// Factor moves, if the options ask for them: adds what factor_proposals()
-  /// offers for every root, one after the other, and keeps what the acceptor()
-  /// does. \returns the number kept
-  std::size_t factor_moves();
+  /// offers for every sum, of the roots and inside terms, one after the other,
+  /// and keeps what the acceptor() does. \returns the number kept
+  /// Proposals that involve nothing factored yet are deferred, unless \p all
+  /// is set or the acceptor() is hot, which also puts them in a random order
+  std::size_t factor_moves(bool all);
+  /// factor_moves() for one sum
+  std::size_t factor_moves(std::size_t sum, const IndexSet& externals,
+                           const ExprPtr& symmetrizer, std::size_t owner,
+                           bool all, const IndexSet& reserved = {});
+  /// factor_moves() for the sums inside the term of node \p n, around which the
+  /// indices \p reserved are in use
+  std::size_t factor_inner_sums(std::size_t n, const IndexSet& reserved,
+                                bool all);
+  /// Adds the indices of the tensors of node \p n and below it to \p indices
+  void collect_indices(std::size_t n, IndexSet& indices) const;
   /// Whether factor_moves() may add to the structure, which the evolution of
   /// the genetic search can not take up
   void allow_factor_moves(bool allow) { allow_factor_moves_ = allow; }
 
-  /// Adds an alternative to the sum of the root node \p root, see
+  /// Adds an alternative to the sum with the node \p sum, see
   /// attach_alternative(); it is not selected. A rollback() removes it again.
   /// The genetic search can not take up alternatives added while it runs.
   /// \returns the alternative
-  std::size_t add_alternative(std::size_t root, SumAlternative alternative,
-                              const IndexSet& externals);
+  std::size_t add_alternative(std::size_t sum, SumAlternative alternative,
+                              const IndexSet& externals,
+                              std::size_t owner = Alternative::npos);
 
   /// Fills the baselines of the report. Must precede optimize_sequentially
   void report_single_term();
@@ -442,7 +477,10 @@ class SearchState {
   };
   /// The sizes of the structure before an alternative was added to \p root
   struct AlternativeAdded {
-    std::size_t root, n_nodes, n_terms, n_alternatives, n_charges;
+    std::size_t sum, n_nodes, n_terms, n_alternatives, n_charges;
+    /// The charge of the sum that got the summand, or Alternative::npos, and
+    /// its former numbers of summands and of tensors
+    std::size_t charge = Alternative::npos, n_summands = 0, n_tensors = 0;
   };
   using Change = std::variant<UsageChange, OwnershipChange, TermChange,
                               SumsChange, AlternativeAdded>;
@@ -456,6 +494,9 @@ class SearchState {
   std::size_t index_of(const Term& t) const {
     return static_cast<std::size_t>(&t - s_.terms.data());
   }
+  /// Gives entry \p c of the sum charges the replacement of alternative \p id
+  /// as further summand
+  void extend_charge(std::size_t c, std::size_t id);
   /// Undoes add_alternative()
   void remove_alternative(const AlternativeAdded& added);
   /// Records and prices what is formed of entry \p c, which is new

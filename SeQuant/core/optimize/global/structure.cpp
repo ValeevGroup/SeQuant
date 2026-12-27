@@ -220,15 +220,26 @@ class Collector {
 
  public:
   /// See factor_proposals()
-  std::vector<SumAlternative> proposals(std::size_t r) {
-    const Node& node = s_.nodes[s_.roots[r]];
+  std::vector<SumAlternative> proposals(std::size_t sum,
+                                        const IndexSet& externals,
+                                        const ExprPtr& symmetrizer,
+                                        std::size_t* n_factored,
+                                        const IndexSet& reserved) {
+    const Node& node = s_.nodes[sum];
     if (!fuse_ || node.kind != Node::Kind::Sum) return {};
-    const IndexSet& externals = s_.root_externals[r];
 
-    // the replacement term of an alternative -> the summands it stands for
-    std::unordered_map<std::size_t, std::size_t> by_replacement;
-    for (std::size_t a = 0; a < s_.alternatives.size(); ++a)
-      by_replacement.emplace(s_.alternatives[a].replacement, a);
+    // summands -> the replacements of the alternatives that the sum has
+    std::map<std::vector<std::size_t>, std::vector<ExprPtr>> known;
+    for (std::size_t c : node.children) {
+      const Node& child = s_.nodes[c];
+      if (child.kind != Node::Kind::Term) continue;
+      const std::size_t a = s_.terms[child.term].replaces;
+      // rebuilt like the proposals, such that equal ones compare equal
+      if (a != Alternative::npos)
+        if (ExprPtr rebuilt = without_placeholders(s_.alternatives[a].expr,
+                                                   externals, reserved))
+          known[s_.alternatives[a].summands].push_back(std::move(rebuilt));
+    }
 
     Sum::summands_type live;
     std::vector<std::vector<std::size_t>> originals;
@@ -239,58 +250,72 @@ class Collector {
       const Term& t = s_.terms[child.term];
       if (!t.active) continue;
       live.push_back(t.flat ? t.flat : t.result);
-      if (t.needs.empty())
-        originals.push_back({k});
+      const bool replaces = t.replaces != Alternative::npos;
+      if (replaces)
+        originals.push_back(s_.alternatives[t.replaces].summands);
       else
-        originals.push_back(
-            s_.alternatives[by_replacement.at(child.term)].summands);
-      derived.push_back(!t.needs.empty() || !t.sub_labels.empty());
+        originals.push_back({k});
+      derived.push_back(replaces || !t.sub_labels.empty());
     }
     if (live.size() < 2) return {};
 
     // the user's rewrite_sum does not know the stand-ins of sums
-    auto found = candidates(ex<Sum>(std::move(live)), externals,
-                            s_.root_symmetrizers[r], /*rewrite=*/false)
+    auto found = candidates(ex<Sum>(std::move(live)), externals, symmetrizer,
+                            /*rewrite=*/false)
                      .first;
-    std::vector<SumAlternative> result;
+    // those that involve something factored are new, hence come first
+    std::vector<SumAlternative> result, others;
     for (SumAlternative& a : found) {
-      // what involves only summands of the input has been offered already
-      if (std::ranges::none_of(
-              a.summands, [&derived](std::size_t k) { return derived[k]; }))
-        continue;
+      const bool factored = std::ranges::any_of(
+          a.summands, [&derived](std::size_t k) { return derived[k]; });
       std::vector<std::size_t> summands;
       for (std::size_t k : a.summands)
         summands.insert(summands.end(), originals[k].begin(),
                         originals[k].end());
       sort_unique(summands);
-      ExprPtr replacement = without_placeholders(a.replacement, externals);
+      ExprPtr replacement =
+          without_placeholders(a.replacement, externals, reserved);
       if (!replacement || !replacement->is<Product>()) continue;
-      result.push_back({.summands = std::move(summands),
-                        .replacement = std::move(replacement)});
+      auto& of_summands = known[summands];
+      if (std::ranges::any_of(of_summands, [&replacement](const ExprPtr& e) {
+            return *e == *replacement;
+          }))
+        continue;
+      of_summands.push_back(replacement);
+      (factored ? result : others)
+          .push_back({.summands = std::move(summands),
+                      .replacement = std::move(replacement)});
     }
+    if (n_factored) *n_factored = result.size();
+    result.insert(result.end(), std::make_move_iterator(others.begin()),
+                  std::make_move_iterator(others.end()));
     return result;
   }
 
  private:
+  /// Adds the indices of the tensors of \p e to \p into. \returns false if any
+  /// of them has proto indices
+  static bool collect_indices(const ExprPtr& e, IndexSet& into) {
+    bool protos = false;
+    e->visit(
+        [&](const ExprPtr& atom) {
+          if (!atom->is<Tensor>()) return;
+          for (const Index& i : atom->as<Tensor>().const_braketaux()) {
+            if (!i.nonnull()) continue;
+            protos |= i.has_proto_indices();
+            into.insert(i);
+          }
+        },
+        /*atoms_only=*/true);
+    return !protos;
+  }
+
   /// \returns \p expr with the sums in the place of the tensors that stand for
-  /// them, or null if that can't be done
-  ExprPtr without_placeholders(const ExprPtr& expr,
-                               const IndexSet& externals) const {
+  /// them and no dummy index among \p reserved, or null if that can't be done
+  ExprPtr without_placeholders(const ExprPtr& expr, const IndexSet& externals,
+                               const IndexSet& reserved) const {
     IndexSet taken = externals;
-    const auto collect_indices = [](const ExprPtr& e, IndexSet& into) {
-      bool protos = false;
-      e->visit(
-          [&](const ExprPtr& atom) {
-            if (!atom->is<Tensor>()) return;
-            for (const Index& i : atom->as<Tensor>().const_braketaux()) {
-              if (!i.nonnull()) continue;
-              protos |= i.has_proto_indices();
-              into.insert(i);
-            }
-          },
-          /*atoms_only=*/true);
-      return !protos;
-    };
+    taken.insert(reserved.begin(), reserved.end());
     if (!collect_indices(expr, taken)) return nullptr;
 
     bool ok = true;
@@ -361,14 +386,33 @@ class Collector {
       return substitute(e);
     };
     ExprPtr result = rebuild(rebuild, expr);
-    return ok ? result : nullptr;
+    if (!ok) return nullptr;
+
+    // dummy indices of the summands themselves, or those that factoring chose,
+    // can be in use around the sum too
+    IndexSet used;
+    if (!collect_indices(result, used)) return nullptr;
+    IndexSet clashing;
+    for (const Index& i : used)
+      if (reserved.contains(i) && !externals.contains(i)) clashing.insert(i);
+    if (!clashing.empty()) {
+      taken.insert(used.begin(), used.end());
+      const auto names = fusion::fresh_names(clashing, taken, {});
+      result->visit(
+          [&names](ExprPtr& f) {
+            if (f->is<Tensor>()) f->as<Tensor>().transform_indices(names);
+          },
+          /*atoms_only=*/true);
+    }
+    return result;
   }
 
  public:
   /// Appends the replacement of \p a to the summands of the node \p me, see
   /// attach_alternative(). \returns the alternative
   std::size_t attach(std::size_t me, SumAlternative a,
-                     const IndexSet& externals, bool primary) {
+                     const IndexSet& externals, bool primary,
+                     const std::vector<std::size_t>& outer = {}) {
     sort_unique(a.summands);
     if (a.summands.empty() ||
         a.summands.back() >= s_.nodes[me].children.size() || !a.replacement ||
@@ -382,7 +426,7 @@ class Collector {
         throw Exception(
             "optimize: an alternative can only replace summands that are "
             "products");
-      if (!s_.terms[child.term].needs.empty())
+      if (s_.terms[child.term].replaces != Alternative::npos)
         throw Exception(
             "optimize: an alternative can not replace a replacement");
     }
@@ -391,9 +435,11 @@ class Collector {
     const std::size_t c = collect(a.replacement, externals);
     const std::size_t id = s_.alternatives.size();
     s_.alternatives.push_back({.replacement = s_.nodes[c].term,
+                               .expr = a.replacement,
                                .summands = a.summands,
                                .primary = primary});
     s_.nodes[me].children.push_back(c);
+    s_.terms[s_.nodes[c].term].replaces = id;
     for_each_term(c, [&](Term& t) { t.needs.push_back(id); });
     // those that replace one of the same summands, which each summand of a
     // root node knows as what takes it out
@@ -404,6 +450,10 @@ class Collector {
                        summand.unless.end());
     }
     sort_unique(conflicts);
+    // what takes out the whole sum is no conflict
+    std::erase_if(conflicts, [&outer](std::size_t b) {
+      return std::ranges::find(outer, b) != outer.end();
+    });
     for (std::size_t other : conflicts) {
       auto& of_other = s_.alternatives[other].conflicts;
       of_other.insert(std::ranges::lower_bound(of_other, id), id);
@@ -810,27 +860,38 @@ std::vector<std::size_t> collect_structure(
 }
 
 std::size_t attach_alternative(Structure& s, const OptimizeOptions& opts,
-                               std::size_t root, SumAlternative alternative,
-                               const IndexSet& externals) {
-  SEQUANT_ENFORCE(std::ranges::find(s.roots, root) != s.roots.end() &&
-                  s.nodes[root].kind == Node::Kind::Sum);
+                               std::size_t sum, SumAlternative alternative,
+                               const IndexSet& externals, std::size_t owner) {
+  SEQUANT_ENFORCE(sum < s.nodes.size() && s.nodes[sum].kind == Node::Kind::Sum);
+  SEQUANT_ENFORCE((owner == Alternative::npos) ==
+                  (std::ranges::find(s.roots, sum) != s.roots.end()));
   // without them small terms are not factorized
   SEQUANT_ENFORCE(opts.global->fuse || opts.global->rewrite_sum);
+  // the new terms are part of the result only if the term with the sum is
+  std::vector<std::size_t> needs, unless;
+  if (owner != Alternative::npos) {
+    needs = s.terms[owner].needs;
+    unless = s.terms[owner].unless;
+  }
   const std::size_t first_term = s.terms.size();
   Collector collector(s, opts);
   const std::vector<std::size_t> replaced = alternative.summands;
-  const std::size_t id = collector.attach(root, std::move(alternative),
-                                          externals, /*primary=*/true);
+  const std::size_t id =
+      collector.attach(sum, std::move(alternative), externals,
+                       /*primary=*/true, unless);
 
   for (std::size_t ti = first_term; ti < s.terms.size(); ++ti) {
     Term& t = s.terms[ti];
+    t.needs.insert(t.needs.end(), needs.begin(), needs.end());
+    t.unless.insert(t.unless.end(), unless.begin(), unless.end());
+    sort_unique(t.unless);
     for (const auto* ids : {&t.needs, &t.unless})
       for (std::size_t a : *ids) s.alternatives[a].affects.push_back(ti);
-    if (!t.needs.empty()) set_active(t, false);
+    set_active(t, false);
   }
   Alternative& added = s.alternatives[id];
   for (std::size_t k : replaced)
-    collector.for_each_term(s.nodes[root].children[k], [&](Term& t) {
+    collector.for_each_term(s.nodes[sum].children[k], [&](Term& t) {
       added.affects.push_back(static_cast<std::size_t>(&t - s.terms.data()));
       added.charges.insert(added.charges.end(), t.in_charges.begin(),
                            t.in_charges.end());
@@ -840,10 +901,16 @@ std::size_t attach_alternative(Structure& s, const OptimizeOptions& opts,
   return id;
 }
 
-std::vector<SumAlternative> factor_proposals(Structure& s,
-                                             const OptimizeOptions& opts,
-                                             std::size_t r) {
-  return Collector(s, opts).proposals(r);
+std::vector<SumAlternative> factor_proposals(
+    Structure& s, const OptimizeOptions& opts, std::size_t sum,
+    const IndexSet& externals, const ExprPtr& symmetrizer,
+    std::size_t* n_factored, const IndexSet& reserved) {
+  return Collector(s, opts).proposals(sum, externals, symmetrizer, n_factored,
+                                      reserved);
+}
+
+bool all_sums_charged(const OptimizeOptions& opts) {
+  return opts.global->fuse && opts.global->factor_moves;
 }
 
 CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts) {
@@ -881,7 +948,7 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts,
       const Key key =
           std::hash<std::wstring>{}(t.sub_labels[i]) | (Key{1} << 63);
       const auto& summands = t.sub_exprs[i]->as<Sum>().summands();
-      if ((t.flat || t.flat_saved) &&
+      if (!all_sums_charged(opts) && (t.flat || t.flat_saved) &&
           std::ranges::none_of(s.nodes[node.children[i]].children, varies)) {
         cost_t cost = sum_cost(size, summands, opts.roofline);
         if (weight) cost = cost_scaled(cost, *weight);

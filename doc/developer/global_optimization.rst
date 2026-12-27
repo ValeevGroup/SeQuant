@@ -186,11 +186,18 @@ Each candidate is combined with a bounded number of others, such that the number
 combined again. Like images, these candidates are not primary.
 
 *Factor moves*: the candidates above are made from the summands of the input, once. ``factor_proposals`` makes them again from the summands of a
-root as they currently are: the selected replacements in place of what they replace, with every sum factor treated as the tensor that stands for it.
-Only candidates that involve a factored summand are new; ``rewrite_sum`` is not asked, as it does not know the stand-ins. Their stand-ins are then replaced by the sums they stand for (the first sum of each label,
-``Structure::stood_for``, with its dummy indices renamed away from all others), and each becomes an alternative for the summands of the input that it
-covers. ``SearchState::factor_moves`` adds one at a time, selects it and, unless the acceptance keeps it, rolls both back. This reaches what the
-up-front candidates can not, such as a factor that a factored summand shares with one that is written out. Sums with proto indices are left out.
+sum as they currently are, for the roots and the sums inside terms: the selected replacements in place of what they replace, with every sum factor
+treated as the tensor that stands for it. The stand-ins are then replaced by the sums they stand for (the first sum of each label,
+``Structure::stood_for``, with its dummy indices renamed away from all others), and each candidate that the sum does not have yet becomes an
+alternative for the summands as written that it covers. ``SearchState::factor_moves`` adds one at a time, selects it and, unless the acceptance
+keeps it, rolls both back. ``rewrite_sum`` is not asked, as it does not know the stand-ins. Sums with proto indices are left out.
+
+No move is excluded by a heuristic; heuristics only decide what is tried first. Proposals that involve something factored come first, those that
+don't are deferred to the second stage, as they compete with the former for the same summands and a greedy search that takes
+them early ends up dearer. A hot annealing sweep disregards this and tries everything in a random order.
+
+An inner sum can get alternatives after it has been priced, so with factor moves all their additions are charged by what is formed of them
+(``SumCharge``). The new terms inherit from the term with the sum which alternatives they need and which take them out.
 
 *Alternatives*: the collector adds the replacement of every alternative as an extra summand child of the sum. The terms of the replacement, including
 those of the sums inside it, need the alternative and start inactive (``flat_saved`` set, ``flat`` null); the terms of the replaced summands are
