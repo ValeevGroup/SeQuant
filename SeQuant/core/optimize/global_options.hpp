@@ -89,6 +89,11 @@ struct CoordinateDescent {
   bool block_moves = true;
   /// What the block moves (if enabled) are tried for
   BlockMoveOptions block_move_options = {};
+  /// Whether every sweep also re-optimizes, for each intermediate that several
+  /// summands share, all of them at once (accepted only if the total cost
+  /// decreases). This gives up an intermediate that none of them gains by
+  /// giving up alone
+  bool release_moves = true;
 };
 
 /// \brief Global optimization method: progressive freezing of the summands
@@ -345,6 +350,8 @@ struct GlobalOptimizationReport {
   std::size_t n_discovered = 0;
   /// Number of accepted block moves (included in n_changed)
   std::size_t n_block_moves = 0;
+  /// Number of release moves of CoordinateDescent that were kept
+  std::size_t n_release_moves = 0;
   /// Number of alternatives (see GlobalOptimizationOptions::fuse and
   /// rewrite_sum) that the result uses and the number of times one was
   /// selected or given up (included in n_changed)

@@ -359,6 +359,10 @@ class SearchState {
     return net_terms_;
   }
 
+  /// The terms of each intermediate that at least two have, the most widely
+  /// shared first. Empty without sharing
+  std::vector<std::vector<std::size_t>> shared_users() const;
+
   /// Optimizes \p t against what is available, without claiming anything
   void optimize_term(Term& t);
   /// The contraction trees of \p t and their costs

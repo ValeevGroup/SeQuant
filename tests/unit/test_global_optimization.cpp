@@ -238,7 +238,8 @@ const std::vector<sequant::opt::GlobalMethod>& fusion_methods() {
   using namespace sequant::opt;
   static const std::vector<GlobalMethod> methods{
       CoordinateDescent{}, CoordinateDescent{.block_moves = false},
-      ProgressiveFreeze{}, Genetic{.seed = 1}};
+      CoordinateDescent{.release_moves = false}, ProgressiveFreeze{},
+      Genetic{.seed = 1}};
   return methods;
 }
 }  // namespace
@@ -2005,8 +2006,7 @@ TEST_CASE("joint factor moves keep dummies apart across nested sums",
                              L"+ B{i3;a9}" + v(L"a9", L"a7", L"a33") + L") ";
   const ExprPtr input = deserialize(
       L"Z{i1;a1}" + w(L"a1", L"a2", L"a20") + v(L"a2", L"a3", L"a30") +
-      L"Y{a3;i2} + " + first + L" (" + inner +
-      L"F{a3,a7;i3,i2} + E{a3;i2})");
+      L"Y{a3;i2} + " + first + L" (" + inner + L"F{a3,a7;i3,i2} + E{a3;i2})");
   OptimizeOptions opts = global_options();
   opts.global->fuse = true;
   opts.objective_function = ObjectiveFunction::DenseFLOPs;

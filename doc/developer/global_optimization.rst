@@ -164,6 +164,10 @@ that needs several terms to switch together while none computes the net, and non
 ``BlockMoveOptions::Subnetworks::AllShared`` tries a move for every shared net, which finds such savings. It is not the default because it re-optimizes
 all the terms that have a net for each of them, which is expensive for large expressions.
 
+If ``release_moves`` is set, *release moves* follow, the counterpart of the block moves: for every intermediate with at least two users (most
+widely shared first) all users release what they own before the first of them is re-optimized, and the result is judged by the total. Without them an
+intermediate that was worth computing for the terms that came first stays for good, as it is free to each user while the others still pay for it.
+
 Alternatives and fusion
 -----------------------
 

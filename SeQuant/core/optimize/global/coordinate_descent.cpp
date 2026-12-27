@@ -7,6 +7,46 @@ namespace sequant::opt::detail::global {
 
 namespace {
 
+/// Re-optimizes the terms \p targets one after the other, each against what
+/// the others compute, and keeps that if the acceptor does. With \p
+/// release_all none of them is held to what the others of them have computed so
+/// far. \returns whether it was kept
+bool rebuild(SearchState& state, const std::vector<std::size_t>& targets,
+             bool release_all) {
+  Structure& s = state.structure();
+  const cost_t old_total = state.total();
+  const SearchState::Checkpoint start = state.checkpoint();
+  std::vector<Key> worklist;
+  bool ok = true;
+  const auto release = [&](Term& t) {
+    for (const Key& k : state.release(t)) worklist.push_back(k);
+  };
+  try {
+    if (release_all)
+      for (std::size_t ti : targets) release(s.terms[ti]);
+    for (std::size_t ti : targets) {
+      Term& t = s.terms[ti];
+      if (!release_all) release(t);
+      Term candidate = t;
+      state.optimize_term(candidate);
+      state.adopt_factorization(ti, std::move(candidate));
+      state.claim(t);
+    }
+  } catch (const std::exception&) {
+    ok = false;
+  }
+  if (ok)
+    state.repair(state.unavailable(worklist),
+                 std::numeric_limits<std::size_t>::max());
+
+  if (ok && state.acceptor().keep(old_total, state.total())) {
+    state.commit(start);
+    return true;
+  }
+  state.rollback(start);
+  return false;
+}
+
 /// Block move: contracts the subnetwork \p net as one block in every term that
 /// has it among its factors but does not compute it. Unless \p options allow
 /// all shared subnetworks, the move requires that at least one term computes \p
@@ -30,35 +70,11 @@ bool block_move(SearchState& state, std::size_t net,
       targets.size() == candidates.size())
     return false;
 
-  const cost_t old_total = state.total();
-  const SearchState::Checkpoint start = state.checkpoint();
-  std::vector<Key> worklist;
-  bool ok = true;
   state.pool().forced.clear();
   state.pool().forced.insert(net);
-  try {
-    for (std::size_t ti : targets) {
-      Term& t = s.terms[ti];
-      for (const Key& k : state.release(t)) worklist.push_back(k);
-      Term candidate = t;
-      state.optimize_term(candidate);
-      state.adopt_factorization(ti, std::move(candidate));
-      state.claim(t);
-    }
-  } catch (const std::exception&) {
-    ok = false;
-  }
+  const bool kept = rebuild(state, targets, /*release_all=*/false);
   state.pool().forced.clear();
-  if (ok)
-    state.repair(state.unavailable(worklist),
-                 std::numeric_limits<std::size_t>::max());
-
-  if (ok && state.acceptor().keep(old_total, state.total())) {
-    state.commit(start);
-    return true;
-  }
-  state.rollback(start);
-  return false;
+  return kept;
 }
 
 /// Tries the block moves of all shared subnetworks, the most widely shared
@@ -75,6 +91,20 @@ std::size_t block_moves(SearchState& state, const BlockMoveOptions& options) {
   std::size_t kept = 0;
   for (const auto& [net, terms] : order) {
     if (!block_move(state, net, *terms, options)) continue;
+    ++kept;
+    if (state.acceptor().annealing()) state.save_if_best();
+  }
+  return kept;
+}
+
+/// Release moves, the counterpart of the block moves: an intermediate that
+/// several terms share is paid once, hence none of them gains by giving it up
+/// alone, even if all of them have cheaper ways that do without it. All its
+/// users are re-optimized at once. \returns the number kept
+std::size_t release_moves(SearchState& state) {
+  std::size_t kept = 0;
+  for (const std::vector<std::size_t>& users : state.shared_users()) {
+    if (!rebuild(state, users, /*release_all=*/true)) continue;
     ++kept;
     if (state.acceptor().annealing()) state.save_if_best();
   }
@@ -162,6 +192,11 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
         const std::size_t kept = block_moves(state, method.block_move_options);
         changed += kept;
         report.n_block_moves += kept;
+      }
+      if (method.release_moves) {
+        const std::size_t kept = release_moves(state);
+        changed += kept;
+        report.n_release_moves += kept;
       }
       report.n_changed += changed;
       state.save_if_best();

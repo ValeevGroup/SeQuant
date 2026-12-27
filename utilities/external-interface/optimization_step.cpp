@@ -455,6 +455,11 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
             throw Exception("Option 'max_iterations' of method '" +
                             method_name + "' for " + name +
                             " must be an unsigned integer");
+          } else if (k == "release_moves" && v.is_boolean()) {
+            method.release_moves = v.get<bool>();
+          } else if (k == "release_moves") {
+            throw Exception("Option 'release_moves' of method '" + method_name +
+                            "' for " + name + " must be a boolean");
           } else if (k == "block_moves" && v.is_object()) {
             // the options of the block moves, which are enabled by them
             method.block_moves = true;
@@ -1039,28 +1044,33 @@ void OptimizationStep::apply_global(
         OptimizeResults optimized = optimize_result(std::move(exprs), options);
         const opt::GlobalOptimizationReport &report = optimized.global.value();
         if (settings.report) {
-          std::cerr
-              << "[" << kind() << " " << step_id << " global] pool " << pool
-              << ": " << report.n_refactored << "/" << report.n_terms
-              << " terms, " << report.iterations << " sweeps, "
-              << report.n_changed << " changes (" << report.n_block_moves
-              << " block moves, " << report.n_fusion_moves << " fusion moves, "
-              << report.n_fused_groups << " fused groups), single-term cost "
-              << report.cost_single_term << " (" << report.cost_single_term_cse
-              << " with reuse), unique cost " << report.cost_standalone
-              << " -> " << report.cost_global << "; " << report.n_shared_nets
-              << " subnetworks in >= 2 terms, " << report.n_shared_nets_split
-              << " of them factored in more than one way"
-              << (report.n_candidates
-                      ? ", " + std::to_string(report.n_candidates) +
-                            " candidates, " +
-                            std::to_string(report.generations) +
-                            " generations, " +
-                            std::to_string(report.n_discovered) +
-                            " fusions discovered"
-                      : "")
-              << (report.seed ? ", seed " + std::to_string(report.seed) : "")
-              << "\n";
+          std::cerr << "[" << kind() << " " << step_id << " global] pool "
+                    << pool << ": " << report.n_refactored << "/"
+                    << report.n_terms << " terms, " << report.iterations
+                    << " sweeps, " << report.n_changed << " changes ("
+                    << report.n_block_moves << " block moves, "
+                    << report.n_release_moves << " release moves, "
+                    << report.n_fusion_moves << " fusion moves, "
+                    << report.n_fused_groups
+                    << " fused groups), single-term cost "
+                    << report.cost_single_term << " ("
+                    << report.cost_single_term_cse
+                    << " with reuse), unique cost " << report.cost_standalone
+                    << " -> " << report.cost_global << "; "
+                    << report.n_shared_nets << " subnetworks in >= 2 terms, "
+                    << report.n_shared_nets_split
+                    << " of them factored in more than one way"
+                    << (report.n_candidates
+                            ? ", " + std::to_string(report.n_candidates) +
+                                  " candidates, " +
+                                  std::to_string(report.generations) +
+                                  " generations, " +
+                                  std::to_string(report.n_discovered) +
+                                  " fusions discovered"
+                            : "")
+                    << (report.seed ? ", seed " + std::to_string(report.seed)
+                                    : "")
+                    << "\n";
         }
         return std::move(optimized.results);
       });

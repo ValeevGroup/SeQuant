@@ -46,6 +46,23 @@ struct Lend {
 
 }  // namespace
 
+std::vector<std::vector<std::size_t>> SearchState::shared_users() const {
+  std::vector<std::vector<std::size_t>> result;
+  if (!share_) return result;
+  for (const auto& [key, terms] : users_) {
+    if (terms.size() < 2) continue;
+    std::vector<std::size_t> users = terms;
+    sort_unique(users);
+    if (users.size() > 1) result.push_back(std::move(users));
+  }
+  std::ranges::sort(result, [](const auto& a, const auto& b) {
+    return a.size() != b.size() ? a.size() > b.size() : a < b;
+  });
+  // many intermediates have the same users
+  result.erase(std::unique(result.begin(), result.end()), result.end());
+  return result;
+}
+
 void SearchState::optimize_term(Term& t) {
   // the search tries the same moves over and over, mostly in an unchanged
   // neighborhood
