@@ -82,15 +82,13 @@ std::size_t block_moves(SearchState& state, const BlockMoveOptions& options) {
 }
 
 /// Re-optimizes term \p ti against what all others compute. \returns whether
-/// its factorization changed. A \p guarded switch is up to the acceptor
-bool refactor_term(SearchState& state, std::size_t ti, bool guarded) {
+/// its factorization changed
+bool refactor_term(SearchState& state, std::size_t ti) {
   Term& t = state.structure().terms[ti];
   std::vector<Key> old_owned = t.owned;
   std::vector<cost_t> old_owned_cost = t.owned_cost;
   const cost_t total_before = state.total();
-  // only a guarded move may be undone
-  std::optional<SearchState::Checkpoint> start;
-  if (guarded) start = state.checkpoint();
+  const SearchState::Checkpoint start = state.checkpoint();
   state.release(t);
 
   const cost_t old_cost = state.marginal(t);
@@ -99,7 +97,7 @@ bool refactor_term(SearchState& state, std::size_t ti, bool guarded) {
   const cost_t new_cost = state.marginal(candidate);
   if (!(new_cost < old_cost)) {
     state.set_owned(t, std::move(old_owned), std::move(old_owned_cost));
-    if (start) state.commit(*start);
+    state.commit(start);
     return false;
   }
 
@@ -111,11 +109,13 @@ bool refactor_term(SearchState& state, std::size_t ti, bool guarded) {
 
   // The new factorization is strictly cheaper for this term given what
   // the others compute. The total may still rise if others had to take
-  // over what the old factorization computed for them. Guarded switches are
-  // judged by the total, such that the iteration cannot cycle.
-  const bool keep =
-      !guarded || state.acceptor().keep(total_before, state.total());
-  if (start) keep ? state.commit(*start) : state.rollback(*start);
+  // over what the old factorization computed for them, hence it is the
+  // total that the switch is judged by.
+  const bool keep = state.acceptor().keep(total_before, state.total());
+  if (keep)
+    state.commit(start);
+  else
+    state.rollback(start);
   return keep;
 }
 
@@ -126,7 +126,6 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
   GlobalOptimizationReport& report = state.report();
   Acceptor& acceptor = state.acceptor();
   const bool annealing = acceptor.annealing();
-  const bool guarded = method.monotone || annealing;
   // saturating, as both numbers are the caller's
   const std::size_t n_sweeps =
       method.max_iterations +
@@ -142,9 +141,9 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
       ++report.iterations;
       std::size_t changed = 0;
       for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
-        if (!s.terms[ti].flat || !refactor_term(state, ti, guarded)) continue;
+        if (!s.terms[ti].flat || !refactor_term(state, ti)) continue;
         ++changed;
-        if (guarded) state.save_if_best();
+        if (annealing) state.save_if_best();
       }
       // there are none unless fusion or other alternatives are asked for
       for (std::size_t a = 0; a < s.alternatives.size(); ++a) {

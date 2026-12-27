@@ -455,16 +455,13 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                       ? opt::BlockMoveOptions::Subnetworks::AllShared
                       : opt::BlockMoveOptions::Subnetworks::AlreadyComputed;
             }
-          } else if (k == "block_moves" || k == "monotone") {
+          } else if (k == "block_moves") {
             if (!v.is_boolean()) {
-              throw Exception("Option '" + k + "' of method '" + method_name +
+              throw Exception("Option 'block_moves' of method '" + method_name +
                               "' for " + name +
-                              (k == "block_moves"
-                                   ? " must be a boolean or an object"
-                                   : " must be a boolean"));
+                              " must be a boolean or an object");
             }
-            (k == "block_moves" ? method.block_moves : method.monotone) =
-                v.get<bool>();
+            method.block_moves = v.get<bool>();
           } else {
             throw Exception("Unknown option '" + k + "' for method '" +
                             method_name + "' of " + name);

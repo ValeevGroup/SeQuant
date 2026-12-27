@@ -71,8 +71,9 @@ using Acceptance = std::variant<StrictAcceptance, Annealing>;
 /// Every summand starts from its own optimum. Then the summands are
 /// re-optimized one after the other with everything that all other summands
 /// compute counted as free (an already computed subexpression costs no
-/// operations and just occupies its result's memory). A new factorization of a
-/// summand is accepted only if it is strictly cheaper than the current one.
+/// operations and just occupies its result's memory). A new factorization is
+/// proposed if it is strictly cheaper for its summand than the current one, and
+/// kept as GlobalOptimizationOptions::acceptance says.
 /// Sweeps over all summands are repeated until one changes nothing or the
 /// limit is reached.
 struct CoordinateDescent {
@@ -85,10 +86,6 @@ struct CoordinateDescent {
   bool block_moves = true;
   /// What the block moves (if enabled) are tried for
   BlockMoveOptions block_move_options = {};
-  /// Whether a re-factorization of a single term is only kept if the total
-  /// cost decreases (rather than only the cost of this term given what the
-  /// others compute). Guarantees termination.
-  bool monotone = false;
 };
 
 /// \brief Global optimization method: progressive freezing of the summands
@@ -274,10 +271,10 @@ using SumRewriter = std::function<std::vector<SumAlternative>(
 struct GlobalOptimizationOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
   GlobalMethod method = CoordinateDescent{};
-  /// Which moves are kept: alternative and block moves and, for
-  /// CoordinateDescent with \c monotone or annealing, re-factorizations of
-  /// terms. The evolution of Genetic has its own selection; this applies to the
-  /// optimizers that provide its initial states and to its polish
+  /// Which moves are kept: re-factorizations of terms, block moves and
+  /// alternative moves. The evolution of Genetic has its own selection; this
+  /// applies to the optimizers that provide its initial states and to its
+  /// polish
   Acceptance acceptance = StrictAcceptance{};
   /// Whether a subexpression that several terms have in common is computed
   /// once, i.e. is free for all but the first term (what a subsequent common

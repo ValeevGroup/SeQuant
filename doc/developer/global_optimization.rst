@@ -139,9 +139,9 @@ Coordinate descent
 
 One *sweep* visits the terms in order. For a term: release it, optimize a candidate against everything that is available, and switch if the candidate's
 ``marginal`` cost is strictly lower than that of the current factorization. After switching, ``repair`` makes terms that relied on a node of the old
-factorization pay for it, so the total may rise. If a sweep is *guarded* (``monotone`` or annealing), the switch is up to the acceptance.
+factorization pay for it, so the total may rise. Whether the switch is kept is up to the acceptance, else it is rolled back.
 
-One ``Acceptor`` decides for every guarded switch, block move and alternative move of every method. It keeps what lowers the total; while it is hot
+One ``Acceptor`` decides for every switch, block move and alternative move of every method. It keeps what lowers the total; while it is hot
 (annealing, during the first ``sweeps`` sweeps of a stage) it also keeps what leaves the total unchanged and, with probability exp(-p/T), what raises it
 by p percent, T = ``temperature * cooling^k`` in sweep k. With annealing, at most ``sweeps + max_iterations`` sweeps are run per stage, and every
 kept move that reaches a new lowest total is remembered.
@@ -285,7 +285,7 @@ Ties are broken explicitly where the order of a container would otherwise matter
 Termination
 -----------
 
-Block and alternative moves, and the switches of guarded sweeps, are accepted only if the total strictly drops (annealing: with the probabilities
+All moves are accepted only if the total strictly drops (annealing: with the probabilities
 above during the hot sweeps, of which there are finitely many). The total is a non-negative integer, so the number of accepted changes is finite. Sweeps are in addition limited by ``max_iterations``; ``repair`` has a
 guard against non-termination.
 

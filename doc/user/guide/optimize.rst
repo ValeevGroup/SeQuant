@@ -120,13 +120,13 @@ kept, whatever the mode:
   ``temperature * cooling^k``. The best state seen is returned. The ``seed`` of the random number generator is that of the mode if not given,
   or random, and is reported (``GlobalOptimizationReport::seed``) so that a run can be reproduced.
 
-The moves are changes of the factorization of one summand (kept without asking, if cheaper for that summand, unless ``monotone`` or annealing), of
-a block in several summands, and of fusion. None of them guarantees a global optimum; a lower operation count does not
+The moves are changes of the factorization of one summand, of a block in several summands, and of fusion. None of them guarantees a global optimum; a lower operation count does not
 necessarily mean a shorter runtime, and how much a mode gains depends on the expressions at hand.
 
 ``CoordinateDescent`` (default)
   Every summand starts from its own optimum, given what the summands before it compute. Then the summands are re-optimized one after the other
-  against what *all* the others compute (which is free for them), until a sweep changes nothing or ``max_iterations`` sweeps were done. Options:
+  against what *all* the others compute (which is free for them; a factorization that is cheaper for its summand can still raise the total cost, which
+  the ``acceptance`` judges), until a sweep changes nothing or ``max_iterations`` sweeps were done. Options:
 
   - ``block_moves`` (true): after each sweep, a subnetwork that several summands contain, at least one of them computes already, and not all
     compute is made a block in all of them at once, which is kept only if the total cost drops. This finds improvements that no summand finds on its
@@ -134,8 +134,6 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
     subnetworks the moves are tried for: with ``Subnetworks::AllShared`` also those that no summand computes yet (a saving that needs several
     summands to switch at once and that none of them gains from alone is found then), at the price of one move, which re-optimizes all the summands
     concerned, per shared subnetwork. Off by default for that reason.
-  - ``monotone`` (false): a new factorization of a summand is kept only if the *total* cost drops (by default it is kept if it is cheaper for the
-    summand given what the others compute, which can make other summands more expensive). Guarantees termination.
 
 ``ProgressiveFreeze``
   Fixes the factorization of the summands one after the other, the most expensive first (A. Hartono et al., ICCS 2006,

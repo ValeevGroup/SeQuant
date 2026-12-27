@@ -236,7 +236,7 @@ bool has_sum_of(const sequant::ExprPtr& expr, std::wstring_view label) {
 const std::vector<sequant::opt::GlobalMethod>& fusion_methods() {
   using namespace sequant::opt;
   static const std::vector<GlobalMethod> methods{
-      CoordinateDescent{}, CoordinateDescent{.monotone = true},
+      CoordinateDescent{}, CoordinateDescent{.block_moves = false},
       ProgressiveFreeze{}, Genetic{.seed = 1}};
   return methods;
 }

@@ -19,11 +19,9 @@ tensor: ECC0[], ECC0
 tensor: CSE1:ca[iu], !Create{type:disk}
 tensor: CSE1:ccaa[jivu], !Create{type:disk}
 tensor: CSE10:aa[wu], !Create{type:disk}
-tensor: CSE10:aaaa[wvux], !Create{type:disk}
+tensor: CSE10:aaaa[vuxw], !Create{type:disk}
 tensor: CSE11:aa[wu], !Create{type:disk}
-tensor: CSE11:aaaa[wvux], !Create{type:disk}
 tensor: CSE12:aa[xu], !Create{type:disk}
-tensor: CSE12:aaaa[vuxw], !Create{type:disk}
 tensor: CSE13:ec[bi], !Create{type:disk}
 tensor: CSE14:ec[bi], !Create{type:disk}
 tensor: CSE15:aa[uw], !Create{type:disk}
@@ -44,7 +42,7 @@ tensor: CSE27:aa[wu], !Create{type:disk}
 tensor: CSE28:aaaa[ywvu], !Create{type:disk}
 tensor: CSE29:ecaa[aivw], !Create{type:disk}
 tensor: CSE3:F[F], !Create{type:disk}
-tensor: CSE3:Faa[Fwu], !Create{type:disk}
+tensor: CSE3:Faa[Fuw], !Create{type:disk}
 tensor: CSE30:ecaa[aivw], !Create{type:disk}
 tensor: CSE31:ecaa[aivw], !Create{type:disk}
 tensor: CSE32:aaaa[vxuw], !Create{type:disk}
@@ -56,13 +54,12 @@ tensor: CSE37:ecca[aiju], !Create{type:disk}
 tensor: CSE38:ecca[ajiu], !Create{type:disk}
 tensor: CSE39:ecca[ajiu], !Create{type:disk}
 tensor: CSE4:Faa[Fuw], !Create{type:disk}
-tensor: CSE4:ecaa[aivu], !Create{type:disk}
 tensor: CSE5:aa[uv], !Create{type:disk}
-tensor: CSE5:aaaa[xwvu], !Create{type:disk}
+tensor: CSE5:Faa[Fwu], !Create{type:disk}
 tensor: CSE6:aa[wu], !Create{type:disk}
-tensor: CSE6:aaaa[vuxw], !Create{type:disk}
+tensor: CSE6:aaaa[xwvu], !Create{type:disk}
 tensor: CSE7:aa[ux], !Create{type:disk}
-tensor: CSE7:aaaa[wvux], !Create{type:disk}
+tensor: CSE7:aaaa[vuxw], !Create{type:disk}
 tensor: CSE8:aa[xu], !Create{type:disk}
 tensor: CSE8:aaaa[wvux], !Create{type:disk}
 tensor: CSE9:aaaa[wvux], !Create{type:disk}
@@ -84,7 +81,7 @@ tensor: I:eecc[abij], !Create{type:plain}
 tensor: I:ecaa[aivw], !Create{type:plain}
 tensor: I:ecca[aiju], !Create{type:plain}
 tensor: I:aaaa[uvwx], !Create{type:plain}
-tensor: I2:aaaa[uwxz], !Create{type:plain}
+tensor: I2:aaaa[uvwx], !Create{type:plain}
 tensor: R1:ea[au], R1:ea
 tensor: R1:ec[ai], R1:ec
 tensor: R1:ac[ui], R1:ac
@@ -105,8 +102,8 @@ tensor: T1s:ec[ai], T1s:ec
 tensor: T2:eeaa[abwx], T2:eeaa
 tensor: T2:eeca[baiv], T2:eeca
 tensor: T2:eecc[abij], T2:eecc
-tensor: T2:eaac[awxi], T2:eaac
-tensor: T2:eaca[awix], T2:eaca
+tensor: T2:eaac[auwi], T2:eaac
+tensor: T2:eaca[auiw], T2:eaca
 tensor: T2:eacc[auij], T2:eacc
 tensor: T2:aacc[uvij], T2:aacc
 tensor: Ym1:aa[uv], Ym1:aa
@@ -189,71 +186,55 @@ drop DF:Fca[Fiv]
 drop DF:Fea[Fau]
 store CSE2:ecaa[aivu]
 
-alloc CSE3:Faa[Fwu]
+alloc CSE3:Faa[Fuw]
+load DF:Fec[Fai]
+load T2:eaac[auwi]
+.CSE3:Faa[Fuw] += DF:Fec[Fai] T2:eaac[auwi]
+drop T2:eaac[auwi]
+drop DF:Fec[Fai]
+store CSE3:Faa[Fuw]
+
+alloc CSE4:Faa[Fuw]
+load DF:Fec[Fai]
+load T2:eaca[auiw]
+.CSE4:Faa[Fuw] += DF:Fec[Fai] T2:eaca[auiw]
+drop T2:eaca[auiw]
+drop DF:Fec[Fai]
+store CSE4:Faa[Fuw]
+
+alloc CSE5:Faa[Fwu]
 load DF:Fca[Fiw]
 load T1:ac[ui]
-.CSE3:Faa[Fwu] += DF:Fca[Fiw] T1:ac[ui]
+.CSE5:Faa[Fwu] += DF:Fca[Fiw] T1:ac[ui]
 drop T1:ac[ui]
 drop DF:Fca[Fiw]
-store CSE3:Faa[Fwu]
+store CSE5:Faa[Fwu]
 
-alloc CSE4:ecaa[aivu]
-load DF:Faa[Fuv]
-load DF:Fec[Fai]
-.CSE4:ecaa[aivu] += DF:Faa[Fuv] DF:Fec[Fai]
-drop DF:Fec[Fai]
-drop DF:Faa[Fuv]
-store CSE4:ecaa[aivu]
-
-alloc CSE5:aaaa[xwvu]
+alloc CSE6:aaaa[xwvu]
 load T2:aacc[wxij]
 load CSE1:ccaa[jivu]
-.CSE5:aaaa[xwvu] += T2:aacc[wxij] CSE1:ccaa[jivu]
+.CSE6:aaaa[xwvu] += T2:aacc[wxij] CSE1:ccaa[jivu]
 drop CSE1:ccaa[jivu]
 drop T2:aacc[wxij]
-store CSE5:aaaa[xwvu]
+store CSE6:aaaa[xwvu]
 
-alloc CSE6:aaaa[vuxw]
+alloc CSE7:aaaa[vuxw]
 load DF:Faa[Fuv]
-load CSE3:Faa[Fwx]
-.CSE6:aaaa[vuxw] += DF:Faa[Fuv] CSE3:Faa[Fwx]
-drop CSE3:Faa[Fwx]
+load CSE5:Faa[Fwx]
+.CSE7:aaaa[vuxw] += DF:Faa[Fuv] CSE5:Faa[Fwx]
+drop CSE5:Faa[Fwx]
 drop DF:Faa[Fuv]
-store CSE6:aaaa[vuxw]
-
-alloc CSE7:aaaa[wvux]
-load T2:eaac[awxi]
-load CSE4:ecaa[aivu]
-.CSE7:aaaa[wvux] += T2:eaac[awxi] CSE4:ecaa[aivu]
-drop CSE4:ecaa[aivu]
-drop T2:eaac[awxi]
-store CSE7:aaaa[wvux]
+store CSE7:aaaa[vuxw]
 
 alloc CSE8:aaaa[wvux]
-load T2:eaac[awxi]
-load CSE2:ecaa[aivu]
-.CSE8:aaaa[wvux] += T2:eaac[awxi] CSE2:ecaa[aivu]
-drop CSE2:ecaa[aivu]
-drop T2:eaac[awxi]
+load DF:Faa[Fuv]
+load CSE3:Faa[Fwx]
+.CSE8:aaaa[wvux] += DF:Faa[Fuv] CSE3:Faa[Fwx]
+drop CSE3:Faa[Fwx]
+drop DF:Faa[Fuv]
 store CSE8:aaaa[wvux]
 
 alloc CSE9:aaaa[wvux]
-load T2:eaca[awix]
-load CSE2:ecaa[aivu]
-.CSE9:aaaa[wvux] += T2:eaca[awix] CSE2:ecaa[aivu]
-drop CSE2:ecaa[aivu]
-drop T2:eaca[awix]
-store CSE9:aaaa[wvux]
-
-alloc CSE10:aaaa[wvux]
-load T2:eaca[awix]
-load CSE4:ecaa[aivu]
-.CSE10:aaaa[wvux] += T2:eaca[awix] CSE4:ecaa[aivu]
-drop CSE4:ecaa[aivu]
-drop T2:eaca[awix]
-store CSE10:aaaa[wvux]
-
-alloc CSE11:aaaa[wvux]
 alloc I:Faa[Fux]
 load DF:Fea[Fau]
 load T1:ea[ax]
@@ -261,21 +242,21 @@ load T1:ea[ax]
 drop T1:ea[ax]
 drop DF:Fea[Fau]
 load DF:Faa[Fvw]
-.CSE11:aaaa[wvux] += I:Faa[Fux] DF:Faa[Fvw]
+.CSE9:aaaa[wvux] += I:Faa[Fux] DF:Faa[Fvw]
 drop DF:Faa[Fvw]
 drop I:Faa[Fux]
-store CSE11:aaaa[wvux]
+store CSE9:aaaa[wvux]
 
-alloc CSE12:aaaa[vuxw]
+alloc CSE10:aaaa[vuxw]
 alloc I:eeaa[abuv]
 load DF:Fea[Fau]
 .I:eeaa[abuv] += DF:Fea[Fau] DF:Fea[Fbv]
 drop DF:Fea[Fau]
 load T2:eeaa[abwx]
-.CSE12:aaaa[vuxw] += I:eeaa[abuv] T2:eeaa[abwx]
+.CSE10:aaaa[vuxw] += I:eeaa[abuv] T2:eeaa[abwx]
 drop T2:eeaa[abwx]
 drop I:eeaa[abuv]
-store CSE12:aaaa[vuxw]
+store CSE10:aaaa[vuxw]
 
 alloc ECC[]
 alloc I:aa[uv]
@@ -424,80 +405,95 @@ drop Ym1:aa[wu]
 drop I:aa[uw]
 alloc I:aa[vw]
 load DF:Faa[Fuv]
-load CSE3:Faa[Fwu]
-.I:aa[vw] += DF:Faa[Fuv] CSE3:Faa[Fwu]
-drop CSE3:Faa[Fwu]
+load CSE3:Faa[Fuw]
+.I:aa[vw] += DF:Faa[Fuv] CSE3:Faa[Fuw]
+drop CSE3:Faa[Fuw]
 drop DF:Faa[Fuv]
 load Ym1:aa[wv]
 .ECC[] += -2 * I:aa[vw] Ym1:aa[wv]
 drop Ym1:aa[wv]
 drop I:aa[vw]
 alloc I:aa[vw]
-load T2:eaac[auwi]
-load CSE4:ecaa[aivu]
-.I:aa[vw] += T2:eaac[auwi] CSE4:ecaa[aivu]
-drop CSE4:ecaa[aivu]
-drop T2:eaac[auwi]
-load Ym1:aa[wv]
-.ECC[] += -2 * I:aa[vw] Ym1:aa[wv]
-drop Ym1:aa[wv]
-drop I:aa[vw]
-alloc I:aa[vw]
-load T2:eaca[auiw]
-load CSE4:ecaa[aivu]
-.I:aa[vw] += T2:eaca[auiw] CSE4:ecaa[aivu]
-drop CSE4:ecaa[aivu]
-drop T2:eaca[auiw]
+load DF:Faa[Fuv]
+load CSE4:Faa[Fuw]
+.I:aa[vw] += DF:Faa[Fuv] CSE4:Faa[Fuw]
+drop CSE4:Faa[Fuw]
+drop DF:Faa[Fuv]
 load Ym1:aa[wv]
 .ECC[] += 4 * I:aa[vw] Ym1:aa[wv]
 drop Ym1:aa[wv]
 drop I:aa[vw]
+alloc I:aa[vw]
+load DF:Faa[Fuv]
+load CSE5:Faa[Fwu]
+.I:aa[vw] += DF:Faa[Fuv] CSE5:Faa[Fwu]
+drop CSE5:Faa[Fwu]
+drop DF:Faa[Fuv]
+load Ym1:aa[wv]
+.ECC[] += -2 * I:aa[vw] Ym1:aa[wv]
+drop Ym1:aa[wv]
+drop I:aa[vw]
 load Ym2:aaaa[uvwx]
-load CSE5:aaaa[xwvu]
-.ECC[] += 2 * Ym2:aaaa[uvwx] CSE5:aaaa[xwvu]
-.ECC[] += -1 * Ym2:aaaa[uvxw] CSE5:aaaa[xwvu]
-drop CSE5:aaaa[xwvu]
-load CSE6:aaaa[vuxw]
-.ECC[] += 2 * Ym2:aaaa[uwxv] CSE6:aaaa[vuxw]
-drop CSE6:aaaa[vuxw]
-load CSE7:aaaa[wvux]
-.ECC[] += 2 * Ym2:aaaa[uxwv] CSE7:aaaa[wvux]
-drop CSE7:aaaa[wvux]
-load CSE6:aaaa[vuxw]
-.ECC[] += -4 * Ym2:aaaa[vwux] CSE6:aaaa[vuxw]
-drop CSE6:aaaa[vuxw]
+load CSE6:aaaa[xwvu]
+.ECC[] += 2 * Ym2:aaaa[uvwx] CSE6:aaaa[xwvu]
+.ECC[] += -1 * Ym2:aaaa[uvxw] CSE6:aaaa[xwvu]
+drop CSE6:aaaa[xwvu]
+load CSE7:aaaa[vuxw]
+.ECC[] += 2 * Ym2:aaaa[uwxv] CSE7:aaaa[vuxw]
+drop CSE7:aaaa[vuxw]
 load CSE8:aaaa[wvux]
-.ECC[] += 2 * Ym2:aaaa[vxuw] CSE8:aaaa[wvux]
+.ECC[] += 2 * Ym2:aaaa[uxwv] CSE8:aaaa[wvux]
 drop CSE8:aaaa[wvux]
-load CSE7:aaaa[wvux]
-.ECC[] += -4 * Ym2:aaaa[vxuw] CSE7:aaaa[wvux]
-drop CSE7:aaaa[wvux]
-load CSE9:aaaa[wvux]
-.ECC[] += -4 * Ym2:aaaa[vxuw] CSE9:aaaa[wvux]
-drop CSE9:aaaa[wvux]
-load CSE10:aaaa[wvux]
-.ECC[] += 8 * Ym2:aaaa[vxuw] CSE10:aaaa[wvux]
-drop CSE10:aaaa[wvux]
+load CSE7:aaaa[vuxw]
+.ECC[] += -4 * Ym2:aaaa[vwux] CSE7:aaaa[vuxw]
+drop CSE7:aaaa[vuxw]
 load CSE8:aaaa[wvux]
-.ECC[] += -4 * Ym2:aaaa[vxwu] CSE8:aaaa[wvux]
+.ECC[] += -4 * Ym2:aaaa[vxuw] CSE8:aaaa[wvux]
 drop CSE8:aaaa[wvux]
 load CSE9:aaaa[wvux]
-.ECC[] += 2 * Ym2:aaaa[vxwu] CSE9:aaaa[wvux]
+.ECC[] += -2 * Ym2:aaaa[wxuv] CSE9:aaaa[wvux]
 drop CSE9:aaaa[wvux]
-load CSE10:aaaa[wvux]
-.ECC[] += -4 * Ym2:aaaa[vxwu] CSE10:aaaa[wvux]
-drop CSE10:aaaa[wvux]
-load CSE11:aaaa[wvux]
-.ECC[] += -2 * Ym2:aaaa[wxuv] CSE11:aaaa[wvux]
-drop CSE11:aaaa[wvux]
-load CSE12:aaaa[vuxw]
-.ECC[] += 2 * Ym2:aaaa[wxuv] CSE12:aaaa[vuxw]
-.ECC[] += -1 * Ym2:aaaa[wxuv] CSE12:aaaa[vuwx]
-drop CSE12:aaaa[vuwx]
-load CSE11:aaaa[wvux]
-.ECC[] += 4 * Ym2:aaaa[wxvu] CSE11:aaaa[wvux]
-drop CSE11:aaaa[wvux]
+load CSE10:aaaa[vuxw]
+.ECC[] += 2 * Ym2:aaaa[wxuv] CSE10:aaaa[vuxw]
+.ECC[] += -1 * Ym2:aaaa[wxuv] CSE10:aaaa[vuwx]
+drop CSE10:aaaa[vuwx]
+load CSE9:aaaa[wvux]
+.ECC[] += 4 * Ym2:aaaa[wxvu] CSE9:aaaa[wvux]
+drop CSE9:aaaa[wvux]
 drop Ym2:aaaa[wxvu]
+alloc I:aaaa[uvwx]
+load Ym2:aaaa[vxuw]
+.I:aaaa[uvwx] += 2 * Ym2:aaaa[vxuw]
+.I:aaaa[uvwx] += -4 * Ym2:aaaa[vxwu]
+drop Ym2:aaaa[vxwu]
+alloc I2:aaaa[uvwx]
+load T2:eaac[awxi]
+load CSE2:ecaa[aivu]
+.I2:aaaa[uvwx] += T2:eaac[awxi] CSE2:ecaa[aivu]
+drop CSE2:ecaa[aivu]
+drop T2:eaac[awxi]
+.ECC[] += I:aaaa[uvwx] I2:aaaa[uvwx]
+drop I2:aaaa[uvwx]
+drop I:aaaa[uvwx]
+alloc I:aaaa[uvwx]
+load DF:Faa[Fuv]
+load CSE4:Faa[Fwx]
+.I:aaaa[uvwx] += -2 * DF:Faa[Fuv] CSE4:Faa[Fwx]
+drop CSE4:Faa[Fwx]
+drop DF:Faa[Fuv]
+load T2:eaca[awix]
+load CSE2:ecaa[aivu]
+.I:aaaa[uvwx] += T2:eaca[awix] CSE2:ecaa[aivu]
+drop CSE2:ecaa[aivu]
+drop T2:eaca[awix]
+alloc I2:aaaa[uvwx]
+load Ym2:aaaa[vxuw]
+.I2:aaaa[uvwx] += -4 * Ym2:aaaa[vxuw]
+.I2:aaaa[uvwx] += 2 * Ym2:aaaa[vxwu]
+drop Ym2:aaaa[vxwu]
+.ECC[] += I:aaaa[uvwx] I2:aaaa[uvwx]
+drop I2:aaaa[uvwx]
+drop I:aaaa[uvwx]
 store ECC[]
 
 
