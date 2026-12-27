@@ -319,9 +319,10 @@ class Acceptor {
   bool hot() const { return temperature_ > 0; }
   /// Whether to disregard the heuristics this once, which happens at random
   /// while hot
-  bool explore() {
+  /// \p scale makes it rarer where disregarding the heuristic is expensive
+  bool explore(double scale = 1) {
     return hot() && std::uniform_real_distribution<double>(0.0, 1.0)(rng_) <
-                        annealing_->exploration;
+                        annealing_->exploration * scale;
   }
   /// Puts \p moves in a random order
   template <typename T>

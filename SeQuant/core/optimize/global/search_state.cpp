@@ -785,14 +785,15 @@ std::size_t SearchState::joint_factor_moves() {
     if (!keep && as.size() > 1) {
       // what the move leaves over may have to be factored anew before it pays.
       // That proposes for whole sums, hence a heuristic restricts it to small
-      // ones, which annealing gets past
+      // ones, which annealing gets past, the rarer the larger they are
       constexpr std::size_t small = 256;
       std::set<std::size_t> sums;
       std::size_t n_summands = 0;
       for (const Candidate* c : chosen)
         if (sums.insert(c->found.sum).second)
           n_summands += s_.nodes[c->found.sum].children.size();
-      if (n_summands <= small || acceptor_.explore()) {
+      if (n_summands <= small ||
+          acceptor_.explore(double(small) / double(n_summands))) {
         const cost_t old_total = total();
         const Checkpoint repaired = checkpoint();
         keep = alternatives_move(as, /*judged=*/false);
