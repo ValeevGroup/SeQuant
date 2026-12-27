@@ -2094,3 +2094,50 @@ TEST_CASE("global optimization can start from factorize() too",
   simplify(difference);
   CHECK(difference == ex<Constant>(0));
 }
+
+TEST_CASE("sum factors with protoindices keep their dummies apart",
+          "[optimize][global]") {
+  using namespace sequant;
+  struct Case {
+    const wchar_t* result;
+    const wchar_t* input;
+    // the input with dummies that are unique, to compare with
+    const wchar_t* expected;
+  };
+  const std::vector<Case> cases{
+      // i1 is external and in a slot of the sum, a2<i1> is open in it
+      {L"R{a2<i1>;i1}",
+       L"(F{a2<i1>;a1<i1>} + H{a2<i1>;a1<i1>;i1}) t{a1<i1>;i1}",
+       L"(F{a2<i1>;a1<i1>} + H{a2<i1>;a1<i1>;i1}) t{a1<i1>;i1}"},
+      // both factors use i3 and what depends on it
+      {L"R{a1;a4}",
+       L"(K{a1,i3;a3<i3>} p{a3<i3>;a2,i3} + M{a1;a2})"
+       L" (N{a2,i3;a3<i3>} q{a3<i3>;a4,i3} + O{a2;a4})",
+       L"(K{a1,i3;a3<i3>} p{a3<i3>;a2,i3} + M{a1;a2})"
+       L" (N{a2,i4;a5<i4>} q{a5<i4>;a4,i4} + O{a2;a4})"}};
+  for (const Case& c : cases) {
+    for (const bool fuse : {false, true}) {
+      OptimizeOptions opts = global_options();
+      opts.global->fuse = fuse;
+      opts.idx_to_extent = [](const Index& i) -> std::size_t {
+        return i.space().base_key() == L"i" ? 8 : 40;
+      };
+      opts.inner_pow = [](const Index&, std::size_t k) -> double {
+        return std::pow(20.0, static_cast<double>(k));
+      };
+      const ResultExpr input(deserialize(c.result)->as<Tensor>(),
+                             deserialize(c.input));
+      const auto output = optimize_result(input, opts);
+      CAPTURE(fuse, toUtf8(serialize(output.expr)));
+
+      ExprPtr difference = output.expr->clone();
+      expand(difference);
+      ExprPtr expected = deserialize(c.expected);
+      expand(expected);
+      difference = difference - expected;
+      rapid_simplify(difference);
+      simplify(difference);
+      CHECK(difference == ex<Constant>(0));
+    }
+  }
+}

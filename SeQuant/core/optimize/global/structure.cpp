@@ -815,6 +815,7 @@ bool collect_tensor_indices(const ExprPtr& e, IndexSet& into) {
           if (!i.nonnull()) continue;
           protos |= i.has_proto_indices();
           into.insert(i);
+          for (const Index& p : i.proto_indices()) into.insert(p);
         }
       },
       /*atoms_only=*/true);
@@ -1069,33 +1070,44 @@ ExprPtr divided(const ExprPtr& expr, const Constant::scalar_type& scale) {
 
 namespace {
 
+/// Renames those indices of \p expr that are in \p used but not in \p free,
+/// among the composite ones if \p composite, else among the others. The
+/// protoindices of composite indices follow the renaming of the latter
+void rename_clashes(ExprPtr& expr, const IndexSet& free, const IndexSet& used,
+                    bool composite) {
+  IndexSet all;
+  collect_tensor_indices(expr, all);
+  IndexSet clashing;
+  for (const Index& i : all)
+    if (i.has_proto_indices() == composite && used.contains(i) &&
+        !free.contains(i))
+      clashing.insert(i);
+  if (clashing.empty()) return;
+  IndexSet taken = used;
+  taken.insert(all.begin(), all.end());
+  const auto names = fusion::fresh_names(clashing, taken, {});
+  expr->visit(
+      [&names](ExprPtr& f) {
+        if (f->is<Tensor>()) f->as<Tensor>().transform_indices(names);
+      },
+      /*atoms_only=*/true);
+}
+
 /// The sum \p sum as substituted for \p placeholder, with its dummy indices
-/// (those that are not slots of \p placeholder) named apart from \p used, to
-/// which all its indices are added
+/// (those that the slots of \p placeholder do not carry) named apart from \p
+/// used, to which all its indices are added
 ExprPtr substituted(const ExprPtr& sum, const Tensor& placeholder,
                     IndexSet& used) {
   IndexSet free;
-  for (const Index& i : placeholder.const_braketaux())
-    if (i.nonnull()) free.insert(i);
-  IndexSet all;
-  collect_tensor_indices(sum, all);
-  IndexSet clashing;
-  for (const Index& i : all)
-    if (used.contains(i) && !free.contains(i)) clashing.insert(i);
-  ExprPtr result = sum->clone();
-  if (!clashing.empty()) {
-    IndexSet taken = used;
-    taken.insert(all.begin(), all.end());
-    const auto names = fusion::fresh_names(clashing, taken, {});
-    result->visit(
-        [&names](ExprPtr& f) {
-          if (f->is<Tensor>()) f->as<Tensor>().transform_indices(names);
-        },
-        /*atoms_only=*/true);
-    all.clear();
-    collect_tensor_indices(result, all);
+  for (const Index& i : placeholder.const_braketaux()) {
+    if (!i.nonnull()) continue;
+    free.insert(i);
+    for (const Index& p : i.proto_indices()) free.insert(p);
   }
-  used.insert(all.begin(), all.end());
+  ExprPtr result = sum->clone();
+  rename_clashes(result, free, used, /*composite=*/false);
+  rename_clashes(result, free, used, /*composite=*/true);
+  collect_tensor_indices(result, used);
   return result;
 }
 
@@ -1128,7 +1140,11 @@ ExprPtr rebuild(const Structure& s, std::size_t n, const IndexSet& externals) {
         subs.emplace(slot_key(term.sub_placeholders[i]->as<Tensor>()),
                      divided(rebuild(s, node.children[i], externals),
                              term.sub_scales[i]));
-      IndexSet used = externals;
+      IndexSet used;
+      for (const Index& i : externals) {
+        used.insert(i);
+        for (const Index& p : i.proto_indices()) used.insert(p);
+      }
       collect_tensor_indices(term.result, used);
       ExprPtr result = term.result.clone();
       result->visit(
