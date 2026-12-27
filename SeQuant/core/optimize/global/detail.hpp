@@ -442,7 +442,8 @@ class SearchState {
     IndexSet externals = {}, reserved = {};
     ExprPtr symmetrizer = {};
   };
-  std::vector<SumSite> sum_sites() const;
+  /// Those of terms that are active, or with \p inactive too those of all
+  std::vector<SumSite> sum_sites(bool inactive = false) const;
   /// What is in use around the sum \p i of the term of node \p n, on top of
   /// \p reserved, which is in use around the term
   IndexSet around_sum(std::size_t n, std::size_t i,

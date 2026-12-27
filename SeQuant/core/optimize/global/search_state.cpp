@@ -574,13 +574,13 @@ std::size_t SearchState::factor_inner_sums(std::size_t n,
   return kept;
 }
 
-std::vector<SearchState::SumSite> SearchState::sum_sites() const {
+std::vector<SearchState::SumSite> SearchState::sum_sites(bool inactive) const {
   std::vector<SumSite> sites;
   const auto visit = [&](const auto& self, std::size_t n,
                          const IndexSet& reserved) -> void {
     if (s_.nodes[n].kind != Node::Kind::Term) return;
     const Term& t = s_.terms[s_.nodes[n].term];
-    if (!t.active) return;
+    if (!t.active && !inactive) return;
     for (std::size_t i = 0; i < s_.nodes[n].children.size(); ++i) {
       const std::size_t sum = s_.nodes[n].children[i];
       const IndexSet around = around_sum(n, i, reserved);
@@ -632,9 +632,13 @@ std::optional<Discovery> SearchState::discover(std::mt19937_64& rng,
 std::size_t SearchState::adopt(const Discovery& found) {
   // others may have been added since it was found, with their dummy indices
   IndexSet reserved;
-  for (const SumSite& site : sum_sites())
+  // the term with the sum need not be active here
+  for (const SumSite& site : sum_sites(/*inactive=*/true))
     if (site.sum == found.sum) reserved = site.reserved;
   SumAlternative alternative = found.alternative;
+  if (ExprPtr renamed =
+          without_clashes(alternative.replacement, found.externals, reserved))
+    alternative.replacement = std::move(renamed);
   for (std::size_t c : s_.nodes[found.sum].children) {
     if (s_.nodes[c].kind != Node::Kind::Term) continue;
     const std::size_t a = s_.terms[s_.nodes[c].term].replaces;
@@ -643,9 +647,6 @@ std::size_t SearchState::adopt(const Discovery& found) {
         *s_.alternatives[a].expr == *alternative.replacement)
       return a;
   }
-  if (ExprPtr renamed =
-          without_clashes(alternative.replacement, found.externals, reserved))
-    alternative.replacement = std::move(renamed);
   return add_alternative(found.sum, std::move(alternative), found.externals,
                          found.owner);
 }

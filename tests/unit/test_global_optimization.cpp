@@ -1887,3 +1887,43 @@ TEST_CASE("mutations of the genetic algorithm discover factorizations",
   simplify(difference);
   CHECK(difference == ex<Constant>(0));
 }
+
+TEST_CASE("discovered factorizations keep dummies of sum factors apart",
+          "[optimize][global]") {
+  using namespace sequant;
+  // the factorizations of the two sum factors can be found by different
+  // children while the term that has them takes no part
+  const auto x = [](const std::wstring& p, const std::wstring& q,
+                    const std::wstring& d) {
+    return L"(K{" + p + L";" + d + L"} M{" + d + L";" + q + L"} + N{" + p +
+           L";" + d + L"} O{" + d + L";" + q + L"})";
+  };
+  const std::wstring s1 = L"(A{a1;a2} " + x(L"a2", L"a3", L"a20") +
+                          L" + B{a1;a2} " + x(L"a2", L"a3", L"a21") + L")";
+  const std::wstring s2 = L"(C{a3;a4} " + x(L"a4", L"a5", L"a22") +
+                          L" + D{a3;a4} " + x(L"a4", L"a5", L"a23") + L")";
+  const ExprPtr input = deserialize(
+      L"G{a1;a9} " + x(L"a9", L"a10", L"a8") + L" H{a10;i1} + " + s1 + L" " +
+      s2 + L" F{a5;i1} + " + s1 + L" " + s2 + L" E{a5;i1}");
+  ExprPtr expected = input->clone();
+  expand(expected);
+  for (std::uint64_t seed = 1; seed <= 6; ++seed) {
+    CAPTURE(seed);
+    OptimizeOptions opts = global_options();
+    opts.global->fuse = true;
+    opts.global->method = opt::Genetic{
+        .population = 6, .generations = 4, .discovery = 100, .seed = seed};
+    opts.idx_to_extent = [](const Index& i) -> std::size_t {
+      return i.space().base_key() == L"i" ? 8 : 40;
+    };
+    std::vector<ExprPtr> roots{input->clone()};
+    optimize_jointly(roots, opts);
+
+    ExprPtr difference = roots.front()->clone();
+    expand(difference);
+    difference = difference - expected->clone();
+    rapid_simplify(difference);
+    simplify(difference);
+    CHECK(difference == ex<Constant>(0));
+  }
+}

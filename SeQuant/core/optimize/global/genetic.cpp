@@ -344,12 +344,20 @@ class Evolution {
       state_.optimize_term(base);
       own_[ti] = add_candidate(k, base);
       total += cands_[ti].size();
-      if (method_.max_candidates_total && total > method_.max_candidates_total)
+      if (method_.max_candidates_total &&
+          total > method_.max_candidates_total) {
+        // what mutations have found must not make the run fail: finish this
+        // setup and discover nothing more
+        if (state_.report().n_discovered > 0) {
+          discovery_closed_ = true;
+          continue;
+        }
         throw Exception(
             "optimize: more than max_candidates_total = " +
             std::to_string(method_.max_candidates_total) +
             " factorizations of all terms; choose a smaller candidate space "
             "(Beam or Blocks) or raise the limit");
+      }
     }
     state_.report().n_candidates = total;
     // the optimizers that provide the initial states need what is available,
@@ -381,7 +389,7 @@ class Evolution {
       if (g[n_ + a])
         for (std::size_t other : s_.alternatives[a].conflicts)
           if (other > a) g[n_ + other] = 0;
-    // an alternative comes before the one it is inside of
+    // the needs of a replacement include all it is inside of
     for (std::size_t a = n_alt_; a-- > 0;)
       if (g[n_ + a] && !is_live(s_.terms[s_.alternatives[a].replacement],
                                 [&](std::size_t b) { return g[n_ + b] != 0; }))
@@ -570,7 +578,7 @@ class Evolution {
         optimize_gene(g, k);
       }
     }
-    if (found && all_sums_charged(state_.options()) &&
+    if (found && !discovery_closed_ && all_sums_charged(state_.options()) &&
         coin(method_.discovery / 100.0))
       discover(g, *found);
   }
@@ -775,6 +783,8 @@ class Evolution {
   std::vector<std::vector<std::uint32_t>> users_;
   Tally tally_;
   std::vector<Individual> initial_;
+  /// Set once what mutations found has exhausted max_candidates_total
+  bool discovery_closed_ = false;
 };
 
 }  // namespace
