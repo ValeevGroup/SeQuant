@@ -95,7 +95,7 @@ std::optional<ExprPtr> take_symmetrizer(ResultExpr &result) {
       if (!first)
         first = std::move(own);
       else if (*first != own)
-        throw Exception(
+        throw opt::FactorizeUnsupported(
             "factorize: a symmetrizer must multiply all summands or none");
     }
   }

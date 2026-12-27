@@ -327,7 +327,8 @@ struct GlobalOptimizationOptions {
   /// find all that factorize() does and vice versa. Off by default, as
   /// factorize() takes much longer and more memory than the rest on large
   /// expressions (minutes and gigabytes for a few thousand terms). Applies to
-  /// optimize_result() of several ResultExpr
+  /// optimize_result() of several ResultExpr. Input that factorize() does not
+  /// support is optimized without it.
   bool factorize_start = false;
   /// A source of further alternatives for the summands of every sum, which the
   /// method decides about as it does about fusion (see SumRewriter, and fuse,

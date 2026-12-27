@@ -682,7 +682,8 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
       expr.expression() = optimize_result(expr, opts).expr;
     return result;
   }
-  const auto jointly = [&opts](std::vector<ResultExpr>& results) {
+  const auto jointly = [](std::vector<ResultExpr>& results,
+                          const OptimizeOptions& opts) {
     std::vector<ExprPtr> roots;
     std::vector<IndexSet> externals;
     roots.reserve(results.size());
@@ -699,11 +700,15 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
   std::vector<ResultExpr> factorized;
   if (opts.global->fuse && opts.global->factorize_start) {
     // factorize() before the input is replaced by its optimized version
-    factorized = opt::factorize(result.results, opts, {.recombine = false});
+    try {
+      factorized = opt::factorize(result.results, opts, {.recombine = false});
+    } catch (const opt::FactorizeUnsupported&) {
+      // the direct search does without
+    }
   }
-  result.global = jointly(result.results);
+  result.global = jointly(result.results, opts);
   if (!factorized.empty()) {
-    auto report = jointly(factorized);
+    auto report = jointly(factorized, opts);
     if (opt::detail::factorized_cost(factorized, opts) <
         opt::detail::factorized_cost(result.results, opts)) {
       result.results = std::move(factorized);

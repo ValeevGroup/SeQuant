@@ -2093,6 +2093,12 @@ TEST_CASE("global optimization can start from factorize() too",
   rapid_simplify(difference);
   simplify(difference);
   CHECK(difference == ex<Constant>(0));
+  // factorize() does not support a symmetrizer on only some of the summands
+  const std::vector<ResultExpr> mixed{deserialize<ResultExpr>(
+      L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} f{a1;a3} t{a3,a2;i1,i2}"
+      L" + g{a1,a2;i1,i2}")};
+  REQUIRE_THROWS_AS(opt::factorize(mixed, opts), opt::FactorizeUnsupported);
+  CHECK_NOTHROW(optimize_result(mixed, opts));
 }
 
 TEST_CASE("sum factors with protoindices keep their dummies apart",

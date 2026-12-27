@@ -1,3 +1,4 @@
+#include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/factorize/level.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/utility/exception.hpp>
@@ -25,7 +26,8 @@ Shape::Shape(const Tensors &tensors, const Externals &externals,
       auto it = std::ranges::find(indices, idx);
       if (it == indices.end()) {
         if (indices.size() == 64)
-          throw Exception("factorize: a term has more than 64 indices");
+          throw opt::FactorizeUnsupported(
+              "factorize: a term has more than 64 indices");
         it = indices.insert(indices.end(), idx);
         extents.push_back(static_cast<double>(prices.extent(idx)));
         if (externals.contains(idx))

@@ -129,7 +129,9 @@ necessarily mean a shorter runtime, and how much a mode gains depends on the exp
 
 The global search and :func:`sequant::opt::factorize` find different factorizations. With ``factorize_start`` (and ``fuse``) the results are optimized
 a second time starting from what ``factorize`` (without recombination) makes of them, and the cheaper output is kept, as priced on the exported
-code. It is off by default: on large expressions ``factorize`` takes far longer and far more memory than the search.
+code. Input that ``factorize`` does not support is optimized without
+it. It is off by default: on large expressions ``factorize`` takes far
+longer and far more memory than the search.
 
 ``CoordinateDescent`` (default)
   Every summand starts from its own optimum, given what the summands before it compute. Then the summands are re-optimized one after the other

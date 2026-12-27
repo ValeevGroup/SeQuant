@@ -3,12 +3,18 @@
 
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/optimize/options.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
 namespace sequant::opt {
+
+/// thrown by factorize() for input that it does not support
+class FactorizeUnsupported : public Exception {
+  using Exception::Exception;
+};
 
 /// Controls how long factorize() searches
 struct FactorizationOptions {
