@@ -250,6 +250,10 @@ struct Discovery {
   SumAlternative alternative;
 };
 
+/// Adds the indices of the tensors of \p e to \p into. \returns false if any of
+/// them has proto indices
+bool collect_tensor_indices(const ExprPtr& e, IndexSet& into);
+
 /// \returns \p expr with its indices among \p reserved, other than
 /// \p externals, renamed, or null if it has proto indices
 ExprPtr without_clashes(const ExprPtr& expr, const IndexSet& externals,
@@ -435,8 +439,6 @@ class SearchState {
   /// Adds what discover() found, unless it is there already. \returns the
   /// alternative
   std::size_t adopt(const Discovery& found);
-  /// adopt() with the indices in use around the sum of \p found at hand
-  std::size_t adopt(const Discovery& found, const IndexSet& reserved);
   /// factor_moves() for one sum
   std::size_t factor_moves(std::size_t sum, const IndexSet& externals,
                            const ExprPtr& symmetrizer, std::size_t owner,

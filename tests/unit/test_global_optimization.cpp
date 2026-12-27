@@ -1956,23 +1956,6 @@ TEST_CASE("factor moves reach the sums of a single product",
   CHECK(difference == ex<Constant>(0));
 }
 
-TEST_CASE("probe_gap", "[probe]") {
-  using namespace sequant;
-  OptimizeOptions opts = global_options();
-  opts.global->fuse = true;
-  opts.idx_to_extent = [](const Index& i) -> std::size_t {
-    if (i.space().base_key() == L"i") return 80;
-    return i.label().ends_with(L"9") ? 2400 : 800;
-  };
-  std::vector<ExprPtr> roots{
-      deserialize(L"t{a2,a3;i2,i3} (B{i3;i1;a9} B{a1;a4;a9} + B{a1;a4;a9} "
-                  L"(B{i3;a5;a9} t{a5;i1}))"
-                  L" + t{a2,a4;i4,i1} (B{i4;i2;a9} B{a1;a3;a9} + B{a1;a3;a9} "
-                  L"(B{i4;a5;a9} t{a5;i2}))")};
-  const auto report = optimize_jointly(roots, opts);
-  WARN(toUtf8(serialize(roots.front())) << "  moves " << report.n_fusion_moves);
-}
-
 TEST_CASE("sums that share a value are factored together",
           "[optimize][global]") {
   using namespace sequant;
@@ -1996,6 +1979,49 @@ TEST_CASE("sums that share a value are factored together",
 
   ExprPtr difference = roots.front()->clone() - input->clone();
   expand(difference);
+  rapid_simplify(difference);
+  simplify(difference);
+  CHECK(difference == ex<Constant>(0));
+}
+
+TEST_CASE("joint factor moves keep dummies apart across nested sums",
+          "[optimize][global]") {
+  using namespace sequant;
+  const auto w = [](const std::wstring& p, const std::wstring& q,
+                    const std::wstring& d) {
+    return L" (K{" + p + L";" + d + L"} M{" + d + L";" + q + L"} + N{" + p +
+           L";" + d + L"} O{" + d + L";" + q + L"}) ";
+  };
+  const auto v = [](const std::wstring& p, const std::wstring& q,
+                    const std::wstring& d) {
+    return L" (P{" + p + L";" + d + L"} S{" + d + L";" + q + L"} + T{" + p +
+           L";" + d + L"} U{" + d + L";" + q + L"}) ";
+  };
+  // the factorizations of the first sum factor and of the sum inside the
+  // second one end up in one product
+  const std::wstring first = L" (B{i1;a5}" + w(L"a5", L"a3", L"a21") +
+                             L"+ B{i1;a6}" + v(L"a6", L"a3", L"a31") + L") ";
+  const std::wstring inner = L" (B{i3;a8}" + w(L"a8", L"a7", L"a23") +
+                             L"+ B{i3;a9}" + v(L"a9", L"a7", L"a33") + L") ";
+  const ExprPtr input = deserialize(
+      L"Z{i1;a1}" + w(L"a1", L"a2", L"a20") + v(L"a2", L"a3", L"a30") +
+      L"Y{a3;i2} + " + first + L" (" + inner +
+      L"F{a3,a7;i3,i2} + E{a3;i2})");
+  OptimizeOptions opts = global_options();
+  opts.global->fuse = true;
+  opts.objective_function = ObjectiveFunction::DenseFLOPs;
+  opts.idx_to_extent = [](const Index& i) -> std::size_t {
+    return i.space().base_key() == L"i" ? 36 : 40;
+  };
+  std::vector<ExprPtr> roots{input->clone()};
+  optimize_jointly(roots, opts);
+  CAPTURE(toUtf8(serialize(roots.front())));
+
+  ExprPtr difference = roots.front()->clone();
+  expand(difference);
+  ExprPtr expected = input->clone();
+  expand(expected);
+  difference = difference - expected;
   rapid_simplify(difference);
   simplify(difference);
   CHECK(difference == ex<Constant>(0));

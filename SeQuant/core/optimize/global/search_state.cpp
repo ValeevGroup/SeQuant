@@ -466,7 +466,7 @@ bool SearchState::alternatives_move(const std::vector<std::size_t>& as) {
   sort_unique(affected);
   sort_unique(charges);
   const auto chosen = [&](std::size_t b) {
-    return selected(b) != (std::ranges::find(flips, b) != flips.end());
+    return selected(b) != (std::ranges::binary_search(flips, b));
   };
   std::vector<std::size_t> from, to;
   for (std::size_t ti : affected)
@@ -664,9 +664,16 @@ std::size_t SearchState::joint_factor_moves() {
     }
   }
 
+  // the indices in use around every sum, to which those of what gets added
+  // are added for all sums: they are few, being names of dummies
+  std::unordered_map<std::size_t, IndexSet> reserved;
+  for (SumSite& site : sum_sites(/*inactive=*/true))
+    reserved.emplace(site.sum, std::move(site.reserved));
+  IndexSet added;
+
   // many values have the same users
   std::set<std::vector<std::size_t>> seen;
-  std::vector<std::vector<const Candidate*>> order;
+  std::vector<std::vector<Candidate*>> order;
   for (const auto& [key, members] : groups) {
     if (members.size() < 2 || !seen.insert(members).second) continue;
     auto& group = order.emplace_back();
@@ -674,22 +681,17 @@ std::size_t SearchState::joint_factor_moves() {
   }
   if (acceptor_.explore()) acceptor_.shuffle(order);
   std::size_t kept = 0;
-  for (std::vector<const Candidate*>& group : order) {
+  for (std::vector<Candidate*>& group : order) {
     if (acceptor_.explore()) acceptor_.shuffle(group);
-    // those that replace the most first, and no two of them the same summand,
-    // nor two sum factors of one term, whose dummy indices could clash
+    // those that replace the most first, and no two of them the same summand
     else
       std::ranges::stable_sort(group, std::greater{}, [](const Candidate* c) {
         return c->found.alternative.summands.size();
       });
     std::map<std::size_t, std::set<std::size_t>> taken;  // sum -> summands
-    std::map<std::size_t, std::size_t> sum_of_owner;
-    std::vector<const Candidate*> chosen;
-    for (const Candidate* p : group) {
+    std::vector<Candidate*> chosen;
+    for (Candidate* p : group) {
       const Discovery& d = p->found;
-      if (d.owner != Alternative::npos &&
-          sum_of_owner.try_emplace(d.owner, d.sum).first->second != d.sum)
-        continue;
       std::set<std::size_t>& of_sum = taken[d.sum];
       if (std::ranges::any_of(d.alternative.summands, [&of_sum](std::size_t k) {
             return of_sum.contains(k);
@@ -702,26 +704,33 @@ std::size_t SearchState::joint_factor_moves() {
     // one alone has been tried already
     if (chosen.size() < 2) continue;
     const Checkpoint start = checkpoint();
-    // an earlier group may have been kept, with its alternatives and their
-    // dummy indices
-    std::unordered_map<std::size_t, IndexSet> reserved;
-    for (SumSite& site : sum_sites(/*inactive=*/true))
-      reserved.emplace(site.sum, std::move(site.reserved));
-    std::vector<std::size_t> as;
-    for (const Candidate* c : chosen) {
-      const std::size_t a = c->id != Alternative::npos
-                                ? c->id
-                                : adopt(c->found, reserved.at(c->found.sum));
-      if (selected(a)) continue;
-      if (std::ranges::none_of(as, [this, a](std::size_t b) {
-            const auto& conflicts = s_.alternatives[a].conflicts;
-            return std::ranges::find(conflicts, b) != conflicts.end();
-          }))
-        as.push_back(a);
+    std::vector<std::size_t> as, new_ids;
+    std::vector<Candidate*> new_ones;
+    IndexSet in_group = added;
+    for (Candidate* c : chosen) {
+      std::size_t a = c->id;
+      if (a == Alternative::npos) {
+        IndexSet around = reserved.at(c->found.sum);
+        around.insert(in_group.begin(), in_group.end());
+        SumAlternative alternative = c->found.alternative;
+        if (ExprPtr renamed = without_clashes(alternative.replacement,
+                                              c->found.externals, around))
+          alternative.replacement = std::move(renamed);
+        collect_tensor_indices(alternative.replacement, in_group);
+        a = add_alternative(c->found.sum, std::move(alternative),
+                            c->found.externals, c->found.owner);
+        new_ones.push_back(c);
+        new_ids.push_back(a);
+      }
+      if (!selected(a)) as.push_back(a);
     }
     if (as.size() > 1 && alternatives_move(as)) {
       commit(start);
       kept += as.size();
+      // other groups that have them must not add them again
+      for (std::size_t n = 0; n < new_ones.size(); ++n)
+        new_ones[n]->id = new_ids[n];
+      added = std::move(in_group);
       if (acceptor_.annealing()) save_if_best();
     } else {
       rollback(start);
@@ -796,11 +805,6 @@ std::size_t SearchState::adopt(const Discovery& found) {
   // the term with the sum need not be active here
   for (const SumSite& site : sum_sites(/*inactive=*/true))
     if (site.sum == found.sum) reserved = site.reserved;
-  return adopt(found, reserved);
-}
-
-std::size_t SearchState::adopt(const Discovery& found,
-                               const IndexSet& reserved) {
   SumAlternative alternative = found.alternative;
   if (ExprPtr renamed =
           without_clashes(alternative.replacement, found.externals, reserved))

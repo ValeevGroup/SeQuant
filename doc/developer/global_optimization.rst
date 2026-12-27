@@ -200,7 +200,8 @@ them early ends up dearer. A hot annealing sweep disregards this at random (``An
 move is rejected. ``SearchState::joint_factor_moves`` therefore collects, of all sums, the alternatives that are not selected and the proposals, and
 groups those that take the same tensor out and replace summands that compute the same value (and, more coarsely, all that take the same tensor
 out). A group is selected under one checkpoint and judged by the total alone. The grouping is a heuristic, hence by coarse keys: a wrong member
-only makes a group fail. It takes at most one sum per term with sum factors, as dummy indices are only kept apart between terms.
+only makes a group fail. Two sums of a group can be factors of one product (also through nesting), hence each new alternative avoids the dummy
+indices of those added before it.
 
 An inner sum can get alternatives after it has been priced, so with factor moves all their additions are charged by what is formed of them
 (``SumCharge``). The new terms inherit from the term with the sum which alternatives they need and which take them out.

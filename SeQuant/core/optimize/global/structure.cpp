@@ -45,23 +45,6 @@ std::wstring slot_key(const Tensor& t) {
   return key;
 }
 
-/// Adds the indices of the tensors of \p e to \p into. \returns false if any of
-/// them has proto indices
-bool collect_tensor_indices(const ExprPtr& e, IndexSet& into) {
-  bool protos = false;
-  e->visit(
-      [&](const ExprPtr& atom) {
-        if (!atom->is<Tensor>()) return;
-        for (const Index& i : atom->as<Tensor>().const_braketaux()) {
-          if (!i.nonnull()) continue;
-          protos |= i.has_proto_indices();
-          into.insert(i);
-        }
-      },
-      /*atoms_only=*/true);
-  return !protos;
-}
-
 /// Collects the factors of (nested) products. Sums are replaced by
 /// placeholder tensors whose own structure is collected recursively.
 class Collector {
@@ -820,6 +803,23 @@ cost_t sum_size(const Tensor& placeholder, const OptimizeOptions& opts) {
 }
 
 }  // namespace
+
+/// Adds the indices of the tensors of \p e to \p into. \returns false if any of
+/// them has proto indices
+bool collect_tensor_indices(const ExprPtr& e, IndexSet& into) {
+  bool protos = false;
+  e->visit(
+      [&](const ExprPtr& atom) {
+        if (!atom->is<Tensor>()) return;
+        for (const Index& i : atom->as<Tensor>().const_braketaux()) {
+          if (!i.nonnull()) continue;
+          protos |= i.has_proto_indices();
+          into.insert(i);
+        }
+      },
+      /*atoms_only=*/true);
+  return !protos;
+}
 
 std::vector<std::size_t> collect_structure(
     Structure& s, const std::vector<ExprPtr>& roots,
