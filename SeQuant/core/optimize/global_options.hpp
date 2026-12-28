@@ -277,9 +277,8 @@ using SumRewriter = std::function<std::vector<SumAlternative>(
 /// subexpression elimination across all summands of all expressions -- is
 /// minimal. Sums nested in products stay sums (their summands take part as
 /// terms of their own), nested products are flattened. Terms with fewer than
-/// three factors are left untouched, unless fuse or rewrite_sum is set: then
-/// products of two tensors are optimized as well, as they may be shared with
-/// fused terms.
+/// two tensors are left untouched; the single contraction of a product of two
+/// tensors can be shared like any other.
 ///
 /// The objective function must be additive (see ObjectiveProperties), and
 /// OptimizeOptions::term_batch_axes, OptimizeOptions::pinned and
@@ -305,8 +304,7 @@ struct GlobalOptimizationOptions {
   /// the contractions such that the factor comes last. It is kept only if the
   /// total cost decreases: the sum is paid for (see OptimizeOptions::roofline)
   /// and a fused term cannot use what other terms compute of the terms it
-  /// replaces. Products of two tensors are taken into account for the cost of
-  /// the terms (otherwise they are left untouched like single tensors).
+  /// replaces.
   /// The search first settles the sums of one tensor in different index
   /// orders, then opens up all other candidates.
   bool fuse = false;

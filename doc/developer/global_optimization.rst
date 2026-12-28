@@ -118,7 +118,7 @@ the options) on the product ``Term::flat`` with a ``SubnetPool`` (``pool``):
 
 The cost of forming the sum factors of the term (see below) is appended as extra nodes with a key derived from the canonical sum, so that a sum
 that occurs in several terms is paid for once. For products of two tensors the pool is consulted as well (otherwise their single contraction
-could not be shared); without a pool they are left alone.
+could not be shared or counted); without a pool they are left alone.
 
 A term is optimized many times, so the tables of the DP (the open indices and footprints of the subsets and their canonical subnetworks) are kept in
 ``Term::dp_context`` (``pool.context``). They depend on the term only. What depends on the state of the search (the forced blocks, ``seen_nets``
@@ -225,8 +225,7 @@ An inner sum can get alternatives after it has been priced, so with factor moves
 those of the sums inside it, need the alternative and start inactive (``flat_saved`` set, ``flat`` null); the terms of the replaced summands are
 taken out by it. These two conditions are all that nesting and overlap take: an alternative inside another one only has an effect while the outer
 one is selected, and selecting one gives up those in conflict. Fusion is
-one source of alternatives, ``GlobalOptimizationOptions::rewrite_sum`` the other; with either, terms of at least two tensors get a ``flat`` (instead of
-three) because a replacement can consist of just one tensor and a sum. The sum factor of a replacement is a placeholder like any other nested sum; its formation cost is charged per element, summand and distinct
+one source of alternatives, ``GlobalOptimizationOptions::rewrite_sum`` the other; with either, a replacement can consist of just one tensor and a sum. The sum factor of a replacement is a placeholder like any other nested sum; its formation cost is charged per element, summand and distinct
 tensor as described in the user guide, appended to the term's nodes under the key of its label.
 
 A sum whose summands depend on alternatives cannot be a fixed node: which summands are formed changes with the selection, and a single one is not

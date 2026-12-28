@@ -200,7 +200,8 @@ class Collector {
       ExprPtr product = ex<Product>(Product{
           prefactor, factors.begin(), factors.end(), Product::Flatten::No});
       term.result = product;
-      if (n_tensors >= min_tensors()) term.flat = product;
+      // single contractions count too, as they may be shared
+      if (n_tensors >= 2) term.flat = product;
       // The sum factors are collected last: this may grow s_.terms
       std::vector<std::size_t> children;
       for (std::size_t i = 0; i < subs.size(); ++i) {
@@ -210,7 +211,7 @@ class Collector {
         children.push_back(collect(subs[i].second, kept));
       }
       s_.nodes[me].children = std::move(children);
-      if (subs.empty() && n_tensors < min_tensors())
+      if (subs.empty() && n_tensors < 2)
         s_.terms[term_idx].result = expr;
     } else {
       s_.nodes[me].kind = Node::Kind::Other;
@@ -233,9 +234,6 @@ class Collector {
         /* atoms_only = */ true);
     s_.volatile_sums.emplace(label, result);
   }
-  /// With alternatives single contractions count too, as they may be shared
-  /// with a replacement or what is in one
-  std::size_t min_tensors() const { return alternatives() ? 2 : 3; }
 
   /// The alternatives for the summands of the sum \p expr with the node \p me.
   /// The replacements become further summands, whose terms take part in the
