@@ -743,6 +743,115 @@ EvalExprNode binarize(Sum const& sum, IndexSet const& uncontract,
                    opts);
 }
 
+namespace {
+
+/// Whether an index is in a bra (else a ket) slot, of those tensors of a
+/// sub-tree that say so
+using SlotSides = container::map<Index, bool>;
+
+/// Records the sides of the bra and ket indices of \p t in \p into, keeping
+/// what is there
+void add_slot_sides(Tensor const& t, SlotSides& into) {
+  for (Index const& ix : t.bra())
+    if (ix.nonnull()) into.try_emplace(ix, true);
+  for (Index const& ix : t.ket())
+    if (ix.nonnull()) into.try_emplace(ix, false);
+}
+
+/// Adds the sides that the tensors below \p node determine. A bra-ket
+/// symmetric tensor does not, and neither does a Sum of its own, as it takes
+/// its sides from one of its summands
+void determined_sides(EvalExprNode const& node, SlotSides& into) {
+  if (!node->is_tensor()) return;
+  auto const op = node->op_type();
+  if (!node.leaf() && (op == EvalOp::Sum || op == EvalOp::Product) &&
+      !node->is_equation_boundary()) {
+    determined_sides(node.left(), into);
+    determined_sides(node.right(), into);
+  } else if (node->as_tensor().braket_symmetry() != BraKetSymmetry::Symm) {
+    add_slot_sides(node->as_tensor(), into);
+  }
+}
+
+/// The tensors below the factor \p node that are factors of the network of the
+/// product, see collect_tensor_factors()
+void network_factors(EvalExprNode& node,
+                     container::svector<EvalExprNode*>& out) {
+  if (node->op_type() == EvalOp::Product && !node.leaf() &&
+      !node->is_equation_boundary()) {
+    network_factors(node.left(), out);
+    network_factors(node.right(), out);
+  } else if (node->is_tensor()) {
+    out.push_back(&node);
+  }
+}
+
+/// A Sum is laid out as its first summand is, which need not have its indices
+/// on the sides that the rest of a product needs them on if bra-ket symmetric
+/// tensors leave that open. Moves such indices of the sums among \p factors to
+/// the other side, such that each contraction pairs a bra with a ket slot.
+/// Indices whose side a summand determines stay, and so do those of
+/// \p uncontract, which are not contracted here
+void orient_sum_factors(std::vector<EvalExprNode>& factors,
+                        IndexSet const& uncontract) {
+  container::svector<EvalExprNode*> nodes;
+  for (auto& factor : factors) network_factors(factor, nodes);
+
+  auto const is_open_sum = [](EvalExprNode const* n) {
+    return !n->leaf() && (*n)->op_type() == EvalOp::Sum &&
+           !(*n)->is_equation_boundary() &&
+           (*n)->as_tensor().braket_symmetry() != BraKetSymmetry::Symm;
+  };
+  if (std::ranges::none_of(nodes, is_open_sum)) return;
+
+  // the sides that are not up to us
+  SlotSides fixed;
+  for (auto const* n : nodes)
+    if (is_open_sum(n))
+      determined_sides(*n, fixed);
+    else if ((*n)->as_tensor().braket_symmetry() != BraKetSymmetry::Symm)
+      add_slot_sides((*n)->as_tensor(), fixed);
+
+  for (auto* n : nodes) {
+    if (!is_open_sum(n)) continue;
+    Tensor const& t = (*n)->as_tensor();
+    SlotSides own;
+    determined_sides(*n, own);
+    auto const is_free = [&](Index const& ix) {
+      return ix.nonnull() && !own.contains(ix) && !uncontract.contains(ix);
+    };
+    auto const clashes = [&](Index const& ix, bool in_bra) {
+      auto const it = fixed.find(ix);
+      return is_free(ix) && it != fixed.end() && it->second == in_bra;
+    };
+    bool const from_bra = std::ranges::any_of(
+        t.bra(), [&](Index const& ix) { return clashes(ix, true); });
+    bool const from_ket = std::ranges::any_of(
+        t.ket(), [&](Index const& ix) { return clashes(ix, false); });
+    if (from_bra || from_ket) {
+      // an index that moves takes those on the other side along that nothing
+      // else refers to, which transposes the tensor
+      auto const moves = [&](Index const& ix, bool in_bra) {
+        return clashes(ix, in_bra) || ((in_bra ? from_ket : from_bra) &&
+                                       is_free(ix) && !fixed.contains(ix));
+      };
+      container::svector<Index> b, k;
+      for (Index const& ix : t.bra()) (moves(ix, true) ? k : b).push_back(ix);
+      for (Index const& ix : t.ket()) (moves(ix, false) ? b : k).push_back(ix);
+      auto const oriented = ex<Tensor>(
+          std::wstring{t.label()}, bra(std::move(b)), ket(std::move(k)),
+          aux(t.aux()), t.symmetry(), t.braket_symmetry(), t.column_symmetry());
+      // the partial sums of the chain are laid out alike
+      for (EvalExprNode* sum = n;
+           !sum->leaf() && (*sum)->op_type() == EvalOp::Sum; sum = &sum->left())
+        (*sum)->expr()->as<Tensor>() = oriented->as<Tensor>();
+    }
+    add_slot_sides((*n)->as_tensor(), fixed);
+  }
+}
+
+}  // namespace
+
 EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
                       const BinarizationOptions& opts,
                       std::size_t& node_counter,
@@ -781,6 +890,8 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
                                            opts, node_counter, inline_ctx);
                    })  //
                  | ranges::to_vector;
+
+  orient_sum_factors(factors, uncontract);
 
   auto hvals = factors | transform([](auto&& n) { return n->hash_value(); });
   auto const hs = imed_hashes(hvals) | ranges::to_vector;

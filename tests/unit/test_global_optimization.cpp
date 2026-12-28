@@ -2158,6 +2158,46 @@ TEST_CASE("sum factors with protoindices keep their dummies apart",
   }
 }
 
+TEST_CASE("a sum of bra-ket symmetric factors gets the sides it needs",
+          "[optimize][global][eval]") {
+  using namespace sequant;
+  Context context = get_default_context();
+  context.set(mbpt::make_mr_spaces());
+  auto resetter = set_scoped_default_context(context);
+  // the factors of the sum leave open which of u3 and u4 is bra and which ket
+  for (const auto* sum :
+       {L"(DF{u4;u3;i1}:N-S-S + G{u3;a1;i1}:N-S-S D{a1;u4}:N-S-S)",
+        L"(G{u3;a1;i1}:N-S-S D{a1;u4}:N-S-S + DF{u4;u3;i1}:N-S-S)",
+        L"(G{u3;a1;i1}:N-S-S D{a1;u4}:N-S-S + DF{u3;u4;i1}:N-S-S)",
+        L"(DF{u3;u4;i1}:N-S-S + G{u3;a1;i1}:N-S-S D{a1;u4}:N-S-S)",
+        L"(3 G{u3;a1;i1}:N-S-S D{a1;u4}:N-S-S + 2 DF{u4;u3;i1}:N-S-S)"}) {
+    for (const auto* outer : {L"Y{u1;u3}:N-N-S ", L"Y{u3;u1}:N-N-S "}) {
+      const std::wstring head = outer[2] == L'u' && outer[3] == L'1'
+                                    ? L"R{u1;u4;i1} = "
+                                    : L"R{u4;u1;i1} = ";
+      const std::wstring input = head + outer + sum;
+      CAPTURE(toUtf8(input));
+      CHECK_NOTHROW(binarize(deserialize<ResultExpr>(input)));
+    }
+  }
+  // a side that a summand determines is not changed
+  CHECK_THROWS_AS(binarize(deserialize<ResultExpr>(
+                      L"R{u1;u4;i1} = Y{u1;u3}:N-N-S (H{u4;u3;i1}:N-N-S"
+                      L" + DF{u3;u4;i1}:N-S-S:N-S-S)")),
+                  Exception);
+  // fusion can lead a sum with such a product although the input has none
+  OptimizeOptions opts = global_options();
+  opts.global->fuse = true;
+  const std::vector<ResultExpr> results{deserialize<ResultExpr>(
+      L"R{u1,u2;;i1} = Y{u1;u3} (-3 DF{u3;u4;i1}:N-S-S"
+      L" - 3 DF{u4;u3;i1}:N-S-S) (-2 DF{u5;u4;i2}:N-S-S"
+      L" - 2 DF{u4;u5;i2}:N-S-S) B{;;i2} Z{u2;u5}"
+      L" + Y{u1;u3} Z{u2;u4} (-2 DF{u3;u4;i1}:N-S-S - DF{u3;u4;i1}:N-S-S)"
+      L" + Y{u1;u3} Z{u2;u4} (-DF{u3;u4;i1}:N-S-S - DF{u4;u3;i1}:N-S-S)")};
+  const auto optimized = optimize_result(results, opts);
+  CHECK_NOTHROW(binarize(optimized.results.front()));
+}
+
 TEST_CASE("equal sum factors with different open indices are told apart",
           "[optimize][global]") {
   using namespace sequant;
