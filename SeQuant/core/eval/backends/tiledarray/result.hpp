@@ -1445,6 +1445,17 @@ class ResultTensorTA final : public Result {
 
     detail::log_ta(a.lannot, " * ", a.rannot, " = ", a.this_annot, "\n");
 
+    std::string renamed;
+    for (std::size_t m = 0; m != t_labels.size(); ++m) {
+      if (m) renamed += ',';
+      renamed += m == mode ? to : t_labels[m];
+    }
+    // nothing moves if the other mode of the delta is tiled as the
+    // contracted mode is: a pending view, as a permutation is
+    if (delta_trange.dim(1 - shared) == logical_trange().dim(mode))
+      return eval_result<this_type>(
+          view_base(), permuted_view(renamed, a.this_annot, false));
+
     auto const value = applied_value();
     // TA::retile reads the tiles of its source as they are: none may be
     // pending
@@ -1461,11 +1472,6 @@ class ResultTensorTA final : public Result {
                          retiled, a.lannot + " * " + a.rannot);
     log_ta_tensor_host_memory_use();
 
-    std::string renamed;
-    for (std::size_t m = 0; m != t_labels.size(); ++m) {
-      if (m) renamed += ',';
-      renamed += m == mode ? to : t_labels[m];
-    }
     auto result = eval_result<this_type>(std::move(retiled));
     return renamed == a.this_annot
                ? result

@@ -2391,6 +2391,21 @@ TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
     }
   }
 
+  SECTION("a delta over the tiles of the mode only renames it") {
+    ResultPtr const delta =
+        eval_result<ResultD>(TA::diagonal_array<TArrayD, numeric_type>(
+            world, TA::TiledRange{tr_u, tr_u}));
+    for (auto const& t : {rT, view}) {
+      auto const t_annot = t == rT ? "a,b,u" : "b,u,a";
+      REQUIRE(same(t, delta, t_annot, "u,v", "a,b,v"));
+      REQUIRE(same(t, delta, t_annot, "v,u", "v,b,a"));
+      // no tile is copied
+      REQUIRE(t->prod_with_kronecker(*delta, annot3(t_annot, "u,v", "v,b,a"),
+                                     DeNest::False)
+                  ->is_buffer_alias());
+    }
+  }
+
   SECTION("any other product is an ordinary one") {
     ResultPtr const delta =
         eval_result<ResultD>(TA::diagonal_array<TArrayD, numeric_type>(
@@ -2560,6 +2575,18 @@ TEST_CASE("eval_kronecker_delta_ta", "[eval][ta]") {
       eval(make_kronecker(p, a) * make_kronecker(q, a), "p_1,p_2"), blocks,
       "p,q"));
   REQUIRE(TA::norm2(blocks) == Catch::Approx(std::sqrt(double(nvirt))));
+
+  // a delta of two indices tiled alike renames the index: the product is a
+  // view of the tensor, which a sum may still accumulate into
+  const Index b(L"a_2");
+  auto const renamed = make_kronecker(b, a) * t;
+  REQUIRE(equal_tarrays(eval(renamed, "a_2,i_1"), T, "a,i"));
+  TArrayD twice;
+  twice("a,i") = 2 * T("a,i");
+  REQUIRE(
+      equal_tarrays(eval(renamed + ex<Tensor>(L"t", bra{b}, ket{i}), "a_2,i_1"),
+                    twice, "a,i"));
+  REQUIRE(equal_tarrays(eval(t, "a_1,i_1"), T, "a,i"));
 
   // a contraction over both indices of the delta
   auto const trace =
