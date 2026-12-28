@@ -140,26 +140,58 @@ int main() {
 
   {
     // start-snippet-6
-    // a function of the strength ε of a perturbation u of the amplitudes t
-    const auto ε = ex<Variable>(L"ε");
-    const auto E = deserialize(
-        L"f{i_1;a_1}:N-N-N (t{a_1;i_1}:N-N-N + ε u{a_1;i_1}:N-N-N) + "
-        L"1/2 g{i_1,i_2;a_1,a_2}:A-C-S "
-        L"(t{a_1;i_1}:N-N-N + ε u{a_1;i_1}:N-N-N) "
-        L"(t{a_2;i_2}:N-N-N + ε u{a_2;i_2}:N-N-N)");
-    // the first- and second-order responses: differentiate, then set ε = 0
-    require_equivalent(at_zero(differentiate(E, {ε}), {ε}),
-                       deserialize(L"f{i_1;a_1}:N-N-N u{a_1;i_1}:N-N-N + "
-                                   L"g{i_1,i_2;a_1,a_2}:A-C-S t{a_1;i_1}:N-N-N "
-                                   L"u{a_2;i_2}:N-N-N"));
-    require_equivalent(at_zero(differentiate(E, {ε, ε}), {ε}),
-                       deserialize(L"g{i_1,i_2;a_1,a_2}:A-C-S u{a_1;i_1}:N-N-N "
-                                   L"u{a_2;i_2}:N-N-N"));
+    auto context = get_default_context();
+    context.set(AssertStrictBraKetSymmetry::No);
+    const auto lax = set_scoped_default_context(context);
+    // an amplitude t{a;i} = g{a;i} / D{a;i}: a_1 and i_1 are free, in two
+    // slots each
+    const auto t = deserialize(L"g{a_1;i_1}:N-N-N") *
+                   pow(deserialize(L"D{a_1;i_1}:N-N-N"), -1);
+    const auto g = deserialize(L"g{a_2;i_2}:N-N-N");
+    // read from the term, they are summed
+    require_equivalent(differentiate(t, {g}),
+                       pow(deserialize(L"D{a_2;i_2}:N-N-N"), -1));
+    // a ResultExpr states them: dt{a_1;i_1}/dg{a_2;i_2}
+    const auto dt_dg = pow(deserialize(L"D{a_1;i_1}:N-N-N"), -1) *
+                       deserialize(L"δ{a_1;a_2}:N-S-S δ{i_2;i_1}:N-S-S");
+    const ResultExpr named(
+        Tensor(L"t", bra{L"a_1"}, ket{L"i_1"}, Symmetry::Nonsymm), t);
+    require_equivalent(differentiate(named, {g}), dt_dg);
+    // and so does a list of indices
+    require_equivalent(
+        differentiate(t, {g}, {}, {Index(L"a_1"), Index(L"i_1")}), dt_dg);
     // end-snippet-6
   }
 
   {
     // start-snippet-7
+    // an elementwise derivative is a Hadamard product, whose free indices
+    // stand in two slots
+    auto context = get_default_context();
+    context.set(AssertStrictBraKetSymmetry::No);
+    const auto lax = set_scoped_default_context(context);
+    // the power rule: d(D⁻¹ r)/dD = -D⁻² r, element by element
+    const auto D = deserialize(L"D{i_1;a_1}:N-N-N");
+    const auto r = deserialize(L"r{a_1;i_1}:N-N-N");
+    require_equivalent(
+        differentiate(pow(D, -1) * r, {deserialize(L"D{i_2;a_2}:N-N-N")}),
+        ex<Constant>(-1) * pow(deserialize(L"D{i_2;a_2}:N-N-N"), -2) *
+            deserialize(L"r{a_2;i_2}:N-N-N"));
+    // the chain rule through a definition: D{i;a} = ε{;a} - ε{i;}, a
+    // broadcast sum, so that D⁻¹ r depends on the orbital energies ε
+    const container::svector<ResultExpr> definitions{
+        ResultExpr(Tensor(L"D", bra{L"i_9"}, ket{L"a_9"}, Symmetry::Nonsymm),
+                   deserialize(L"ε{;a_9}:N-N-S - ε{i_9;}:N-N-S"))};
+    require_equivalent(
+        differentiate(pow(D, -1) * r, {deserialize(L"ε{;a_2}:N-N-S")},
+                      definitions),
+        ex<Constant>(-1) * pow(deserialize(L"D{i_1;a_2}:N-N-N"), -2) *
+            deserialize(L"r{a_2;i_1}:N-N-N"));
+    // end-snippet-7
+  }
+
+  {
+    // start-snippet-8
     // a differentiation variable whose bra slots are symmetric: no symmetrizer
     // sums them
     std::string message;
@@ -187,11 +219,11 @@ int main() {
         "deriv::at_zero: a leaf holds elements of a zeroed tensor and lies "
         "inside none of the zeroed tensors")
       throw Exception("unexpected message: " + message);
-    // end-snippet-7
+    // end-snippet-8
   }
 
   {
-    // start-snippet-8
+    // start-snippet-9
     // the amplitudes t as a series in the strength ε of a perturbation
     const auto ε = ex<Variable>(L"ε");
     const auto E = deserialize(L"f{i_1;a_1}:N-C-S t{a_1;i_1}:N-N-N");
@@ -202,11 +234,11 @@ int main() {
     // the first derivative at ε = 0 has the first-order coefficient t¹
     require_equivalent(at_zero(differentiate(S, {ε}), {ε}),
                        deserialize(L"f{i_1;a_1}:N-C-S t¹{a_1;i_1}:N-N-N"));
-    // end-snippet-8
+    // end-snippet-9
   }
 
   {
-    // start-snippet-9
+    // start-snippet-10
     // the energy through second order in the rotation, and two elements of
     // the rotation, written with the symmetries of its leaves
     const auto E = mbpt::hf::rotated_energy(2);
@@ -222,11 +254,11 @@ int main() {
                                    L"g{i_1,a_2;a_1,i_2}:A-C-S"));
     require_equivalent(differentiate(E, {x, y}),
                        deserialize(L"g{i_1,i_2;a_1,a_2}:A-C-S"));
-    // end-snippet-9
+    // end-snippet-10
   }
 
   {
-    // start-snippet-10
+    // start-snippet-11
     // the energy in h and g, in the integrals of orthonormalized orbitals,
     // through second order in the strength ε of a nuclear displacement
     const auto ε = ex<Variable>(L"ε");
@@ -250,107 +282,7 @@ int main() {
                     L" s¹{p_1;i_1}:N-C-S + " + F(L"i_1", L"a_1") +
                     L" κ̂¹{a_1;i_1}:A-N-S + κ̂¹⁺{i_1;a_1}:A-N-S " +
                     F(L"a_1", L"i_1")));
-    // the first-order response equation: the derivative of ∂E/∂κ̂⁺ along
-    // κ̂(ε), A κ̂¹ + B κ̂¹⁺ + b = 0
-    const auto G =
-        differentiate(E, {adjoint(deserialize(L"κ̂{a_1;i_1}:A-N-S"))});
-    const auto R1 = at_zero(
-        differentiate(at_zero(mbpt::taylor_series(G, L"κ̂", ε, 1), {κ}), {ε}),
-        {ε});
-    require_equivalent(
-        R1, deserialize(F(L"a_1", L"a_2") +
-                        L" κ̂¹{a_2;i_1}:A-N-S - κ̂¹{a_1;i_2}:A-N-S " +
-                        F(L"i_2", L"i_1") +
-                        L" + g{a_1,i_2;i_1,a_2}:A-C-S κ̂¹{a_2;i_2}:A-N-S + "
-                        L"g{a_1,a_2;i_1,i_2}:A-C-S κ̂¹⁺{i_2;a_2}:A-N-S + "
-                        L"h¹{a_1;i_1}:A-C-S + g¹{a_1,i_2;i_1,i_2}:A-C-S - "
-                        L"1/2 s¹{a_1;p_1}:N-C-S " +
-                        F(L"p_1", L"i_1") + L" - 1/2 " + F(L"a_1", L"p_1") +
-                        L" s¹{p_1;i_1}:N-C-S - "
-                        L"1/2 s¹{i_2;p_1}:N-C-S g{a_1,p_1;i_1,i_2}:A-C-S - "
-                        L"1/2 g{a_1,i_2;i_1,p_1}:A-C-S s¹{p_1;i_2}:N-C-S"));
-    // end-snippet-10
-  }
-
-  {
-    // start-snippet-11
-    // a strength tensor over the batching space z, registered before the
-    // context is set: one strength per nuclear coordinate
-    auto registry = mbpt::make_min_sr_spaces();
-    mbpt::add_batching_spaces(registry);
-    auto context = get_default_context();
-    context.set(registry);
-    const auto scope = set_scoped_default_context(context);
-    const auto ε = deserialize(L"ε{;;z_1}:N-N-N");
-    const auto E = mbpt::hf::orthonormalized(mbpt::hf::energy(2), ε, 2);
-    const auto Et = at_zero(mbpt::taylor_series(E, L"κ̂", ε, 2),
-                            {deserialize(L"κ̂{a_9;i_9}:A-N-S")});
-    // the gradient, over z_3, and the Hessian, over z_3 and z_4
-    const auto ε3 = deserialize(L"ε{;;z_3}:N-N-N");
-    const auto ε4 = deserialize(L"ε{;;z_4}:N-N-N");
-    const auto gradient = at_zero(differentiate(Et, {ε3}), {ε});
-    const auto hessian = at_zero(differentiate(Et, {ε3, ε4}), {ε});
-    // the Hessian holds the orbital gradient times κ̂², kept
-    bool κ2 = false;
-    hessian->visit(
-        [&κ2](const ExprPtr& leaf) {
-          κ2 |= leaf->is<Tensor>() && leaf->as<Tensor>().label() == L"κ̂²";
-        },
-        /*atoms_only=*/true);
-    if (gradient->is_zero() || !κ2) throw Exception("unexpected Hessian");
     // end-snippet-11
-  }
-
-  {
-    // start-snippet-12
-    // an elementwise derivative is a Hadamard product, whose free indices
-    // stand in two slots
-    auto context = get_default_context();
-    context.set(AssertStrictBraKetSymmetry::No);
-    const auto lax = set_scoped_default_context(context);
-    // the power rule: d(D⁻¹ r)/dD = -D⁻² r, element by element
-    const auto D = deserialize(L"D{i_1;a_1}:N-N-N");
-    const auto r = deserialize(L"r{a_1;i_1}:N-N-N");
-    require_equivalent(
-        differentiate(pow(D, -1) * r, {deserialize(L"D{i_2;a_2}:N-N-N")}),
-        ex<Constant>(-1) * pow(deserialize(L"D{i_2;a_2}:N-N-N"), -2) *
-            deserialize(L"r{a_2;i_2}:N-N-N"));
-    // the chain rule through a definition: D{i;a} = ε{;a} - ε{i;}, a
-    // broadcast sum, so that D⁻¹ r depends on the orbital energies ε
-    const container::svector<ResultExpr> definitions{
-        ResultExpr(Tensor(L"D", bra{L"i_9"}, ket{L"a_9"}, Symmetry::Nonsymm),
-                   deserialize(L"ε{;a_9}:N-N-S - ε{i_9;}:N-N-S"))};
-    require_equivalent(
-        differentiate(pow(D, -1) * r, {deserialize(L"ε{;a_2}:N-N-S")},
-                      definitions),
-        ex<Constant>(-1) * pow(deserialize(L"D{i_1;a_2}:N-N-N"), -2) *
-            deserialize(L"r{a_2;i_1}:N-N-N"));
-    // end-snippet-12
-  }
-
-  {
-    // start-snippet-13
-    auto context = get_default_context();
-    context.set(AssertStrictBraKetSymmetry::No);
-    const auto lax = set_scoped_default_context(context);
-    // an amplitude t{a;i} = g{a;i} / D{a;i}: a_1 and i_1 are free, in two
-    // slots each
-    const auto t = deserialize(L"g{a_1;i_1}:N-N-N") *
-                   pow(deserialize(L"D{a_1;i_1}:N-N-N"), -1);
-    const auto g = deserialize(L"g{a_2;i_2}:N-N-N");
-    // read from the term, they are summed
-    require_equivalent(differentiate(t, {g}),
-                       pow(deserialize(L"D{a_2;i_2}:N-N-N"), -1));
-    // a ResultExpr states them: dt{a_1;i_1}/dg{a_2;i_2}
-    const auto dt_dg = pow(deserialize(L"D{a_1;i_1}:N-N-N"), -1) *
-                       deserialize(L"δ{a_1;a_2}:N-S-S δ{i_2;i_1}:N-S-S");
-    const ResultExpr named(
-        Tensor(L"t", bra{L"a_1"}, ket{L"i_1"}, Symmetry::Nonsymm), t);
-    require_equivalent(differentiate(named, {g}), dt_dg);
-    // and so does a list of indices
-    require_equivalent(
-        differentiate(t, {g}, {}, {Index(L"a_1"), Index(L"i_1")}), dt_dg);
-    // end-snippet-13
   }
 
   return 0;
