@@ -1403,9 +1403,15 @@ class ResultTensorTA final : public Result {
 
   /// The contraction of this tensor with a Kronecker delta over exactly one
   /// mode, the other mode of the delta left in the result, is this tensor
-  /// retiled (TA::retile) to the range of that mode: the delta need not be
-  /// tiled as this tensor is. A contraction over both modes of the delta, and
-  /// any other product, is prod().
+  /// with that mode renamed and its elements moved to the range of the other
+  /// mode: a pending view if that mode is tiled as the contracted one is,
+  /// else this tensor retiled (TA::retile). The delta need not be tiled as
+  /// this tensor is. Everything else is prod():
+  /// - a delta that is not a flat array, or that carries a factor;
+  /// - a contraction over both modes of the delta, or over none;
+  /// - a product that keeps the contracted mode, or sums over another one;
+  /// - a delta whose contracted mode does not cover the elements that the
+  ///   mode of this tensor does.
   [[nodiscard]] ResultPtr prod_with_kronecker(
       Result const& delta, std::array<std::any, 3> const& annot,
       DeNest DeNestFlag) const override {
