@@ -149,6 +149,15 @@ prices ``factorize()``), so additions follow from how often values are used, whi
 ``claim`` and ``release`` update both counts in constant time per node, and every change is logged for rollback. The genetic
 algorithm's ``Tally`` uses the same class, so its costs equal those of the search state.
 
+The two can still differ where:
+
+* a sum factor, not a contraction, has more than one use (e.g. a scaled sum that is a summand of its own as well as a
+  factor elsewhere): ``Uses`` counts the values of contractions only;
+* two sums begin with the same summands: the measure walks the binary tree of a sum and counts such a partial sum once,
+  the search knows whole sums only;
+* a computed scalar multiplies a contraction: the measure takes it to be part of that operation, the search charges it,
+  as exported code mostly does.
+
 Stage 1
 -------
 
