@@ -1,6 +1,5 @@
 #include <SeQuant/core/deriv/deriv.hpp>
 
-#include <SeQuant/core/algorithm.hpp>
 #include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/container.hpp>
@@ -33,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <ranges>
 #include <span>
@@ -872,18 +872,46 @@ container::svector<EquivalentForm> equivalent_forms(const EquivalentForm& y) {
   const bool antisymm = t.symmetry() == Symmetry::Antisymm;
   const bool columns = column_symmetric(t) && B.size() == K.size();
   const bool exchange = exchanges(t);
-  // an equivalent form up to permutations of interchangeable slots: an
-  // interchangeable slot stands for its group
   const auto [interchangeable_B, interchangeable_K] = interchangeable_slots(t);
-  const auto key = [&](const Tensor& s) {
-    container::svector<Index> result;
-    for (const auto& i : s.braketaux())
-      result.push_back(
-          std::ranges::count(interchangeable_B, i)   ? interchangeable_B.front()
-          : std::ranges::count(interchangeable_K, i) ? interchangeable_K.front()
-                                                     : i);
+  // the orders of @p slots that differ by more than a permutation of those in
+  // @p group , each with whether it is odd, the order as written first: the
+  // slots of the group keep their order
+  using Order = container::svector<std::size_t>;
+  const auto orders = [](const container::svector<Index>& slots,
+                         const container::svector<Index>& group) {
+    constexpr auto in_group = std::numeric_limits<std::size_t>::max();
+    Order classes, members;
+    for (std::size_t k = 0; k != slots.size(); ++k) {
+      const bool member = std::ranges::count(group, slots[k]);
+      classes.push_back(member ? in_group : k);
+      if (member) members.push_back(k);
+    }
+    const auto written = classes;
+    std::ranges::sort(classes);
+    container::svector<std::pair<Order, bool>> result;
+    do {
+      Order order;
+      std::size_t next = 0;
+      for (const auto c : classes)
+        order.push_back(c == in_group ? members[next++] : c);
+      int inversions = 0;
+      for (std::size_t k = 0; k != order.size(); ++k)
+        for (std::size_t l = k + 1; l != order.size(); ++l)
+          inversions += order[k] > order[l];
+      result.emplace_back(std::move(order), inversions % 2 != 0);
+      if (classes == written) std::swap(result.front(), result.back());
+    } while (std::ranges::next_permutation(classes).found);
     return result;
   };
+  const auto as_written = [](std::size_t n) {
+    Order order(n);
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    return container::svector<std::pair<Order, bool>>{{order, false}};
+  };
+  const auto orders_B =
+      antisymm || columns ? orders(B, interchangeable_B) : as_written(B.size());
+  const auto orders_K =
+      antisymm ? orders(K, interchangeable_K) : as_written(K.size());
   const auto permuted = [](const auto& slots, const auto& order) {
     container::svector<Index> result;
     for (const auto k : order) result.push_back(slots[k]);
@@ -891,17 +919,11 @@ container::svector<EquivalentForm> equivalent_forms(const EquivalentForm& y) {
   };
 
   container::svector<EquivalentForm> result;
-  container::svector<container::svector<Index>> keys;
-  container::svector<std::size_t> order_B(B.size()), order_K(K.size());
-  std::iota(order_B.begin(), order_B.end(), std::size_t{0});
-  std::iota(order_K.begin(), order_K.end(), std::size_t{0});
-  int parity_B = 0, parity_K = 0;
-  do {
-    do {
+  for (const auto& [order_B, odd_B] : orders_B)
+    for (const auto& [order_K, odd_K] : orders_K) {
       const auto b = permuted(B, order_B);
       const auto k = permuted(K, columns ? order_B : order_K);
-      const auto phase =
-          antisymm && parity_B != parity_K ? -y.second : y.second;
+      const auto phase = antisymm && odd_B != odd_K ? -y.second : y.second;
       for (const bool exchanged : {false, true}) {
         if (exchanged && !exchange) break;
         auto s = y.first->clone();
@@ -915,15 +937,9 @@ container::svector<EquivalentForm> equivalent_forms(const EquivalentForm& y) {
           for (const IndexSlot slot : s_t.slots())
             s_t.set_slot_variance(slot.type(), slot.ordinal(),
                                   variance_of(t, slot.index()));
-        auto s_key = key(s_t);
-        if (std::ranges::find(keys, s_key) != keys.end()) continue;
-        keys.push_back(std::move(s_key));
         result.emplace_back(std::move(s), phase);
       }
-    } while (antisymm &&
-             next_permutation_parity(parity_K, order_K.begin(), order_K.end()));
-  } while ((antisymm || columns) &&
-           next_permutation_parity(parity_B, order_B.begin(), order_B.end()));
+    }
   return result;
 }
 

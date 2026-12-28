@@ -608,6 +608,24 @@ TEST_CASE("deriv/rules/equivalent-forms", "[deriv][rules]") {
     t::check_rule(first, x2, nullptr, h_data);
     REQUIRE_FALSE(sequant::deriv::differentiate(E, {x1, x2})->is_zero());
   }
+  // the equivalent forms that differ by a permutation of interchangeable
+  // slots are not enumerated: rank 7 has (7!)² of them, in one form
+  {
+    std::wstring a, i, a_x, i_x;
+    for (int k = 1; k <= 7; ++k) {
+      const std::wstring sep = k > 1 ? L"," : L"";
+      a += sep + L"a_" + std::to_wstring(k);
+      i += sep + L"i_" + std::to_wstring(k);
+      a_x += sep + L"a_" + std::to_wstring(k + 10);
+      i_x += sep + L"i_" + std::to_wstring(k + 10);
+    }
+    const auto r = differentiate(
+        T(L"G{" + i + L";" + a + L"}:A-N-S t{" + a + L";" + i + L"}:A-N-S"),
+        T(L"t{" + a_x + L";" + i_x + L"}:A-N-S"));
+    REQUIRE(r->is<Product>());
+    REQUIRE(r->as<Product>().scalar() == 5040 * 5040);
+    REQUIRE(r->as<Product>().factors().size() == 2);
+  }
 }
 
 TEST_CASE("deriv/rules/mixed-field", "[deriv][rules]") {
