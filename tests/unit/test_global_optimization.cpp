@@ -2252,6 +2252,49 @@ TEST_CASE("equal sum factors with different open indices are told apart",
   CHECK(difference == ex<Constant>(0));
 }
 
+TEST_CASE("an index shared by the sum factors of a product stays shared",
+          "[optimize][global]") {
+  using namespace sequant;
+  Context context = get_default_context();
+  context.set(mbpt::make_mr_spaces());
+  auto resetter = set_scoped_default_context(context);
+  // as in tensor hypercontraction, u5 occurs in more than two tensors, and a
+  // sum can hold it more than once without being the one that sums over it
+  for (const auto* input :
+       {// twice in every summand of both sums
+        L"R{u1;u2} = (A{u1;u3;u5} B{u3;;u5} + C{u1;u3;u5} H{u3;;u5})"
+        L" (D{;u2;u5} E{;;u5} + G{;u2;u5} F{;;u5})",
+        // twice in some summands
+        L"R{u1;u2} = (A{u1;u3;u5} B{u3;;u5} + C{u1;;u5})"
+        L" (D{;u2;u5} E{;;u5} + G{;u2;u5})",
+        // in a sum inside a sum
+        L"R{u1;u2} = (A{u1;u3;u5} B{u3;;u5} + C{u1;;u5})"
+        L" (M{;u4} (D{u4;u2;u5} E{;;u5} + G{u4;u2;u5} F{;;u5})"
+        L" + N{;u2;u5} O{;;u5})",
+        // twice in every summand of a sum inside a sum
+        L"R{u1;u2} = (A{u1;u3;u5} B{u3;;u5} + C{u1;u3;u5} H{u3;;u5})"
+        L" (M{;u4} (D{u4;u2;u5} E{;;u5} + G{u4;u2;u5} F{;;u5})"
+        L" + N{;u2;u5} O{;;u5})",
+        // factored out of a sum that holds it twice
+        L"R{u1;u2} = X{u1;;u5} (Y{u2;u3;u5} Z{u3;;u5}"
+        L" + W{u2;u3;u5} V{u3;;u5}) + X{u1;;u5} K{u2;;u5}"}) {
+    CAPTURE(toUtf8(input));
+    const std::vector<ResultExpr> results{deserialize<ResultExpr>(input)};
+    OptimizeOptions opts = global_options();
+    for (const bool fuse : {false, true}) {
+      CAPTURE(fuse);
+      opts.global->fuse = fuse;
+      const auto optimized = optimize_result(results, opts);
+      ExprPtr difference = optimized.results.front().expression()->clone() -
+                           results.front().expression()->clone();
+      expand(difference);
+      rapid_simplify(difference);
+      simplify(difference);
+      CHECK(difference == ex<Constant>(0));
+    }
+  }
+}
+
 TEST_CASE("sum factors are placed in the slots that their contraction needs",
           "[optimize][global]") {
   using namespace sequant;

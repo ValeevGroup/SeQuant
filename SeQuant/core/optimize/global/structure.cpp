@@ -831,9 +831,22 @@ class Collector {
           // a stand-in of another sum is replaced by the sum itself
           const auto other = std::ranges::find_if(
               deferred, [k](const auto& d) { return d.first == k; });
-          rest.merge(exposed_atoms(other == deferred.end()
-                                       ? tensors[k]
-                                       : subs[other->second].second));
+          if (other == deferred.end()) {
+            rest.merge(exposed_atoms(tensors[k]));
+          } else {
+            const ExprPtr& summed = subs[other->second].second;
+            rest.merge(exposed_atoms(summed));
+            // Also the aux indices that this sum holds more than once: these
+            // can be shared by any number of tensors (as in tensor
+            // hypercontraction), unlike those contracted between bra and ket
+            summed->visit(
+                [&rest](const ExprPtr& atom) {
+                  if (!atom->is<Tensor>()) return;
+                  for (const Index& i : atom->as<Tensor>().aux())
+                    if (i.nonnull()) rest.insert(i);
+                },
+                /*atoms_only=*/true);
+          }
         }
       auto& [label, sum] = subs[sub];
       ExprPtr placeholder = placeholder_tensor(L"@", sum, rest, &externals);
