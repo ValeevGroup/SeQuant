@@ -2347,15 +2347,19 @@ TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
   auto annot3 = [](std::string l, std::string r, std::string c) {
     return std::array<std::any, 3>{std::move(l), std::move(r), std::move(c)};
   };
-  // the product with the delta as a delta, and as any matrix
+  // the product with the delta as a delta, and as any matrix; a retile
+  // fences once, an ordinary product and a renamed mode do not
+  std::size_t n_retiles = 0;
   auto const same = [&](ResultPtr const& t, ResultPtr const& delta,
                         std::string const& t_annot,
                         std::string const& delta_annot,
                         std::string const& result_annot) {
     auto const annot = annot3(t_annot, delta_annot, result_annot);
+    auto const fences = sequant::detail::fence_counter().load();
+    auto const product = t->prod_with_kronecker(*delta, annot, DeNest::False);
+    n_retiles += sequant::detail::fence_counter().load() - fences;
     return equal_tarrays(
-        t->prod_with_kronecker(*delta, annot, DeNest::False)
-            ->template get<TArrayD>(),
+        product->template get<TArrayD>(),
         t->prod(*delta, annot, DeNest::False)->template get<TArrayD>(),
         result_annot);
   };
@@ -2389,6 +2393,7 @@ TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
           *delta, annot3("a,b,u", "u,p", "a,b,p"), DeNest::False);
       REQUIRE(moved->template get<TArrayD>().trange().dim(2) == tr_p);
     }
+    REQUIRE(n_retiles == 9);
   }
 
   SECTION("a delta over the tiles of the mode only renames it") {
@@ -2404,6 +2409,7 @@ TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
                                      DeNest::False)
                   ->is_buffer_alias());
     }
+    REQUIRE(n_retiles == 0);
   }
 
   SECTION("any other product is an ordinary one") {
@@ -2429,14 +2435,18 @@ TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
     REQUIRE(same(rT, scaled, "a,b,u", "u,v", "a,b,v"));
     // the mode of the tensor stays in the result
     REQUIRE(same(rT, delta, "a,b,u", "u,v", "a,b,u,v"));
+    REQUIRE(n_retiles == 0);
     // two deltas contracted over one mode: either is a tensor to the other
     ResultPtr const wider =
         eval_result<ResultD>(TA::diagonal_array<TArrayD, numeric_type>(
             world, TA::TiledRange{tr_u, TA::TiledRange1{0, 5, 12}}));
     REQUIRE(same(delta, wider, "v,u", "u,p", "v,p"));
+    REQUIRE(n_retiles == 1);
     REQUIRE(same(wider, delta, "u,p", "v,u", "v,p"));
+    REQUIRE(n_retiles == 1);
     // no mode in common
     REQUIRE(same(rG, delta, "a,u,v", "w,x", "a,u,v,w,x"));
+    REQUIRE(n_retiles == 1);
   }
 
   SECTION("a matrix that is not a delta is refused") {
