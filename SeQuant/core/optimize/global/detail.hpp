@@ -136,7 +136,8 @@ struct SumCharge {
 };
 
 /// What a sum is equal to another by: its form (see SumValue), or, if it has
-/// none, its expression
+/// none, its expression, with the form then listing the slots that it is open
+/// in
 struct SumIdentity {
   std::wstring form = {};
   ExprPtr expr = {};

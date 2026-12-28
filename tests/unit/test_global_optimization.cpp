@@ -2158,6 +2158,31 @@ TEST_CASE("sum factors with protoindices keep their dummies apart",
   }
 }
 
+TEST_CASE("equal sum factors with different open indices are told apart",
+          "[optimize][global]") {
+  using namespace sequant;
+  Context context = get_default_context();
+  context.set(mbpt::make_mr_spaces());
+  auto resetter = set_scoped_default_context(context);
+  // the nested sum leaves no value to identify the sum by; the same sum is
+  // needed with i2 open in one term and i3 in the other
+  const std::wstring sum =
+      L"(B{u3;a1;i2} C{a1;u4;i2} K{;;i3} L{;;i3}"
+      L" + E{u3;u4;i2} F{;;i2} M{;;i3} (N{;;i3} + O{;;i3}))";
+  const std::vector<ResultExpr> results{deserialize<ResultExpr>(
+      L"R{u1;u2} = Y{u1;u3} W{;;i2} " + sum + L" Z{u4;u2} + Y{u1;u3} W{;;i3} " +
+      sum + L" Z{u4;u2}")};
+  OptimizeOptions opts = global_options();
+  opts.global->fuse = true;
+  const auto optimized = optimize_result(results, opts);
+  ExprPtr difference = optimized.results.front().expression()->clone() -
+                       results.front().expression()->clone();
+  expand(difference);
+  rapid_simplify(difference);
+  simplify(difference);
+  CHECK(difference == ex<Constant>(0));
+}
+
 TEST_CASE("sum factors are placed in the slots that their contraction needs",
           "[optimize][global]") {
   using namespace sequant;

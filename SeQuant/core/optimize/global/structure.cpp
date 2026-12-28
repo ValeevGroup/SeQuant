@@ -853,7 +853,8 @@ class Collector {
         placeholder =
             ex<Tensor>(L"@", bra(t.bra()), ket(t.ket()), aux(t.aux()));
       }
-      // the sum as written identifies it if it has no value
+      // without a value, the sum as written and the slots it is open in
+      // identify it
       const ExprPtr written = sum;
       // the sum says which side an index is on, else what it is contracted with
       SlotSides sides;
@@ -876,7 +877,7 @@ class Collector {
           std::wstring(placeholder_prefix) + std::to_wstring(hash) +
               std::wstring(t.label().substr(1)),
           value ? SumIdentity{.form = value->form, .scale = value->scale}
-                : SumIdentity{.expr = written});
+                : SumIdentity{.form = slot_key(t), .expr = written});
       label = distinct;
       container::svector<Index> stands_in;
       // relative to the first such sum, which is hence kept as written
