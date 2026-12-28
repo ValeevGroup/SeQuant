@@ -2185,6 +2185,35 @@ TEST_CASE("a sum of bra-ket symmetric factors gets the sides it needs",
                       L"R{u1;u4;i1} = Y{u1;u3}:N-N-S (H{u4;u3;i1}:N-N-S"
                       L" + DF{u3;u4;i1}:N-S-S:N-S-S)")),
                   Exception);
+  // the dummies of one sum say nothing about another that reuses their names
+  CHECK_NOTHROW(binarize(deserialize<ResultExpr>(
+      L"R{u1,u3;u2,u4} = (P{u3;a1} Q{a1;u4} + W{u3;u4})"
+      L" (DF{u1;a2}:N-S-S D{a2;a1}:N-S-S + G{u1;a1}:N-S-S) X{a1;u2}")));
+  // a side that a summand determines holds, wherever that summand is
+  for (const auto* sum : {L"(DF{u3;u4;i1}:N-S-S + H{u4;u3;i1}:N-N-S)",
+                          L"(H{u4;u3;i1}:N-N-S + DF{u3;u4;i1}:N-S-S)"}) {
+    CAPTURE(toUtf8(sum));
+    CHECK_NOTHROW(binarize(deserialize<ResultExpr>(
+        std::wstring(L"R{u4;u1;i1} = Y{u3;u1}:N-N-S ") + sum)));
+  }
+  // an inlined equation keeps its head
+  {
+    const std::vector<ResultExpr> system{
+        deserialize<ResultExpr>(L"X{u3;u4}:N-S-S = DF{u3;u4}:N-S-S"
+                                L" + G{u3;a1}:N-S-S D{a1;u4}:N-S-S"),
+        deserialize<ResultExpr>(L"R{u1;u4} = Y{u3;u1}:N-N-S (X{u3;u4}:N-S-S"
+                                L" + G{u3;a2}:N-S-S D{a2;u4}:N-S-S)")};
+    const auto trees = binarize(system, BinarizationOptions{});
+    bool found = false;
+    for (const auto& tree : trees.trees)
+      tree.visit(
+          [&found](auto const& node) {
+            if (node->is_equation_boundary())
+              found = node->as_tensor().label() == L"X";
+          },
+          TreeTraversal::PreOrder);
+    CHECK(found);
+  }
   // fusion can lead a sum with such a product although the input has none
   OptimizeOptions opts = global_options();
   opts.global->fuse = true;

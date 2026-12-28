@@ -133,7 +133,7 @@ p{a_2;i_2}``), two sums that are relabelings of each other can hash differently,
 The first summand need not say which of the ``Sum``'s indices are bra and which ket: bra-ket symmetric tensors can be written
 either way round, and a product of nothing else gets the sides of their canonical spelling. Where a ``Sum`` is a factor of a
 product and would be contracted bra with bra (or ket with ket), ``binarize`` therefore moves such indices to the other side.
-Indices whose side a summand determines, through a tensor without bra-ket symmetry, stay.
+An index whose side a summand determines, through a tensor without bra-ket symmetry, only moves to that side.
 
 Export binarizes one ``ResultExpr`` at a time and never inlines; a tree from the system overload is not meant for export, since
 its consumed heads would appear as intermediates without definitions.

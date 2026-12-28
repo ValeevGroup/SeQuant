@@ -745,84 +745,141 @@ EvalExprNode binarize(Sum const& sum, IndexSet const& uncontract,
 
 namespace {
 
-/// Whether an index is in a bra (else a ket) slot, of those tensors of a
-/// sub-tree that say so
+/// Indices and whether they are in a bra (else a ket) slot
 using SlotSides = container::map<Index, bool>;
 
-/// Records the sides of the bra and ket indices of \p t in \p into, keeping
-/// what is there
-void add_slot_sides(Tensor const& t, SlotSides& into) {
-  for (Index const& ix : t.bra())
-    if (ix.nonnull()) into.try_emplace(ix, true);
-  for (Index const& ix : t.ket())
-    if (ix.nonnull()) into.try_emplace(ix, false);
-}
-
-/// Adds the sides that the tensors below \p node determine. A bra-ket
-/// symmetric tensor does not, and neither does a Sum of its own, as it takes
-/// its sides from one of its summands
-void determined_sides(EvalExprNode const& node, SlotSides& into) {
-  if (!node->is_tensor()) return;
-  auto const op = node->op_type();
-  if (!node.leaf() && (op == EvalOp::Sum || op == EvalOp::Product) &&
-      !node->is_equation_boundary()) {
-    determined_sides(node.left(), into);
-    determined_sides(node.right(), into);
-  } else if (node->as_tensor().braket_symmetry() != BraKetSymmetry::Symm) {
-    add_slot_sides(node->as_tensor(), into);
-  }
-}
-
-/// The tensors below the factor \p node that are factors of the network of the
-/// product, see collect_tensor_factors()
-void network_factors(EvalExprNode& node,
-                     container::svector<EvalExprNode*>& out) {
+/// The tensors below \p node that are factors of the network of a product, see
+/// collect_tensor_factors(), and, if asked for, the multiples among the
+/// products above them
+void network_factors(EvalExprNode& node, container::svector<EvalExprNode*>& out,
+                     container::svector<EvalExprNode*>* multiples = nullptr) {
   if (node->op_type() == EvalOp::Product && !node.leaf() &&
       !node->is_equation_boundary()) {
-    network_factors(node.left(), out);
-    network_factors(node.right(), out);
+    network_factors(node.left(), out, multiples);
+    network_factors(node.right(), out, multiples);
+    // after the operands, such that inner multiples come first
+    if (multiples && node->is_tensor() &&
+        node.left()->is_tensor() != node.right()->is_tensor())
+      multiples->push_back(&node);
   } else if (node->is_tensor()) {
     out.push_back(&node);
   }
+}
+
+/// Whether \p node is a Sum whose sides can be turned
+bool is_open_sum(EvalExprNode const& node) {
+  return !node.leaf() && node->op_type() == EvalOp::Sum &&
+         !node->is_equation_boundary() && node->is_tensor() &&
+         node->as_tensor().braket_symmetry() != BraKetSymmetry::Symm;
+}
+
+/// \returns the sides of those indices of the Sum \p sum that a summand
+/// determines. A bra-ket symmetric tensor does not, and neither does a Sum of
+/// its own, as it takes its sides from one of its summands
+SlotSides determined_sides(EvalExprNode const& sum) {
+  IndexSet const open = sum->as_tensor().indices() | ranges::to<IndexSet>;
+  SlotSides result;
+  auto const add = [&open, &result](auto const& slots, bool is_bra) {
+    for (Index const& ix : slots)
+      if (ix.nonnull() && open.contains(ix)) result.try_emplace(ix, is_bra);
+  };
+  // not recursive, as the chain of a long sum is deep
+  container::svector<EvalExprNode const*> pending{&sum};
+  while (!pending.empty()) {
+    EvalExprNode const& node = *pending.back();
+    pending.pop_back();
+    if (!node->is_tensor()) continue;
+    auto const op = node->op_type();
+    if (!node.leaf() && (op == EvalOp::Sum || op == EvalOp::Product) &&
+        !node->is_equation_boundary()) {
+      // the left one first
+      pending.push_back(&node.right());
+      pending.push_back(&node.left());
+    } else if (node->as_tensor().braket_symmetry() != BraKetSymmetry::Symm) {
+      add(node->as_tensor().bra(), true);
+      add(node->as_tensor().ket(), false);
+    }
+  }
+  return result;
+}
+
+/// Gives the tensor of \p node the bra, ket and aux of \p bkt
+void set_slots(EvalExprNode& node, container::svector<Index> b,
+               container::svector<Index> k) {
+  Tensor const& t = node->as_tensor();
+  auto const oriented = ex<Tensor>(
+      std::wstring{t.label()}, bra(std::move(b)), ket(std::move(k)),
+      aux(t.aux()), t.symmetry(), t.braket_symmetry(), t.column_symmetry());
+  node->expr()->as<Tensor>() = oriented->as<Tensor>();
 }
 
 /// A Sum is laid out as its first summand is, which need not have its indices
 /// on the sides that the rest of a product needs them on if bra-ket symmetric
 /// tensors leave that open. Moves such indices of the sums among \p factors to
 /// the other side, such that each contraction pairs a bra with a ket slot.
-/// Indices whose side a summand determines stay, and so do those of
-/// \p uncontract, which are not contracted here
+/// Indices whose side a summand determines go to that side, and those of
+/// \p uncontract, which are not contracted here, stay
 void orient_sum_factors(std::vector<EvalExprNode>& factors,
                         IndexSet const& uncontract) {
+  // without strict braket symmetry any pairing is accepted
+  if (!get_default_context().assert_strict_braket_symmetry()) return;
+
   container::svector<EvalExprNode*> nodes;
-  for (auto& factor : factors) network_factors(factor, nodes);
+  container::svector<EvalExprNode*> multiples;
+  for (auto& factor : factors) network_factors(factor, nodes, &multiples);
+  if (std::ranges::none_of(nodes,
+                           [](auto const* n) { return is_open_sum(*n); }))
+    return;
 
-  auto const is_open_sum = [](EvalExprNode const* n) {
-    return !n->leaf() && (*n)->op_type() == EvalOp::Sum &&
-           !(*n)->is_equation_boundary() &&
-           (*n)->as_tensor().braket_symmetry() != BraKetSymmetry::Symm;
+  // per factor the slots that others have to pair with: all of those of a
+  // tensor without bra-ket symmetry
+  auto const slots_of = [](Tensor const& t) {
+    SlotSides result;
+    for (Index const& ix : t.bra())
+      if (ix.nonnull()) result.try_emplace(ix, true);
+    for (Index const& ix : t.ket())
+      if (ix.nonnull()) result.try_emplace(ix, false);
+    return result;
   };
-  if (std::ranges::none_of(nodes, is_open_sum)) return;
+  std::vector<SlotSides> taken(nodes.size());
+  for (std::size_t m = 0; m != nodes.size(); ++m) {
+    auto const& node = *nodes[m];
+    if (node->as_tensor().braket_symmetry() != BraKetSymmetry::Symm)
+      taken[m] = slots_of(node->as_tensor());
+  }
+  auto const is_taken = [&taken](std::size_t self, Index const& ix,
+                                 std::optional<bool> side) {
+    for (std::size_t m = 0; m != taken.size(); ++m) {
+      if (m == self) continue;
+      auto const it = taken[m].find(ix);
+      if (it != taken[m].end() && (!side || it->second == *side)) return true;
+    }
+    return false;
+  };
 
-  // the sides that are not up to us
-  SlotSides fixed;
-  for (auto const* n : nodes)
-    if (is_open_sum(n))
-      determined_sides(*n, fixed);
-    else if ((*n)->as_tensor().braket_symmetry() != BraKetSymmetry::Symm)
-      add_slot_sides((*n)->as_tensor(), fixed);
+  // nothing to do, as is usual, unless a slot of a sum clashes
+  bool clash = false;
+  for (std::size_t n = 0; n != nodes.size() && !clash; ++n) {
+    if (!is_open_sum(*nodes[n])) continue;
+    for (auto const& [ix, in_bra] : taken[n])
+      clash = clash || (!uncontract.contains(ix) && is_taken(n, ix, in_bra));
+  }
+  if (!clash) return;
 
-  for (auto* n : nodes) {
-    if (!is_open_sum(n)) continue;
-    Tensor const& t = (*n)->as_tensor();
-    SlotSides own;
-    determined_sides(*n, own);
-    auto const is_free = [&](Index const& ix) {
-      return ix.nonnull() && !own.contains(ix) && !uncontract.contains(ix);
-    };
+  // of a sum only what its summands determine is certain
+  std::vector<SlotSides> own(nodes.size());
+  for (std::size_t n = 0; n != nodes.size(); ++n)
+    if (is_open_sum(*nodes[n])) taken[n] = own[n] = determined_sides(*nodes[n]);
+
+  for (std::size_t n = 0; n != nodes.size(); ++n) {
+    EvalExprNode& node = *nodes[n];
+    if (!is_open_sum(node)) continue;
+    Tensor const& t = node->as_tensor();
     auto const clashes = [&](Index const& ix, bool in_bra) {
-      auto const it = fixed.find(ix);
-      return is_free(ix) && it != fixed.end() && it->second == in_bra;
+      if (!ix.nonnull() || uncontract.contains(ix) || !is_taken(n, ix, in_bra))
+        return false;
+      auto const it = own[n].find(ix);
+      return it == own[n].end() || it->second != in_bra;
     };
     bool const from_bra = std::ranges::any_of(
         t.bra(), [&](Index const& ix) { return clashes(ix, true); });
@@ -832,21 +889,31 @@ void orient_sum_factors(std::vector<EvalExprNode>& factors,
       // an index that moves takes those on the other side along that nothing
       // else refers to, which transposes the tensor
       auto const moves = [&](Index const& ix, bool in_bra) {
-        return clashes(ix, in_bra) || ((in_bra ? from_ket : from_bra) &&
-                                       is_free(ix) && !fixed.contains(ix));
+        return clashes(ix, in_bra) ||
+               ((in_bra ? from_ket : from_bra) && ix.nonnull() &&
+                !own[n].contains(ix) && !uncontract.contains(ix) &&
+                !is_taken(n, ix, std::nullopt));
       };
       container::svector<Index> b, k;
       for (Index const& ix : t.bra()) (moves(ix, true) ? k : b).push_back(ix);
       for (Index const& ix : t.ket()) (moves(ix, false) ? b : k).push_back(ix);
-      auto const oriented = ex<Tensor>(
-          std::wstring{t.label()}, bra(std::move(b)), ket(std::move(k)),
-          aux(t.aux()), t.symmetry(), t.braket_symmetry(), t.column_symmetry());
       // the partial sums of the chain are laid out alike
-      for (EvalExprNode* sum = n;
-           !sum->leaf() && (*sum)->op_type() == EvalOp::Sum; sum = &sum->left())
-        (*sum)->expr()->as<Tensor>() = oriented->as<Tensor>();
+      for (EvalExprNode* sum = &node;
+           !sum->leaf() && (*sum)->op_type() == EvalOp::Sum &&
+           !(*sum)->is_equation_boundary();
+           sum = &sum->left())
+        set_slots(*sum, b, k);
     }
-    add_slot_sides((*n)->as_tensor(), fixed);
+    taken[n] = slots_of(node->as_tensor());
+  }
+
+  // a multiple of a sum is laid out as the sum is
+  for (auto* multiple : multiples) {
+    auto const& operand =
+        multiple->left()->is_tensor() ? multiple->left() : multiple->right();
+    auto const& t = operand->as_tensor();
+    set_slots(*multiple, t.bra() | ranges::to<container::svector<Index>>,
+              t.ket() | ranges::to<container::svector<Index>>);
   }
 }
 
