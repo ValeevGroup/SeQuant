@@ -12,10 +12,12 @@ namespace sequant::opt::detail::global {
 /// The subexpressions that several terms can compute, numbered densely
 class SharedTable {
  public:
-  /// \returns the number of the subexpression \p key that costs \p cost and
+  /// \returns the number of the subexpression \p key, of the term \p own if
+  /// nothing is shared between terms, that costs \p cost and
   /// that \p users places of the expressions can compute, from the shared
   /// subexpressions \p children
-  std::uint32_t intern(Key key, const cost_t& cost, std::size_t users,
+  std::uint32_t intern(Key key, std::optional<std::size_t> own,
+                       const cost_t& cost, std::size_t users,
                        const std::array<std::uint32_t, 2>& children);
 
   /// the number of no subexpression
@@ -30,7 +32,7 @@ class SharedTable {
   std::size_t users(std::uint32_t id) const { return users_[id]; }
 
  private:
-  std::unordered_map<Key, std::uint32_t> ids_;
+  std::map<std::pair<Key, std::optional<std::size_t>>, std::uint32_t> ids_;
   std::vector<cost_t> cost_;
   std::vector<Key> key_;
   std::vector<std::size_t> users_;

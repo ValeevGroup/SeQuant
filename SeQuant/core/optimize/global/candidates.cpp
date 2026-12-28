@@ -11,10 +11,10 @@
 namespace sequant::opt::detail::global {
 
 std::uint32_t SharedTable::intern(
-    Key key, const cost_t& cost, std::size_t users,
-    const std::array<std::uint32_t, 2>& children) {
-  const auto [it, inserted] =
-      ids_.try_emplace(key, static_cast<std::uint32_t>(cost_.size()));
+    Key key, std::optional<std::size_t> own, const cost_t& cost,
+    std::size_t users, const std::array<std::uint32_t, 2>& children) {
+  const auto [it, inserted] = ids_.try_emplace(
+      std::pair{key, own}, static_cast<std::uint32_t>(cost_.size()));
   if (inserted) {
     cost_.push_back(cost);
     key_.push_back(key);
@@ -53,16 +53,6 @@ SharedNets find_shared_places(const std::vector<const TermLattice*>& lattices) {
   return shared;
 }
 
-namespace {
-
-/// The key of the shared subexpression \p sid in the SharedTable
-Key table_key(Key sid, std::optional<std::size_t> own_term) {
-  if (own_term) hash::combine(sid, *own_term);
-  return sid;
-}
-
-}  // namespace
-
 Candidate candidate_of(const std::vector<SubnetPool::Entry>& nodes,
                        const SharedNets& nets,
                        std::optional<std::size_t> own_term,
@@ -76,8 +66,8 @@ Candidate candidate_of(const std::vector<SubnetPool::Entry>& nodes,
   for (std::size_t i = nodes.size(); i-- > 0;) {
     const auto& node = nodes[i];
     if (const auto it = nets.find(node.net); it != nets.end()) {
-      ids[i] = table.intern(table_key(node.sid, own_term), node.cost,
-                            it->second, children[i]);
+      ids[i] =
+          table.intern(node.sid, own_term, node.cost, it->second, children[i]);
       result.shared.push_back(ids[i]);
     } else {
       result.priv += node.cost;
@@ -232,9 +222,8 @@ class Enumeration {
           std::ranges::merge(a.operands, b.operands,
                              std::back_inserter(p.operands));
           if (shared) {
-            const auto id =
-                table_.intern(table_key(p.sid, own_term_), split.cost,
-                              net_it->second, {a.root, b.root});
+            const auto id = table_.intern(p.sid, own_term_, split.cost,
+                                          net_it->second, {a.root, b.root});
             p.root = id;
             auto pos = std::ranges::lower_bound(p.shared, id);
             if (pos == p.shared.end() || *pos != id) p.shared.insert(pos, id);

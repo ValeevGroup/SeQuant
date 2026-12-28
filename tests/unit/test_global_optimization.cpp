@@ -2351,6 +2351,32 @@ TEST_CASE("the global optimization counts what the exported code costs",
       }
 }
 
+TEST_CASE("the genetic algorithm keeps the values of unshared terms apart",
+          "[optimize][global]") {
+  using namespace sequant;
+  Context context = get_default_context();
+  context.set(mbpt::make_mr_spaces());
+  auto resetter = set_scoped_default_context(context);
+  // two terms, the values of which were told apart by a hash that collided
+  const std::vector<ResultExpr> results{deserialize<ResultExpr>(
+      L"R{a1;i1} = A{i12;i1}:N-N-N B{i13;i14}:N-N-N A{a11;i12}:N-N-N "
+      L"A{a1;a11}:N-N-N B{i14;i13}:N-N-N + A{a13;i14}:N-N-N B{i14;a15}:N-N-N "
+      L"A{i12;i1}:N-N-N B{a1;i11}:N-N-N A{i11;i12}:N-N-N A{a15;a13}:N-N-N")};
+  for (const bool fuse : {false, true}) {
+    CAPTURE(fuse);
+    OptimizeOptions opts = global_options();
+    opts.idx_to_extent = [](const Index& i) -> std::size_t {
+      return i.space().base_key() == L"i" ? 3 : 7;
+    };
+    opts.global->fuse = fuse;
+    opts.global->share_subexpressions = false;
+    opts.global->method = opt::Genetic{
+        .population = 8, .generations = 8, .restarts = 1, .seed = 1};
+    // the search asserts that the state that it adopts costs what it counted
+    CHECK_NOTHROW(optimize_result(results, opts));
+  }
+}
+
 TEST_CASE("sum factors are placed in the slots that their contraction needs",
           "[optimize][global]") {
   using namespace sequant;
