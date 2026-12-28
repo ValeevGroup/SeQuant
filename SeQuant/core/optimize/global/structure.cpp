@@ -835,17 +835,9 @@ class Collector {
             rest.merge(exposed_atoms(tensors[k]));
           } else {
             const ExprPtr& summed = subs[other->second].second;
-            rest.merge(exposed_atoms(summed));
-            // Also the aux indices that this sum holds more than once: these
-            // can be shared by any number of tensors (as in tensor
-            // hypercontraction), unlike those contracted between bra and ket
-            summed->visit(
-                [&rest](const ExprPtr& atom) {
-                  if (!atom->is<Tensor>()) return;
-                  for (const Index& i : atom->as<Tensor>().aux())
-                    if (i.nonnull()) rest.insert(i);
-                },
-                /*atoms_only=*/true);
+            // all of its indices, also those that it holds more than once: the
+            // same name is the same index throughout a product
+            collect_tensor_indices(summed, rest);
           }
         }
       auto& [label, sum] = subs[sub];

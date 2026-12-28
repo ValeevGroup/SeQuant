@@ -2122,10 +2122,10 @@ TEST_CASE("sum factors with protoindices keep their dummies apart",
       {L"R{a2<i1>;i1}",
        L"(F{a2<i1>;a1<i1>} + H{a2<i1>;a1<i1>;i1}) t{a1<i1>;i1}",
        L"(F{a2<i1>;a1<i1>} + H{a2<i1>;a1<i1>;i1}) t{a1<i1>;i1}"},
-      // both factors use i3 and what depends on it
+      // each factor sums over its own i3 and what depends on it
       {L"R{a1;a4}",
        L"(K{a1,i3;a3<i3>} p{a3<i3>;a2,i3} + M{a1;a2})"
-       L" (N{a2,i3;a3<i3>} q{a3<i3>;a4,i3} + O{a2;a4})",
+       L" (N{a2,i4;a5<i4>} q{a5<i4>;a4,i4} + O{a2;a4})",
        L"(K{a1,i3;a3<i3>} p{a3<i3>;a2,i3} + M{a1;a2})"
        L" (N{a2,i4;a5<i4>} q{a5<i4>;a4,i4} + O{a2;a4})"},
       // the sum only depends on i3, which a single tensor outside binds
@@ -2185,7 +2185,8 @@ TEST_CASE("a sum of bra-ket symmetric factors gets the sides it needs",
                       L"R{u1;u4;i1} = Y{u1;u3}:N-N-S (H{u4;u3;i1}:N-N-S"
                       L" + DF{u3;u4;i1}:N-S-S:N-S-S)")),
                   Exception);
-  // the dummies of one sum say nothing about another that reuses their names
+  // only the open indices of a sum determine sides, not a name that another sum
+  // contracts itself
   CHECK_NOTHROW(binarize(deserialize<ResultExpr>(
       L"R{u1,u3;u2,u4} = (P{u3;a1} Q{a1;u4} + W{u3;u4})"
       L" (DF{u1;a2}:N-S-S D{a2;a1}:N-S-S + G{u1;a1}:N-S-S) X{a1;u2}")));

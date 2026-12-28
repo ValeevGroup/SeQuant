@@ -87,8 +87,8 @@ The indices of the head of a root (``ResultExpr``) and their protoindices are th
 ``Term::externals``, which the single-term optimizer takes as the indices that stay open, in addition to those used once. This matters for an
 index that several factors use but the head keeps. A sum factor keeps the indices that its placeholder carries: these are the externals of its own
 summands. A placeholder carries the indices that the sum leaves open if the product is evaluated as written, plus those that the sum shares with
-the other factors or the externals even if it uses them more than once (``placeholder_tensor``). What another sum factor contracts itself between a bra and a
-ket slot is its own, whatever its name; an aux index that it holds can be shared (as in tensor hypercontraction), and is then kept by both.
+the other factors or the externals even if it uses them more than once (``placeholder_tensor``). An index name means one index throughout a product, so what two sum factors both use is shared by them, also where each
+contracts it itself (as in tensor hypercontraction). Independent dummies of sum factors need distinct names.
 A bare expression has no head: the externals
 that the global optimization is given for it are the indices that it exposes (used once).
 
