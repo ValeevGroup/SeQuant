@@ -796,7 +796,8 @@ std::vector<ChainTree> chain_trees(const std::wstring& labels,
   return result;
 }
 
-/// The least cost of the distinct contractions of the chains \p terms
+/// The least cost of the distinct contractions of the chains \p terms, plus one
+/// addition for every term whose value another term has too
 std::size_t brute_force(const std::vector<std::wstring>& terms,
                         const std::vector<std::size_t>& dims) {
   std::vector<std::vector<ChainTree>> trees;
@@ -804,17 +805,22 @@ std::size_t brute_force(const std::vector<std::wstring>& terms,
     trees.push_back(chain_trees(t, dims, 0, t.size()));
   std::size_t best = std::numeric_limits<std::size_t>::max();
   std::map<std::wstring, std::size_t> nodes;
+  std::map<std::wstring, std::size_t> results;
   const std::function<void(std::size_t)> visit = [&](std::size_t k) {
     if (k == trees.size()) {
       std::size_t sum = 0;
       for (const auto& [id, cost] : nodes) sum += cost;
+      for (const auto& [id, count] : results)
+        if (count >= 2) sum += count * dims.front() * dims.back();
       best = std::min(best, sum);
       return;
     }
     const auto saved = nodes;
     for (const ChainTree& tree : trees[k]) {
       nodes.insert(tree.nodes.begin(), tree.nodes.end());
+      ++results[tree.id];
       visit(k + 1);
+      if (--results[tree.id] == 0) results.erase(tree.id);
       nodes = saved;
     }
   };
@@ -1089,12 +1095,13 @@ TEST_CASE("a sum is charged for the summands that are formed",
       // A (B (C + D)): two contractions and only the inner sum is formed
       {L"A{a1;a3} B{a3;a4} C{a4;a2} + A{a1;a3} B{a3;a4} D{a4;a2}", factor_pairs,
        2'640'000},
-      // a sum in a term that has nothing to re-factorize is formed too
+      // a sum in a term that has nothing to re-factorize: its contractions
+      // accumulate into the result, which hence costs no addition
       {L"1/2 (A{a1;a3} B{a3;a2} + C{a1;a3} D{a3;a2})",
        [](const ExprPtr&, const IndexSet&) {
          return std::vector<opt::SumAlternative>{};
        },
-       2'640'000}};
+       2'000'000}};
   for (const auto& [input, rewrite, cost] : cases)
     for (const auto& method : methods) {
       CAPTURE(toUtf8(input), method.index());
@@ -1216,13 +1223,21 @@ TEST_CASE("rolling back global optimization moves", "[optimize][global]") {
     state.claim(t);
     state.repair(state.unavailable(old_owned), ti);
   };
-  // the total is what the distinct nodes that terms own cost, and the sums
+  // the total is what the distinct nodes that terms own cost, the sums, and
+  // the additions of the values that are used more than once
   const auto recounted = [&] {
     std::map<global::Key, opt::detail::cost_t> distinct;
-    for (const global::Term& t : s.terms)
+    global::Uses uses;
+    for (const global::Term& t : s.terms) {
       for (std::size_t k = 0; k < t.owned.size(); ++k)
-        distinct.emplace(t.owned[k], t.owned_cost[k]);
-    opt::detail::cost_t total = state.sums();
+        if (distinct.emplace(t.owned[k], t.owned_cost[k]).second)
+          for (const global::Key child : t.owned_children[k])
+            if (child != std::numeric_limits<global::Key>::max())
+              uses.operand(child, true);
+      if (!t.owned.empty())
+        uses.summand(t.owned.front(), s.sum_charges[t.site], t.site, true);
+    }
+    opt::detail::cost_t total = state.sums() + uses.total();
     for (const auto& [key, cost] : distinct) total += cost;
     return total;
   };

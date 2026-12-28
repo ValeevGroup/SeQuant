@@ -117,6 +117,7 @@ bool refactor_term(SearchState& state, std::size_t ti) {
   Term& t = state.structure().terms[ti];
   std::vector<Key> old_owned = t.owned;
   std::vector<cost_t> old_owned_cost = t.owned_cost;
+  std::vector<std::array<Key, 2>> old_owned_children = t.owned_children;
   const cost_t total_before = state.total();
   const SearchState::Checkpoint start = state.checkpoint();
   state.release(t);
@@ -126,7 +127,8 @@ bool refactor_term(SearchState& state, std::size_t ti) {
   state.optimize_term(candidate);
   const cost_t new_cost = state.marginal(candidate);
   if (!(new_cost < old_cost)) {
-    state.set_owned(t, std::move(old_owned), std::move(old_owned_cost));
+    state.set_owned(t, std::move(old_owned), std::move(old_owned_cost),
+                    std::move(old_owned_children));
     state.commit(start);
     return false;
   }
@@ -163,7 +165,7 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
                std::numeric_limits<std::size_t>::max() - method.max_iterations);
   // with alternatives that are not primary, a second stage opens those up
   const bool staged =
-      all_sums_charged(state.options()) ||
+      allows_factor_moves(state.options()) ||
       std::ranges::any_of(s.alternatives,
                           [](const Alternative& a) { return !a.primary; });
   for (const bool all : {false, true}) {

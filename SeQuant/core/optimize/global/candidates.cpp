@@ -10,14 +10,16 @@
 
 namespace sequant::opt::detail::global {
 
-std::uint32_t SharedTable::intern(Key key, const cost_t& cost,
-                                  std::size_t users) {
+std::uint32_t SharedTable::intern(
+    Key key, const cost_t& cost, std::size_t users,
+    const std::array<std::uint32_t, 2>& children) {
   const auto [it, inserted] =
       ids_.try_emplace(key, static_cast<std::uint32_t>(cost_.size()));
   if (inserted) {
     cost_.push_back(cost);
     key_.push_back(key);
     users_.push_back(users);
+    children_.push_back(children);
   }
   return it->second;
 }
@@ -66,20 +68,28 @@ Candidate candidate_of(const std::vector<SubnetPool::Entry>& nodes,
                        std::optional<std::size_t> own_term,
                        SharedTable& table) {
   Candidate result;
-  for (const auto& node : nodes) {
-    // the entry of a sum factor, see SearchState::optimize_term
-    const bool sum = node.sid == node.net && (node.sid >> 63) != 0;
-    const auto it = sum ? nets.end() : nets.find(node.net);
-    if (sum)
-      result.shared.push_back(
-          table.intern(table_key(node.sid, own_term), node.cost, 2));
-    else if (it != nets.end())
-      result.shared.push_back(
-          table.intern(table_key(node.sid, own_term), node.cost, it->second));
-    else
+  std::vector<std::uint32_t> ids(nodes.size(), SharedTable::none);
+  std::vector<std::array<std::uint32_t, 2>> children(
+      nodes.size(), {SharedTable::none, SharedTable::none});
+  std::vector<std::uint8_t> n_children(nodes.size(), 0);
+  // the nodes are in pre-order: backwards, the parts come before the whole
+  for (std::size_t i = nodes.size(); i-- > 0;) {
+    const auto& node = nodes[i];
+    if (const auto it = nets.find(node.net); it != nets.end()) {
+      ids[i] = table.intern(table_key(node.sid, own_term), node.cost,
+                            it->second, children[i]);
+      result.shared.push_back(ids[i]);
+    } else {
       result.priv += node.cost;
+      for (const std::uint32_t child : children[i])
+        if (child != SharedTable::none) result.operands.push_back(child);
+    }
+    if (node.parent >= 0 && ids[i] != SharedTable::none)
+      children[node.parent][n_children[node.parent]++] = ids[i];
   }
+  if (!nodes.empty()) result.root = ids.front();
   sort_unique(result.shared);
+  std::ranges::sort(result.operands);
   return result;
 }
 
@@ -89,6 +99,9 @@ namespace {
 struct Partial {
   cost_t priv = 0;
   std::vector<std::uint32_t> shared;
+  /// see Candidate
+  std::uint32_t root = SharedTable::none;
+  std::vector<std::uint32_t> operands;
   Key sid = 0;
   /// the two subtrees: subset and position
   std::uint32_t lp = 0, li = 0, rp = 0, ri = 0;
@@ -117,8 +130,7 @@ class Enumeration {
         method_(method),
         partials_(lattice.splits.size()) {}
 
-  std::vector<Candidate> run(
-      const std::vector<std::pair<Key, cost_t>>& sum_costs) {
+  std::vector<Candidate> run() {
     if (method_.candidates != Genetic::Candidates::All) bound_ = optimum();
     for (std::size_t n = 1; n < partials_.size(); ++n) {
       if (std::has_single_bit(n))
@@ -134,9 +146,8 @@ class Enumeration {
       Candidate c;
       c.priv = p.priv;
       c.shared = p.shared;
-      for (const auto& [key, cost] : sum_costs)
-        c.shared.push_back(table_.intern(table_key(key, own_term_), cost, 2));
-      sort_unique(c.shared);
+      c.root = p.root;
+      c.operands = p.operands;
       emit(full, i, c.sequence);
       result.push_back(std::move(c));
     }
@@ -218,15 +229,23 @@ class Enumeration {
           p.priv = a.priv + b.priv;
           std::ranges::set_union(a.shared, b.shared,
                                  std::back_inserter(p.shared));
+          std::ranges::merge(a.operands, b.operands,
+                             std::back_inserter(p.operands));
           if (shared) {
-            const auto id = table_.intern(table_key(p.sid, own_term_),
-                                          split.cost, net_it->second);
+            const auto id =
+                table_.intern(table_key(p.sid, own_term_), split.cost,
+                              net_it->second, {a.root, b.root});
+            p.root = id;
             auto pos = std::ranges::lower_bound(p.shared, id);
             if (pos == p.shared.end() || *pos != id) p.shared.insert(pos, id);
             p.blocks = 1;
           } else {
             p.priv += split.cost;
             p.blocks = a.blocks + b.blocks;
+            for (const std::uint32_t child : {a.root, b.root})
+              if (child != SharedTable::none)
+                p.operands.insert(std::ranges::upper_bound(p.operands, child),
+                                  child);
           }
           if (space != Space::All) {
             // the optimum of the term on its own is better
@@ -246,7 +265,13 @@ class Enumeration {
                 continue;
               }
             }
-            const auto [it, inserted] = index.try_emplace(p.shared, out.size());
+            // and if they read the same shared values, which their additions
+            // depend on
+            std::vector<std::uint32_t> key = p.shared;
+            key.push_back(SharedTable::none);
+            key.insert(key.end(), p.operands.begin(), p.operands.end());
+            const auto [it, inserted] =
+                index.try_emplace(std::move(key), out.size());
             if (!inserted) {
               if (p.priv < out[it->second].priv) out[it->second] = std::move(p);
               continue;
@@ -291,6 +316,7 @@ class Enumeration {
     std::vector<Partial> kept;
     for (Partial& p : out) {
       const bool dominated = std::ranges::any_of(kept, [&](const Partial& q) {
+        if (!std::ranges::includes(p.operands, q.operands)) return false;
         cost_t cost = q.priv;
         auto it = p.shared.begin();
         for (auto id : q.shared) {
@@ -334,13 +360,13 @@ class Enumeration {
 
 }  // namespace
 
-std::vector<Candidate> enumerate_candidates(
-    const TermLattice& lattice,
-    const std::vector<std::pair<Key, cost_t>>& sum_costs,
-    const SharedNets& nets, std::optional<std::size_t> own_term,
-    SubnetPool& pool, SharedTable& table, const Genetic& method) {
-  return Enumeration{lattice, nets, own_term, pool, table, method}.run(
-      sum_costs);
+std::vector<Candidate> enumerate_candidates(const TermLattice& lattice,
+                                            const SharedNets& nets,
+                                            std::optional<std::size_t> own_term,
+                                            SubnetPool& pool,
+                                            SharedTable& table,
+                                            const Genetic& method) {
+  return Enumeration{lattice, nets, own_term, pool, table, method}.run();
 }
 
 void materialize(Term& t, const EvalSequence& sequence,
@@ -389,8 +415,6 @@ void materialize(Term& t, const EvalSequence& sequence,
   }
   SEQUANT_ASSERT(stack.size() == 1);
   t.nodes = std::move(stack.back().nodes);
-  for (const auto& [key, cost] : t.sum_costs)
-    t.nodes.push_back({key, cost, -1, key});
 }
 
 }  // namespace sequant::opt::detail::global

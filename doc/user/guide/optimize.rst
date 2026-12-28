@@ -259,20 +259,22 @@ alternatives. In each stage:
 The number of alternatives grows with the number of terms, and every one of them is tried in every sweep, which makes fusion by far the most
 expensive part of the optimization of large expressions.
 
-Forming the sum is not a contraction, so it is charged separately, with the same roofline cost as contractions (see
-:ref:`cost-model-roofline`): it takes :math:`\mathrm{size}(S)\cdot n_{\mathrm{summands}}` additions and moves
-:math:`Q = \mathrm{size}(S)\cdot(n_{\mathrm{summands}} + n_{\mathrm{distinct}})` elements,
+Additions
+~~~~~~~~~
+
+The global optimization charges additions as exported code performs them, with every intermediate computed once. A
+contraction that is used once, as a summand, writes straight into the sum and costs no addition. A value that is used more
+than once is stored, and then added to every sum that has it as a summand; using it as a factor of a product costs none.
+Every other summand of a sum (a plain or scaled tensor) takes one addition. This holds for all sums, those of the results
+included. One addition into a tensor of :math:`\mathrm{size}` elements has the roofline cost of
+:ref:`cost-model-roofline` with :math:`\mathrm{size}` FLOPs and :math:`2\,\mathrm{size}` elements to move,
 
 .. math::
 
-   \mathrm{cost} = \max\bigl(\mathrm{size}(S)\cdot n_{\mathrm{summands}},\ \beta\cdot Q\bigr),
+   \mathrm{cost} = \max\bigl(\mathrm{size},\ \beta\cdot 2\,\mathrm{size}\bigr).
 
-with :math:`\mathrm{size}(S)` the number of elements of the sum, :math:`n_{\mathrm{distinct}}` the number of distinct tensors among the
-summands and :math:`\beta` given by ``OptimizeOptions::roofline`` according to whether :math:`2\,\mathrm{size}(S)` elements fit in the cache, since the
-sum is formed one addition at a time. Index orders of one tensor count once, so
-symmetrizing one tensor is cheaper than adding different tensors. Equal sums are paid for once, whatever their indices are called. The
-charge only applies if fusion is enabled or ``rewrite_sum`` is set. A sum of which only one summand is formed, because an alternative took
-the others, is not charged.
+Equal sums are formed once, whatever their indices are called. A sum factor of which only one summand is formed, because
+an alternative took the others, is not charged.
 
 Other alternatives for the summands
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

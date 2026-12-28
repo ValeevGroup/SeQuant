@@ -25,44 +25,62 @@ bool by_cost(const Individual& a, const Individual& b) {
 }
 
 /// The cost of a state, kept up to date while the factorizations of single
-/// terms are exchanged: what the private parts cost, and every shared
-/// subexpression that is used at least once
+/// terms are exchanged: what the private parts cost, every shared
+/// subexpression that is used at least once, and the additions of those that
+/// are used more often (see Uses)
 class Tally {
  public:
-  explicit Tally(const SharedTable& table)
-      : table_(table), count_(table.size(), 0) {}
+  Tally(const SharedTable& table, const Structure& s)
+      : table_(table), s_(s), count_(table.size(), 0) {}
 
   void clear() {
     std::ranges::fill(count_, 0);
+    uses_.clear();
     total_ = 0;
   }
 
-  void add(const Candidate& c) {
+  /// \p c is the factorization of a summand of the sum of entry \p sum of the
+  /// sum charges
+  void add(const Candidate& c, std::size_t sum) {
     grow();
     total_ += c.priv;
     for (const auto id : c.shared)
-      if (count_[id]++ == 0) total_ += table_.cost(id);
+      if (count_[id]++ == 0) {
+        total_ += table_.cost(id);
+        for (const auto child : table_.children(id))
+          if (child != SharedTable::none) uses_.operand(child, true);
+      }
+    for (const auto id : c.operands) uses_.operand(id, true);
+    if (c.root != SharedTable::none)
+      uses_.summand(c.root, s_.sum_charges[sum], sum, true);
   }
 
-  void remove(const Candidate& c) {
+  void remove(const Candidate& c, std::size_t sum) {
     total_ -= c.priv;
     for (const auto id : c.shared)
-      if (--count_[id] == 0) total_ -= table_.cost(id);
+      if (--count_[id] == 0) {
+        total_ -= table_.cost(id);
+        for (const auto child : table_.children(id))
+          if (child != SharedTable::none) uses_.operand(child, false);
+      }
+    for (const auto id : c.operands) uses_.operand(id, false);
+    if (c.root != SharedTable::none)
+      uses_.summand(c.root, s_.sum_charges[sum], sum, false);
   }
 
   /// What adding \p c would add to the total
-  cost_t marginal(const Candidate& c) {
-    grow();
-    cost_t sum = c.priv;
-    for (const auto id : c.shared)
-      if (count_[id] == 0) sum += table_.cost(id);
-    return sum;
+  cost_t marginal(const Candidate& c, std::size_t sum) {
+    const cost_t before = total();
+    add(c, sum);
+    const cost_t result = total() - before;
+    remove(c, sum);
+    return result;
   }
 
   bool used(std::uint32_t id) const {
     return id < count_.size() && count_[id] != 0;
   }
-  const cost_t& total() const { return total_; }
+  cost_t total() const { return total_ + uses_.total(); }
 
  private:
   void grow() {
@@ -70,7 +88,9 @@ class Tally {
   }
 
   const SharedTable& table_;
+  const Structure& s_;
   std::vector<std::uint32_t> count_;
+  Uses uses_;
   cost_t total_ = 0;
 };
 
@@ -91,7 +111,7 @@ class Evolution {
         rng_(rng),
         s_(state.structure()),
         start_(std::chrono::steady_clock::now()),
-        tally_(table_) {
+        tally_(table_, s_) {
     reset();
   }
 
@@ -294,7 +314,8 @@ class Evolution {
     c.nodes = t.nodes;
     auto& v = cands_[terms_[k]];
     for (std::size_t i = 0; i < v.size(); ++i)
-      if (v[i].priv == c.priv && v[i].shared == c.shared) {
+      if (v[i].priv == c.priv && v[i].shared == c.shared &&
+          v[i].root == c.root && v[i].operands == c.operands) {
         // the tree of the optimizer breaks ties of the cost by the memory it
         // takes, unlike an enumerated one
         if (!v[i].result) {
@@ -336,9 +357,8 @@ class Evolution {
     for (std::size_t k = 0; k < n_; ++k) {
       const std::size_t ti = terms_[k];
       Term& base = bases[k];
-      cands_[ti] =
-          enumerate_candidates(lattices[k], base.sum_costs, nets_of(ti),
-                               own_term(ti), state_.pool(), table_, method_);
+      cands_[ti] = enumerate_candidates(lattices[k], nets_of(ti), own_term(ti),
+                                        state_.pool(), table_, method_);
       lattices[k] = {};
       for (const Candidate& c : cands_[ti]) index_candidate(k, c);
       state_.optimize_term(base);
@@ -409,11 +429,14 @@ class Evolution {
         if (position_[ti] != n_) affected.push_back(position_[ti]);
     sort_unique(affected);
     for (std::size_t k : affected)
-      if (in_state(g, k)) tally_.remove(candidate(g, k));
+      if (in_state(g, k)) tally_.remove(candidate(g, k), site(k));
     for (std::size_t f : flips) g[n_ + f] = 1 - g[n_ + f];
     for (std::size_t k : affected)
-      if (in_state(g, k)) tally_.add(candidate(g, k));
+      if (in_state(g, k)) tally_.add(candidate(g, k), site(k));
   }
+
+  /// The entry of the sum charges of term \p k
+  std::size_t site(std::size_t k) const { return s_.terms[terms_[k]].site; }
 
   const Candidate& candidate(const Genome& g, std::size_t k) const {
     return cands_[terms_[k]][g[k]];
@@ -423,7 +446,7 @@ class Evolution {
   void count(const Genome& g) {
     tally_.clear();
     for (std::size_t k = 0; k < n_; ++k)
-      if (in_state(g, k)) tally_.add(candidate(g, k));
+      if (in_state(g, k)) tally_.add(candidate(g, k), site(k));
   }
 
   Individual make(Genome g) {
@@ -434,8 +457,7 @@ class Evolution {
       if (!in_state(g, k)) g[k] = own_[terms_[k]];
     count(g);
     const cost_t sums = charge_sums(
-        s_, [&](std::size_t a) { return g[n_ + a] != 0; }, state_.share(),
-        state_.roofline());
+        s_, [&](std::size_t a) { return g[n_ + a] != 0; }, state_.share());
     const cost_t total = tally_.total() + sums;
     return {std::move(g), total};
   }
@@ -471,9 +493,9 @@ class Evolution {
       g[k] = ci;
       return;
     }
-    tally_.remove(candidate(g, k));
+    tally_.remove(candidate(g, k), site(k));
     g[k] = ci;
-    tally_.add(candidate(g, k));
+    tally_.add(candidate(g, k), site(k));
   }
 
   /// Gives term \p k the cheapest candidate, given what the others compute, of
@@ -481,13 +503,13 @@ class Evolution {
   template <typename Admit>
   bool best_response(Genome& g, std::size_t k, Admit&& admit) {
     const auto& v = cands_[terms_[k]];
-    tally_.remove(v[g[k]]);
+    tally_.remove(v[g[k]], site(k));
     std::uint32_t best = g[k];
     std::optional<cost_t> best_cost;
-    if (admit(v[best])) best_cost = tally_.marginal(v[best]);
+    if (admit(v[best])) best_cost = tally_.marginal(v[best], site(k));
     for (std::uint32_t i = 0; i < v.size(); ++i) {
       if (!admit(v[i])) continue;
-      const cost_t cost = tally_.marginal(v[i]);
+      const cost_t cost = tally_.marginal(v[i], site(k));
       if (!best_cost || cost < *best_cost) {
         best = i;
         best_cost = cost;
@@ -495,7 +517,7 @@ class Evolution {
     }
     const bool changed = best != g[k];
     g[k] = best;
-    tally_.add(v[best]);
+    tally_.add(v[best], site(k));
     return changed;
   }
 
@@ -509,7 +531,7 @@ class Evolution {
   void optimize_gene(Genome& g, std::size_t k) {
     auto& available = state_.pool().available;
     available.clear();
-    if (in_state(g, k)) tally_.remove(candidate(g, k));
+    if (in_state(g, k)) tally_.remove(candidate(g, k), site(k));
     for (const Candidate& c : cands_[terms_[k]])
       for (const auto id : c.shared)
         if (tally_.used(id)) available.insert(table_.key(id));
@@ -518,7 +540,7 @@ class Evolution {
     state_.optimize_term(t);
     available.clear();
     g[k] = add_candidate(k, t);
-    if (in_state(g, k)) tally_.add(candidate(g, k));
+    if (in_state(g, k)) tally_.add(candidate(g, k), site(k));
   }
 
   /// Switches all terms that can compute the shared subexpression \p id to
@@ -578,7 +600,7 @@ class Evolution {
         optimize_gene(g, k);
       }
     }
-    if (found && !discovery_closed_ && all_sums_charged(state_.options()) &&
+    if (found && !discovery_closed_ && allows_factor_moves(state_.options()) &&
         coin(method_.discovery / 100.0))
       discover(g, *found);
   }

@@ -1,13 +1,13 @@
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/io/serialization/serialization.hpp>
+#include <SeQuant/core/optimize/cost_model.hpp>
 #include <SeQuant/core/optimize/external_indices.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/fusion/graph.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/global/sum_value.hpp>
 #include <SeQuant/core/optimize/permutations.hpp>
-#include <SeQuant/core/optimize/sum_cost.hpp>
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -25,10 +25,6 @@
 namespace sequant::opt::detail::global {
 
 namespace {
-
-using opt::detail::scaled_tensor;
-using opt::detail::sum_cost;
-using opt::detail::tensor_key;
 
 /// Label prefix of the placeholder tensors that stand in for the sum factors
 /// of a product during the optimization of its tensor factors. The label
@@ -211,8 +207,7 @@ class Collector {
         children.push_back(collect(subs[i].second, kept));
       }
       s_.nodes[me].children = std::move(children);
-      if (subs.empty() && n_tensors < 2)
-        s_.terms[term_idx].result = expr;
+      if (subs.empty() && n_tensors < 2) s_.terms[term_idx].result = expr;
     } else {
       s_.nodes[me].kind = Node::Kind::Other;
       s_.nodes[me].expr = expr;
@@ -1037,7 +1032,7 @@ ExprPtr without_clashes(const ExprPtr& expr, const IndexSet& externals,
   return result;
 }
 
-bool all_sums_charged(const OptimizeOptions& opts) {
+bool allows_factor_moves(const OptimizeOptions& opts) {
   return opts.global->fuse && opts.global->factor_moves;
 }
 
@@ -1050,66 +1045,67 @@ CostParams global_cost_params(const Structure& s, const OptimizeOptions& opts) {
 
 void price_sum_factors(Structure& s, const OptimizeOptions& opts,
                        std::size_t first_node) {
-  // sum_cost() is a time estimate, which does not add to memory sizes
-  if (opts.objective_function == ObjectiveFunction::DenseSize) return;
   const auto is_volatile =
       volatile_with_sums(s, opts.batch_policy.is_volatile_leaf);
+  // what an addition into a tensor of this many elements costs; it is a time
+  // estimate, which does not add to memory sizes
+  const auto addition = [&opts](const cost_t& size) -> cost_t {
+    if (opts.objective_function == ObjectiveFunction::DenseSize) return 0;
+    return opt::detail::roofline_op_cost_as<cost_t>(
+        size, size * cost_t{2}, size * cost_t{2}, opts.roofline);
+  };
   const std::size_t first_charge = s.sum_charges.size();
+  const auto record = [&s](SumCharge charge) {
+    const std::size_t c = s.sum_charges.size();
+    const Node& node = s.nodes[charge.node];
+    const std::size_t n =
+        node.kind == Node::Kind::Sum ? node.children.size() : 1;
+    for (std::size_t k = 0; k < n; ++k) {
+      const Node& child = s.nodes[summand_node(s, charge, k)];
+      bool plain = true;
+      if (child.kind == Node::Kind::Term) {
+        Term& term = s.terms[child.term];
+        term.site = c;
+        // a sum factor on its own, however scaled, accumulates like one
+        plain = !term.flat && !term.flat_saved && term.sub_exprs.empty();
+      }
+      charge.plain.push_back(plain);
+    }
+    s.charge_of_node.emplace(charge.node, c);
+    s.sum_charges.push_back(std::move(charge));
+  };
+
+  if (first_node == 0)
+    for (std::size_t r = 0; r < s.roots.size(); ++r) {
+      const container::svector<Index> head(s.root_externals[r].begin(),
+                                           s.root_externals[r].end());
+      record({.node = s.roots[r],
+              // keys of sum factors are those of labels
+              .key = std::hash<std::size_t>{}(r) | (Key{1} << 62),
+              .addition = addition(inner_aware_volume<cost_t>(
+                  tot_indices<IndexSet>(head), opts.idx_to_extent,
+                  opts.inner_pow))});
+    }
   for (std::size_t n = first_node; n < s.nodes.size(); ++n) {
     const Node& node = s.nodes[n];
     if (node.kind != Node::Kind::Term) continue;
-    Term& t = s.terms[node.term];
-    // whether an alternative can take a summand out of (or into) a sum of t
-    const auto varies = [&s, &t](std::size_t n) {
-      const Node& child = s.nodes[n];
-      return child.kind == Node::Kind::Term &&
-             (s.terms[child.term].needs != t.needs ||
-              s.terms[child.term].unless != t.unless);
-    };
+    const Term& t = s.terms[node.term];
     for (std::size_t i = 0; i < t.sub_exprs.size(); ++i) {
       const Tensor& placeholder = t.sub_placeholders[i]->as<Tensor>();
-      const cost_t size = sum_size(placeholder, opts);
+      cost_t cost = addition(sum_size(placeholder, opts));
       // a volatile sum is formed again whenever its value changes
-      std::optional<double> weight;
       if (is_volatile && is_volatile(placeholder))
-        weight = opts.volatile_weight;
-      const Key key =
-          std::hash<std::wstring>{}(t.sub_labels[i]) | (Key{1} << 63);
-      const auto& summands = t.sub_exprs[i]->as<Sum>().summands();
-      if (!all_sums_charged(opts) && (t.flat || t.flat_saved) &&
-          std::ranges::none_of(s.nodes[node.children[i]].children, varies)) {
-        cost_t cost = sum_cost(size, summands, opts.roofline);
-        if (weight) cost = cost_scaled(cost, *weight);
-        t.sum_costs.emplace_back(key, cost);
-      } else {
-        s.sum_charges.push_back({.term = node.term,
-                                 .node = node.children[i],
-                                 .key = key,
-                                 .summands = {summands.begin(), summands.end()},
-                                 .size = size,
-                                 .volatile_weight = weight});
-      }
+        cost = cost_scaled(cost, opts.volatile_weight);
+      record(
+          {.term = node.term,
+           .node = node.children[i],
+           .key = std::hash<std::wstring>{}(t.sub_labels[i]) | (Key{1} << 63),
+           .addition = std::move(cost)});
     }
   }
 
-  // the tensors of the summands, and the alternatives that decide whether a
-  // charge is paid and for what
+  // the alternatives that decide whether a charge is paid and for what
   for (std::size_t c = first_charge; c < s.sum_charges.size(); ++c) {
-    SumCharge& charge = s.sum_charges[c];
-    const std::vector<std::size_t>& children = s.nodes[charge.node].children;
-    std::unordered_map<std::wstring, std::size_t> tensors;
-    for (std::size_t k = 0; k < children.size(); ++k) {
-      // the replacement of an alternative is a tensor of its own
-      const Tensor* tensor = k < charge.summands.size()
-                                 ? scaled_tensor(charge.summands[k])
-                                 : nullptr;
-      const std::wstring key =
-          tensor ? tensor_key(*tensor) : L"#" + std::to_wstring(k);
-      charge.tensor.push_back(
-          tensors.try_emplace(key, tensors.size()).first->second);
-    }
-    charge.n_tensors = tensors.size();
-
     const auto depends = [&s, c](std::size_t term, std::size_t k) {
       std::vector<std::size_t> on = s.terms[term].needs;
       on.insert(on.end(), s.terms[term].unless.begin(),
@@ -1118,41 +1114,37 @@ void price_sum_factors(Structure& s, const OptimizeOptions& opts,
       for (std::size_t a : on) s.alternatives[a].charges.emplace_back(c, k);
       s.terms[term].in_charges.emplace_back(c, k);
     };
-    depends(charge.term, Alternative::npos);
-    for (std::size_t k = 0; k < children.size(); ++k)
-      if (s.nodes[children[k]].kind == Node::Kind::Term)
-        depends(s.nodes[children[k]].term, k);
+    const SumCharge& charge = s.sum_charges[c];
+    if (!charge.is_root()) depends(charge.term, Alternative::npos);
+    for (std::size_t k = 0; k < charge.plain.size(); ++k) {
+      const Node& child = s.nodes[summand_node(s, charge, k)];
+      if (child.kind == Node::Kind::Term) depends(child.term, k);
+    }
   }
 }
 
 std::optional<cost_t> charge_cost(const SumCharge& charge, std::size_t summands,
-                                  std::size_t tensors,
-                                  const RooflineParams& roofline) {
-  // a single summand is not a sum
-  if (summands < 2) return std::nullopt;
-  cost_t cost = sum_cost(charge.size, summands, tensors, roofline);
-  if (charge.volatile_weight) cost = cost_scaled(cost, *charge.volatile_weight);
-  return cost;
+                                  std::size_t plain) {
+  // a single summand of a factor is not a sum, unlike that of a result
+  if (summands < (charge.is_root() ? 1 : 2)) return std::nullopt;
+  return charge.addition * static_cast<cost_t>(plain);
 }
 
 cost_t charge_sums(const Structure& s,
-                   const std::function<bool(std::size_t)>& selected, bool share,
-                   const RooflineParams& roofline) {
+                   const std::function<bool(std::size_t)>& selected,
+                   bool share) {
   cost_t total = 0;
   // key -> the cheapest way in which this sum is formed
   std::unordered_map<Key, cost_t> distinct;
   for (const SumCharge& charge : s.sum_charges) {
-    if (!is_live(s.terms[charge.term], selected)) continue;
-    std::size_t summands = 0, tensors = 0;
-    std::vector<char> seen(charge.n_tensors, 0);
-    for (std::size_t k = 0; k < charge.tensor.size(); ++k) {
+    if (!charge.is_root() && !is_live(s.terms[charge.term], selected)) continue;
+    std::size_t summands = 0, plain = 0;
+    for (std::size_t k = 0; k < charge.plain.size(); ++k) {
       if (!is_formed(s, charge, k, selected)) continue;
       ++summands;
-      if (!seen[charge.tensor[k]]) ++tensors;
-      seen[charge.tensor[k]] = 1;
+      plain += charge.plain[k] != 0;
     }
-    const std::optional<cost_t> cost =
-        charge_cost(charge, summands, tensors, roofline);
+    const std::optional<cost_t> cost = charge_cost(charge, summands, plain);
     if (!cost) continue;
     if (!share) {
       total += *cost;

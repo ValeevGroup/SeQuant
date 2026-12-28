@@ -18,7 +18,65 @@ SearchState::SearchState(Structure& s, const OptimizeOptions& opts, bool share,
   update_sums();
 }
 
+void Uses::clear() {
+  of_.clear();
+  occurrences_.clear();
+  total_ = 0;
+}
+
+void Uses::operand(Key value, bool add) { change(value, add ? 1 : -1, 0, 0); }
+
+void Uses::summand(Key value, const SumCharge& sum, std::size_t occurrence,
+                   bool add) {
+  const int step = add ? 1 : -1;
+  // a root is formed once
+  if (sum.is_root()) {
+    change(value, 0, step, sum.addition);
+    return;
+  }
+  const auto key = std::make_pair(value, sum.key);
+  auto& counts = occurrences_[key];
+  const auto most = [&counts] {
+    std::uint32_t result = 0;
+    for (const auto& [o, count] : counts) result = std::max(result, count);
+    return static_cast<int>(result);
+  };
+  const int before = most();
+  auto it = std::ranges::find(counts, occurrence,
+                              [](const auto& c) { return c.first; });
+  if (it == counts.end()) {
+    SEQUANT_ASSERT(add);
+    counts.emplace_back(occurrence, 1);
+  } else {
+    it->second += step;
+    if (it->second == 0) counts.erase(it);
+  }
+  const int after = most();
+  if (counts.empty()) occurrences_.erase(key);
+  if (after != before) change(value, 0, after - before, sum.addition);
+}
+
+void Uses::change(Key value, int operands, int summands,
+                  const cost_t& addition) {
+  Of& of = of_[value];
+  const auto charge = [&of] {
+    return of.operands + of.summands >= 2 ? of.additions : cost_t{0};
+  };
+  total_ -= charge();
+  of.operands += operands;
+  of.summands += summands;
+  if (summands > 0)
+    of.additions += addition * cost_t{summands};
+  else if (summands < 0)
+    of.additions -= addition * cost_t{-summands};
+  total_ += charge();
+  if (of.operands == 0 && of.summands == 0) of_.erase(value);
+}
+
 namespace {
+
+/// The key of no value
+constexpr Key no_value = std::numeric_limits<Key>::max();
 
 /// Calls \p f with the objective function \p metric as a constant
 template <typename F>
@@ -86,10 +144,6 @@ void SearchState::optimize_term(Term& t) {
     });
   }
   t.nodes = pool_.used;
-  // The sum factors have to be formed (each sum once, however often it is
-  // used)
-  for (const auto& [key, cost_of_sum] : t.sum_costs)
-    t.nodes.push_back({key, cost_of_sum, -1, key});
   if (cacheable) {
     sort_unique(pool_.queries.ids);
     sort_unique(pool_.queries.unknown);
@@ -182,19 +236,11 @@ std::size_t SearchState::add_alternative(std::size_t sum,
                          .n_terms = s_.terms.size(),
                          .n_alternatives = s_.alternatives.size(),
                          .n_charges = s_.sum_charges.size()};
-  // the additions of an inner sum must be charged by what is formed of it
-  SEQUANT_ENFORCE(owner == Alternative::npos || all_sums_charged(opts_));
-  // the charge of the sum, which gets another summand
-  if (owner != Alternative::npos)
-    for (const auto& [c, k] : s_.terms[owner].in_charges)
-      if (k == Alternative::npos && s_.sum_charges[c].node == sum) {
-        added.charge = c;
-        added.n_summands = s_.sum_charges[c].tensor.size();
-        added.n_tensors = s_.sum_charges[c].n_tensors;
-      }
+  added.charge = s_.charge_of_node.at(sum);
+  added.n_summands = s_.sum_charges[added.charge].plain.size();
   const std::size_t id = attach_alternative(
       s_, opts_, sum, std::move(alternative), externals, owner);
-  if (added.charge != Alternative::npos) extend_charge(added.charge, id);
+  extend_charge(added.charge, id);
   price_sum_factors(s_, opts_, added.n_nodes);
   if (logging()) log_.push_back(added);
   for (std::size_t ti = added.n_terms; ti < s_.terms.size(); ++ti)
@@ -207,16 +253,16 @@ std::size_t SearchState::add_alternative(std::size_t sum,
 
 void SearchState::extend_charge(std::size_t c, std::size_t id) {
   SumCharge& charge = s_.sum_charges[c];
-  const std::size_t k = charge.tensor.size();
+  const std::size_t k = charge.plain.size();
   const std::size_t ti = s_.alternatives[id].replacement;
-  // the replacement of an alternative is a tensor of its own
-  charge.tensor.push_back(charge.n_tensors++);
+  // a replacement is a contraction
+  charge.plain.push_back(0);
   Term& t = s_.terms[ti];
+  t.site = c;
   for (const auto* ids : {&t.needs, &t.unless})
     for (std::size_t a : *ids) s_.alternatives[a].charges.emplace_back(c, k);
   t.in_charges.emplace_back(c, k);
   charged_[c].formed.push_back(0);
-  charged_[c].uses.push_back(0);
 }
 
 void SearchState::remove_alternative(const AlternativeAdded& added) {
@@ -251,13 +297,10 @@ void SearchState::remove_alternative(const AlternativeAdded& added) {
   // what was added is not selected, hence costs nothing
   for (std::size_t c = added.n_charges; c < charged_.size(); ++c)
     SEQUANT_ASSERT(!charged_[c].cost);
-  if (added.charge != Alternative::npos) {
-    SumCharge& charge = s_.sum_charges[added.charge];
-    charge.tensor.resize(added.n_summands);
-    charge.n_tensors = added.n_tensors;
-    charged_[added.charge].formed.resize(added.n_summands);
-    charged_[added.charge].uses.resize(added.n_tensors);
-  }
+  s_.sum_charges[added.charge].plain.resize(added.n_summands);
+  charged_[added.charge].formed.resize(added.n_summands);
+  for (std::size_t n = added.n_nodes; n < s_.nodes.size(); ++n)
+    s_.charge_of_node.erase(n);
   // what was added is at the end
   auto& children = s_.nodes[added.sum].children;
   while (!children.empty() && children.back() >= added.n_nodes)
@@ -281,7 +324,16 @@ void SearchState::mark_changed(std::size_t ti) {
 void SearchState::log_ownership(const Term& t) {
   mark_changed(index_of(t));
   if (!logging()) return;
-  log_.push_back(OwnershipChange{index_of(t), t.owned, t.owned_cost});
+  log_.push_back(
+      OwnershipChange{index_of(t), t.owned, t.owned_cost, t.owned_children});
+}
+
+void SearchState::use(Key value, std::size_t sum, bool add) {
+  if (sum == Alternative::npos)
+    uses_.operand(value, add);
+  else
+    uses_.summand(value, s_.sum_charges[sum], sum, add);
+  if (logging()) log_.push_back(UseChange{value, sum, add});
 }
 
 void SearchState::log_term(std::size_t ti) {
@@ -298,10 +350,18 @@ void SearchState::pay(const Term& t) {
     Usage& u = usage_[t.owned[k]];
     if (u.count++ == 0) {
       u.cost = t.owned_cost[k];
+      u.children = t.owned_children[k];
       total_ += u.cost;
       require_representable(total_);
       if (share_) pool_.available.insert(t.owned[k]);
+      for (const Key child : u.children)
+        if (child != no_value) use(child, Alternative::npos, true);
     }
+  }
+  // the value of the term itself is the first one it owns
+  if (!t.owned.empty()) {
+    SEQUANT_ASSERT(t.site != Alternative::npos);
+    use(t.owned.front(), t.site, true);
   }
 }
 
@@ -309,9 +369,18 @@ void SearchState::claim(Term& t) {
   log_ownership(t);
   t.owned.clear();
   t.owned_cost.clear();
+  t.owned_children.clear();
   for (std::size_t i : charged(t)) {
     t.owned.push_back(own_key(t, t.nodes[i].sid));
     t.owned_cost.push_back(t.nodes[i].cost);
+    std::array<Key, 2> children{no_value, no_value};
+    std::size_t n = 0;
+    for (std::size_t j = i + 1; j < t.nodes.size(); ++j)
+      if (t.nodes[j].parent == static_cast<int>(i)) {
+        SEQUANT_ASSERT(n < children.size());
+        children[n++] = own_key(t, t.nodes[j].sid);
+      }
+    t.owned_children.push_back(children);
   }
   pay(t);
 }
@@ -319,12 +388,16 @@ void SearchState::claim(Term& t) {
 std::vector<Key> SearchState::release(Term& t) {
   log_ownership(t);
   std::vector<Key> dropped;
+  if (!t.owned.empty()) use(t.owned.front(), t.site, false);
   for (const Key& k : t.owned) {
     log_usage(k);
     auto it = usage_.find(k);
     SEQUANT_ASSERT(it != usage_.end() && it->second.count > 0);
     if (--it->second.count == 0) {
       total_ -= it->second.cost;
+      const std::array<Key, 2> children = it->second.children;
+      for (const Key child : children)
+        if (child != no_value) use(child, Alternative::npos, false);
       usage_.erase(it);
       pool_.available.erase(k);
       dropped.push_back(k);
@@ -332,14 +405,17 @@ std::vector<Key> SearchState::release(Term& t) {
   }
   t.owned.clear();
   t.owned_cost.clear();
+  t.owned_children.clear();
   return dropped;
 }
 
 void SearchState::set_owned(Term& t, std::vector<Key> keys,
-                            std::vector<cost_t> costs) {
+                            std::vector<cost_t> costs,
+                            std::vector<std::array<Key, 2>> children) {
   release(t);
   t.owned = std::move(keys);
   t.owned_cost = std::move(costs);
+  t.owned_children = std::move(children);
   pay(t);
 }
 
@@ -433,6 +509,14 @@ void SearchState::rollback(const Checkpoint& start) {
       Term& t = state.s_.terms[c.term];
       t.owned = std::move(c.owned);
       t.owned_cost = std::move(c.owned_cost);
+      t.owned_children = std::move(c.owned_children);
+    }
+    void operator()(UseChange& c) const {
+      if (c.sum == Alternative::npos)
+        state.uses_.operand(c.value, !c.add);
+      else
+        state.uses_.summand(c.value, state.s_.sum_charges[c.sum], c.sum,
+                            !c.add);
     }
     void operator()(TermChange& c) const {
       state.mark_changed(c.term);
@@ -545,7 +629,7 @@ void SearchState::repair_sum(const SumSite& site, const IndexSet& added) {
 }
 
 std::size_t SearchState::factor_moves(bool all) {
-  if (!allow_factor_moves_ || !all_sums_charged(opts_)) return 0;
+  if (!allow_factor_moves_ || !allows_factor_moves(opts_)) return 0;
   std::size_t kept = 0;
   for (std::size_t r = 0; r < s_.roots.size(); ++r)
     kept += factor_moves(s_.roots[r], s_.root_externals[r],
@@ -856,7 +940,7 @@ std::vector<SearchState::SumSite> SearchState::sum_sites(bool inactive) const {
 
 std::optional<Discovery> SearchState::discover(std::mt19937_64& rng,
                                                double bias) {
-  if (!all_sums_charged(opts_)) return std::nullopt;
+  if (!allows_factor_moves(opts_)) return std::nullopt;
   std::vector<SumSite> sites = sum_sites();
   std::ranges::shuffle(sites, rng);
   // looking at a sum is costly, hence only a few of them per call
@@ -936,17 +1020,25 @@ void SearchState::report_single_term() {
   SEQUANT_ASSERT(pool_.available.empty());
   cost_t each = 0, distinct = 0;
   std::unordered_set<Key> seen;
+  Uses uses;
   for (Term& t : s_.terms) {
     if (!t.flat) continue;
     optimize_term(t);
-    for (const auto& n : t.nodes) {
+    for (std::size_t i = 0; i < t.nodes.size(); ++i) {
+      const auto& n = t.nodes[i];
       each += n.cost;
-      if (seen.insert(n.sid).second) distinct += n.cost;
+      if (!seen.insert(n.sid).second) continue;
+      distinct += n.cost;
+      for (std::size_t j = i + 1; j < t.nodes.size(); ++j)
+        if (t.nodes[j].parent == static_cast<int>(i))
+          uses.operand(t.nodes[j].sid, true);
     }
+    if (!t.nodes.empty())
+      uses.summand(t.nodes.front().sid, s_.sum_charges[t.site], t.site, true);
   }
   const auto chosen = [this](std::size_t a) { return selected(a); };
-  each += charge_sums(s_, chosen, false, cost_.roofline);
-  distinct += charge_sums(s_, chosen, true, cost_.roofline);
+  each += charge_sums(s_, chosen, false);
+  distinct += charge_sums(s_, chosen, true) + uses.total();
   require_representable(each);
   report_.cost_single_term = each.convert_to<sequant::intmax_t>();
   report_.cost_single_term_cse = distinct.convert_to<sequant::intmax_t>();
@@ -1008,6 +1100,7 @@ void SearchState::reclaim() {
   // the caller may have changed any term
   best_terms_.clear();
   usage_.clear();
+  uses_.clear();
   users_.clear();
   pool_.available.clear();
   total_ = 0;
@@ -1015,6 +1108,7 @@ void SearchState::reclaim() {
     Term& t = s_.terms[ti];
     t.owned.clear();
     t.owned_cost.clear();
+    t.owned_children.clear();
     if (!t.flat) continue;
     index_term(ti);
     claim(t);
@@ -1030,10 +1124,8 @@ void SearchState::update_sums() {
 }
 
 void SearchState::init_sum(std::size_t c) {
-  const SumCharge& charge = s_.sum_charges[c];
-  charged_[c].formed.assign(charge.tensor.size(), 0);
-  charged_[c].uses.assign(charge.n_tensors, 0);
-  for (std::size_t k = 0; k < charge.tensor.size(); ++k) form(c, k);
+  charged_[c].formed.assign(s_.sum_charges[c].plain.size(), 0);
+  for (std::size_t k = 0; k < charged_[c].formed.size(); ++k) form(c, k);
   price(c);
 }
 
@@ -1054,24 +1146,19 @@ void SearchState::form(std::size_t c, std::size_t k) {
       is_formed(s_, charge, k, [this](std::size_t a) { return selected(a); });
   if (formed == static_cast<bool>(state.formed[k])) return;
   state.formed[k] = formed;
-  std::size_t& uses = state.uses[charge.tensor[k]];
-  if (formed) {
-    ++state.n_formed;
-    if (uses++ == 0) ++state.n_distinct;
-  } else {
-    --state.n_formed;
-    if (--uses == 0) --state.n_distinct;
-  }
+  const std::size_t step = formed ? 1 : static_cast<std::size_t>(-1);
+  state.n_formed += step;
+  if (charge.plain[k]) state.n_plain += step;
 }
 
 void SearchState::price(std::size_t c) {
   const SumCharge& charge = s_.sum_charges[c];
   Charged& state = charged_[c];
   std::optional<cost_t> cost;
-  if (is_live(s_.terms[charge.term],
-              [this](std::size_t a) { return selected(a); }))
-    cost =
-        charge_cost(charge, state.n_formed, state.n_distinct, cost_.roofline);
+  if (charge.is_root() || is_live(s_.terms[charge.term], [this](std::size_t a) {
+        return selected(a);
+      }))
+    cost = charge_cost(charge, state.n_formed, state.n_plain);
   if (cost == state.cost) return;
   if (share_) {
     // equal sums are formed once, in the cheapest way
@@ -1119,6 +1206,7 @@ void SearchState::restore_best() {
     best.needs = std::move(t.needs);
     best.unless = std::move(t.unless);
     best.in_charges = std::move(t.in_charges);
+    best.site = t.site;
     t = std::move(best);
   }
   best_terms_.clear();

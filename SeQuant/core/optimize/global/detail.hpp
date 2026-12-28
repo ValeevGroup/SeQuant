@@ -8,7 +8,9 @@
 #include <SeQuant/core/utility/macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -63,13 +65,11 @@ struct Term {
   std::vector<std::size_t> needs, unless;
   /// The factorization input of an inactive term
   ExprPtr flat_saved;
-  /// The sum factors of the term (in the order of sub_labels) and what it costs
-  /// to form each of them (key, cost)
+  /// The sum factors of the term (in the order of sub_labels)
   std::vector<ExprPtr> sub_exprs;
   /// Each sum factor is this times what its placeholder stands for, which
   /// equal sums up to a factor share. The factors are part of the prefactor
   std::vector<Constant::scalar_type> sub_scales;
-  std::vector<std::pair<Key, cost_t>> sum_costs;
   /// The current factorization (or the term with placeholders)
   ExprPtr result;
   /// Labels of the placeholders in result, in the order of Node::children
@@ -86,6 +86,11 @@ struct Term {
   /// The nodes this term pays for, i.e. computes (and their costs)
   std::vector<Key> owned;
   std::vector<cost_t> owned_cost;
+  /// What each of them is computed from, see Uses
+  std::vector<std::array<Key, 2>> owned_children;
+  /// The entry of Structure::sum_charges of the sum that the term is a summand
+  /// of
+  std::size_t site = static_cast<std::size_t>(-1);
   /// Canonical subnetworks of the factors of this term that occur in at least
   /// two terms (sorted)
   std::vector<std::size_t> nets;
@@ -116,23 +121,54 @@ struct Alternative {
   static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 };
 
-/// A sum factor whose cost is not among the nodes of its term: which of its
-/// summands are formed depends on the selected alternatives, or the term has
-/// no factorization to carry the cost
+/// A sum: a sum factor of a term, or a root. What it costs is that of the
+/// additions of those of its summands that are no contractions, one for each:
+/// a contraction accumulates into the sum as it goes, unless its value is used
+/// more than once, which Uses accounts for
 struct SumCharge {
-  /// The term that has the factor and the node of the sum
-  std::size_t term = 0, node = 0;
+  /// The term that has the factor, or \c npos for a root, and the node of the
+  /// sum (of the single summand, for a root that is no sum)
+  std::size_t term = static_cast<std::size_t>(-1), node = 0;
   /// Equal sums have equal keys
   Key key = 0;
-  /// The summands of the input (those of alternatives are not among them)
-  std::vector<ExprPtr> summands;
-  /// Per summand (child of the node) a number of the tensor it is up to the
-  /// order of its slots, see sum_cost(), and how many such numbers there are
-  std::vector<std::size_t> tensor = {};
-  std::size_t n_tensors = 0;
-  /// The number of elements of the sum, and its weight if volatile
-  cost_t size = 0;
-  std::optional<double> volatile_weight;
+  /// Per summand (child of the node) whether it is no contraction
+  std::vector<char> plain = {};
+  /// What adding one tensor to the sum costs, weighted if the sum is volatile
+  cost_t addition = 0;
+  bool is_root() const { return term == static_cast<std::size_t>(-1); }
+};
+
+/// What adding the values that are used more than once to their sums costs.
+/// A value that is used once, as a summand, is accumulated into its sum and
+/// costs no addition. One that is used more often is stored, and then added to
+/// every sum that has it as summand; being a factor of a product costs none.
+/// Equal sums are formed once: a value counts as often as the occurrence of a
+/// sum that has it most often.
+class Uses {
+ public:
+  void clear();
+  const cost_t& total() const { return total_; }
+  /// One more (\p add) or one less value is computed from \p value
+  void operand(Key value, bool add);
+  /// \p value is one more (\p add) or one less summand of the sum \p sum,
+  /// which is entry \p occurrence of Structure::sum_charges
+  void summand(Key value, const SumCharge& sum, std::size_t occurrence,
+               bool add);
+
+ private:
+  struct Of {
+    std::uint32_t operands = 0, summands = 0;
+    /// of all its uses as summand
+    cost_t additions = 0;
+  };
+  void change(Key value, int operands, int summands, const cost_t& addition);
+
+  std::unordered_map<Key, Of> of_;
+  /// (value, sum) -> how often each occurrence of an inner sum has it
+  std::map<std::pair<Key, Key>,
+           std::vector<std::pair<std::size_t, std::uint32_t>>>
+      occurrences_;
+  cost_t total_ = 0;
 };
 
 /// What a sum is equal to another by: its form (see SumValue), or, if it has
@@ -177,6 +213,8 @@ struct Structure {
   std::vector<Term> terms;
   std::vector<Alternative> alternatives;
   std::vector<SumCharge> sum_charges;
+  /// The node of a sum -> its entry of sum_charges
+  std::unordered_map<std::size_t, std::size_t> charge_of_node;
 };
 
 /// Whether \p t is part of the result if \p selected tells which alternatives
@@ -238,10 +276,8 @@ std::vector<SumAlternative> factor_proposals(
     const IndexSet& externals, const ExprPtr& symmetrizer = {},
     std::size_t* n_factored = nullptr, const IndexSet& reserved = {});
 
-/// Whether the additions of every sum factor are charged by which of its
-/// summands are formed (SumCharge), as needed for sums to get more summands
-/// after they have been priced
-bool all_sums_charged(const OptimizeOptions& opts);
+/// Whether sums can be given further summands while the search runs
+bool allows_factor_moves(const OptimizeOptions& opts);
 
 /// An alternative that a search has found but not added yet
 struct Discovery {
@@ -260,8 +296,9 @@ bool collect_tensor_indices(const ExprPtr& e, IndexSet& into);
 ExprPtr without_clashes(const ExprPtr& expr, const IndexSet& externals,
                         const IndexSet& reserved);
 
-/// Sets the cost of forming every sum factor of the terms of the nodes from
-/// \p first_node on. Those before must have been priced already
+/// Records in Structure::sum_charges every sum factor of the terms of the nodes
+/// from \p first_node on, and with \p first_node 0 every root too. Those
+/// before must have been recorded already
 void price_sum_factors(Structure& s, const OptimizeOptions& opts,
                        std::size_t first_node = 0);
 
@@ -274,27 +311,33 @@ std::size_t attach_alternative(Structure& s, const OptimizeOptions& opts,
                                const IndexSet& externals,
                                std::size_t owner = Alternative::npos);
 
+/// The node of summand \p k of the sum of \p charge
+inline std::size_t summand_node(const Structure& s, const SumCharge& charge,
+                                std::size_t k) {
+  const Node& node = s.nodes[charge.node];
+  return node.kind == Node::Kind::Sum ? node.children[k] : charge.node;
+}
+
 /// Whether summand \p k of the sum of \p charge is formed if \p selected tells
 /// which alternatives are
 inline bool is_formed(const Structure& s, const SumCharge& charge,
                       std::size_t k,
                       const std::function<bool(std::size_t)>& selected) {
-  const Node& child = s.nodes[s.nodes[charge.node].children[k]];
+  const Node& child = s.nodes[summand_node(s, charge, k)];
   return child.kind != Node::Kind::Term ||
          is_live(s.terms[child.term], selected);
 }
 
-/// What forming a sum of \p summands of \p charge, of \p tensors distinct
-/// ones, costs; nothing if that is not a sum
+/// What forming a sum of \p summands of \p charge, \p plain of which are no
+/// contractions, costs; nothing if it is not formed
 std::optional<cost_t> charge_cost(const SumCharge& charge, std::size_t summands,
-                                  std::size_t tensors,
-                                  const RooflineParams& roofline);
+                                  std::size_t plain);
 
-/// What forming the sums of Structure::sum_charges costs if \p selected tells
-/// which alternatives are. With \p share equal sums are formed once
+/// What the sums of Structure::sum_charges cost if \p selected tells which
+/// alternatives are. With \p share equal sums are formed once
 cost_t charge_sums(const Structure& s,
-                   const std::function<bool(std::size_t)>& selected, bool share,
-                   const RooflineParams& roofline);
+                   const std::function<bool(std::size_t)>& selected,
+                   bool share);
 
 /// Rebuilds the expression of node \p n from the (optimized) terms. Where sums
 /// are substituted for the placeholders that stand for them, their dummy
@@ -356,7 +399,7 @@ class SearchState {
   const OptimizeOptions& options() const { return opts_; }
   const RooflineParams& roofline() const { return cost_.roofline; }
   bool share() const { return share_; }
-  cost_t total() const { return total_ + sums_; }
+  cost_t total() const { return total_ + sums_ + uses_.total(); }
   /// The part of total() that no term pays for, see SumCharge
   const cost_t& sums() const { return sums_; }
   /// Subnetwork -> the (at least two) terms that have it
@@ -389,7 +432,8 @@ class SearchState {
   /// Takes back what \p t pays for. \returns the keys no one computes anymore
   std::vector<Key> release(Term& t);
   /// Makes \p t pay for exactly the given nodes
-  void set_owned(Term& t, std::vector<Key> keys, std::vector<cost_t> costs);
+  void set_owned(Term& t, std::vector<Key> keys, std::vector<cost_t> costs,
+                 std::vector<std::array<Key, 2>> children);
   /// \returns the elements of \p keys that no term computes
   std::vector<Key> unavailable(const std::vector<Key>& keys) const;
   /// Terms that relied on a node that no one computes anymore pay for it now;
@@ -522,6 +566,7 @@ class SearchState {
   struct Usage {
     std::size_t count = 0;
     cost_t cost = 0;
+    std::array<Key, 2> children{};
   };
   // What is logged of a change: the state before it
   struct UsageChange {
@@ -532,6 +577,14 @@ class SearchState {
     std::size_t term;
     std::vector<Key> owned;
     std::vector<cost_t> owned_cost;
+    std::vector<std::array<Key, 2>> owned_children;
+  };
+  /// A change of uses_, which its inverse undoes
+  struct UseChange {
+    Key value;
+    /// the entry of the sum charges, or Alternative::npos for a use as operand
+    std::size_t sum;
+    bool add;
   };
   struct TermChange {
     std::size_t term;
@@ -550,8 +603,8 @@ class SearchState {
     /// its former numbers of summands and of tensors
     std::size_t charge = Alternative::npos, n_summands = 0, n_tensors = 0;
   };
-  using Change = std::variant<UsageChange, OwnershipChange, TermChange,
-                              SumsChange, AlternativeAdded>;
+  using Change = std::variant<UsageChange, OwnershipChange, UseChange,
+                              TermChange, SumsChange, AlternativeAdded>;
 
   bool logging() const { return n_checkpoints_ > 0; }
   /// Logs the term before it is replaced or re-factorized
@@ -578,6 +631,9 @@ class SearchState {
   void log_ownership(const Term& t);
   /// Adds what \p t owns to the usage
   void pay(const Term& t);
+  /// Records one more (\p add) or one less use of \p value, as operand or as
+  /// summand of the sum of entry \p sum of the sum charges
+  void use(Key value, std::size_t sum, bool add);
   void index_term(std::size_t ti);
   void unindex_term(std::size_t ti);
 
@@ -594,12 +650,13 @@ class SearchState {
   std::unordered_map<Key, Usage> usage_;
   cost_t total_ = 0;
   cost_t sums_ = 0;
+  Uses uses_;
   /// Which summands of a SumCharge entry are formed and what that costs, kept
   /// such that a move only pays for the summands it changes
   struct Charged {
     std::vector<char> formed;
-    std::vector<std::size_t> uses;  // per tensor, see SumCharge::tensor
-    std::size_t n_formed = 0, n_distinct = 0;
+    /// the summands formed, and those of them that are no contractions
+    std::size_t n_formed = 0, n_plain = 0;
     std::optional<cost_t> cost;
   };
   /// Records whether summand \p k of entry \p c is formed

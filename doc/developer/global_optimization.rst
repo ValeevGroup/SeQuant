@@ -44,8 +44,8 @@ Data structures
   A product of tensors, scalars and placeholders. ``flat`` is the product that is (re-)factorized (null for terms that are left untouched, and
   for inactive terms, whose input is kept in ``flat_saved``); ``result`` the current factorization (or the term with placeholders); ``nodes``
   the cost-bearing nodes of that factorization in pre-order (parents before children, root has parent -1) as returned by the cost model;
-  ``owned``/``owned_cost`` the nodes this term pays for; ``nets`` the canonical subnetworks of its factors that occur in at least two terms;
-  ``sub_labels``/``sub_exprs``/``sub_placeholders``/``sum_costs`` the sum factors (see below); ``active``
+  ``owned``/``owned_cost``/``owned_children`` the nodes this term pays for and what they are computed from; ``site`` the sum it is a summand of; ``nets`` the canonical subnetworks of its factors that occur in at least two terms;
+  ``sub_labels``/``sub_exprs``/``sub_placeholders`` the sum factors (see below); ``active``
   whether the term is part of the result, which it is exactly if all alternatives in ``needs`` are selected and none in ``unless`` is;
   ``externals`` the indices the term keeps, if they are declared (see below).
 
@@ -116,9 +116,8 @@ the options) on the product ``Term::flat`` with a ``SubnetPool`` (``pool``):
   blocks of a term are found.
 * ``pool.used`` receives the nodes of the chosen tree with their *true*, unshared cost; this becomes ``Term::nodes``.
 
-The cost of forming the sum factors of the term (see below) is appended as extra nodes with a key derived from the canonical sum, so that a sum
-that occurs in several terms is paid for once. For products of two tensors the pool is consulted as well (otherwise their single contraction
-could not be shared or counted); without a pool they are left alone.
+For products of two tensors the pool is consulted as well (otherwise their single contraction could not be shared or
+counted); without a pool they are left alone.
 
 A term is optimized many times, so the tables of the DP (the open indices and footprints of the subsets and their canonical subnetworks) are kept in
 ``Term::dp_context`` (``pool.context``). They depend on the term only. What depends on the state of the search (the forced blocks, ``seen_nets``
@@ -134,6 +133,21 @@ Cost accounting
 * ``share_subexpressions = false`` replaces every key by one private to the term (``own_key``), so nothing is ever available to another term.
 * ``repair(worklist, exclude)``: terms that used a key that is no longer available (``users``: key -> terms with a node with that key) are
   released and re-claimed, i.e. they pay for it now. This can drop keys they had owned for others, so it proceeds as a worklist until nothing changes.
+
+Additions
+~~~~~~~~~
+
+The total is meant to equal what the exported code costs with every intermediate computed once (``factorized_cost``, which
+prices ``factorize()``), so additions follow from how often values are used, which is a property of the whole state:
+
+* ``Structure::sum_charges`` has one ``SumCharge`` per sum, roots included: it charges one addition for every formed
+  summand that is no contraction. Equal sum factors are formed once.
+* ``Uses`` counts, per value, its uses as operand of another computed value and as summand of a sum. A value with one use
+  costs no addition; with more, it costs one per use as summand. Of equal sums, the occurrence that has the value most
+  often counts.
+
+``claim`` and ``release`` update both counts in constant time per node, and every change is logged for rollback. The genetic
+algorithm's ``Tally`` uses the same class, so its costs equal those of the search state.
 
 Stage 1
 -------
@@ -218,19 +232,17 @@ group that is rejected is therefore applied once more, its sums are factored aga
 proposes for whole sums, it is restricted to groups whose sums have few summands, unless an annealing sweep gets past that, which it does the more rarely the larger they are (its time and memory would grow quadratically
 otherwise).
 
-An inner sum can get alternatives after it has been priced, so with factor moves all their additions are charged by what is formed of them
-(``SumCharge``). The new terms inherit from the term with the sum which alternatives they need and which take them out.
+The new terms inherit from the term with the sum which alternatives they need and which take them out.
 
 *Alternatives*: the collector adds the replacement of every alternative as an extra summand child of the sum. The terms of the replacement, including
 those of the sums inside it, need the alternative and start inactive (``flat_saved`` set, ``flat`` null); the terms of the replaced summands are
 taken out by it. These two conditions are all that nesting and overlap take: an alternative inside another one only has an effect while the outer
 one is selected, and selecting one gives up those in conflict. Fusion is
-one source of alternatives, ``GlobalOptimizationOptions::rewrite_sum`` the other; with either, a replacement can consist of just one tensor and a sum. The sum factor of a replacement is a placeholder like any other nested sum; its formation cost is charged per element, summand and distinct
-tensor as described in the user guide, appended to the term's nodes under the key of its label.
+one source of alternatives, ``GlobalOptimizationOptions::rewrite_sum`` the other; with either, a replacement can consist of just one tensor and a sum. The sum factor of a replacement is a placeholder like any other nested sum.
 
-A sum whose summands depend on alternatives cannot be a fixed node: which summands are formed changes with the selection, and a single one is not
-formed as a sum at all. Its cost (``Structure::sum_charges``, also used for terms that have nothing to re-factorize and hence no nodes) is added
-to the total from the current selection (``charge_sums``), in ``SearchState`` as well as for every genome of the genetic algorithm.
+Which summands of a sum are formed changes with the selection, and a single one of a sum factor is not formed as a sum at
+all. What a sum costs (``charge_sums``) is hence determined from the current selection, in ``SearchState`` as well as for
+every genome of the genetic algorithm.
 
 *Alternative move*: the alternative is selected (giving up the selected ones in conflict) or given up; the affected terms that are no longer
 active are released, those that become active are optimized and claimed. Terms that relied on released nodes are repaired. The move is kept only
