@@ -27,7 +27,7 @@ them from its function like any other index (see `Differentiation by a tensor`_)
 ``differentiate(differentiate(E, {x}), {y})`` is ``differentiate(E, {x, y})`` only where it reads each index of ``x`` as
 free. Where a term of ``differentiate(E, {x})`` holds an index of ``x`` in two or more slots and nothing else makes it
 free, as the derivative of a Hadamard product does (see `Powers and definitions`_), the separate call reads it as summed
-and gives another result. A differentiation variable is a scalar :class:`sequant::Variable` or a single
+and gives another result, unless it is told the free indices (see `Stating the free indices`_). A differentiation variable is a scalar :class:`sequant::Variable` or a single
 :class:`sequant::Tensor`, but neither a symmetrizer (``Â``, ``Ŝ``) nor a Kronecker delta; a product or a sum is not one.
 The tensors of ``E``, each a factor of a term or the base of a :class:`sequant::TensorPower` there, are its *leaves*:
 the factors that ``differentiate`` compares with a differentiation variable that is a tensor.
@@ -58,8 +58,8 @@ A tensor and its adjoint are treated the same way where the adjoint holds other 
 Differentiation by a tensor
 -----------------------------
 
-``differentiate`` is given no list of the free indices of ``E``: it reads from each term (a product of factors) which of
-its indices are summed. An index of the term is *external* if, not counting the symmetrizers ``Â`` and ``Ŝ``, it stands
+Unless it is told the free indices of ``E`` (see `Stating the free indices`_), ``differentiate`` reads from each term (a
+product of factors) which of its indices are summed. An index of the term is *external* if, not counting the symmetrizers ``Â`` and ``Ŝ``, it stands
 in a single slot of the term's factors or appears only as a protoindex. However many slots hold it, so is an index of
 ``Â`` or ``Ŝ``, in ``differentiate(E, {x_1, ..., x_n})`` an index of an earlier differentiation variable (see
 `The two functions`_), and a protoindex of an external index. Every other index stands in two or more slots and is
@@ -343,7 +343,26 @@ indices of a differentiation variable stay external in the derivatives by the la
 `The two functions`_), so a derivative of a Hadamard product can be differentiated again in the same call. A free index
 of ``E`` itself must be external by the rule of `Differentiation by a tensor`_, such as an index of ``Â`` or ``Ŝ``:
 those are the external indices of a residual, however many other slots hold them. A free index in two slots or more,
-such as an open hyperindex, is otherwise read as summed.
+such as an open hyperindex, is otherwise read as summed, unless ``differentiate`` is told that it is free.
+
+Stating the free indices
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Two overloads take the free indices of ``E`` from the caller. ``differentiate(R, {x_1, ..., x_n})`` takes a
+:class:`sequant::ResultExpr` ``R``: the function is its expression and the free indices are those of its result, and
+no other, so a term with an index in a single slot that the result lacks is rejected.
+``differentiate(E, {x_1, ..., x_n}, definitions, free_indices)`` takes a set of indices that are free wherever they stand
+and reads the others from each term as above. An index stated to be free is external in however many slots it stands,
+and stays so in the derivatives, so its Kronecker deltas are kept. This is how to differentiate an elementwise product
+with free indices, a factorized intermediate with an open hyperindex, or an earlier derivative: with ``F`` the free
+indices of ``E`` and ``Fx`` those and the indices of ``x``, ``differentiate(differentiate(E, {x}, {}, F), {y}, {}, Fx)``
+is ``differentiate(E, {x, y}, {}, F)``.
+
+.. literalinclude:: /examples/user/differentiation.cpp
+   :language: cpp
+   :start-after: start-snippet-13
+   :end-before: end-snippet-13
+   :dedent: 4
 
 A leaf may also depend on the differentiation variable through a definition:
 ``differentiate(E, {x_1, ..., x_n}, definitions)`` takes a list of :class:`sequant::ResultExpr`, each a head tensor and

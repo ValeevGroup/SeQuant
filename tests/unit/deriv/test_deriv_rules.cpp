@@ -1099,6 +1099,89 @@ TEST_CASE("deriv/rules/hadamard", "[deriv][rules]") {
                {});
   sequant::deriv::test::check_rule(differentiate(g, {r}), l,
                                    T(L"D{i_3;a_3}:N-N-N"));
+  // told that the indices of R{a_2;i_2} are free, the separate call gives the
+  // result of the one call
+  REQUIRE_THAT(differentiate(differentiate(g, {r}), {l}, {},
+                             {Index(L"a_2"), Index(L"i_2")}),
+               EquivalentTo(one_call));
+
+  SECTION("the free indices of the function are given") {
+    // an amplitude, t = g ⊙ D⁻¹: its indices stand in two slots, and are
+    // read as summed
+    const auto t = T(L"g{a_1;i_1}:N-N-N") * pow(T(L"D{a_1;i_1}:N-N-N"), -1);
+    const auto x = T(L"g{a_2;i_2}:N-N-N");
+    REQUIRE_THAT(differentiate(t, {x}),
+                 EquivalentTo(pow(T(L"D{a_2;i_2}:N-N-N"), -1)));
+    // as free indices they are kept, with Kronecker deltas
+    const auto expected = pow(T(L"D{a_1;i_1}:N-N-N"), -1) *
+                          T(L"δ{a_1;a_2}:N-S-S δ{i_2;i_1}:N-S-S");
+    REQUIRE_THAT(differentiate(t, {x}, {}, {Index(L"a_1"), Index(L"i_1")}),
+                 EquivalentTo(expected));
+    // a ResultExpr names them
+    const ResultExpr named(
+        Tensor(L"t", bra{L"a_1"}, ket{L"i_1"}, Symmetry::Nonsymm), t);
+    REQUIRE_THAT(differentiate(named, {x}), EquivalentTo(expected));
+    // also in the later derivatives of one call
+    const auto y = T(L"D{a_3;i_3}:N-N-N");
+    REQUIRE_THAT(
+        differentiate(named, {x, y}),
+        EquivalentTo(ex<Constant>(-1) * pow(T(L"D{a_1;i_1}:N-N-N"), -2) *
+                     T(L"δ{a_1;a_2}:N-S-S δ{i_2;i_1}:N-S-S "
+                       L"δ{a_1;a_3}:N-S-S δ{i_3;i_1}:N-S-S")));
+    REQUIRE_THAT(differentiate(differentiate(named, {x}), {y}, {},
+                               {Index(L"a_1"), Index(L"i_1"), Index(L"a_2"),
+                                Index(L"i_2")}),
+                 EquivalentTo(differentiate(named, {x, y})));
+    // the two orders of the mixed partials are one array over the six free
+    // labels
+    require_same(differentiate(named, {x, y}), differentiate(named, {y, x}),
+                 {Index(L"a_1"), Index(L"i_1"), Index(L"a_2"), Index(L"i_2"),
+                  Index(L"a_3"), Index(L"i_3")},
+                 {});
+    // a sum with a term that holds them in one slot each: the separate calls
+    // are the one call where each is given the free indices
+    const auto sum = T(L"f{a_1;i_1}:N-N-N") + t;
+    const container::set<Index> F{Index(L"a_1"), Index(L"i_1")};
+    const container::set<Index> Fx{Index(L"a_1"), Index(L"i_1"), Index(L"a_2"),
+                                   Index(L"i_2")};
+    REQUIRE_THAT(differentiate(differentiate(sum, {x}, {}, F), {y}, {}, Fx),
+                 EquivalentTo(differentiate(sum, {x, y}, {}, F)));
+    REQUIRE_THAT(differentiate(sum, {x, y}, {}, F),
+                 EquivalentTo(differentiate(named, {x, y})));
+    // no differentiation variable: the expression as it is, unchecked
+    REQUIRE_THAT(
+        differentiate(ResultExpr(Variable(L"E"), T(L"r{a_1;i_1}:N-N-N")), {}),
+        EquivalentTo(L"r{a_1;i_1}:N-N-N"));
+    // an open hyperindex in three slots
+    const auto thc =
+        T(L"X{i_1;;a_5}:N-N-N Y{a_1;;a_5}:N-N-N t{a_1;i_1}:N-N-N "
+          L"Z{;;a_5}:N-N-N");
+    const auto z = T(L"Z{;;a_6}:N-N-N");
+    REQUIRE_THAT(differentiate(thc, {z}),
+                 EquivalentTo(L"X{i_1;;a_6}:N-N-N Y{a_1;;a_6}:N-N-N "
+                              L"t{a_1;i_1}:N-N-N"));
+    REQUIRE_THAT(
+        differentiate(ResultExpr(Tensor(L"I", bra{}, ket{}, aux{L"a_5"},
+                                        Symmetry::Nonsymm),
+                                 thc),
+                      {z}),
+        EquivalentTo(L"X{i_1;;a_5}:N-N-N Y{a_1;;a_5}:N-N-N t{a_1;i_1}:N-N-N "
+                     L"δ{a_5;a_6}:N-S-S"));
+    // a scalar result has no free index
+    REQUIRE_THAT(differentiate(ResultExpr(Variable(L"E"), g), {r}),
+                 EquivalentTo(differentiate(g, {r})));
+    REQUIRE_THROWS_WITH(
+        differentiate(ResultExpr(Variable(L"E"), T(L"r{a_1;i_1}:N-N-N")), {r}),
+        Catch::Matchers::ContainsSubstring(
+            "the function has a free index its result lacks"));
+    REQUIRE_THROWS_WITH(
+        differentiate(
+            ResultExpr(Tensor(L"t", bra{L"a_1"}, ket{}, Symmetry::Nonsymm),
+                       T(L"g{a_1;i_1}:N-N-N")),
+            {x}),
+        Catch::Matchers::ContainsSubstring(
+            "the function has a free index its result lacks"));
+  }
 }
 
 TEST_CASE("deriv/rules/open-shell", "[deriv][rules]") {

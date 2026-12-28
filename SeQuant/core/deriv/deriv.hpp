@@ -4,6 +4,10 @@
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expr_fwd.hpp>
 
+namespace sequant {
+class Index;
+}
+
 namespace sequant::deriv {
 
 /// @return the derivative of the explicit function @p E by each of the
@@ -124,7 +128,9 @@ namespace sequant::deriv {
 /// only where it reads each index of x as free; where a term of
 /// `differentiate(E, {x})` holds an index of x in two or more slots and the
 /// rule above does not make it free, as in the derivative of a Hadamard
-/// product, it reads the index as summed. The result is a flat sum of products
+/// product, it reads the index as summed. The overloads that are told the
+/// free indices of @p E read no index of those as summed. The result is a flat
+/// sum of products
 /// with its scalars combined and its summands that are equal as written, up to
 /// their scalar, merged; it is not canonicalized. With @p diff_vars empty, the
 /// result is @p E as it is. Symmetrizers are never expanded: those of @p E stay
@@ -160,6 +166,39 @@ namespace sequant::deriv {
 [[nodiscard]] ExprPtr differentiate(
     const ExprPtr& E, const container::svector<ExprPtr>& diff_vars,
     const container::svector<ResultExpr>& definitions);
+
+/// @return differentiate(E, diff_vars, definitions), with each of
+/// @p free_indices a free index of @p E wherever it stands
+///
+/// An index of @p free_indices is free in every term of @p E that holds it,
+/// in however many slots, and so are its protoindices; it stays free in the
+/// derivatives. The other indices are read from each term as
+/// differentiate(E, diff_vars) reads them. This is how to differentiate a
+/// function whose free indices stand in two or more slots, such as a Hadamard
+/// product, an open hyperindex or an earlier derivative: with `F` the free
+/// indices of @p E and `Fx` those and the indices of x,
+/// `differentiate(differentiate(E, {x}, {}, F), {y}, {}, Fx)` is
+/// `differentiate(E, {x, y}, {}, F)`.
+/// @throw Exception for what differentiate(E, diff_vars, definitions) rejects
+[[nodiscard]] ExprPtr differentiate(
+    const ExprPtr& E, const container::svector<ExprPtr>& diff_vars,
+    const container::svector<ResultExpr>& definitions,
+    const container::set<Index>& free_indices);
+
+/// @return the derivative of the expression of @p E , whose free indices are
+/// those of the result of @p E and their protoindices, and no other: as
+/// `differentiate(E.expression(), diff_vars, definitions, free_indices)` with
+/// those for `free_indices`
+/// @throw Exception for what that call rejects; for a @p E without an
+/// expression; and for a term of the expression with a free index the result
+/// of @p E lacks
+[[nodiscard]] ExprPtr differentiate(
+    const ResultExpr& E, const container::svector<ExprPtr>& diff_vars,
+    const container::svector<ResultExpr>& definitions);
+
+/// @return differentiate(E, diff_vars, {}): no definitions
+[[nodiscard]] ExprPtr differentiate(
+    const ResultExpr& E, const container::svector<ExprPtr>& diff_vars);
 
 /// @return @p E where every one of @p zero_vars is zero: the terms that hold
 /// one of them, in one of its equivalent forms or those of its adjoint, are

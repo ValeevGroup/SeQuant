@@ -1255,16 +1255,12 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
   return collected(result);
 }
 
-}  // namespace
-
-ExprPtr differentiate(const ExprPtr& E,
-                      const container::svector<ExprPtr>& diff_vars) {
-  return differentiate(E, diff_vars, Definitions{});
-}
-
-ExprPtr differentiate(const ExprPtr& E,
-                      const container::svector<ExprPtr>& diff_vars,
-                      const container::svector<ResultExpr>& definitions) {
+/// differentiate(E, diff_vars, definitions), with the indices @p known free in
+/// @p E wherever they stand
+ExprPtr differentiate_with(const ExprPtr& E,
+                           const container::svector<ExprPtr>& diff_vars,
+                           const Definitions& definitions,
+                           container::set<Index> known) {
   if (!E || std::ranges::any_of(diff_vars, [](const auto& x) { return !x; }))
     throw Exception("deriv::differentiate: null argument");
   if (diff_vars.empty()) return E->clone();
@@ -1274,7 +1270,6 @@ ExprPtr differentiate(const ExprPtr& E,
   auto result = E;
   // the free indices of E stay free in every derivative, also where a
   // derivative holds one in two slots or more
-  container::set<Index> known;
   if (diff_vars.size() > 1) {
     auto e = E->clone();
     expand(e);
@@ -1287,6 +1282,56 @@ ExprPtr differentiate(const ExprPtr& E,
     for (const auto& i : get_used_indices(x)) known.insert(i);
   }
   return result;
+}
+
+}  // namespace
+
+ExprPtr differentiate(const ExprPtr& E,
+                      const container::svector<ExprPtr>& diff_vars) {
+  return differentiate_with(E, diff_vars, Definitions{}, {});
+}
+
+ExprPtr differentiate(const ExprPtr& E,
+                      const container::svector<ExprPtr>& diff_vars,
+                      const container::svector<ResultExpr>& definitions) {
+  return differentiate_with(E, diff_vars, definitions, {});
+}
+
+ExprPtr differentiate(const ExprPtr& E,
+                      const container::svector<ExprPtr>& diff_vars,
+                      const container::svector<ResultExpr>& definitions,
+                      const container::set<Index>& free_indices) {
+  return differentiate_with(E, diff_vars, definitions, free_indices);
+}
+
+ExprPtr differentiate(const ResultExpr& E,
+                      const container::svector<ExprPtr>& diff_vars,
+                      const container::svector<ResultExpr>& definitions) {
+  const auto& expression = E.expression();
+  if (!expression) throw Exception("deriv::differentiate: null argument");
+  if (diff_vars.empty()) return expression->clone();
+  container::set<Index> free_indices;
+  for (const auto& side : {E.bra(), E.ket(), E.aux()})
+    for (const auto& i : side) {
+      free_indices.insert(i);
+      for (const auto& p : i.proto_indices()) free_indices.insert(p);
+    }
+  auto e = expression->clone();
+  expand(e);
+  if (e->is_cnumber())
+    for (const auto& term : terms_of(e))
+      for (const auto& i : externals_of(split(term).second, free_indices))
+        if (!free_indices.contains(i))
+          throw Exception(
+              "deriv::differentiate: the function has a free index its result "
+              "lacks");
+  return differentiate_with(expression, diff_vars, definitions,
+                            std::move(free_indices));
+}
+
+ExprPtr differentiate(const ResultExpr& E,
+                      const container::svector<ExprPtr>& diff_vars) {
+  return differentiate(E, diff_vars, Definitions{});
 }
 
 ExprPtr at_zero(const ExprPtr& E,

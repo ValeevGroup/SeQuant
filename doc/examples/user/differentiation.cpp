@@ -328,5 +328,30 @@ int main() {
     // end-snippet-12
   }
 
+  {
+    // start-snippet-13
+    auto context = get_default_context();
+    context.set(AssertStrictBraKetSymmetry::No);
+    const auto lax = set_scoped_default_context(context);
+    // an amplitude t{a;i} = g{a;i} / D{a;i}: a_1 and i_1 are free, in two
+    // slots each
+    const auto t = deserialize(L"g{a_1;i_1}:N-N-N") *
+                   pow(deserialize(L"D{a_1;i_1}:N-N-N"), -1);
+    const auto g = deserialize(L"g{a_2;i_2}:N-N-N");
+    // read from the term, they are summed
+    require_equivalent(differentiate(t, {g}),
+                       pow(deserialize(L"D{a_2;i_2}:N-N-N"), -1));
+    // a ResultExpr states them: dt{a_1;i_1}/dg{a_2;i_2}
+    const auto dt_dg = pow(deserialize(L"D{a_1;i_1}:N-N-N"), -1) *
+                       deserialize(L"δ{a_1;a_2}:N-S-S δ{i_2;i_1}:N-S-S");
+    const ResultExpr named(
+        Tensor(L"t", bra{L"a_1"}, ket{L"i_1"}, Symmetry::Nonsymm), t);
+    require_equivalent(differentiate(named, {g}), dt_dg);
+    // and so does a list of indices
+    require_equivalent(
+        differentiate(t, {g}, {}, {Index(L"a_1"), Index(L"i_1")}), dt_dg);
+    // end-snippet-13
+  }
+
   return 0;
 }
