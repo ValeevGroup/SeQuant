@@ -575,21 +575,21 @@ opt::GlobalOptimizationReport optimize_jointly(
     std::vector<IndexSet> const& externals) {
   // the output must not share nodes with the input
   for (ExprPtr& root : roots) root = root->clone();
-  // kept apart, as the images of the summands under them can be fused too
+  // kept apart: they are not contractions, and the images of the summands
+  // under them can be fused too
   std::vector<ExprPtr> symmetrizers(roots.size());
   std::vector<Product::scalar_type> prefactors(roots.size(), 1);
-  if (opts.global->fuse)
-    for (std::size_t i = 0; i < roots.size(); ++i) {
-      ExprPtr& root = roots[i];
-      symmetrizers[i] = pop_overall_symmetrizer(root);
-      // the sum must be the root for its images to be looked at
-      if (symmetrizers[i] && root->is<Product>() &&
-          root->as<Product>().factors().size() == 1 &&
-          root->as<Product>().factor(0)->is<Sum>()) {
-        prefactors[i] = root->as<Product>().scalar();
-        root = root->as<Product>().factor(0);
-      }
+  for (std::size_t i = 0; i < roots.size(); ++i) {
+    ExprPtr& root = roots[i];
+    symmetrizers[i] = pop_overall_symmetrizer(root);
+    // the sum must be the root for its summands to be those of the result
+    if (symmetrizers[i] && root->is<Product>() &&
+        root->as<Product>().factors().size() == 1 &&
+        root->as<Product>().factor(0)->is<Sum>()) {
+      prefactors[i] = root->as<Product>().scalar();
+      root = root->as<Product>().factor(0);
     }
+  }
   auto report = opt::detail::global::optimize_jointly(roots, opts, externals,
                                                       symmetrizers);
   if (opts.reorder == ReorderSum::Reorder)

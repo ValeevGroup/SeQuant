@@ -2311,6 +2311,46 @@ TEST_CASE("an index shared by the sum factors of a product stays shared",
   }
 }
 
+TEST_CASE("the global optimization counts what the exported code costs",
+          "[optimize][global]") {
+  using namespace sequant;
+  Context context = get_default_context();
+  context.set(mbpt::make_mr_spaces());
+  auto resetter = set_scoped_default_context(context);
+  const std::vector<std::vector<std::wstring>> cases{
+      // plain summands of a result, and a value used by two results
+      {L"R{u1;u2} = A{u1;a1} B{a1;u2} + C{u1;u2} + D{u1;u2}",
+       L"T{u1;u2} = A{u1;a1} B{a1;u2} + C{u1;u2}"},
+      // a sum inside a product, which occurs twice
+      {L"R{u1;u2} = E{u1;a2} (t{a2;u2} + P{a2;a1} Q{a1;u2})",
+       L"T{u1;u2} = F{u1;a2} (t{a2;u2} + P{a2;a1} Q{a1;u2})"},
+      // parts of contractions that several terms have
+      {L"R{u1;u2} = A{u1;a1} B{a1;a2} C{a2;u2} + D{u1;u2}",
+       L"T{u1;u2} = A{u1;a1} B{a1;a2} E{a2;u2} + A{u1;a1} B{a1;a2} F{a2;u2}",
+       L"V{u1;a2} = A{u1;a1} B{a1;a2}"},
+      // a symmetrizer is no contraction
+      {L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} A{a1;i1} A{a2;i2}"},
+      {L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} (A{a1;i1} A{a2;i2}"
+       L" + B{a1;i1} B{a2;i2})"}};
+  const std::vector<opt::GlobalMethod> methods{opt::CoordinateDescent{},
+                                               opt::ProgressiveFreeze{},
+                                               opt::Genetic{.seed = 1}};
+  for (const auto& texts : cases)
+    for (const auto& method : methods)
+      for (const bool fuse : {false, true}) {
+        CAPTURE(toUtf8(texts.front()), method.index(), fuse);
+        std::vector<ResultExpr> results;
+        for (const auto& text : texts)
+          results.push_back(deserialize<ResultExpr>(text));
+        OptimizeOptions opts = global_options();
+        opts.global->method = method;
+        opts.global->fuse = fuse;
+        const auto out = optimize_result(results, opts);
+        CHECK(out.global->cost_global.convert_to<double>() ==
+              opt::detail::factorized_cost(out.results, opts));
+      }
+}
+
 TEST_CASE("sum factors are placed in the slots that their contraction needs",
           "[optimize][global]") {
   using namespace sequant;
