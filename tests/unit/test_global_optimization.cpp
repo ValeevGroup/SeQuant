@@ -2182,6 +2182,29 @@ TEST_CASE("sum factors are placed in the slots that their contraction needs",
     simplify(difference);
     CHECK(difference == ex<Constant>(0));
   }
+  // one sum of symmetric tensors, needed with its slots either way round and
+  // with different factors, keeps its factor when fusion puts it back
+  {
+    const std::vector<ResultExpr> both{
+        deserialize<ResultExpr>(
+            L"R{u1;u2;i1} = Y{u1;u3}:N-N-S Z{u4;u2}:N-N-S "
+            L"(DF{u3;u4;i1}:N-S-S + G{u3;a1;i1}:N-S-S D{a1;u4}:N-S-S)"),
+        deserialize<ResultExpr>(
+            L"Q{u2;u1;i1} = Y{u3;u1}:N-N-S Z{u2;u4}:N-N-S "
+            L"(3 DF{u3;u4;i1}:N-S-S + 3 G{u3;a1;i1}:N-S-S D{a1;u4}:N-S-S)"
+            L" + Y{u3;u1}:N-N-S Z{u2;u4}:N-N-S H{u4;u3;i1}:N-N-S")};
+    opts.global->fuse = true;
+    const auto optimized = optimize_result(both, opts);
+    for (std::size_t r = 0; r < both.size(); ++r) {
+      CAPTURE(r);
+      ExprPtr difference = optimized.results[r].expression()->clone() -
+                           both[r].expression()->clone();
+      expand(difference);
+      rapid_simplify(difference);
+      simplify(difference);
+      CHECK(difference == ex<Constant>(0));
+    }
+  }
   // a sum led by a bare symmetric tensor must be written the right way round,
   // or the export takes its sides from it
   const std::vector<ResultExpr> bare{deserialize<ResultExpr>(

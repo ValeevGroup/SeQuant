@@ -845,22 +845,16 @@ class Collector {
       const std::size_t hash =
           value ? std::hash<std::wstring>{}(value->form)
                 : static_cast<std::size_t>(sum->equality_hash());
-      const auto [distinct, first_scale] = distinct_label(
-          std::wstring(placeholder_prefix) + std::to_wstring(hash),
-          value ? SumIdentity{.form = value->form, .scale = value->scale}
-                : SumIdentity{.expr = sum});
-      label = distinct;
-      container::svector<Index> stands_in;
       if (value) {
-        // relative to the first such sum, which is hence kept as written
-        scales[sub] = value->scale / first_scale;
-        placeholder = ex<Tensor>(label, bra(value->bra), ket(value->ket),
-                                 aux(value->aux));
+        placeholder =
+            ex<Tensor>(L"@", bra(value->bra), ket(value->ket), aux(value->aux));
       } else {
         const Tensor& t = placeholder->as<Tensor>();
         placeholder =
-            ex<Tensor>(label, bra(t.bra()), ket(t.ket()), aux(t.aux()));
+            ex<Tensor>(L"@", bra(t.bra()), ket(t.ket()), aux(t.aux()));
       }
+      // the sum as written identifies it if it has no value
+      const ExprPtr written = sum;
       // the sum says which side an index is on, else what it is contracted with
       SlotSides sides;
       add_slot_sides(sides, sum, /*opposite=*/false);
@@ -874,8 +868,20 @@ class Collector {
                          /*opposite=*/true);
         }
       sum = leading_with_sides(sum, sides);
-      placeholder = on_sides(placeholder->as<Tensor>(), sides);
-      label = placeholder->as<Tensor>().label();
+      const ExprPtr placed = on_sides(placeholder->as<Tensor>(), sides);
+      const Tensor& t = placed->as<Tensor>();
+      // The label says which slots moved, and the scale is relative to the
+      // first sum of the same label, whose stand-in is the one remembered
+      const auto [distinct, first_scale] = distinct_label(
+          std::wstring(placeholder_prefix) + std::to_wstring(hash) +
+              std::wstring(t.label().substr(1)),
+          value ? SumIdentity{.form = value->form, .scale = value->scale}
+                : SumIdentity{.expr = written});
+      label = distinct;
+      container::svector<Index> stands_in;
+      // relative to the first such sum, which is hence kept as written
+      if (value) scales[sub] = value->scale / first_scale;
+      placeholder = ex<Tensor>(label, bra(t.bra()), ket(t.ket()), aux(t.aux()));
       for (const Index& i : placeholder->as<Tensor>().braketaux())
         if (i.nonnull()) stands_in.push_back(i);
       s_.stood_for.try_emplace(label, Structure::StoodFor{sum, stands_in});
