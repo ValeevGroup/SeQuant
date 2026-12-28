@@ -36,7 +36,7 @@ std::complex<double> at(std::wstring_view e, const t::Values& values,
 
 }  // namespace
 
-TEST_CASE("deriv/numerical-check", "[deriv][numerical-check]") {
+TEST_CASE("deriv/numerical-check", "[deriv][numerical-check][valgrind_skip]") {
   // the basis: three values per occupied and per virtual elementary space,
   // per spin where spins are read
   for (const auto& [label, spins, n] :
@@ -253,7 +253,8 @@ TEST_CASE("deriv/numerical-check", "[deriv][numerical-check]") {
       t::compare_tangents(ft, ex<Constant>(2) * rt, xt).difference.empty());
 }
 
-TEST_CASE("deriv/numerical-check/wrong-results", "[deriv][numerical-check]") {
+TEST_CASE("deriv/numerical-check/wrong-results",
+          "[deriv][numerical-check][valgrind_skip]") {
   const auto T = [](std::wstring_view s) { return deserialize(s); };
   // whether the numerical check takes @p r for the derivative of f by x
   const auto accepts = [](const ExprPtr& f, const ExprPtr& r, const ExprPtr& x,

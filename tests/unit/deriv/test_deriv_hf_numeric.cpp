@@ -81,7 +81,7 @@ std::function<Number(double)> energy_of(
 
 }  // namespace
 
-TEST_CASE("deriv/hf/finite-differences", "[deriv][hf]") {
+TEST_CASE("deriv/hf/finite-differences", "[deriv][hf][mbpt][valgrind_skip]") {
   using deriv::at_zero;
   using deriv::differentiate;
   using deriv::test::element_of;

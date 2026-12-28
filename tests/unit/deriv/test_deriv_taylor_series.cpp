@@ -39,7 +39,7 @@ container::svector<ExprPtr> leaves_of(const ExprPtr& e,
 
 }  // namespace
 
-TEST_CASE("deriv/taylor-series", "[deriv][taylor-series]") {
+TEST_CASE("deriv/taylor-series", "[deriv][taylor-series][mbpt]") {
   using Catch::Matchers::StartsWith;
   using deriv::at_zero;
   using deriv::differentiate;

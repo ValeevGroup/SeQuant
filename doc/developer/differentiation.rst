@@ -268,9 +268,8 @@ Generators of functions
 ``mbpt::taylor_series`` and the generators in ``mbpt::hf`` (see the user page) write the functions that the engine
 differentiates. They live in the many-body layer, ``SeQuant/domain/mbpt``: ``taylor_series`` labels its coefficients
 with the perturbation orders of ``mbpt``'s perturbation operators (``t¹``) and recognizes ``mbpt`` operators in order to
-reject them, and the ``hf`` generators are built from ``mbpt``'s operators. ``SeQuant::mbpt`` does not link
-``SeQuant::deriv``: the derivative is the caller's few calls. Their tests are in ``tests/unit/deriv``, where the
-numerical check is.
+reject them, and the ``hf`` generators are built from ``mbpt``'s operators. They do not call ``differentiate``: the
+derivative is the caller's few calls. Their tests are in ``tests/unit/deriv``, where the numerical check is.
 
 ``taylor_series`` does not use core's ``replace`` (``SeQuant/core/utility/expr.hpp``). There a target finds only
 leaves over the same index spaces, so ``f{p_1;p_2}`` does not find ``f{i_1;a_1}``, and an index that only the

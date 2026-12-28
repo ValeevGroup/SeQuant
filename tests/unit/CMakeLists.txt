@@ -128,6 +128,36 @@ target_compile_definitions(unit_tests-sequant-mbpt-obj PRIVATE
     SEQUANT_UNIT_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 ##########################
+# OBJECT library: Symbolic differentiation tests (SeQuant/core/deriv and the
+# mbpt generators of the functions it differentiates)
+##########################
+set(deriv_test_sources
+    "deriv/contexts.cpp"
+    "deriv/evaluator.cpp"
+    "deriv/hf_model.cpp"
+    "deriv/identities.cpp"
+    "deriv/numerical_check.cpp"
+    "deriv/test_deriv_hf.cpp"
+    "deriv/test_deriv_hf_numeric.cpp"
+    "deriv/test_deriv_identities.cpp"
+    "deriv/test_deriv_numerical_check.cpp"
+    "deriv/test_deriv_rules.cpp"
+    "deriv/test_deriv_taylor_series.cpp"
+)
+add_library(unit_tests-sequant-deriv-obj OBJECT ${deriv_test_sources})
+target_set_compiler_flags(unit_tests-sequant-deriv-obj)
+target_set_optimization_flags(unit_tests-sequant-deriv-obj)
+set_target_properties(unit_tests-sequant-deriv-obj PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+# Eigen: deriv/hf_model.cpp
+target_link_libraries(unit_tests-sequant-deriv-obj
+    PUBLIC SeQuant::mbpt
+    PRIVATE Catch2::Catch2 dtl::dtl Eigen3::Eigen)
+# catch2_sequant.hpp
+target_include_directories(unit_tests-sequant-deriv-obj PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(unit_tests-sequant-deriv-obj PRIVATE
+    SEQUANT_UNIT_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+##########################
 # OBJECT library: TiledArray backend tests (conditional)
 ##########################
 if (SEQUANT_HAS_TILEDARRAY)
@@ -263,7 +293,7 @@ target_compile_definitions(unit_tests-sequant-eval-dryrun-obj PRIVATE
 # Under a Unity build such a directive leaks into the files concatenated after
 # it, so a range-v3 header first parsed there fails to compile. Parse them all
 # ahead of every file instead (include guards make this free after the first).
-foreach(_module IN ITEMS symb eval optimize export mbpt eval-dryrun eval-ta eval-btas eval-tapp)
+foreach(_module IN ITEMS symb eval optimize export mbpt deriv eval-dryrun eval-ta eval-btas eval-tapp)
     if (TARGET unit_tests-sequant-${_module}-obj)
         set_property(TARGET unit_tests-sequant-${_module}-obj PROPERTY
             UNITY_BUILD_CODE_BEFORE_INCLUDE "#include <range/v3/all.hpp>")
@@ -286,6 +316,7 @@ target_link_libraries(unit_tests-sequant PRIVATE
     unit_tests-sequant-optimize-obj
     unit_tests-sequant-export-obj
     unit_tests-sequant-mbpt-obj
+    unit_tests-sequant-deriv-obj
     unit_tests-sequant-eval-dryrun-obj
     Catch2::Catch2
     dtl::dtl)
@@ -355,8 +386,10 @@ endif()
 
 # Long cases in these objects (e.g. the water-20-sized eval fixtures) take
 # minutes each under ASan/UBSan, valgrind and MSVC's Debug STL; they are skipped
-# when SEQUANT_SKIP_LONG_TESTS is ON and in every Debug configuration.
-foreach(obj IN ITEMS symb mbpt eval-dryrun eval-ta)
+# when SEQUANT_SKIP_LONG_TESTS is ON and in every Debug configuration. Those of
+# deriv then run a part of their checks: the identities still cover every CC
+# variant, some on a reduced part (cc_variants() in deriv/identities.hpp).
+foreach(obj IN ITEMS symb mbpt deriv eval-dryrun eval-ta)
     if (TARGET unit_tests-sequant-${obj}-obj)
         target_compile_definitions(unit_tests-sequant-${obj}-obj PRIVATE
             $<${SEQUANT_SKIP_LONG_TESTS_GENEX}:SEQUANT_SKIP_LONG_TESTS=1>)
@@ -383,6 +416,3 @@ else()
     set(TEST_NAMES "sequant/unit")
     build_test_as_needed(unit_tests-sequant "sequant/unit" TEST_NAMES)
 endif()
-
-# symbolic differentiation (SeQuant-deriv) has its own executable
-add_subdirectory(deriv)

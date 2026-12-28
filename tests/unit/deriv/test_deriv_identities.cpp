@@ -85,7 +85,8 @@ Map of_variants(const Map& expected,
 
 }  // namespace
 
-TEST_CASE("deriv/identities/over-the-cc-variants", "[deriv][identities]") {
+TEST_CASE("deriv/identities/over-the-cc-variants",
+          "[deriv][identities][valgrind_skip]") {
   // I1 and I6 over every equation of every CC variant by every checked
   // differentiation variable, I3 and I4 by every amplitude; a CC variant
   // marked reduced, by its amplitudes on t::reduced_pairs() only
@@ -286,7 +287,8 @@ TEST_CASE("deriv/identities/over-the-cc-variants", "[deriv][identities]") {
           reduced));
 }
 
-TEST_CASE("deriv/identities/reference-equations", "[deriv][identities]") {
+TEST_CASE("deriv/identities/reference-equations",
+          "[deriv][identities][valgrind_skip]") {
   // I2: the equations SeQuant generates are the derivatives that give them,
   // element by element, with constant 1; a CC variant marked reduced too
   container::map<std::string, std::size_t> compared;
@@ -312,7 +314,8 @@ TEST_CASE("deriv/identities/reference-equations", "[deriv][identities]") {
   REQUIRE(compared == of_variants(pinned, pinned));
 }
 
-TEST_CASE("deriv/taylor-series/cc-lagrangian", "[deriv][taylor-series]") {
+TEST_CASE("deriv/taylor-series/cc-lagrangian",
+          "[deriv][taylor-series][mbpt][valgrind_skip]") {
   // ℒ with t and λ replaced by their series in ε is ℒ at ε = 0, and the
   // derivatives of that by λ and t are the t and λ equations SeQuant
   // generates; its first ε-derivative at 0 is checked against tʼ and λʼ by
@@ -361,7 +364,8 @@ TEST_CASE("deriv/taylor-series/cc-lagrangian", "[deriv][taylor-series]") {
                           {"CC{2} open-shell", 20}}));
 }
 
-TEST_CASE("deriv/identities/each-identity-can-fail", "[deriv][identities]") {
+TEST_CASE("deriv/identities/each-identity-can-fail",
+          "[deriv][identities][valgrind_skip]") {
   // one deliberately wrong result per identity, each caught, on ℒ by t₂ of
   // the canonical spin-orbital CC variant
   const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {

@@ -4,9 +4,8 @@ Symbolic Differentiation
 :func:`sequant::deriv::differentiate` differentiates an expression built by SeQuant with respect to a scalar or a
 tensor, the *differentiation variable*, and :func:`sequant::deriv::at_zero` sets scalars and tensors to zero. Together
 they turn a Lagrangian into its stationarity equations and a function of a perturbation strength into its response
-terms, without leaving SeQuant's symbolic form. Both are declared in ``SeQuant/core/deriv/deriv.hpp`` and built as a
-CMake target of their own, ``SeQuant::deriv``. ``SeQuant::SeQuant`` links it; ``SeQuant::core`` does not, so a program
-that links only ``SeQuant::core`` must link ``SeQuant::deriv`` as well.
+terms, without leaving SeQuant's symbolic form. Both are declared in ``SeQuant/core/deriv/deriv.hpp`` and are part of
+``SeQuant::symb``, which ``SeQuant::core`` links.
 
 The examples below assume this setup. Most end with ``require_equivalent``, which throws unless the result and the
 expected expression have the same canonical form; those that show a rejection compare its message:
@@ -458,8 +457,7 @@ Hartree-Fock orbital and nuclear derivatives
 
 The generators in ``sequant::mbpt::hf`` (``SeQuant/domain/mbpt/models/hf.hpp``) return the Hartree-Fock energy as a
 function of an orbital rotation and of a perturbation strength; its derivatives are then a few calls of
-``differentiate``, ``at_zero`` and ``taylor_series``. The generators belong to ``SeQuant::mbpt``, which does not link
-``SeQuant::deriv``; code that differentiates links both, as ``SeQuant::SeQuant`` does.
+``differentiate``, ``at_zero`` and ``taylor_series``. The generators belong to ``SeQuant::mbpt``.
 
 No equation is solved, and nothing is assumed about the orbitals. A term is removed only by the mathematics of the
 differentiation (a derivative that is zero) or by ``at_zero``, never because of a physical condition: the Brillouin

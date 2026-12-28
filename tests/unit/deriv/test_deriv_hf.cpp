@@ -80,7 +80,7 @@ void check_complex(std::wstring_view o, std::wstring_view v) {
 
 }  // namespace
 
-TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf]") {
+TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf][mbpt][valgrind_skip]") {
   using Catch::Matchers::StartsWith;
   using deriv::at_zero;
   using deriv::differentiate;
@@ -274,7 +274,7 @@ ExprPtr nuclear_gradient(std::wstring_view z) {
 
 }  // namespace
 
-TEST_CASE("deriv/hf/nuclear", "[deriv][hf]") {
+TEST_CASE("deriv/hf/nuclear", "[deriv][hf][mbpt][valgrind_skip]") {
   using Catch::Matchers::StartsWith;
   using deriv::at_zero;
   using deriv::differentiate;
