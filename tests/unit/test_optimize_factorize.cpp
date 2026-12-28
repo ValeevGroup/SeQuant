@@ -774,9 +774,10 @@ TEST_CASE("recombination keeps every contraction it forms valid",
           "[optimize]") {
   using namespace sequant;
   namespace factorization = opt::detail::factorization;
-  // a table of rank 2 whose cheapest two sums of operands both contain A B,
-  // with opposite signs; a1 is in a bra slot of A as of B, hence A B is no
-  // contraction, unlike the symmetric S with either of them
+  // a table of rank 2 whose first choice of two sums of operands both contain
+  // A B, with opposite signs; a1 is in a bra slot of A as of B, hence A B is no
+  // contraction, unlike the symmetric S with either of them. Another choice
+  // does without it
   const ExprPtr input = deserialize(
       L"S1{a1;a2;i1}:N-S-S S3{a1;a2;i2}:N-S-S"
       L" + A{a1;a2;i1}:N-N-S S3{a1;a2;i2}:N-S-S"
@@ -789,10 +790,9 @@ TEST_CASE("recombination keeps every contraction it forms valid",
       {.idx_to_extent = [](const Index &) -> std::size_t { return 10; }});
 
   const auto result = factorization::recombined(input, externals, prices, {});
-  if (!result) {
-    SUCCEED("the table is left as it is");
-    return;
-  }
+  REQUIRE(result);
+  REQUIRE((*result)->is<Sum>());
+  CHECK((*result)->as<Sum>().size() == 2);
   CAPTURE(toUtf8(serialize(*result)));
   for (ExprPtr &term : distributed(*result))
     CHECK_NOTHROW(canonicalize(term, CanonicalizeOptions::default_options()));
@@ -825,12 +825,32 @@ TEST_CASE("recombination keeps a sum within a product valid", "[optimize]") {
 
   const auto result =
       factorization::recombined(input, {Index(L"i_7")}, prices, {});
-  if (!result) {
-    SUCCEED("the sum is left as it is");
-    return;
-  }
+  if (!result) return;
   CAPTURE(toUtf8(serialize(*result)));
   for (ExprPtr &term : distributed(*result))
     CHECK_NOTHROW(canonicalize(term, CanonicalizeOptions::default_options()));
+  CHECK_THAT(*result, EquivalentTo(input));
+}
+
+TEST_CASE("recombination names a summand by what its table has when it joins",
+          "[optimize]") {
+  using namespace sequant;
+  namespace factorization = opt::detail::factorization;
+  // the last summand shares no operand with the table when it is read, and
+  // fits it under one of the two names of a1 and a2 only
+  const ExprPtr input = deserialize(
+      L"S2{a1,a2;;i1}:N-N-N T1{;a2,a1;i2}:N-N-N"
+      L" + T0{;a1,a2;i2}:N-N-N S0{a1,a2;;i1}:N-N-N"
+      L" + S2{a1,a2;;i1}:N-N-N T0{;a1,a2;i2}:N-N-N"
+      L" + S0{a2,a1;;i1}:N-N-N T1{;a1,a2;i2}:N-N-N");
+  const factorization::Externals externals{Index(L"i_1"), Index(L"i_2")};
+  const auto prices = factorization::Prices::of(
+      {.idx_to_extent = [](const Index &) -> std::size_t { return 10; }});
+
+  const auto result = factorization::recombined(input, externals, prices, {});
+  REQUIRE(result);
+  CAPTURE(toUtf8(serialize(*result)));
+  // (S2 + S0) (T1 + T0)
+  CHECK((*result)->is<Product>());
   CHECK_THAT(*result, EquivalentTo(input));
 }

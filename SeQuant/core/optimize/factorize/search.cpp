@@ -48,8 +48,15 @@ double settle(ResultExpr &result,
   const double cost = cost_of(result);
   if (!recombine) return cost;
   const IndexSet head = head_indices(result);
-  auto expr = recombined(result.expression(),
-                         Externals(head.begin(), head.end()), prices, images);
+  // the head occupies the slot that the terms do not have the index in
+  Surroundings around;
+  if (result.braket_symmetry() != BraKetSymmetry::Symm) {
+    for (const Index &idx : result.bra()) around[idx] = {Occupancy{.ket = 1}};
+    for (const Index &idx : result.ket()) around[idx] = {Occupancy{.bra = 1}};
+  }
+  auto expr =
+      recombined(result.expression(), Externals(head.begin(), head.end()),
+                 prices, images, around);
   if (!expr) return cost;
   ResultExpr other = result;
   other.expression() = std::move(*expr);

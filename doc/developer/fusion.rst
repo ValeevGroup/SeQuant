@@ -297,10 +297,8 @@ every sum of the factorized expression, the inner ones first (``recombine``):
   the shares that make every other column a combination of them are the solution of a linear system. It is solved
   exactly, what it leaves open stays where it is, and the result is used if it gives fewer contractions. Only the full
   reduction to the rank of the unambiguous columns is attempted, and not for tables of more than 4096 cells.
-- Every pair of a left operand and a term of a right operand in the same new contraction has to be a valid tensor
-  network, also one whose entry cancels against that of another contraction. It must also fit what surrounds the sum:
-  no open index may be in more bra or more ket slots of tensors without bra-ket symmetry than in some term of the table.
-  A table with a pair that violates either, such as one with an index in two bra slots, is left as it is.
+- A grouping into contractions is only used if every pair that it forms is valid, see
+  :ref:`recombination-valid-pairs`.
 - The table is replaced if this gives fewer contractions than it has. The new sums of terms are factorized like any sum.
   A result takes the rewritten form only if it costs less.
 
@@ -336,6 +334,49 @@ as if it were computed. Each result takes its new form only if that lowers the c
 
 The work per term grows as :math:`3^n` with its number of tensors :math:`n`, terms with more than ten tensors are left
 out. The candidates and the open indices of all subsets are kept for all trials; they dominate the memory use.
+
+.. _recombination-valid-pairs:
+
+Which pairs a new contraction may hold
+--------------------------------------
+
+A contraction :math:`(\sum_i L_i) (\sum_j R_j)` of the recombination pairs every :math:`L_i` with every :math:`R_j`.
+Pairs that are not entries of the table cancel against those of other contractions, so the numbers are right whichever
+they are, but each of them is a term of the written expression and has to be one that can be formed. It need not be: with
+:math:`A^{a_1}_{a_2}` and :math:`B^{a_1}_{a_2}`, where bra and ket are not interchangeable, :math:`A B` summed over
+:math:`a_1` and :math:`a_2` has :math:`a_1` in two bra slots, although a bra-ket symmetric :math:`S` can be contracted
+with either. Canonicalization and export reject such a term.
+
+**The rule.** A pair that the sum has as a term is valid. Any other pair is valid if
+
+- it is a tensor network: a contracted index is in one bra and one ket slot at most, or in any two if a tensor that it
+  is on is bra-ket symmetric, and
+- it still is together with what surrounds the sum. A sum that is a factor of a product shares indices with the other
+  factors, which occupy slots of them, as does the head of the result for its external indices. Each open index of the
+  pair must find its slot with every term that these surroundings expand into (``Surroundings`` in
+  ``optimize/factorize/recombine.hpp``). A head of a bra-ket symmetric result occupies nothing.
+
+**Choosing the grouping.** The fewest contractions that the elimination above offers are taken if all their pairs are
+valid. Otherwise the table is built up one contraction at a time, by the rank reduction of J. H. M. Wedderburn
+(M. T. Chu, R. E. Funderlic, G. H. Golub, *SIAM Rev.* **37**, 512 (1995),
+`doi:10.1137/1037124 <https://doi.org/10.1137/1037124>`_): for a vector :math:`u` in the column space of the remaining
+table :math:`M` and a row :math:`r` in which :math:`u` is not zero, :math:`M - u M_{r \cdot} / u_r` has one rank less.
+Among the confined vectors :math:`u` and the rows :math:`r` for which all pairs of :math:`u M_{r \cdot}` are valid, the
+one that leaves the fewest entries is taken off. If there is none, a row is taken off on its own, which is always valid,
+as the remaining table only has entries where a pair may be formed. Hence a valid grouping is always found, and a table
+is only kept as it is if that grouping does not have fewer contractions than it has terms.
+
+For example, with the rows :math:`S_1, S_2, A`, the columns :math:`S_3, S_4, B` and the table
+
+.. math::
+
+   \begin{pmatrix} 1 & 0 & 1 \\ 0 & 1 & -1 \\ 1 & 1 & 0 \end{pmatrix}
+
+of rank two, :math:`(S_1 + A)(S_3 + B) + (S_2 + A)(S_4 - B)` holds :math:`A B` twice and is not used, while
+:math:`(S_1 - S_2)(B - S_4) + (S_1 + A)(S_3 + S_4)` does without it.
+
+**Limit.** The fewest valid contractions, i.e. a factorization of the table with a set of entries that no term of it may
+cover, is not searched for exhaustively: the second stage is greedy and may end with more contractions than needed.
 
 Changing the order to fuse more
 ---------------------------------

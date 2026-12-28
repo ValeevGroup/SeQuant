@@ -6,13 +6,29 @@
 
 #include <SeQuant/core/optimize/factorize/level.hpp>
 #include <SeQuant/core/optimize/permutations.hpp>
+#include <map>
 #include <optional>
+#include <set>
 #include <span>
 
 namespace sequant::opt::detail::factorization {
 
 /// the ways a symmetrizer permutes the external indices
 using Images = std::span<const detail::Image>;
+
+/// How often an index is in a bra and in a ket slot of tensors without
+/// bra-ket symmetry, and in either slot of tensors with it
+struct Occupancy {
+  std::size_t bra = 0, ket = 0, symmetric = 0;
+  friend auto operator<=>(const Occupancy &, const Occupancy &) = default;
+  friend Occupancy operator+(const Occupancy &a, const Occupancy &b) {
+    return {a.bra + b.bra, a.ket + b.ket, a.symmetric + b.symmetric};
+  }
+};
+
+/// What surrounds an expression: by open index, the ways in which the factors
+/// around it, and the result that it is a part of, occupy the index
+using Surroundings = std::map<Index, std::set<Occupancy>>;
 
 /// Replaces linearly dependent contractions of each sum within @p expr by
 /// fewer ones.
@@ -28,10 +44,13 @@ using Images = std::span<const detail::Image>;
 /// @param externals the open indices of @p expr
 /// @param images those of the symmetrizer that @p expr is under, if any; the
 /// summands of @p expr, not of the sums within it, count modulo these
+/// @param around what surrounds @p expr; a pair of operands that no term of
+/// the sum has is only formed if it fits these
 /// @returns the rewritten expression, nothing if there is nothing to replace
 std::optional<ExprPtr> recombined(const ExprPtr &expr,
                                   const Externals &externals,
-                                  const Prices &prices, Images images);
+                                  const Prices &prices, Images images,
+                                  const Surroundings &around = {});
 
 }  // namespace sequant::opt::detail::factorization
 

@@ -4,6 +4,10 @@
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <algorithm>
+#include <functional>
+#include <iterator>
+#include <limits>
+#include <list>
 #include <map>
 #include <tuple>
 #include <unordered_map>
@@ -358,11 +362,55 @@ class Tables {
     return it->second;
   }
 
+  /// The naming that finds most of its terms in a table
+  class Best {
+   public:
+    /// @returns whether @p cell is the best of those offered so far
+    bool offer(const Cell &cell, const Class &c) {
+      std::size_t found = c.lefts.find(cell.left_key).has_value();
+      std::vector<std::size_t> hashes;
+      for (const auto &column : cell.columns) {
+        found += 2 * c.columns.find(column.key).has_value();
+        hashes.push_back(column.key.expr->hash_value());
+      }
+      std::ranges::sort(hashes);
+      hashes.push_back(cell.left_key.expr->hash_value());
+      if (!hashes_.empty() &&
+          (found < found_ || (found == found_ && hashes >= hashes_)))
+        return false;
+      found_ = found;
+      hashes_ = std::move(hashes);
+      return true;
+    }
+    std::size_t found() const { return found_; }
+
+   private:
+    std::size_t found_ = 0;
+    std::vector<std::size_t> hashes_;
+  };
+
   /// @returns @p o with its indices renamed to those of @p c, in the way that
   /// finds most of its terms in the table already, placed as the first of its
   /// @p images
   static std::optional<Cell> cell(const Orientation &o, const Class &c,
                                   Images images) {
+    Cell result;
+    Best best;
+    const bool valid = namings_of(o, c, images, [&](Cell &&named) {
+      if (best.offer(named, c)) result = std::move(named);
+      // until there is nothing left to find
+      return best.found() < 2 * result.columns.size() + 1;
+    });
+    if (!valid) return std::nullopt;
+    return result;
+  }
+
+  /// hands @p take @p o under every way of renaming its indices to those of
+  /// @p c, until that returns false
+  /// @returns false if @p o is not an entry of a table
+  template <typename Take>
+  static bool namings_of(const Orientation &o, const Class &c, Images images,
+                         const Take &take) {
     // per group of indices: what they are, and in which order they are named
     std::vector<Group> from;
     for (const auto *side : {&o.left_outer, &o.right_outer})
@@ -393,9 +441,6 @@ class Tables {
         namings *= n;
     const std::size_t outer = o.left_outer.size() + o.right_outer.size();
 
-    Cell best;
-    std::size_t best_found = 0;
-    std::vector<std::size_t> best_hashes;
     do {
       container::map<Index, Index> map = aside;
       Cell result;
@@ -412,10 +457,10 @@ class Tables {
       result.left = transform_expr(o.left, map);
       result.left_key = key_of(result.left, c.frame.named);
       // vanishes by its symmetry
-      if (result.left_key.factor == 0) return std::nullopt;
+      if (result.left_key.factor == 0) return false;
       std::vector<Variant> terms;
       const ExprPtr renamed = transform_expr(o.right, map);
-      if (!expand_into(renamed, o.coefficient, terms)) return std::nullopt;
+      if (!expand_into(renamed, o.coefficient, terms)) return false;
       for (const Variant &term : terms) {
         const ExprPtr expr = product_of(term.tensors);
         Key key = key_of(expr, c.frame.named);
@@ -425,24 +470,9 @@ class Tables {
 
       fold(result, images);
 
-      std::size_t found = c.lefts.find(result.left_key).has_value();
-      std::vector<std::size_t> hashes;
-      for (const auto &column : result.columns) {
-        found += 2 * c.columns.find(column.key).has_value();
-        hashes.push_back(column.key.expr->hash_value());
-      }
-      std::ranges::sort(hashes);
-      hashes.push_back(result.left_key.expr->hash_value());
-      if (best_hashes.empty() || found > best_found ||
-          (found == best_found && hashes < best_hashes)) {
-        best = std::move(result);
-        best_found = found;
-        best_hashes = std::move(hashes);
-      }
-      // all there is to find
-    } while (namings <= max_namings &&
-             best_found < 2 * best.columns.size() + 1 && next_naming(from));
-    return best;
+      if (!take(std::move(result))) break;
+    } while (namings <= max_namings && next_naming(from));
+    return true;
   }
 
  private:
@@ -580,6 +610,27 @@ std::vector<Vector> within(const std::vector<Vector> &space, std::size_t rows,
   return result;
 }
 
+/// @returns vectors in the span of @p spanning that are confined to one
+/// placement or to one left operand of @p c, the sparse ones first. Each is a
+/// product of weights of placements and factors of left operands.
+std::vector<Vector> confined(const Class &c,
+                             const std::vector<Vector> &spanning) {
+  std::vector<Vector> result;
+  const std::size_t n = c.rows.size();
+  for (std::size_t p = 0; p < c.placements.size(); ++p)
+    for (Vector &v : within(
+             spanning, n, [&](std::size_t r) { return c.rows[r].first == p; }))
+      result.push_back(std::move(v));
+  if (c.placements.size() > 1)
+    for (std::size_t l = 0; l < c.lefts.size(); ++l)
+      for (Vector &v : within(spanning, n, [&](std::size_t r) {
+             return c.rows[r].second == l;
+           }))
+        result.push_back(std::move(v));
+  std::ranges::stable_sort(result, {}, &Vector::size);
+  return result;
+}
+
 /// @returns vectors whose span has the columns of the table of @p c, each a
 /// product of weights of placements and factors of left operands
 std::vector<Vector> directions(const Class &c,
@@ -589,21 +640,7 @@ std::vector<Vector> directions(const Class &c,
   for (const Vector &column : columns)
     if (space.add(column)) spanning.push_back(column);
 
-  // what is confined to one placement or to one left operand is such a product
-  std::vector<Vector> candidates;
-  const std::size_t n = c.rows.size();
-  for (std::size_t p = 0; p < c.placements.size(); ++p)
-    for (Vector &v : within(
-             spanning, n, [&](std::size_t r) { return c.rows[r].first == p; }))
-      candidates.push_back(std::move(v));
-  if (c.placements.size() > 1)
-    for (std::size_t l = 0; l < c.lefts.size(); ++l)
-      for (Vector &v : within(spanning, n, [&](std::size_t r) {
-             return c.rows[r].second == l;
-           }))
-        candidates.push_back(std::move(v));
-  std::ranges::stable_sort(candidates, {}, &Vector::size);
-
+  std::vector<Vector> candidates = confined(c, spanning);
   Echelon chosen;
   std::vector<Vector> result;
   const auto take = [&](const Vector &v) {
@@ -723,20 +760,67 @@ std::pair<Tensors, Scalar> contracted(const ExprPtr &left, ExprPtr right,
   return result;
 }
 
-/// by open index: how often it is in a bra and in a ket slot of tensors
-/// without bra-ket symmetry
-using Slots = std::map<Index, std::array<std::size_t, 2>>;
+/// @returns the ways in which an index is occupied by a way in @p a and one
+/// in @p b
+std::set<Occupancy> together(const std::set<Occupancy> &a,
+                             const std::set<Occupancy> &b) {
+  std::set<Occupancy> result;
+  for (const Occupancy &x : a)
+    for (const Occupancy &y : b) result.insert(x + y);
+  return result;
+}
 
-Slots slots_of(const Tensors &tensors, const Externals &externals) {
-  Slots result;
+/// @returns how @p tensors occupy @p idx
+Occupancy occupancy_of(const Tensors &tensors, const Index &idx) {
+  Occupancy result;
   for (const ExprPtr &t : tensors) {
     const auto &tensor = t->as<Tensor>();
-    if (tensor.braket_symmetry() == BraKetSymmetry::Symm) continue;
-    for (const Index &idx : tensor.bra())
-      if (externals.contains(idx)) ++result[idx][0];
-    for (const Index &idx : tensor.ket())
-      if (externals.contains(idx)) ++result[idx][1];
+    const auto in =
+        static_cast<std::size_t>(std::ranges::count(tensor.bra(), idx));
+    const auto out =
+        static_cast<std::size_t>(std::ranges::count(tensor.ket(), idx));
+    if (tensor.braket_symmetry() == BraKetSymmetry::Symm)
+      result.symmetric += in + out;
+    else
+      result.bra += in, result.ket += out;
   }
+  return result;
+}
+
+/// @returns whether @p pair can be formed within @p around: it is a network,
+/// and each open index that it shares with the surroundings still finds its
+/// slot
+bool fits(const Tensors &pair, const Externals &externals,
+          const Surroundings &around) {
+  if (!is_network(pair, externals)) return false;
+  for (const auto &[idx, ways] : around) {
+    const Occupancy own = occupancy_of(pair, idx);
+    if (own == Occupancy{}) continue;
+    for (const Occupancy &other : ways) {
+      const Occupancy all = own + other;
+      if (all.symmetric > 0 ? all.bra + all.ket + all.symmetric > 2
+                            : all.bra > 1 || all.ket > 1)
+        return false;
+    }
+  }
+  return true;
+}
+
+/// @returns the term of the left operand of row @p r of @p c and the term of
+/// column @p col, with the external indices where the row has them, and the
+/// numerical factor left out of it
+std::pair<ExprPtr, Scalar> pair_of(const Class &c, std::size_t r,
+                                   std::size_t col, const IndexSet &named) {
+  const auto [p, l] = c.rows[r];
+  const auto [tensors, scalar] =
+      contracted(c.lefts[l].first, c.columns[col].first, named);
+  return {transform_expr(product_of(tensors), c.back[p]), scalar};
+}
+
+Tensors tensors_of(const ExprPtr &term) {
+  Tensors result;
+  Scalar ignored = 1;
+  collect_tensors(term, result, ignored);
   return result;
 }
 
@@ -751,7 +835,8 @@ struct Identity {
 /// @p columns
 std::vector<Identity> identities_of(const Class &c,
                                     const std::vector<Vector> &columns,
-                                    const Externals &externals, Images images) {
+                                    const Externals &externals,
+                                    const Surroundings &around, Images images) {
   if (c.rows.size() * columns.size() > max_shared_cells) return {};
   const IndexSet named(c.frame.named.begin(), c.frame.named.end());
   struct Cells {
@@ -762,16 +847,11 @@ std::vector<Identity> identities_of(const Class &c,
   Values values;
   std::vector<Cells> found;
   for (std::size_t r = 0; r < c.rows.size(); ++r) {
-    const auto [p, l] = c.rows[r];
-    const ExprPtr &left = c.lefts[l].first;
     for (std::size_t col = 0; col < columns.size(); ++col) {
-      const auto [tensors, scalar] =
-          contracted(left, c.columns[col].first, named);
-      const ExprPtr term = transform_expr(product_of(tensors), c.back[p]);
-      Tensors placed;
-      Scalar ignored = 1;
-      collect_tensors(term, placed, ignored);
-      if (!is_network(placed, externals)) continue;
+      const auto [term, scalar] = pair_of(c, r, col, named);
+      if (!c.entries[r].contains(col) &&
+          !fits(tensors_of(term), externals, around))
+        continue;
       // the same value for all images, under a symmetrizer
       Key key = key_of(term, externals);
       for (const detail::Image &image : images) {
@@ -807,12 +887,12 @@ std::vector<Identity> identities_of(const Class &c,
 /// @returns the new columns, nothing if there are none or the rank stays
 std::optional<std::vector<Vector>> shared_out(
     const Class &c, const std::vector<Vector> &columns,
-    const Externals &externals, Images images) {
+    const Externals &externals, const Surroundings &around, Images images) {
   Echelon all;
   for (const Vector &column : columns) all.add(column);
   if (all.size() < 2) return std::nullopt;
   const std::vector<Identity> identities =
-      identities_of(c, columns, externals, images);
+      identities_of(c, columns, externals, around, images);
   if (identities.empty()) return std::nullopt;
 
   std::vector<char> ambiguous(columns.size(), false);
@@ -869,78 +949,169 @@ std::optional<std::vector<Vector>> shared_out(
   return result;
 }
 
-/// appends the contractions that replace the summands of @p c to @p result
-/// @returns false if there would not be fewer of them
-bool contract(const Class &c, const Externals &externals, Images images,
-              const Prices &prices, std::vector<ExprPtr> &result) {
-  std::vector<Vector> columns(c.columns.size());
-  for (std::size_t r = 0; r < c.entries.size(); ++r)
-    for (const auto &[col, value] : c.entries[r])
-      if (value != 0) columns[col].emplace(r, value);
-  std::vector<Vector> found = directions(c, columns);
-  if (auto other = shared_out(c, columns, externals, images)) {
-    std::vector<Vector> fewer = directions(c, *other);
-    if (fewer.size() < found.size()) {
-      found = std::move(fewer);
-      columns = std::move(*other);
-    }
-  }
-  // a table that cancels altogether is left as it is
-  if (found.empty() || found.size() >= c.summands.size()) return false;
+/// One contraction of a decomposition of a table: what each row has of its
+/// left operand, and each column of its right one. It pairs every one of these
+/// rows with every one of these columns.
+struct Contraction {
+  Vector rows, columns;
+};
 
+/// whether the pair of a row and a column may be formed
+using MayPair = std::function<bool(std::size_t, std::size_t)>;
+
+bool may_form(const Contraction &contraction, const MayPair &may_pair) {
+  return std::ranges::all_of(contraction.rows, [&](const auto &row) {
+    return std::ranges::all_of(contraction.columns, [&](const auto &col) {
+      return may_pair(row.first, col.first);
+    });
+  });
+}
+
+/// @returns contractions that add up to the table with @p columns, each of
+/// pairs that may be formed, one at a time: of the vectors u that
+/// confined() offers, u times the row r that u is 1 in is taken off the table,
+/// which lowers its rank by one, for the u and r that leave the fewest entries.
+/// Where
+/// no such product may be formed, a row is taken off on its own.
+std::vector<Contraction> peeled(const Class &c, std::vector<Vector> columns,
+                                const MayPair &may_pair) {
+  std::vector<Contraction> result;
+  for (;;) {
+    std::map<std::size_t, Vector> rows;
+    for (std::size_t col = 0; col < columns.size(); ++col)
+      for (const auto &[r, value] : columns[col]) rows[r].emplace(col, value);
+    if (rows.empty()) return result;
+
+    Echelon space;
+    std::vector<Vector> spanning;
+    for (const Vector &column : columns)
+      if (space.add(column)) spanning.push_back(column);
+    std::vector<Vector> candidates = confined(c, spanning);
+    // columns that are confined as they are, besides their reduced forms
+    for (const Vector &column : columns) {
+      if (column.empty()) continue;
+      const auto [p, l] = c.rows[column.begin()->first];
+      if (std::ranges::all_of(
+              column,
+              [&](const auto &e) { return c.rows[e.first].first == p; }) ||
+          std::ranges::all_of(column, [&](const auto &e) {
+            return c.rows[e.first].second == l;
+          }))
+        candidates.push_back(column);
+    }
+
+    std::optional<Contraction> best;
+    std::ptrdiff_t best_change = 0;
+    for (const Vector &u : candidates)
+      for (const auto &[pivot, value] : u) {
+        const auto row = rows.find(pivot);
+        SEQUANT_ASSERT(row != rows.end());
+        Contraction next{.rows = u, .columns = {}};
+        add_scaled(next.columns, row->second, Scalar(1) / value);
+        if (!may_form(next, may_pair)) continue;
+        // by how much the number of entries grows
+        std::ptrdiff_t change = 0;
+        for (const auto &[r, a] : next.rows)
+          for (const auto &[col, b] : next.columns) {
+            const auto it = columns[col].find(r);
+            if (it == columns[col].end())
+              ++change;
+            else if (it->second == a * b)
+              --change;
+          }
+        if (!best || change < best_change) {
+          best = std::move(next);
+          best_change = change;
+        }
+      }
+    if (!best) {
+      // every entry of the table may be formed
+      const auto row = std::ranges::min_element(
+          rows, {}, [](const auto &r) { return r.second.size(); });
+      best = Contraction{.rows = {{row->first, Scalar(1)}},
+                         .columns = row->second};
+    }
+    for (const auto &[col, value] : best->columns)
+      add_scaled(columns[col], best->rows, -value);
+    result.push_back(std::move(*best));
+  }
+}
+
+/// @returns contractions of pairs that may be formed which add up to the table
+/// with @p columns
+std::vector<Contraction> decomposed(const Class &c,
+                                    const std::vector<Vector> &columns,
+                                    const MayPair &may_pair) {
+  const std::vector<Vector> found = directions(c, columns);
   Echelon echelon;
   for (const Vector &v : found) echelon.add(v);
-  // per direction: the terms of its right operand
-  std::vector<std::vector<std::pair<ExprPtr, Scalar>>> right(found.size());
+  std::vector<Contraction> result;
+  for (const Vector &v : found) result.push_back({.rows = v, .columns = {}});
   for (std::size_t col = 0; col < columns.size(); ++col) {
     const auto factors = echelon.express(columns[col]);
     SEQUANT_ASSERT(factors);
     for (const auto &[k, factor] : *factors)
-      right[k].emplace_back(c.columns[col].first, factor);
+      result[k].columns.emplace(col, factor);
   }
+  // the fewest, but for those that hold a pair that must not be formed. What
+  // these add up to is grouped anew: neither the table nor the others have an
+  // entry where a pair may not be formed, hence neither has the rest
+  std::vector<Vector> rest = columns;
+  const std::size_t offered = result.size();
+  std::erase_if(result, [&](const Contraction &contraction) {
+    if (!may_form(contraction, may_pair)) return true;
+    for (const auto &[col, value] : contraction.columns)
+      add_scaled(rest[col], contraction.rows, -value);
+    return false;
+  });
+  if (result.size() < offered)
+    std::ranges::move(peeled(c, std::move(rest), may_pair),
+                      std::back_inserter(result));
+  return result;
+}
 
-  // Entries that cancel between directions still pair a left operand with a
-  // term of a right operand, which need not fit each other, nor the factors
-  // around the sum, which have the other side of its open indices
-  const IndexSet named(c.frame.named.begin(), c.frame.named.end());
-  const auto pair_of = [&](std::size_t r, const ExprPtr &term) {
-    const auto [p, l] = c.rows[r];
-    Tensors placed;
-    Scalar ignored = 1;
-    collect_tensors(
-        transform_expr(
-            product_of(contracted(c.lefts[l].first, term, named).first),
-            c.back[p]),
-        placed, ignored);
-    return placed;
-  };
-  // the slots that the terms of the table have the open indices in
-  Slots taken;
+/// appends the contractions that replace the summands of @p c to @p result
+/// @returns false if there would not be fewer of them
+bool contract(const Class &c, const Externals &externals,
+              const Surroundings &around, Images images, const Prices &prices,
+              std::vector<ExprPtr> &result) {
+  std::vector<Vector> columns(c.columns.size());
   for (std::size_t r = 0; r < c.entries.size(); ++r)
-    for (const auto &[col, _] : c.entries[r])
-      for (const auto &[idx, n] :
-           slots_of(pair_of(r, c.columns[col].first), externals))
-        for (const std::size_t side : {0, 1})
-          taken[idx][side] = std::max(taken[idx][side], n[side]);
-  for (std::size_t k = 0; k < found.size(); ++k)
-    for (const auto &[r, _] : found[k])
-      for (const auto &[term, _2] : right[k]) {
-        const Tensors pair = pair_of(r, term);
-        if (!is_network(pair, externals)) return false;
-        for (const auto &[idx, n] : slots_of(pair, externals))
-          if (n[0] > taken[idx][0] || n[1] > taken[idx][1]) return false;
-      }
+    for (const auto &[col, value] : c.entries[r])
+      if (value != 0) columns[col].emplace(r, value);
 
-  for (std::size_t k = 0; k < found.size(); ++k) {
-    const Vector &v = found[k];
+  // An entry of the table is a term of the sum. Any other pair can cancel
+  // between contractions, but has to be formed by each of them nevertheless
+  const IndexSet named(c.frame.named.begin(), c.frame.named.end());
+  std::vector<std::optional<bool>> known(c.rows.size() * columns.size());
+  const MayPair may_pair = [&](std::size_t r, std::size_t col) {
+    std::optional<bool> &answer = known[r * columns.size() + col];
+    if (!answer)
+      answer =
+          c.entries[r].contains(col) ||
+          fits(tensors_of(pair_of(c, r, col, named).first), externals, around);
+    return *answer;
+  };
+
+  std::vector<Contraction> found = decomposed(c, columns, may_pair);
+  if (const auto other = shared_out(c, columns, externals, around, images)) {
+    std::vector<Contraction> fewer = decomposed(c, *other, may_pair);
+    if (fewer.size() < found.size()) found = std::move(fewer);
+  }
+  // a table that cancels altogether is left as it is
+  if (found.empty() || found.size() >= c.summands.size()) return false;
+
+  for (const auto &[v, terms] : found) {
     const auto [p0, l0] = c.rows[v.begin()->first];
-    std::vector<std::pair<ExprPtr, Scalar>> left;
+    std::vector<std::pair<ExprPtr, Scalar>> left, right;
     for (const auto &[r, value] : v)
       if (c.rows[r].first == p0)
         left.emplace_back(c.lefts[c.rows[r].second].first, value);
+    for (const auto &[col, factor] : terms)
+      right.emplace_back(c.columns[col].first, factor);
     const auto [left_factor, l] = sum_of(left);
     const auto [right_factor, sum] =
-        factorized(right[k], l, c.frame.named, prices);
+        factorized(right, l, c.frame.named, prices);
     if (right_factor == 0) continue;
     for (const auto &[r, value] : v) {
       if (c.rows[r].second != l0) continue;
@@ -959,7 +1130,7 @@ bool contract(const Class &c, const Externals &externals, Images images,
 /// nothing if there are none
 std::optional<std::vector<ExprPtr>> recombine_sum(
     const std::vector<ExprPtr> &sum, const Externals &externals,
-    const Prices &prices, Images images) {
+    const Surroundings &around, const Prices &prices, Images images) {
   if (sum.size() < 2) return std::nullopt;
   Tables tables(externals);
 
@@ -980,47 +1151,85 @@ std::optional<std::vector<ExprPtr>> recombine_sum(
     }
   }
   // either operand of the others can be on the left: the one that is there
-  // already, or else the one whose partner is
-  for (const auto &[s, summand] : open) {
-    std::optional<std::pair<Class *, Cell>> chosen;
-    int chosen_score = 0;
-    std::optional<Orientation> first;
-    bool known = false;
-    for (const std::size_t l : {0, 1}) {
-      auto o = orientation_of(summand, l, externals);
-      if (!o) continue;
-      const auto it = tables.classes.find(o->pattern);
-      if (it == tables.classes.end()) {
-        if (l == 0) first = std::move(o);
+  // already, or else the one whose partner is. A summand with neither waits for
+  // one that brings it, and goes in as it comes if none does
+  struct Waiting {
+    std::size_t summand;
+    std::array<std::optional<Orientation>, 2> orientation;
+    /// the summand under every naming for its table, once that exists: naming
+    /// it anew whenever a table grows would take time quadratic in their number
+    std::array<std::optional<std::vector<Cell>>, 2> namings = {};
+  };
+  std::list<Waiting> waiting;
+  for (const auto &[s, summand] : open)
+    waiting.push_back({s,
+                       {orientation_of(summand, 0, externals),
+                        orientation_of(summand, 1, externals)}});
+  while (!waiting.empty()) {
+    bool added = false;
+    for (auto it = waiting.begin(); it != waiting.end();) {
+      Class *into = nullptr;
+      const Cell *chosen = nullptr;
+      int chosen_score = 0;
+      for (const std::size_t l : {0, 1}) {
+        if (!it->orientation[l]) continue;
+        const auto found = tables.classes.find(it->orientation[l]->pattern);
+        if (found == tables.classes.end()) continue;
+        Class &c = found->second;
+        if (!it->namings[l]) {
+          auto &namings = it->namings[l].emplace();
+          if (!Tables::namings_of(*it->orientation[l], c, images,
+                                  [&](Cell &&named) {
+                                    namings.push_back(std::move(named));
+                                    return true;
+                                  }))
+            namings.clear();
+        }
+        const Cell *cell = nullptr;
+        Tables::Best best;
+        for (const Cell &named : *it->namings[l]) {
+          if (best.offer(named, c)) cell = &named;
+          if (best.found() >= 2 * cell->columns.size() + 1) break;
+        }
+        if (!cell) continue;
+        int score = 0;
+        if (c.lefts.find(cell->left_key))
+          score = 2;
+        else if (!cell->columns.empty() &&
+                 c.columns.find(cell->columns.front().key))
+          score = 1;
+        if (score > chosen_score) {
+          into = &c;
+          chosen = cell;
+          chosen_score = score;
+        }
+      }
+      if (!into) {
+        ++it;
         continue;
       }
-      known = true;
-      auto made = Tables::cell(*o, it->second, images);
-      if (!made) continue;
-      Cell &cell = *made;
-      int score = 0;
-      if (it->second.lefts.find(cell.left_key))
-        score = 2;
-      else if (!cell.columns.empty() &&
-               it->second.columns.find(cell.columns.front().key))
-        score = 1;
-      if (score > chosen_score) {
-        chosen.emplace(&it->second, std::move(cell));
-        chosen_score = score;
-      }
+      into->add(*chosen, it->summand);
+      added = true;
+      it = waiting.erase(it);
     }
-    if (chosen) {
-      chosen->first->add(chosen->second, s);
-    } else if (!known && first) {  // the first summand of a pattern
-      Class &c = tables.class_of(*first);
-      if (const auto cell = Tables::cell(*first, c, images)) c.add(*cell, s);
+    if (added || waiting.empty()) continue;
+    const Waiting first = std::move(waiting.front());
+    waiting.pop_front();
+    for (const auto &o : first.orientation) {
+      if (!o) continue;
+      Class &c = tables.class_of(*o);
+      if (const auto cell = Tables::cell(*o, c, images)) {
+        c.add(*cell, first.summand);
+        break;
+      }
     }
   }
 
   std::vector<char> replaced(sum.size(), false);
   std::vector<ExprPtr> added;
   for (const auto &[_, c] : tables.classes) {
-    if (c.summands.size() < 2 || !contract(c, externals, images, prices, added))
+    if (c.summands.size() < 2 ||
+        !contract(c, externals, around, images, prices, added))
       continue;
     for (const std::size_t s : c.summands) replaced[s] = true;
   }
@@ -1034,20 +1243,39 @@ std::optional<std::vector<ExprPtr>> recombine_sum(
   return result;
 }
 
+/// @returns the ways in which @p expr occupies @p idx, one per term that it
+/// expands into
+std::set<Occupancy> occupancies_of(const ExprPtr &expr, const Index &idx) {
+  if (expr->is<Tensor>()) return {occupancy_of(Tensors{expr}, idx)};
+  std::set<Occupancy> result;
+  if (expr->is<Sum>()) {
+    for (const ExprPtr &summand : expr->as<Sum>().summands())
+      result.merge(occupancies_of(summand, idx));
+    return result;
+  }
+  result.insert(Occupancy{});
+  if (expr->is<Product>())
+    for (const ExprPtr &f : expr->as<Product>().factors())
+      result = together(result, occupancies_of(f, idx));
+  return result;
+}
+
 }  // namespace
 
 std::optional<ExprPtr> recombined(const ExprPtr &expr,
                                   const Externals &externals,
-                                  const Prices &prices, Images images) {
+                                  const Prices &prices, Images images,
+                                  const Surroundings &around) {
   if (expr->is<Sum>()) {
     std::vector<ExprPtr> summands;
     bool changed = false;
     for (const ExprPtr &summand : expr->as<Sum>().summands()) {
-      auto inner = recombined(summand, externals, prices, {});
+      auto inner = recombined(summand, externals, prices, {}, around);
       changed |= inner.has_value();
       summands.push_back(inner ? std::move(*inner) : summand);
     }
-    if (auto outer = recombine_sum(summands, externals, prices, images)) {
+    if (auto outer =
+            recombine_sum(summands, externals, around, prices, images)) {
       summands = std::move(*outer);
       changed = true;
     }
@@ -1061,16 +1289,26 @@ std::optional<ExprPtr> recombined(const ExprPtr &expr,
   result->scale(product.scalar());
   bool changed = false;
   for (std::size_t f = 0; f < product.factors().size(); ++f) {
+    // those before as they are now, with their new dummies
+    std::vector<ExprPtr> others;
+    for (std::size_t g = 0; g < product.factors().size(); ++g)
+      if (g != f)
+        others.push_back(g < f ? result->factors()[g] : product.factors()[g]);
     // open within a factor: what the others or the whole have as well
     Externals open = externals;
-    // those before as they are now, with their new dummies
-    for (std::size_t g = 0; g < product.factors().size(); ++g) {
-      if (g == f) continue;
-      const IndexSet others =
-          indices_in(g < f ? result->factors()[g] : product.factors()[g]);
-      open.insert(others.begin(), others.end());
+    for (const ExprPtr &other : others) {
+      const IndexSet indices = indices_in(other);
+      open.insert(indices.begin(), indices.end());
     }
-    auto inner = recombined(product.factors()[f], open, prices, {});
+    Surroundings within_factor = around;
+    for (const ExprPtr &other : others)
+      for (const Index &idx : indices_in(other)) {
+        auto &ways =
+            within_factor.try_emplace(idx, std::set{Occupancy{}}).first->second;
+        ways = together(ways, occupancies_of(other, idx));
+      }
+    auto inner =
+        recombined(product.factors()[f], open, prices, {}, within_factor);
     changed |= inner.has_value();
     result->append(1, inner ? std::move(*inner) : product.factors()[f],
                    Product::Flatten::No);
