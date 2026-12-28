@@ -133,6 +133,9 @@ The latter need memory in the gigabytes.
 - ``moves`` is the number of changes to factorizations that are tried after the rounds, to single results or to several
   that could share a value, each judged by the cost of all results together. It gains much more than trials as well, and takes most of the run time of
   large inputs. Set it to 0 for a quick run.
+- ``groupings`` is the number of ways in which dependent contractions are grouped and priced. The default is 1. The run
+  time of recombination grows at least in proportion to it, much more on large tables, and a larger number does not
+  necessarily give a cheaper result, as each round builds on the results of the one before.
 - ``recombine`` also contracts sums with sums, as in :math:`(2t - t') V`, where the contractions of a sum are linearly
   dependent. It is on by default, as it matters most for symmetrized and high-rank equations (about a tenth of the cost
   of the closed-shell CCSDT residuals), but it multiplies the run time several times.

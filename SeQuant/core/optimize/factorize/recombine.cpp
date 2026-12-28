@@ -9,6 +9,8 @@
 #include <limits>
 #include <list>
 #include <map>
+#include <numeric>
+#include <random>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -956,6 +958,19 @@ struct Contraction {
   Vector rows, columns;
 };
 
+/// The grouping being built, and the state of its random choices
+struct Choice {
+  std::size_t variant;
+  std::mt19937_64 rng;
+
+  static constexpr std::size_t first_random = 4;
+  bool random() const { return variant >= first_random; }
+  /// whether the grouping from the elimination is taken if it is valid
+  bool eliminates() const {
+    return variant == 0 || (random() && variant % 2 == 0);
+  }
+};
+
 /// whether the pair of a row and a column may be formed
 using MayPair = std::function<bool(std::size_t, std::size_t)>;
 
@@ -970,11 +985,11 @@ bool may_form(const Contraction &contraction, const MayPair &may_pair) {
 /// @returns contractions that add up to the table with @p columns, each of
 /// pairs that may be formed, one at a time: of the vectors u that
 /// confined() offers, u times the row r that u is 1 in is taken off the table,
-/// which lowers its rank by one, for the u and r that leave the fewest entries.
-/// Where
+/// which lowers its rank by one. Which u and r depends on @p choice: those that
+/// leave the fewest entries, the sparsest u, the largest product, or any. Where
 /// no such product may be formed, a row is taken off on its own.
 std::vector<Contraction> peeled(const Class &c, std::vector<Vector> columns,
-                                const MayPair &may_pair) {
+                                const MayPair &may_pair, Choice &choice) {
   std::vector<Contraction> result;
   for (;;) {
     std::map<std::size_t, Vector> rows;
@@ -1001,7 +1016,8 @@ std::vector<Contraction> peeled(const Class &c, std::vector<Vector> columns,
     }
 
     std::optional<Contraction> best;
-    std::ptrdiff_t best_change = 0;
+    std::pair<std::ptrdiff_t, std::ptrdiff_t> best_score;
+    std::size_t valid = 0;
     for (const Vector &u : candidates)
       for (const auto &[pivot, value] : u) {
         const auto row = rows.find(pivot);
@@ -1019,9 +1035,19 @@ std::vector<Contraction> peeled(const Class &c, std::vector<Vector> columns,
             else if (it->second == a * b)
               --change;
           }
-        if (!best || change < best_change) {
+        if (choice.random()) {
+          // each of the valid ones with the same chance
+          if (choice.rng() % ++valid == 0) best = std::move(next);
+          continue;
+        }
+        const auto rows_of_u = static_cast<std::ptrdiff_t>(next.rows.size());
+        const auto size = static_cast<std::ptrdiff_t>(next.columns.size());
+        std::pair<std::ptrdiff_t, std::ptrdiff_t> score{change, 0};
+        if (choice.variant == 2) score = {rows_of_u, change};
+        if (choice.variant == 3) score = {-rows_of_u * size, change};
+        if (!best || score < best_score) {
           best = std::move(next);
-          best_change = change;
+          best_score = score;
         }
       }
     if (!best) {
@@ -1041,7 +1067,8 @@ std::vector<Contraction> peeled(const Class &c, std::vector<Vector> columns,
 /// with @p columns
 std::vector<Contraction> decomposed(const Class &c,
                                     const std::vector<Vector> &columns,
-                                    const MayPair &may_pair) {
+                                    const MayPair &may_pair, Choice &choice) {
+  if (!choice.eliminates()) return peeled(c, columns, may_pair, choice);
   const std::vector<Vector> found = directions(c, columns);
   Echelon echelon;
   for (const Vector &v : found) echelon.add(v);
@@ -1065,7 +1092,7 @@ std::vector<Contraction> decomposed(const Class &c,
     return false;
   });
   if (result.size() < offered)
-    std::ranges::move(peeled(c, std::move(rest), may_pair),
+    std::ranges::move(peeled(c, std::move(rest), may_pair, choice),
                       std::back_inserter(result));
   return result;
 }
@@ -1074,7 +1101,7 @@ std::vector<Contraction> decomposed(const Class &c,
 /// @returns false if there would not be fewer of them
 bool contract(const Class &c, const Externals &externals,
               const Surroundings &around, Images images, const Prices &prices,
-              std::vector<ExprPtr> &result) {
+              Choice &choice, std::vector<ExprPtr> &result) {
   std::vector<Vector> columns(c.columns.size());
   for (std::size_t r = 0; r < c.entries.size(); ++r)
     for (const auto &[col, value] : c.entries[r])
@@ -1093,9 +1120,9 @@ bool contract(const Class &c, const Externals &externals,
     return *answer;
   };
 
-  std::vector<Contraction> found = decomposed(c, columns, may_pair);
+  std::vector<Contraction> found = decomposed(c, columns, may_pair, choice);
   if (const auto other = shared_out(c, columns, externals, around, images)) {
-    std::vector<Contraction> fewer = decomposed(c, *other, may_pair);
+    std::vector<Contraction> fewer = decomposed(c, *other, may_pair, choice);
     if (fewer.size() < found.size()) found = std::move(fewer);
   }
   // a table that cancels altogether is left as it is
@@ -1130,12 +1157,18 @@ bool contract(const Class &c, const Externals &externals,
 /// nothing if there are none
 std::optional<std::vector<ExprPtr>> recombine_sum(
     const std::vector<ExprPtr> &sum, const Externals &externals,
-    const Surroundings &around, const Prices &prices, Images images) {
+    const Surroundings &around, const Prices &prices, Images images,
+    Choice &choice) {
   if (sum.size() < 2) return std::nullopt;
   Tables tables(externals);
 
+  // the order decides which names a table takes and which operand is on the
+  // left
+  std::vector<std::size_t> order(sum.size());
+  std::iota(order.begin(), order.end(), 0);
+  if (choice.random()) std::ranges::shuffle(order, choice.rng);
   std::vector<std::pair<std::size_t, Summand>> open;
-  for (std::size_t s = 0; s < sum.size(); ++s) {
+  for (const std::size_t s : order) {
     const auto summand = operands_of(sum[s]);
     if (!summand) continue;
     // a sum can only be the right operand
@@ -1229,7 +1262,7 @@ std::optional<std::vector<ExprPtr>> recombine_sum(
   std::vector<ExprPtr> added;
   for (const auto &[_, c] : tables.classes) {
     if (c.summands.size() < 2 ||
-        !contract(c, externals, around, images, prices, added))
+        !contract(c, externals, around, images, prices, choice, added))
       continue;
     for (const std::size_t s : c.summands) replaced[s] = true;
   }
@@ -1260,22 +1293,20 @@ std::set<Occupancy> occupancies_of(const ExprPtr &expr, const Index &idx) {
   return result;
 }
 
-}  // namespace
-
 std::optional<ExprPtr> recombined(const ExprPtr &expr,
                                   const Externals &externals,
                                   const Prices &prices, Images images,
-                                  const Surroundings &around) {
+                                  const Surroundings &around, Choice &choice) {
   if (expr->is<Sum>()) {
     std::vector<ExprPtr> summands;
     bool changed = false;
     for (const ExprPtr &summand : expr->as<Sum>().summands()) {
-      auto inner = recombined(summand, externals, prices, {}, around);
+      auto inner = recombined(summand, externals, prices, {}, around, choice);
       changed |= inner.has_value();
       summands.push_back(inner ? std::move(*inner) : summand);
     }
-    if (auto outer =
-            recombine_sum(summands, externals, around, prices, images)) {
+    if (auto outer = recombine_sum(summands, externals, around, prices, images,
+                                   choice)) {
       summands = std::move(*outer);
       changed = true;
     }
@@ -1307,14 +1338,27 @@ std::optional<ExprPtr> recombined(const ExprPtr &expr,
             within_factor.try_emplace(idx, std::set{Occupancy{}}).first->second;
         ways = together(ways, occupancies_of(other, idx));
       }
-    auto inner =
-        recombined(product.factors()[f], open, prices, {}, within_factor);
+    auto inner = recombined(product.factors()[f], open, prices, {},
+                            within_factor, choice);
     changed |= inner.has_value();
     result->append(1, inner ? std::move(*inner) : product.factors()[f],
                    Product::Flatten::No);
   }
   if (!changed) return std::nullopt;
   return result;
+}
+
+}  // namespace
+
+std::optional<ExprPtr> recombined(const ExprPtr &expr,
+                                  const Externals &externals,
+                                  const Prices &prices, Images images,
+                                  const Surroundings &around,
+                                  const Grouping &grouping) {
+  Choice choice{.variant = grouping.variant,
+                .rng = std::mt19937_64(grouping.seed * 6364136223846793005ull +
+                                       grouping.variant)};
+  return recombined(expr, externals, prices, images, around, choice);
 }
 
 }  // namespace sequant::opt::detail::factorization

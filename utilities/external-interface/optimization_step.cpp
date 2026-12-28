@@ -298,7 +298,7 @@ void OptimizationStep::set_factorize_options(const nlohmann::json &options) {
       if (!value.is_boolean()) throw Exception(what + " must be a boolean");
       settings.report = value.get<bool>();
     } else if (key == "trials" || key == "rounds" || key == "moves" ||
-               key == "seed") {
+               key == "seed" || key == "groupings") {
       if (!value.is_number_unsigned())
         throw Exception(what + " must be an unsigned integer");
       if (key == "trials")
@@ -307,6 +307,8 @@ void OptimizationStep::set_factorize_options(const nlohmann::json &options) {
         settings.search.rounds = value.get<std::size_t>();
       else if (key == "moves")
         settings.search.moves = value.get<std::size_t>();
+      else if (key == "groupings")
+        settings.search.groupings = value.get<std::size_t>();
       else
         settings.search.seed = value.get<std::uint64_t>();
     } else if (key == "flops_per_element_access") {

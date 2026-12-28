@@ -797,6 +797,18 @@ TEST_CASE("recombination keeps every contraction it forms valid",
   for (ExprPtr &term : distributed(*result))
     CHECK_NOTHROW(canonicalize(term, CanonicalizeOptions::default_options()));
   CHECK_THAT(*result, EquivalentTo(input));
+
+  // as is every other grouping
+  for (std::size_t variant = 1; variant < 20; ++variant) {
+    CAPTURE(variant);
+    const auto other = factorization::recombined(input, externals, prices, {},
+                                                 {}, {.variant = variant});
+    if (!other) continue;
+    CAPTURE(toUtf8(serialize(*other)));
+    for (ExprPtr &term : distributed(*other))
+      CHECK_NOTHROW(canonicalize(term, CanonicalizeOptions::default_options()));
+    CHECK_THAT(*other, EquivalentTo(input));
+  }
 }
 
 TEST_CASE("recombination keeps a sum within a product valid", "[optimize]") {
@@ -823,13 +835,16 @@ TEST_CASE("recombination keeps a sum within a product valid", "[optimize]") {
   const auto prices = factorization::Prices::of(
       {.idx_to_extent = [](const Index &) -> std::size_t { return 10; }});
 
-  const auto result =
-      factorization::recombined(input, {Index(L"i_7")}, prices, {});
-  if (!result) return;
-  CAPTURE(toUtf8(serialize(*result)));
-  for (ExprPtr &term : distributed(*result))
-    CHECK_NOTHROW(canonicalize(term, CanonicalizeOptions::default_options()));
-  CHECK_THAT(*result, EquivalentTo(input));
+  for (std::size_t variant = 0; variant < 20; ++variant) {
+    CAPTURE(variant);
+    const auto result = factorization::recombined(
+        input, {Index(L"i_7")}, prices, {}, {}, {.variant = variant});
+    if (!result) continue;
+    CAPTURE(toUtf8(serialize(*result)));
+    for (ExprPtr &term : distributed(*result))
+      CHECK_NOTHROW(canonicalize(term, CanonicalizeOptions::default_options()));
+    CHECK_THAT(*result, EquivalentTo(input));
+  }
 }
 
 TEST_CASE("recombination names a summand by what its table has when it joins",

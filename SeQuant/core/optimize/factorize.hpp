@@ -35,6 +35,15 @@ struct FactorizationOptions {
   /// Contract sums with sums where the contractions of a sum are linearly
   /// dependent
   bool recombine = true;
+  /// Ways tried to group a table of dependent contractions, the cheapest
+  /// result being kept. The first is the one with the fewest contractions that
+  /// elimination finds, the next three build them up one at a time, by
+  /// different preferences, and all further ones at random, also reading the
+  /// summands in a random order. The run time of recombination grows at least
+  /// in proportion to it; building up a large table one contraction at a time
+  /// takes much longer than elimination. More groupings do not necessarily give
+  /// a cheaper result, as each round builds on the results of the one before.
+  std::size_t groupings = 1;
 };
 
 /// The costs of all results together, with intermediates computed once

@@ -6,6 +6,7 @@
 
 #include <SeQuant/core/optimize/factorize/level.hpp>
 #include <SeQuant/core/optimize/permutations.hpp>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <set>
@@ -30,6 +31,13 @@ struct Occupancy {
 /// around it, and the result that it is a part of, occupy the index
 using Surroundings = std::map<Index, std::set<Occupancy>>;
 
+/// Which of the groupings of a table into contractions to take, see
+/// FactorizationOptions::groupings
+struct Grouping {
+  std::size_t variant = 0;
+  std::uint64_t seed = 0;
+};
+
 /// Replaces linearly dependent contractions of each sum within @p expr by
 /// fewer ones.
 ///
@@ -50,7 +58,8 @@ using Surroundings = std::map<Index, std::set<Occupancy>>;
 std::optional<ExprPtr> recombined(const ExprPtr &expr,
                                   const Externals &externals,
                                   const Prices &prices, Images images,
-                                  const Surroundings &around = {});
+                                  const Surroundings &around = {},
+                                  const Grouping &grouping = {});
 
 }  // namespace sequant::opt::detail::factorization
 

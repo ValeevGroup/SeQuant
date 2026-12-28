@@ -123,6 +123,10 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
                                   const OptimizeOptions &opts,
                                   const FactorizationOptions &search,
                                   FactorizationStats *stats) {
+  const Recombination recombination{
+      .groupings =
+          search.recombine ? std::max<std::size_t>(search.groupings, 1) : 0,
+      .seed = search.seed};
   const Prices prices = Prices::of(opts);
   OptimizeOptions single = opts;
   single.global = {};
@@ -158,7 +162,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       w.images = detail::images_of((*w.symmetrizer)->as<Tensor>());
     w.best = w.input.clone();
     optimize(*w.best, fused);
-    w.cost = settle(*w.best, {}, prices, search.recombine, w.images);
+    w.cost = settle(*w.best, {}, prices, recombination, w.images);
 
     const ExprPtr &sum = w.input.expression();
     if (!sum->is<Sum>()) return;
@@ -243,7 +247,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
             // its own intermediates are part of what a result costs
             if (j != i) computed[i].insert(hash);
           }
-        work[i].cost = settle(*work[i].best, computed[i], prices, false, {});
+        work[i].cost = settle(*work[i].best, computed[i], prices, {}, {});
       });
     }
 
@@ -277,7 +281,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
           assemble(w, w.level->solve(orders[i], ranking, search.seed,
                                      round ? &known[i] : nullptr, plan));
       const double cost =
-          settle(candidate, computed[i], prices, search.recombine, w.images);
+          settle(candidate, computed[i], prices, recombination, w.images);
       const std::lock_guard lock(mutex);
       if (cost < w.cost || (cost == w.cost && trial < w.trial)) {
         w.best = std::move(candidate);
@@ -296,7 +300,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
     }
     const double threshold = 1e-4 * best_total;
     improve(work, search.moves, search.seed, threshold, prices, networks,
-            search.recombine);
+            recombination);
     remember();
   }
 

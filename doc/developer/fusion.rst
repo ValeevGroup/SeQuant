@@ -375,6 +375,18 @@ For example, with the rows :math:`S_1, S_2, A`, the columns :math:`S_3, S_4, B` 
 of rank two, :math:`(S_1 + A)(S_3 + B) + (S_2 + A)(S_4 - B)` holds :math:`A B` twice and is not used, while
 :math:`(S_1 - S_2)(B - S_4) + (S_1 + A)(S_3 + S_4)` does without it.
 
+**Other groupings.** The fewest contractions need not be the cheapest, as the groupings differ in the sums of operands
+that have to be formed and in how well these factorize. :code:`FactorizationOptions::groupings` sets how many groupings
+of each expression are priced, of which the cheapest is kept:
+
+1. the one described above (the default),
+2. to 4. the table built up one contraction at a time throughout, preferring in turn the fewest entries left, the
+   sparsest :math:`u` and the largest product,
+5. and further: random ones, which read the summands in a random order, and hence choose other names and operand sides,
+   and take either the elimination or a random admissible product at every step.
+
+One grouping is chosen for all tables of an expression at once, not table by table.
+
 **Limit.** The fewest valid contractions, i.e. a factorization of the table with a set of entries that no term of it may
 cover, is not searched for exhaustively: the second stage is greedy and may end with more contractions than needed.
 

@@ -39,14 +39,15 @@ std::vector<std::pair<Tensors, std::size_t>> contractions_of(
 
 double settle(ResultExpr &result,
               const std::unordered_set<std::size_t> &computed,
-              const Prices &prices, bool recombine, Images images) {
+              const Prices &prices, const Recombination &recombine,
+              Images images) {
   const auto cost_of = [&](const ResultExpr &form) {
     SharedCost cost(prices);
     cost.assume(computed);
     return cost.add(form);
   };
-  const double cost = cost_of(result);
-  if (!recombine) return cost;
+  double cost = cost_of(result);
+  if (recombine.groupings == 0) return cost;
   const IndexSet head = head_indices(result);
   // the head occupies the slot that the terms do not have the index in
   Surroundings around;
@@ -54,16 +55,22 @@ double settle(ResultExpr &result,
     for (const Index &idx : result.bra()) around[idx] = {Occupancy{.ket = 1}};
     for (const Index &idx : result.ket()) around[idx] = {Occupancy{.bra = 1}};
   }
-  auto expr =
-      recombined(result.expression(), Externals(head.begin(), head.end()),
-                 prices, images, around);
-  if (!expr) return cost;
-  ResultExpr other = result;
-  other.expression() = std::move(*expr);
-  const double other_cost = cost_of(other);
-  if (!(other_cost < cost)) return cost;
-  result = std::move(other);
-  return other_cost;
+  std::optional<ResultExpr> best;
+  for (std::size_t variant = 0; variant < recombine.groupings; ++variant) {
+    auto expr = recombined(
+        result.expression(), Externals(head.begin(), head.end()), prices,
+        images, around, {.variant = variant, .seed = recombine.seed});
+    if (!expr) continue;
+    ResultExpr other = result;
+    other.expression() = std::move(*expr);
+    const double other_cost = cost_of(other);
+    if (other_cost < cost) {
+      best = std::move(other);
+      cost = other_cost;
+    }
+  }
+  if (best) result = std::move(*best);
+  return cost;
 }
 
 Profile profile_of(const ResultExpr &result, double threshold,
@@ -147,7 +154,8 @@ std::optional<Targets::Target> Targets::pick(std::mt19937_64 &rng) const {
 void share(std::deque<Work> &work, std::vector<Profile> &profiles,
            const Targets &targets, std::size_t &moves, std::size_t &trial,
            std::mt19937_64 &rng, std::uint64_t seed, double threshold,
-           const Prices &prices, Networks &networks, bool recombine) {
+           const Prices &prices, Networks &networks,
+           const Recombination &recombine) {
   /// targets tried at once, against the same results
   constexpr std::size_t batch = 16;
 
@@ -252,7 +260,7 @@ void share(std::deque<Work> &work, std::vector<Profile> &profiles,
 
 void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
              double threshold, const Prices &prices, Networks &networks,
-             bool recombine) {
+             const Recombination &recombine) {
   /// tried at once; fixed, such that results do not depend on the threads
   constexpr std::size_t batch = 32;
   /// batches spent on a result before another one is picked
@@ -297,7 +305,7 @@ void improve(std::deque<Work> &work, std::size_t moves, std::uint64_t seed,
     Available known(networks, available);
     const Level::Orders orders = w.level->orders(&known);
     Level::Cache cache;
-    double best = settle(*w.best, computed, prices, false, {});
+    double best = settle(*w.best, computed, prices, {}, {});
     bool changed = false;
 
     for (std::size_t b = 0; b < batches_per_visit && moves > 0; ++b) {
