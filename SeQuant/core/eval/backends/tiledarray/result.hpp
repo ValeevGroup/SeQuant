@@ -1465,11 +1465,8 @@ class ResultTensorTA final : public Result {
                                       value.trange().end());
     dims[mode] = delta_trange.dim(1 - shared);
     TA::TiledRange const target(dims.begin(), dims.end());
-    auto const t0 = std::chrono::steady_clock::now();
     ArrayT retiled = TA::retile(value, target);
     ::sequant::detail::wait_for_lazy_cleanup(retiled);
-    detail::log_batch_op("Retile", std::chrono::steady_clock::now() - t0,
-                         retiled, a.lannot + " * " + a.rannot);
     log_ta_tensor_host_memory_use();
 
     auto result = eval_result<this_type>(std::move(retiled));
