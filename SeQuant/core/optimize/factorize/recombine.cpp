@@ -708,6 +708,38 @@ bool is_network(const Tensors &tensors, const Externals &externals) {
   return true;
 }
 
+/// @returns the tensors of @p left and of @p right, products of tensors, the
+/// dummies of @p right kept apart from those of @p left, except for @p named,
+/// and their numerical factor
+std::pair<Tensors, Scalar> contracted(const ExprPtr &left, ExprPtr right,
+                                      const IndexSet &named) {
+  if (const auto fresh =
+          fusion::fresh_names(indices_in(right), indices_in(left), named);
+      !fresh.empty())
+    right = transform_expr(right, fresh);
+  std::pair<Tensors, Scalar> result{{}, Scalar(1)};
+  collect_tensors(left, result.first, result.second);
+  collect_tensors(right, result.first, result.second);
+  return result;
+}
+
+/// by open index: how often it is in a bra and in a ket slot of tensors
+/// without bra-ket symmetry
+using Slots = std::map<Index, std::array<std::size_t, 2>>;
+
+Slots slots_of(const Tensors &tensors, const Externals &externals) {
+  Slots result;
+  for (const ExprPtr &t : tensors) {
+    const auto &tensor = t->as<Tensor>();
+    if (tensor.braket_symmetry() == BraKetSymmetry::Symm) continue;
+    for (const Index &idx : tensor.bra())
+      if (externals.contains(idx)) ++result[idx][0];
+    for (const Index &idx : tensor.ket())
+      if (externals.contains(idx)) ++result[idx][1];
+  }
+  return result;
+}
+
 /// A combination of entries of a table that has the value zero
 struct Identity {
   /// rows and columns
@@ -733,15 +765,8 @@ std::vector<Identity> identities_of(const Class &c,
     const auto [p, l] = c.rows[r];
     const ExprPtr &left = c.lefts[l].first;
     for (std::size_t col = 0; col < columns.size(); ++col) {
-      ExprPtr right = c.columns[col].first;
-      if (const auto fresh =
-              fusion::fresh_names(indices_in(right), indices_in(left), named);
-          !fresh.empty())
-        right = transform_expr(right, fresh);
-      Tensors tensors;
-      Scalar scalar = 1;
-      collect_tensors(left, tensors, scalar);
-      collect_tensors(right, tensors, scalar);
+      const auto [tensors, scalar] =
+          contracted(left, c.columns[col].first, named);
       const ExprPtr term = transform_expr(product_of(tensors), c.back[p]);
       Tensors placed;
       Scalar ignored = 1;
@@ -873,6 +898,38 @@ bool contract(const Class &c, const Externals &externals, Images images,
     for (const auto &[k, factor] : *factors)
       right[k].emplace_back(c.columns[col].first, factor);
   }
+
+  // Entries that cancel between directions still pair a left operand with a
+  // term of a right operand, which need not fit each other, nor the factors
+  // around the sum, which have the other side of its open indices
+  const IndexSet named(c.frame.named.begin(), c.frame.named.end());
+  const auto pair_of = [&](std::size_t r, const ExprPtr &term) {
+    const auto [p, l] = c.rows[r];
+    Tensors placed;
+    Scalar ignored = 1;
+    collect_tensors(
+        transform_expr(
+            product_of(contracted(c.lefts[l].first, term, named).first),
+            c.back[p]),
+        placed, ignored);
+    return placed;
+  };
+  // the slots that the terms of the table have the open indices in
+  Slots taken;
+  for (std::size_t r = 0; r < c.entries.size(); ++r)
+    for (const auto &[col, _] : c.entries[r])
+      for (const auto &[idx, n] :
+           slots_of(pair_of(r, c.columns[col].first), externals))
+        for (const std::size_t side : {0, 1})
+          taken[idx][side] = std::max(taken[idx][side], n[side]);
+  for (std::size_t k = 0; k < found.size(); ++k)
+    for (const auto &[r, _] : found[k])
+      for (const auto &[term, _2] : right[k]) {
+        const Tensors pair = pair_of(r, term);
+        if (!is_network(pair, externals)) return false;
+        for (const auto &[idx, n] : slots_of(pair, externals))
+          if (n[0] > taken[idx][0] || n[1] > taken[idx][1]) return false;
+      }
 
   for (std::size_t k = 0; k < found.size(); ++k) {
     const Vector &v = found[k];

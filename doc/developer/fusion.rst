@@ -297,6 +297,10 @@ every sum of the factorized expression, the inner ones first (``recombine``):
   the shares that make every other column a combination of them are the solution of a linear system. It is solved
   exactly, what it leaves open stays where it is, and the result is used if it gives fewer contractions. Only the full
   reduction to the rank of the unambiguous columns is attempted, and not for tables of more than 4096 cells.
+- Every pair of a left operand and a term of a right operand in the same new contraction has to be a valid tensor
+  network, also one whose entry cancels against that of another contraction. It must also fit what surrounds the sum:
+  no open index may be in more bra or more ket slots of tensors without bra-ket symmetry than in some term of the table.
+  A table with a pair that violates either, such as one with an index in two bra slots, is left as it is.
 - The table is replaced if this gives fewer contractions than it has. The new sums of terms are factorized like any sum.
   A result takes the rewritten form only if it costs less.
 

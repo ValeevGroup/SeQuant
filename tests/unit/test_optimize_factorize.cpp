@@ -12,10 +12,13 @@
 #include <SeQuant/core/optimize/common_subexpression_elimination.hpp>
 #include <SeQuant/core/optimize/cost_model.hpp>
 #include <SeQuant/core/optimize/factorize.hpp>
+#include <SeQuant/core/optimize/factorize/recombine.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/permutations.hpp>
 #include <SeQuant/core/runtime.hpp>
 #include <SeQuant/core/utility/expr.hpp>
+#include <SeQuant/domain/mbpt/convention.hpp>
+#include <SeQuant/domain/mbpt/op.hpp>
 
 #include <map>
 #include <string>
@@ -737,4 +740,97 @@ TEST_CASE("factorize", "[optimize]") {
           Catch::Approx(exported_cost(output, factorize_options()))
               .epsilon(1e-12));
   }
+}
+
+namespace {
+
+/// The products that \p expr distributes into, like ones not collected, as
+/// ones that cancel have to be valid too
+std::vector<ExprPtr> distributed(const ExprPtr &expr) {
+  std::vector<ExprPtr> result;
+  if (expr->is<Sum>()) {
+    for (const ExprPtr &summand : expr->as<Sum>().summands()) {
+      const auto own = distributed(summand);
+      result.insert(result.end(), own.begin(), own.end());
+    }
+  } else if (expr->is<Product>()) {
+    result.push_back(ex<Constant>(expr->as<Product>().scalar()));
+    for (const ExprPtr &factor : expr->as<Product>().factors()) {
+      std::vector<ExprPtr> next;
+      for (const ExprPtr &a : result)
+        for (const ExprPtr &b : distributed(factor))
+          next.push_back(a->clone() * b);
+      result = std::move(next);
+    }
+  } else {
+    result.push_back(expr->clone());
+  }
+  return result;
+}
+
+}  // namespace
+
+TEST_CASE("recombination keeps every contraction it forms valid",
+          "[optimize]") {
+  using namespace sequant;
+  namespace factorization = opt::detail::factorization;
+  // a table of rank 2 whose cheapest two sums of operands both contain A B,
+  // with opposite signs; a1 is in a bra slot of A as of B, hence A B is no
+  // contraction, unlike the symmetric S with either of them
+  const ExprPtr input = deserialize(
+      L"S1{a1;a2;i1}:N-S-S S3{a1;a2;i2}:N-S-S"
+      L" + A{a1;a2;i1}:N-N-S S3{a1;a2;i2}:N-S-S"
+      L" + S2{a1;a2;i1}:N-S-S S4{a1;a2;i2}:N-S-S"
+      L" + A{a1;a2;i1}:N-N-S S4{a1;a2;i2}:N-S-S"
+      L" + S1{a1;a2;i1}:N-S-S B{a1;a2;i2}:N-N-S"
+      L" - S2{a1;a2;i1}:N-S-S B{a1;a2;i2}:N-N-S");
+  const factorization::Externals externals{Index(L"i_1"), Index(L"i_2")};
+  const auto prices = factorization::Prices::of(
+      {.idx_to_extent = [](const Index &) -> std::size_t { return 10; }});
+
+  const auto result = factorization::recombined(input, externals, prices, {});
+  if (!result) {
+    SUCCEED("the table is left as it is");
+    return;
+  }
+  CAPTURE(toUtf8(serialize(*result)));
+  for (ExprPtr &term : distributed(*result))
+    CHECK_NOTHROW(canonicalize(term, CanonicalizeOptions::default_options()));
+  CHECK_THAT(*result, EquivalentTo(input));
+}
+
+TEST_CASE("recombination keeps a sum within a product valid", "[optimize]") {
+  using namespace sequant;
+  namespace factorization = opt::detail::factorization;
+  // the indices of G are open within the sum, and a pair of operands that
+  // cancels in the sum must still fit G
+  auto restore = set_scoped_default_context(
+      {.index_basis_registry_shared_ptr = mbpt::make_mr_spaces(),
+       .vacuum = Vacuum::SingleProduct,
+       .spbasis = SPBasis::Spinor,
+       .first_dummy_index_ordinal = 100,
+       .canonicalization_options =
+           CanonicalizeOptions::default_options().copy_and_set(
+               CanonicalizationMethod::Topological),
+       .cardinal_tensor_labels = mbpt::cardinal_tensor_labels()});
+  const ExprPtr input = deserialize(
+      L"G{i2;i1}:N-N-S (S1{i1;;a1}:N-S-S Q2{;i2;a1}:N-N-S"
+      L" + S1{i2;;a1}:N-S-S T2{i1;;a1}:N-S-S"
+      L" - S1{i1;;a1}:N-S-S T2{i2;;a1}:N-S-S"
+      L" + S3{i1;;a1}:N-S-S Q2{;i2;a1}:N-N-S"
+      L" - S2{i1;;a1}:N-S-S Q2{;i2;a1}:N-N-S"
+      L" - S1{i2;;a1}:N-S-S D1{i1;;a1}:N-N-S)");
+  const auto prices = factorization::Prices::of(
+      {.idx_to_extent = [](const Index &) -> std::size_t { return 10; }});
+
+  const auto result =
+      factorization::recombined(input, {Index(L"i_7")}, prices, {});
+  if (!result) {
+    SUCCEED("the sum is left as it is");
+    return;
+  }
+  CAPTURE(toUtf8(serialize(*result)));
+  for (ExprPtr &term : distributed(*result))
+    CHECK_NOTHROW(canonicalize(term, CanonicalizeOptions::default_options()));
+  CHECK_THAT(*result, EquivalentTo(input));
 }
