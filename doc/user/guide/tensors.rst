@@ -248,7 +248,10 @@ In evaluation a leaf evaluator supplies ``δ`` as that array: element :math:`(i,
 of its two indices and zero otherwise. The two indices may cover different ranges of elements, e.g. those of a space and of a subspace
 of it at its place in the space. The product of a tensor with a ``δ`` that sums over one index of the tensor then only renames that
 index and moves the elements of the tensor to the range of the other index of ``δ``; the TiledArray backend does this by retiling the
-tensor, without arithmetic. A sum over both indices of a ``δ`` is evaluated as any other product.
+tensor, without arithmetic. A sum over both indices of a ``δ`` is evaluated as any other product. An array of another form is not a
+``δ`` even where it stands for the same map: if every space numbers its elements from zero, the matrix that selects the elements of a
+subspace has its ones off that diagonal, and a product with it as a ``δ`` places the elements of the tensor wrongly. The values of a
+``δ`` are checked only where assertions are enabled.
 
 .. literalinclude:: /examples/user/tensors.cpp
    :language: cpp

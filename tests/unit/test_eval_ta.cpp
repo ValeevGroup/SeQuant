@@ -2423,6 +2423,28 @@ TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
     // no mode in common
     REQUIRE(same(rG, delta, "a,u,v", "w,x", "a,u,v,w,x"));
   }
+
+  SECTION("a matrix that is not a delta is refused") {
+    // u numbered from zero, and the matrix that selects its elements [2, 5)
+    // of p: the ranges of a delta, not its values
+    TA::TiledRange1 const tr_u0{0, 3}, tr_p{0, 5};
+    TArrayD T0(world, TA::TiledRange{tr_u0, TA::TiledRange1{0, 2}});
+    T0.fill_random();
+    TArrayD selection(world, TA::TiledRange{tr_p, tr_u0});
+    if (selection.is_local(0)) {
+      typename TArrayD::value_type tile(selection.trange().make_tile_range(0),
+                                        numeric_type(0));
+      for (long k = 0; k != 3; ++k) tile(2 + k, k) = numeric_type(1);
+      selection.set(0, tile);
+    }
+    world.gop.fence();
+    auto const rT0 = eval_result<ResultD>(T0);
+    auto const rS = eval_result<ResultD>(selection);
+    if (assert_enabled() && assert_behavior() == AssertBehavior::Throw)
+      REQUIRE_THROWS_AS(rT0->prod_with_kronecker(
+                            *rS, annot3("u,i", "p,u", "p,i"), DeNest::False),
+                        Exception);
+  }
 }
 
 TEST_CASE("eval_kronecker_delta_ta", "[eval][ta]") {

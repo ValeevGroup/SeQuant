@@ -583,6 +583,36 @@ template <typename Scalar>
   return TA::TiledRange(dims.begin(), dims.end());
 }
 
+/// \return whether the matrix \p arr is a Kronecker delta: ones where the
+///         element coordinates of its two modes are equal, zeros elsewhere.
+///         Collective.
+template <typename ArrayT>
+[[nodiscard]] bool is_kronecker_delta(ArrayT const& arr) {
+  using numeric_type = typename ArrayT::numeric_type;
+  // the elements that differ from those of a delta, and the ones found on
+  // the diagonal: a tile that the array does not hold is zero
+  std::array<std::size_t, 2> count{0, 0};
+  for (auto const ord : *arr.pmap()) {
+    if (arr.is_zero(ord)) continue;
+    auto const tile = arr.find(ord).get();
+    auto const& range = tile.range();
+    std::size_t k = 0;
+    for (auto i = range.lobound(0); i != range.upbound(0); ++i)
+      for (auto j = range.lobound(1); j != range.upbound(1); ++j, ++k) {
+        auto const value = tile.data()[k];
+        if (value != numeric_type(i == j ? 1 : 0)) ++count[0];
+        if (i == j) ++count[1];
+      }
+  }
+  arr.world().gop.sum(count.data(), 2);
+  auto const& rows = arr.trange().dim(0).elements_range();
+  auto const& cols = arr.trange().dim(1).elements_range();
+  auto const lo = std::max(rows.first, cols.first);
+  auto const hi = std::min(rows.second, cols.second);
+  return count[0] == 0 &&
+         count[1] == static_cast<std::size_t>(hi > lo ? hi - lo : 0);
+}
+
 /// Hands \p f the factor of a product of two flat operands, \p l and \p r
 /// (results that may be scaled pending views), and their unscaled
 /// expressions for \p la and \p ra: `f(factor, le, re)`. The consumer
@@ -1407,6 +1437,11 @@ class ResultTensorTA final : public Result {
         delta_trange.dim(shared).elements_range() !=
             logical_trange().dim(mode).elements_range())
       return prod(delta, annot, DeNestFlag);
+    // a matrix that selects the elements of a subspace numbered apart from
+    // its space has these ranges too
+    SEQUANT_ASSERT(detail::is_kronecker_delta(d.applied_value()) &&
+                   "the value of a Kronecker delta is not ones where the "
+                   "element coordinates of its modes are equal");
 
     detail::log_ta(a.lannot, " * ", a.rannot, " = ", a.this_annot, "\n");
 
