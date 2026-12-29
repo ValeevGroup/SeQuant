@@ -544,6 +544,28 @@ TEST_CASE("optimize", "[optimize]") {
               E2_opt.expression()->as<Product>());
     }
 
+    SECTION("every summand of a ResultExpr keeps the result indices open") {
+      // the summands of a Sum are optimized on worker threads, which must
+      // see the declaration too
+      auto resetter = set_scoped_default_context(
+          get_default_context_snapshot().set(thc_extents()));
+      auto E2 = deserialize<ResultExpr>(
+          std::wstring(E2_thc) +
+              L" + u{;;x1,i1} Z{;;a1,x1} Z{;;a2,x1} u{;;x2,i1} Z{;;a1,x2} "
+              L"Z{;;a2,x2}",
+          nonsymm);
+      optimize(E2);
+      auto const E2_opt = deserialize<ResultExpr>(
+          std::wstring(E2_thc_opt) +
+              L" + ((u{;;x1,i1} Z{;;a1,x1}) Z{;;a2,x1}) "
+              L"((u{;;x2,i1} Z{;;a1,x2}) Z{;;a2,x2})",
+          nonsymm);
+      REQUIRE(E2.expression()->is<Sum>());
+      REQUIRE(E2.expression()->size() == 2);
+      for (auto const& term : *E2.expression())
+        REQUIRE(ranges::contains(*E2_opt.expression(), term));
+    }
+
     SECTION("ResultExpr result indices survive schedule recording") {
       auto resetter = set_scoped_default_context(
           get_default_context_snapshot().set(thc_extents()));
