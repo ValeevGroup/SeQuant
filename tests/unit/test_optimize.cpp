@@ -617,27 +617,52 @@ TEST_CASE("optimize", "[optimize]") {
     SECTION("result indices keep their proto indices under recording") {
       auto resetter = set_scoped_default_context(
           get_default_context_snapshot().set(thc_extents()));
-      // i7 and i3 occur only as proto indices; neither the result's a1<i7>
-      // nor a2<i7> may be relabeled when the recorded term is canonicalized
-      auto I = deserialize<ResultExpr>(
-          L"I{a1<i7>;a2<i7>} = f{a1<i7>;a3<i3>} t{a3<i3>;a4<i7>} "
-          L"g{a4<i7>;a2<i7>}",
-          nonsymm);
-      opt::schedule::RecordSession recording("I");
-      OptimizeOptions opts;
-      opts.recording = &recording;
-      opts.inner_pow = [](Index const&, std::size_t) { return 10.; };
-      optimize(I, opts);
-      IndexSet leaf_idxs;
-      auto collect = [&leaf_idxs](auto const& self, ExprPtr const& e) -> void {
-        if (e->is<Tensor>()) {
-          auto const& t = e->as<Tensor>();
-          leaf_idxs.insert(t.const_indices().begin(), t.const_indices().end());
-        } else
-          for (auto const& f : e->as<Product>()) self(self, f);
-      };
-      collect(collect, I.expression());
-      for (auto const& idx : I.indices()) REQUIRE(leaf_idxs.contains(idx));
+      // the proto index of the result indices occurs in no slot; when the
+      // recorded term is canonicalized neither the result indices may be
+      // relabeled nor a summed index (i3, i4; i3 of a3<i3>) take its label
+      for (auto const* src :
+           {L"I{a1<i1>;a2<i1>} = f{a1<i1>;i3} t{i3;a4<i1>} g{a4<i1>;a2<i1>}",
+            L"I{a1<i2>;a2<i2>} = f{a1<i2>;i3} t{i3;i4} g{i4;a2<i2>}",
+            L"I{a1<i7>;a2<i7>} = f{a1<i7>;a3<i3>} t{a3<i3>;a4<i7>} "
+            L"g{a4<i7>;a2<i7>}"}) {
+        // optimizes under recording; returns the term key and the result
+        auto record = [&](bool as_result) {
+          auto I = deserialize<ResultExpr>(src, nonsymm);
+          opt::schedule::RecordSession recording("I");
+          OptimizeOptions opts;
+          opts.recording = &recording;
+          opts.inner_pow = [](Index const&, std::size_t) { return 10.; };
+          if (as_result)
+            optimize(I, opts);
+          else
+            I.expression() = optimize(I.expression(), opts);
+          auto const root = recording.finish();
+          REQUIRE(root.terms.size() == 1);
+          return std::pair{root.terms[0].key, I};
+        };
+        auto const [key, I] = record(/*as_result=*/true);
+        IndexSet leaf_idxs;
+        auto collect = [&leaf_idxs](auto const& self,
+                                    ExprPtr const& e) -> void {
+          if (e->is<Tensor>()) {
+            auto const& t = e->as<Tensor>();
+            leaf_idxs.insert(t.const_indices().begin(),
+                             t.const_indices().end());
+          } else
+            for (auto const& f : e->as<Product>()) self(self, f);
+        };
+        collect(collect, I.expression());
+        for (auto const& idx : I.indices()) {
+          REQUIRE(leaf_idxs.contains(idx));
+          for (auto const& proto : idx.proto_indices())
+            REQUIRE(!leaf_idxs.contains(proto));
+        }
+        // here the deduced external indices are the result indices and their
+        // proto indices, so declaring them changes neither key nor schedule
+        auto const [deduced_key, deduced] = record(/*as_result=*/false);
+        REQUIRE(key == deduced_key);
+        REQUIRE(I.expression() == deduced.expression());
+      }
     }
 
     SECTION("plain expression keeps the context's named indices open") {
