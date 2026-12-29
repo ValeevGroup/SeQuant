@@ -595,6 +595,20 @@ inline bool includes(const IndexSpace &space, const IndexSpace &subspace) {
   return space.attr().includes(subspace.attr());
 }
 
+/// @return true if no state is in both @p space1 and @p space2 : their types
+/// have no base space in common, or their quantum numbers differ and have
+/// none in common. Two indices over such spaces never refer to the same
+/// state, so their overlap and their Kronecker delta are zero
+/// @note the quantum numbers are compared as one set of bits. Spaces that
+/// differ in one quantum number (e.g. spin) and share the bits of another
+/// are not found disjoint, and a space without quantum numbers is found
+/// disjoint from every space that has some
+inline bool disjoint(const IndexSpace &space1, const IndexSpace &space2) {
+  return !space1.type().intersection(space2.type()) ||
+         (space1.qns() != space2.qns() &&
+          !space1.qns().intersection(space2.qns()));
+}
+
 /// IndexSpace is ordered by its attributes and (if attributes are default,
 /// i.e., reserved) by labels
 [[nodiscard]] inline constexpr std::strong_ordering operator<=>(

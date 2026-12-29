@@ -737,12 +737,15 @@ template <meta::can_evaluate Node>
   bool const de_nest =
       node.left()->tot() && node.right()->tot() && !node->tot();
   auto const de_nest_flag = de_nest ? DeNest::True : DeNest::False;
-  // a leaf that is a Kronecker delta of two plain indices
+  // a leaf that is a Kronecker delta of two plain indices that can refer to
+  // the same state: the element coordinates of two disjoint spaces say
+  // nothing of that (orbitals of either spin are numbered alike)
   auto const kronecker = [](auto const& child) {
     if (!child.leaf() || !child->is_tensor()) return false;
     auto const& t = child->as_tensor();
     return t.label() == reserved::kronecker_label() &&
-           ranges::none_of(t.const_braketaux(), &Index::has_proto_indices);
+           ranges::none_of(t.const_braketaux(), &Index::has_proto_indices) &&
+           !disjoint(t.bra()[0].space(), t.ket()[0].space());
   };
   // of two Kronecker deltas, the right one is the delta of the product
   if (kronecker(node.right()))

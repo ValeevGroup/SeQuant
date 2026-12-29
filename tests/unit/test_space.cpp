@@ -566,6 +566,15 @@ TEST_CASE("index_space", "[elements]") {
     REQUIRE(!ibr->intersection(ibr->retrieve_space(L"a"),
                                ibr->retrieve_space(L"α'")));
 
+    // disjoint(): no state is in both spaces
+    REQUIRE(disjoint(ibr->retrieve_space(L"a"), ibr->retrieve_space(L"i")));
+    REQUIRE(disjoint(ibr->retrieve_space(L"p↑"), ibr->retrieve_space(L"p↓")));
+    REQUIRE(disjoint(ibr->retrieve_space(L"i↑"), ibr->retrieve_space(L"a↑")));
+    REQUIRE(!disjoint(ibr->retrieve_space(L"i"), ibr->retrieve_space(L"i")));
+    REQUIRE(!disjoint(ibr->retrieve_space(L"i"), ibr->retrieve_space(L"p")));
+    REQUIRE(!disjoint(ibr->retrieve_space(L"i↑"), ibr->retrieve_space(L"p")));
+    REQUIRE(disjoint(IndexSpace::null, ibr->retrieve_space(L"i")));
+
     REQUIRE(ibr->retrieve_space(L"κ") ==
             ibr->unIon(ibr->retrieve_space(L"p"), ibr->retrieve_space(L"α'")));
 

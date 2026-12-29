@@ -118,6 +118,24 @@ container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
 container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
     const ResultExpr &result);
 
+/// Removes the terms of @p expression that vanish because they have, as a
+/// factor, a Kronecker delta of two indices over disjoint spaces (see
+/// disjoint()), e.g. of orbitals of different spin.
+///
+/// A product that has an (anti)symmetrizer or a transposition operator
+/// (reserved::antisymm_label(), reserved::symm_label(),
+/// reserved::transposition_label()) stands for the sum of its images under
+/// the permutations of the indices of that operator, and such a permutation
+/// can replace an index of a Kronecker delta by an index over another space.
+/// Hence a Kronecker delta that shares an index with such an operator found
+/// anywhere in its product (within a factor that is a sum or a product, too),
+/// or in a product that product is nested in, is not taken to make the
+/// product vanish, and is left alone: expand the operators first.
+///
+/// @param[in,out] expression the expression to modify; unchanged if no term
+/// vanishes, and the zero Constant if every term does
+void drop_terms_with_disjoint_kronecker(ExprPtr &expression);
+
 /// @brief Searches for tensors with the given label and removes them from the
 /// given expression Note: The function assumes that there don't exist multiple
 /// tensors of that name that differ in their indexing.
