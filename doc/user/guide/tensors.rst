@@ -253,6 +253,12 @@ tensor, without arithmetic. A sum over both indices of a ``δ`` is evaluated as 
 subspace has its ones off that diagonal, and a product with it as a ``δ`` places the elements of the tensor wrongly. The values of a
 ``δ`` are checked only where assertions are enabled.
 
+Element coordinates identify the elements of two spaces only if the spaces have elements in common. Where they have none
+(``sequant::disjoint()``: their types share no base space, or their quantum numbers differ and share none), e.g. the orbitals of
+either spin, which are numbered alike, ``δ`` is zero: the leaf evaluator supplies the array of zeros. A product with it is evaluated
+as any other product, with that array, so the index of ``δ`` that the product sums over must be tiled as that index of the tensor is.
+The values of this array are never checked, with assertions enabled or not.
+
 .. literalinclude:: /examples/user/tensors.cpp
    :language: cpp
    :start-after: start-snippet-4

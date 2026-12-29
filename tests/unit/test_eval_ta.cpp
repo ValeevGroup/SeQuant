@@ -2605,3 +2605,116 @@ TEST_CASE("eval_kronecker_delta_ta", "[eval][ta]") {
       world, TA::TiledRange{range_of(q), range_of(p)});
   REQUIRE(trace == Catch::Approx(W("q,p").dot(identity("q,p")).get()));
 }
+
+TEST_CASE("eval_kronecker_delta_disjoint_spaces_ta", "[eval][ta]") {
+  using namespace sequant;
+  using TArrayD = TA::TSpArrayD;
+  using ResultD = ResultTensorTA<TArrayD>;
+  auto& world = TA::get_default_world();
+
+  // the orbitals of either spin are numbered alike: equal element coordinates
+  // of an index of each do not make them the same orbital
+  const TA::TiledRange1 unoccupied{0, 2, 3}, occupied{0, 2};
+  auto const range_of = [&](Index const& ix) {
+    return ix.space().base_key().starts_with(L"a") ? unoccupied : occupied;
+  };
+  TArrayD T;
+  std::size_t n_zero_deltas = 0, n_deltas = 0;
+  auto const yield = [&](EvalNode<EvalExprTA> const& node) -> ResultPtr {
+    auto const& t = node->as_tensor();
+    container::svector<TA::TiledRange1> dims;
+    for (auto const& ix : node->canon_indices()) dims.push_back(range_of(ix));
+    TA::TiledRange const trange(dims.begin(), dims.end());
+    if (t.label() == reserved::kronecker_label()) {
+      ++n_deltas;
+      if (!disjoint(t.bra()[0].space(), t.ket()[0].space()))
+        return eval_result<ResultD>(
+            TA::diagonal_array<TArrayD, double>(world, trange));
+      // no orbital is of both spins: the delta is zero
+      ++n_zero_deltas;
+      return eval_result<ResultD>(
+          TArrayD(world, trange,
+                  TA::SparseShape<float>(
+                      TA::Tensor<float>(trange.tiles_range(), 0.0f), trange)));
+    }
+    if (!T.is_initialized()) {
+      T = TArrayD(world, trange);
+      T.fill_random();
+      world.gop.fence();
+    }
+    return eval_result<ResultD>(T);
+  };
+  const Index a_up(L"a↑_1"), b_up(L"a↑_2"), a_down(L"a↓_1"), i_up(L"i↑_1");
+  REQUIRE(disjoint(a_up.space(), a_down.space()));
+  REQUIRE(!disjoint(a_up.space(), a_up.space()));
+  REQUIRE(disjoint(a_up.space(), i_up.space()));
+
+  // the product is zero over the ranges of \p first and \p second, by the
+  // recursive evaluator and by the ordered executor
+  auto const is_zero = [&](EvalNode<EvalExprTA> const& node, Index const& first,
+                           Index const& second) {
+    auto const layout =
+        toUtf8(first.full_label()) + "," + toUtf8(second.full_label());
+    auto const result = evaluate(node, layout, yield)->get<TArrayD>();
+    REQUIRE(result.trange() ==
+            TA::TiledRange{range_of(first), range_of(second)});
+    REQUIRE(TA::norm2(result) == 0);
+
+    BatchPolicy policy;
+    policy.scheduler = BatchScheduler::ordered;
+    auto cache = CacheManager<std::remove_cvref_t<decltype(node)>>::empty();
+    std::map<std::wstring, TA::TiledRange1> ranges;
+    for (auto const& ix : {a_up, b_up, a_down, i_up})
+      ranges.emplace(std::wstring(ix.space().base_key()), range_of(ix));
+    auto const aops = make_ta_array_ops<TArrayD>(ranges, world);
+    cache.set_array_ops(&aops);
+    auto const ordered = evaluate_each(std::vector{node}, policy, yield, cache);
+    REQUIRE(ordered.size() == 1);
+    auto const& value = ordered[0]->get<TArrayD>();
+    REQUIRE(value.trange() ==
+            (node->annot() == layout
+                 ? TA::TiledRange{range_of(first), range_of(second)}
+                 : TA::TiledRange{range_of(second), range_of(first)}));
+    REQUIRE(TA::norm2(value) == 0);
+  };
+  // \return whether the left factor of the product is a delta of indices of
+  // spaces that are disjoint, or are not
+  auto const left_is_delta = [](EvalNode<EvalExprTA> const& node,
+                                bool of_disjoint_spaces) {
+    REQUIRE(node->op_type() == EvalOp::Product);
+    if (!node.left()->is_tensor()) return false;
+    auto const& t = node.left()->as_tensor();
+    return t.label() == reserved::kronecker_label() &&
+           disjoint(t.bra()[0].space(), t.ket()[0].space()) ==
+               of_disjoint_spaces;
+  };
+
+  // the delta is the left factor of one product and the right one of the
+  // other
+  auto const t = ex<Tensor>(L"t", bra{a_up}, ket{i_up});
+  std::size_t n_left = 0;
+  for (auto const& product :
+       {make_kronecker(a_down, a_up) * t, t * make_kronecker(a_down, a_up)}) {
+    auto const node = eval_node(product);
+    if (left_is_delta(node, true)) ++n_left;
+    is_zero(node, a_down, i_up);
+  }
+  REQUIRE(n_left == 1);
+  REQUIRE(n_deltas == 4);
+  REQUIRE(n_zero_deltas == 4);
+  REQUIRE(TA::norm2(T) > 0);
+
+  // with a delta of indices of one space, which renames an index of the
+  // other factor: that factor is then the zero delta, on either side
+  n_left = 0;
+  for (auto const& product :
+       {make_kronecker(a_down, a_up) * make_kronecker(a_up, b_up),
+        make_kronecker(a_up, b_up) * make_kronecker(a_down, a_up)}) {
+    auto const node = eval_node(product);
+    if (left_is_delta(node, false)) ++n_left;
+    is_zero(node, a_down, b_up);
+  }
+  REQUIRE(n_left == 1);
+  REQUIRE(n_deltas == 12);
+  REQUIRE(n_zero_deltas == 8);
+}
