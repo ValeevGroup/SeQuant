@@ -2369,6 +2369,31 @@ TEST_CASE("an index shared by the sum factors of a product stays shared",
   }
 }
 
+TEST_CASE("nested sums that sum over different indices are told apart",
+          "[optimize][global]") {
+  using namespace sequant;
+  Context context = get_default_context();
+  context.set(mbpt::make_mr_spaces());
+  auto resetter = set_scoped_default_context(context);
+  // the inner sum of the first term is elementwise in the external u5, that of
+  // the second sums over an index of its own
+  const std::vector<ResultExpr> results{deserialize<ResultExpr>(
+      L"R{u1;u2;u5} = X{u1;u3} (G{u3;u2;u5} (A{;;u5} B{;;u5} + C{;;u5} D{;;u5})"
+      L" + E{u3;u2;u5}) + Y{u1;u3} (G{u3;u2;u5} (A{;;u6} B{;;u6}"
+      L" + C{;;u6} D{;;u6}) + E{u3;u2;u5})")};
+  OptimizeOptions opts = global_options();
+  opts.objective_function = ObjectiveFunction::DenseFLOPs;
+  opts.global->fuse = true;
+  opts.idx_to_extent = [](const Index&) -> std::size_t { return 10; };
+  const auto optimized = optimize_result(results, opts);
+  ExprPtr difference = optimized.results.front().expression()->clone() -
+                       results.front().expression()->clone();
+  expand(difference);
+  rapid_simplify(difference);
+  simplify(difference);
+  CHECK(difference == ex<Constant>(0));
+}
+
 TEST_CASE("the global optimization counts what the exported code costs",
           "[optimize][global]") {
   using namespace sequant;
@@ -2389,7 +2414,11 @@ TEST_CASE("the global optimization counts what the exported code costs",
       // a symmetrizer is no contraction
       {L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} A{a1;i1} A{a2;i2}"},
       {L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} (A{a1;i1} A{a2;i2}"
-       L" + B{a1;i1} B{a2;i2})"}};
+       L" + B{a1;i1} B{a2;i2})"},
+      // sums within sum factors that differ by the names of their externals
+      {L"R{a1,a2;i1,i2} = t{a1,a3;i3,i2} (g{i3,i4;a4,a3} (2 t{a4;i1} t{a2;i4}"
+       L" + t{a2,a4;i4,i1}) + g{i3,a2;i1,a3}) + t{a1,a3;i3,i1} (g{i3,i4;a4,a3}"
+       L" (2 t{a4;i2} t{a2;i4} + t{a2,a4;i4,i2}) + g{i3,a2;i2,a3})"}};
   const std::vector<opt::GlobalMethod> methods{opt::CoordinateDescent{},
                                                opt::ProgressiveFreeze{},
                                                opt::Genetic{.seed = 1}};

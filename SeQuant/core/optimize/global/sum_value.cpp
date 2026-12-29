@@ -1,3 +1,5 @@
+#include <SeQuant/core/optimize/external_indices.hpp>
+#include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/global/sum_value.hpp>
 
 #include <SeQuant/core/expr.hpp>
@@ -27,6 +29,53 @@ struct Summand {
   /// all tensors, without an evaluation order
   fusion::Node product;
 };
+
+/// \returns \p expr with every sum among its factors replaced by a tensor that
+/// is named after its value, or nothing if one has no value. \p outer are the
+/// indices that are used around \p expr
+std::optional<ExprPtr> without_sums(fusion::ValueTable &values, SumForms &forms,
+                                    const ExprPtr &expr,
+                                    const IndexSet &outer) {
+  bool holds_sums = false;
+  expr->visit([&holds_sums](const ExprPtr &e) { holds_sums |= e->is<Sum>(); });
+  if (!expr->is<Product>() || !holds_sums) return expr;
+  const Product &product = expr->as<Product>();
+  auto result = std::make_shared<Product>();
+  result->scale(product.scalar());
+  bool changed = false;
+  for (const ExprPtr &factor : product.factors()) {
+    // what the sum keeps open: an index that it holds more than once stays one
+    // if it is used elsewhere as well
+    IndexSet rest = outer;
+    for (const ExprPtr &other : product.factors())
+      if (&other != &factor && !collect_tensor_indices(other, rest))
+        return std::nullopt;
+    if (factor->is<Sum>()) {
+      const ExprPtr open = placeholder_tensor(L"@", factor, rest, &outer);
+      const std::optional<SumValue> value =
+          sum_value(values, forms, factor, open->as<Tensor>());
+      if (!value) return std::nullopt;
+      const std::size_t n =
+          forms.try_emplace(value->form, forms.size()).first->second;
+      result->scale(value->scale);
+      result->append(
+          1,
+          ex<Tensor>(L"@" + std::to_wstring(n), bra(value->bra),
+                     ket(value->ket), aux(value->aux), Symmetry::Nonsymm,
+                     BraKetSymmetry::Nonsymm, ColumnSymmetry::Nonsymm),
+          Product::Flatten::No);
+      changed = true;
+    } else {
+      const std::optional<ExprPtr> inner =
+          without_sums(values, forms, factor, rest);
+      if (!inner) return std::nullopt;
+      changed |= *inner != factor;
+      result->append(1, *inner, Product::Flatten::No);
+    }
+  }
+  if (!changed) return expr;
+  return ExprPtr(result);
+}
 
 std::optional<Summand> summand_of(const ExprPtr &expr) {
   fusion::Term term = fusion::make_term(expr);
@@ -164,7 +213,7 @@ std::vector<std::wstring> glance(const std::vector<Summand> &summands,
 
 }  // namespace
 
-std::optional<SumValue> sum_value(fusion::ValueTable &values,
+std::optional<SumValue> sum_value(fusion::ValueTable &values, SumForms &forms,
                                   const ExprPtr &sum, const Tensor &open) {
   // how many summands are tried as the reference at most: each costs a
   // canonicalization of every summand
@@ -172,8 +221,14 @@ std::optional<SumValue> sum_value(fusion::ValueTable &values,
 
   if (!sum->is<Sum>()) return std::nullopt;
   std::vector<Summand> summands;
+  IndexSet outer;
+  for (const Index &idx : open.braketaux())
+    if (idx.nonnull()) outer.insert(idx);
   for (const ExprPtr &expr : sum->as<Sum>().summands()) {
-    std::optional<Summand> summand = summand_of(expr);
+    const std::optional<ExprPtr> flat =
+        without_sums(values, forms, expr, outer);
+    if (!flat) return std::nullopt;
+    std::optional<Summand> summand = summand_of(*flat);
     if (!summand || summand->coefficient == Scalar{0}) return std::nullopt;
     summands.push_back(std::move(*summand));
   }

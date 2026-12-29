@@ -5,8 +5,10 @@
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/optimize/fusion/graph.hpp>
 
+#include <cstddef>
 #include <optional>
 #include <string>
+#include <unordered_map>
 
 namespace sequant::opt::detail::global {
 
@@ -22,13 +24,17 @@ struct SumValue {
   Constant::scalar_type scale{1};
 };
 
+/// The forms of the sums that are factors within others, each with a number
+using SumForms = std::unordered_map<std::wstring, std::size_t>;
+
 /// \returns the value of \p sum, whose open indices and the kinds of slot they
 /// are in are those of \p open, or nothing if it can not be told: a summand is
-/// not a product of tensors and scalars, it does not have all open indices, or
-/// it uses a proto index of an open one that is not open itself.
-/// Equal sums may get different forms if their tensors have symmetries or if
-/// very many summands look alike, but different sums never get equal ones
-std::optional<SumValue> sum_value(fusion::ValueTable &values,
+/// not a product of tensors, scalars and sums that have a value, it does not
+/// have all open indices, or it uses a proto index of an open one that is not
+/// open itself. Equal sums may get different forms if their tensors have
+/// symmetries or if very many summands look alike, but different sums never get
+/// equal ones
+std::optional<SumValue> sum_value(fusion::ValueTable &values, SumForms &forms,
                                   const ExprPtr &sum, const Tensor &open);
 
 }  // namespace sequant::opt::detail::global

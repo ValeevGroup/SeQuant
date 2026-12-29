@@ -101,7 +101,10 @@ others are smallest, and of at most four of them the one giving the smallest for
 summands. The form records which open index is in a bra, ket or aux slot. The factor of a sum relative to the first one of its form moves into the
 prefactor of the term (``Term::sub_scales``), and ``rebuild`` divides the summands of the sum by it, such that equal sums are exported identically and
 common subexpression elimination merges them. Equal sums of tensors with symmetries can get different forms, which only misses sharing. A sum that
-can't be identified like this (a sum or an operator inside a summand, or a slot that holds a proto index of an open index which the sum does not leave open) is labelled by the hash of the expression and compared as written.
+A sum within a summand is identified first, in the same way (the open indices of such a sum being those that are not contracted within it), and stands
+for one tensor named after its form; without this, two sums that differ only by the names in a sum nested in them count as two, although the exported
+code computes one. A sum that can't be identified (an operator inside a summand, or a slot that holds a proto index of an open index which the sum does
+not leave open) is labelled by the hash of the expression and compared as written.
 
 The single-term optimizer
 -------------------------

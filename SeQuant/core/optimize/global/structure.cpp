@@ -839,7 +839,7 @@ class Collector {
       // Equal sums, up to the names of the indices and a factor, have equal
       // placeholders
       const std::optional<SumValue> value =
-          sum_value(*s_.values, sum, placeholder->as<Tensor>());
+          sum_value(*s_.values, s_.sum_forms, sum, placeholder->as<Tensor>());
       const std::size_t hash =
           value ? std::hash<std::wstring>{}(value->form)
                 : static_cast<std::size_t>(sum->equality_hash());

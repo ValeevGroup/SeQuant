@@ -206,6 +206,8 @@ struct Structure {
   /// The values that the forms of the sums refer to
   std::shared_ptr<fusion::ValueTable> values =
       std::make_shared<fusion::ValueTable>();
+  /// The sums within sums that have been met, see sum_value()
+  std::unordered_map<std::wstring, std::size_t> sum_forms;
   /// Per hash-made label of a placeholder the different sums that have it
   std::unordered_map<std::wstring, std::vector<SumIdentity>> sum_labels;
   /// Placeholder label -> whether its sum is volatile
