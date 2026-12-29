@@ -2325,6 +2325,138 @@ TEST_CASE("expand_A_op: kinds of antisymmetrizers", "[spin]") {
         different);
 }
 
+TEST_CASE("expand_A_op: an antisymmetrizer within a sum factor", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  auto has_A = [](const ExprPtr& expr) {
+    return has_tensor(expr, reserved::antisymm_label());
+  };
+  const std::wstring A = L"Â{i_1,i_2;a_1,a_2}:A-N-S";
+  const auto input =
+      deserialize(L"2 x (" + A + L" g{a_1,a_2;i_1,i_2}:A-C-S + " + A +
+                  L" t{a_1,a_2;i_1,i_2}:A-N-S)");
+  REQUIRE(input->is<Product>());
+  const auto input_copy = input->clone();
+
+  auto expanded = expand_A_op(input);
+  REQUIRE(*input == *input_copy);
+  REQUIRE(!has_A(expanded));
+
+  auto reference = input->clone();
+  expand(reference);
+  reference = expand_A_op(reference);
+  REQUIRE(!has_A(reference));
+  auto difference = expanded - reference;
+  simplify(difference);
+  REQUIRE(difference->is_zero());
+
+  // the check of the terms is of the expanded sum
+  REQUIRE_THROWS_WITH(
+      expand_A_op(
+          deserialize(L"2 x (" + A +
+                      L" g{a_1,a_2;i_1,i_2}:A-C-S + "
+                      L"Â{i_2,i_1;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S)")),
+      Catch::Matchers::ContainsSubstring("different antisymmetrizers"));
+
+  // open_shell_spintrace() expands the antisymmetrizer by expand_A_op()
+  const container::svector<container::svector<Index>> ext = {
+      {Index{L"i_1"}, Index{L"a_1"}}, {Index{L"i_2"}, Index{L"a_2"}}};
+  const auto traced = open_shell_spintrace(input, ext);
+  auto reference_input = input->clone();
+  expand(reference_input);
+  const auto traced_reference = open_shell_spintrace(reference_input, ext);
+  REQUIRE(traced.size() == traced_reference.size());
+  for (std::size_t s = 0; s != traced.size(); ++s) {
+    auto d = traced[s] - traced_reference[s];
+    simplify(d);
+    REQUIRE(d->is_zero());
+  }
+}
+
+TEST_CASE("symmetrize_expr: an antisymmetrizer within a sum factor", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  const std::wstring A = L"Â{i_1,i_2;a_1,a_2}:A-N-S";
+  const auto input =
+      deserialize(L"2 x (" + A + L" g{a_1,a_2;i_1,i_2}:A-C-S + " + A +
+                  L" t{a_1,a_2;i_1,i_2}:A-N-S)");
+  REQUIRE(input->is<Product>());
+  const auto input_copy = input->clone();
+
+  auto symmetrized = symmetrize_expr(input);
+  REQUIRE(*input == *input_copy);
+  REQUIRE(!has_tensor(symmetrized, reserved::antisymm_label()));
+  REQUIRE(has_tensor(symmetrized, reserved::symm_label()));
+
+  auto reference = input->clone();
+  expand(reference);
+  reference = symmetrize_expr(reference);
+  auto difference = symmetrized - reference;
+  simplify(difference);
+  REQUIRE(difference->is_zero());
+}
+
+TEST_CASE("CC spintrace: an antisymmetrizer within a sum factor", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  const std::wstring A = L"Â{i_1,i_2;a_1,a_2}:A-N-S";
+  const auto input =
+      deserialize(L"2 x (" + A + L" g{a_1,a_2;i_1,i_2}:A-C-S + " + A +
+                  L" t{a_1,a_2;i_1,i_2}:A-N-S)");
+  REQUIRE(input->is<Product>());
+  const auto input_copy = input->clone();
+  auto expanded_input = input->clone();
+  expand(expanded_input);
+  REQUIRE(expanded_input->is<Sum>());
+
+  auto same = [](ExprPtr a, const ExprPtr& b) {
+    auto difference = a - b;
+    simplify(difference);
+    return difference->is_zero();
+  };
+
+  for (auto method :
+       {BiorthogonalizationMethod::V1, BiorthogonalizationMethod::V2}) {
+    const auto traced = closed_shell_CC_spintrace(input, {.method = method});
+    REQUIRE(!has_tensor(traced, reserved::antisymm_label()));
+    REQUIRE(same(
+        traced, closed_shell_CC_spintrace(expanded_input, {.method = method})));
+  }
+
+  const auto traced = open_shell_CC_spintrace(input);
+  const auto reference = open_shell_CC_spintrace(expanded_input);
+  REQUIRE(traced.size() == 3);
+  REQUIRE(traced.size() == reference.size());
+  for (std::size_t s = 0; s != traced.size(); ++s) {
+    REQUIRE(!has_tensor(traced[s], reserved::antisymm_label()));
+    REQUIRE(same(traced[s], reference[s]));
+  }
+  REQUIRE(*input == *input_copy);
+
+  // the terms are checked once expanded: closed_shell_spintrace(), which
+  // closed_shell_CC_spintrace() calls, expands too, but V2 gives it the
+  // summands one at a time
+  {
+    auto sum = std::make_shared<Sum>();
+    sum->append(input->clone());
+    sum->append(
+        deserialize(L"Â{i_2,i_1;a_1,a_2}:A-N-S f{a_1;i_1} t{a_2;i_2}:A-N-S"));
+    for (auto method :
+         {BiorthogonalizationMethod::V1, BiorthogonalizationMethod::V2}) {
+      REQUIRE_THROWS_WITH(
+          closed_shell_CC_spintrace(ExprPtr(sum), {.method = method}),
+          Catch::Matchers::ContainsSubstring("different antisymmetrizers"));
+    }
+  }
+
+  // a product that expands to a scalar
+  const auto zero = open_shell_CC_spintrace(
+      deserialize(L"0 x (" + A + L" g{a_1,a_2;i_1,i_2}:A-C-S + " + A +
+                  L" t{a_1,a_2;i_1,i_2}:A-N-S)"));
+  REQUIRE(zero.size() == 1);
+  REQUIRE(zero[0]->is_zero());
+}
+
 TEST_CASE("spintrace: the argument is left as it is", "[spin]") {
   using namespace sequant;
   using namespace sequant::mbpt;
@@ -2348,7 +2480,20 @@ TEST_CASE("spintrace: the argument is left as it is", "[spin]") {
     function(argument);
     return *argument == *original;
   };
+  REQUIRE(leaves_argument([](auto& e) { (void)expand_A_op(e); }));
+  REQUIRE(leaves_argument([](auto& e) { (void)symmetrize_expr(e); }));
   REQUIRE(leaves_argument([&](auto& e) { (void)spintrace(e, ext); }));
   REQUIRE(
       leaves_argument([&](auto& e) { (void)closed_shell_spintrace(e, ext); }));
+  REQUIRE(
+      leaves_argument([&](auto& e) { (void)open_shell_spintrace(e, ext); }));
+  REQUIRE(leaves_argument([](auto& e) {
+    (void)closed_shell_CC_spintrace(e,
+                                    {.method = BiorthogonalizationMethod::V1});
+  }));
+  REQUIRE(leaves_argument([](auto& e) {
+    (void)closed_shell_CC_spintrace(e,
+                                    {.method = BiorthogonalizationMethod::V2});
+  }));
+  REQUIRE(leaves_argument([](auto& e) { (void)open_shell_CC_spintrace(e); }));
 }

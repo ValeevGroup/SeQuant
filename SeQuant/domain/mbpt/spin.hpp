@@ -196,11 +196,17 @@ ExprPtr expand_A_op(const ProductPtr& product);
 /// @throw Exception if @p product has several antisymmetrizers
 ExprPtr symmetrize_expr(const ProductPtr& product);
 
-/// @brief Expand an expression containing the antisymmetrization (A) tensor
+/// @brief Writes the antisymmetrizer (A) of each term in terms of the
+/// symmetrizer (S)
+///
+/// A is expanded in part, over the permutations of the indices of one of its
+/// bundles; the symmetrizer stands for the rest. Products of sums are expanded
+/// first (see expand()), so that an antisymmetrizer anywhere in @p expr is
+/// found: the result has none.
 /// @param expr any ExprPtr
-/// @return an ExprPtr containing sum of expanded terms if A is present
-/// @throw Exception if @p expr is a sum with two terms whose antisymmetrizers
-/// differ (see expand_A_op(const ExprPtr&))
+/// @return @p expr, expanded, with the antisymmetrizer of each term replaced
+/// @throw Exception if @p expr, expanded, is a sum with two terms whose
+/// antisymmetrizers differ (see expand_A_op(const ExprPtr&))
 ExprPtr symmetrize_expr(const ExprPtr& expr);
 
 /// @brief Expand an expression containing the antisymmetrization (A) tensor
@@ -212,10 +218,12 @@ ExprPtr symmetrize_expr(const ExprPtr& expr);
 /// Canonicalization is sure to keep it only if its indices are named (see
 /// CanonicalizeOptions::named_indices); otherwise they count as summed, and
 /// may be renamed and reordered term by term.
+/// Products of sums are expanded first (see expand()), so that an
+/// antisymmetrizer anywhere in @p expr is found: the result has none.
 /// @param expr any ExprPtr
 /// @return an ExprPtr containing sum of expanded terms if A is present
-/// @throw Exception if @p expr is a sum with two terms whose antisymmetrizers
-/// differ
+/// @throw Exception if @p expr, expanded, is a sum with two terms whose
+/// antisymmetrizers differ
 ExprPtr expand_A_op(const ExprPtr& expr);
 
 /// @brief Generates a vector of replacement maps for particle permutation
@@ -312,7 +320,11 @@ struct ClosedShellCCSpintraceOptions {
 /// performed numerically.
 /// @warning the antisymmetrizer is assumed to be at the front of each tensor
 /// network, hence must use "complete" canonicalization to produce the input expression.
-/// @param expr input expression
+/// @param expr input expression; products of sums are expanded first (see
+///             expand())
+/// @throw Exception if @p expr, expanded, is a sum with two terms whose
+///        antisymmetrizers differ (see expand_A_op(const ExprPtr&)), or if a
+///        term has several
 /// @param options optional parameter controlling the algorithm selection and
 ///                other traits; the default is to use
 ///                the V2 method
@@ -396,10 +408,12 @@ std::vector<ExprPtr> open_shell_spintrace(
 /// spin-up and spin-down columns.
 /// Expressions without a leading antisymmetrizer (e.g. a CC energy expression)
 /// collapse to a single expression which sums over all spin combinations
-/// @param expr the input expression
+/// @param expr the input expression; products of sums are expanded first (see
+/// expand())
 /// @return vector of spin-traced expressions for each spincase
-/// @throw Exception if @p expr is a sum with two terms whose antisymmetrizers
-/// differ (see expand_A_op(const ExprPtr&)), or if a term has several
+/// @throw Exception if @p expr, expanded, is a sum with two terms whose
+/// antisymmetrizers differ (see expand_A_op(const ExprPtr&)), or if a term has
+/// several
 /// @warning when an "antisymmetrizer" tensor A is present it is assumed to be at the
 /// front of each tensor network, hence must use "complete" canonicalization to produce
 /// the input expression.

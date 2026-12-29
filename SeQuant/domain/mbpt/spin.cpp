@@ -767,7 +767,11 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
   return result;
 }
 
-ExprPtr symmetrize_expr(const ExprPtr& expr) {
+ExprPtr symmetrize_expr(const ExprPtr& expression) {
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
+
   if (expr->is<Constant>() || expr->is<Variable>() || expr->is<Tensor>())
     return expr;
 
@@ -786,7 +790,11 @@ ExprPtr symmetrize_expr(const ExprPtr& expr) {
   }
 }
 
-ExprPtr expand_A_op(const ExprPtr& expr) {
+ExprPtr expand_A_op(const ExprPtr& expression) {
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
+
   if (expr->is<Constant>() || expr->is<Variable>() || expr->is<Tensor>())
     return expr;
 
@@ -1136,9 +1144,12 @@ container::svector<ResultExpr> closed_shell_spintrace(const ResultExpr& expr,
       full_expansion);
 }
 
-ExprPtr closed_shell_CC_spintrace_v1(ExprPtr const& expr,
+ExprPtr closed_shell_CC_spintrace_v1(ExprPtr const& expression,
                                      ClosedShellCCSpintraceOptions options) {
   SEQUANT_ASSERT(options.method == BiorthogonalizationMethod::V1);
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
   if (expr->is<Sum>())
     require_common_antisymmetrizer(expr->as<Sum>(),
                                    "closed_shell_CC_spintrace");
@@ -1159,9 +1170,12 @@ ExprPtr closed_shell_CC_spintrace_v1(ExprPtr const& expr,
   return st_expr;
 }
 
-ExprPtr closed_shell_CC_spintrace_v2(ExprPtr const& expr,
+ExprPtr closed_shell_CC_spintrace_v2(ExprPtr const& expression,
                                      ClosedShellCCSpintraceOptions options) {
   SEQUANT_ASSERT(options.method == BiorthogonalizationMethod::V2);
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
   if (expr->is<Sum>())
     require_common_antisymmetrizer(expr->as<Sum>(),
                                    "closed_shell_CC_spintrace");
@@ -1645,7 +1659,11 @@ std::vector<ExprPtr> open_shell_spintrace(
   return open_shell_spintrace_impl(expr, ext_index_groups, target_spin_case);
 }
 
-std::vector<ExprPtr> open_shell_CC_spintrace(const ExprPtr& expr) {
+std::vector<ExprPtr> open_shell_CC_spintrace(const ExprPtr& expression) {
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
+  if (expr->is<Constant>() || expr->is<Variable>()) return {expr};
   SEQUANT_ASSERT(expr->is<Sum>() || expr->is<Product>());
   if (expr->is<Sum>())
     require_common_antisymmetrizer(expr->as<Sum>(), "open_shell_CC_spintrace");
