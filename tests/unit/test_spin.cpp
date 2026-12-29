@@ -2260,6 +2260,30 @@ TEST_CASE("spintrace: the terms of a sum share the antisymmetrizer", "[spin]") {
   REQUIRE_NOTHROW(closed_shell_spintrace(matched, ext));
 }
 
+TEST_CASE("expand_A_op: a product has one antisymmetrizer", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  using Catch::Matchers::ContainsSubstring;
+  const auto two = deserialize(
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S Â{i_3,i_4;a_3,a_4}:A-N-S "
+      L"G{a_1,a_2;i_1,i_2}:N-N-N G{a_3,a_4;i_3,i_4}:N-N-N");
+  REQUIRE_THROWS_WITH(expand_A_op(two),
+                      ContainsSubstring("several antisymmetrizers"));
+  REQUIRE_THROWS_WITH(symmetrize_expr(two),
+                      ContainsSubstring("several antisymmetrizers"));
+  REQUIRE_THROWS_WITH(open_shell_CC_spintrace(two),
+                      ContainsSubstring("several antisymmetrizers"));
+  // also as a term of a sum; open_shell_CC_spintrace() does not pass the
+  // terms to either of the functions above
+  const auto sum =
+      deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S F{a_1,a_2;i_1,i_2}:N-N-N") + two;
+  REQUIRE(sum->is<Sum>());
+  REQUIRE_THROWS_WITH(expand_A_op(sum),
+                      ContainsSubstring("several antisymmetrizers"));
+  REQUIRE_THROWS_WITH(open_shell_CC_spintrace(sum),
+                      ContainsSubstring("several antisymmetrizers"));
+}
+
 TEST_CASE("expand_A_op: kinds of antisymmetrizers", "[spin]") {
   using namespace sequant;
   using namespace sequant::mbpt;

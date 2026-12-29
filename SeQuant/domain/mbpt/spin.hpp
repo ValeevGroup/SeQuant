@@ -187,11 +187,13 @@ container::svector<container::map<Index, Index>> A_maps(const Tensor& A);
 /// @brief Expand a product containing the antisymmetrization (A) tensor
 /// @param product a Product that may or may not include the antisymmetrizer
 /// @return an ExprPtr containing sum of expanded terms if A is present
+/// @throw Exception if @p product has several antisymmetrizers
 ExprPtr expand_A_op(const ProductPtr& product);
 
 /// @brief Write expression in terms of Symmetrizer (S operator)
 /// @param product
 /// @return expression pointer with Symmstrizer operator
+/// @throw Exception if @p product has several antisymmetrizers
 ExprPtr symmetrize_expr(const ProductPtr& product);
 
 /// @brief Expand an expression containing the antisymmetrization (A) tensor
@@ -397,7 +399,7 @@ std::vector<ExprPtr> open_shell_spintrace(
 /// @param expr the input expression
 /// @return vector of spin-traced expressions for each spincase
 /// @throw Exception if @p expr is a sum with two terms whose antisymmetrizers
-/// differ (see expand_A_op(const ExprPtr&))
+/// differ (see expand_A_op(const ExprPtr&)), or if a term has several
 /// @warning when an "antisymmetrizer" tensor A is present it is assumed to be at the
 /// front of each tensor network, hence must use "complete" canonicalization to produce
 /// the input expression.

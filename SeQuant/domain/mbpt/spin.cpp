@@ -536,14 +536,24 @@ container::svector<container::map<Index, Index>> A_maps(const Tensor& A) {
 
 namespace {
 
+/// @param caller the name of the calling function, for the message
 /// @return the antisymmetrizer among the factors of @p product, if any
-const Tensor* antisymmetrizer(const Product& product) {
+/// @throw Exception if there are several: the callers handle one
+const Tensor* antisymmetrizer(const Product& product,
+                              const std::string& caller) {
+  const Tensor* A = nullptr;
   for (auto&& factor : product.factors()) {
-    if (factor->is<Tensor>() &&
-        factor->as<Tensor>().label() == reserved::antisymm_label())
-      return &factor->as<Tensor>();
+    if (!factor->is<Tensor>() ||
+        factor->as<Tensor>().label() != reserved::antisymm_label())
+      continue;
+    if (A)
+      throw Exception(caller + ": a product with several antisymmetrizers, " +
+                      toUtf8(serialize(*A)) + " and " +
+                      toUtf8(serialize(factor->as<Tensor>())) +
+                      ", is not supported");
+    A = &factor->as<Tensor>();
   }
-  return nullptr;
+  return A;
 }
 
 /// The antisymmetrizer of a term says which index is in which slot of the
@@ -555,7 +565,8 @@ void require_common_antisymmetrizer(const Sum& sum, const std::string& caller) {
   const Tensor* A = nullptr;
   for (auto&& summand : sum.summands()) {
     if (!summand->is<Product>()) continue;
-    const Tensor* A_of_summand = antisymmetrizer(summand->as<Product>());
+    const Tensor* A_of_summand =
+        antisymmetrizer(summand->as<Product>(), caller);
     if (!A_of_summand) continue;
     if (!A)
       A = A_of_summand;
@@ -572,27 +583,13 @@ void require_common_antisymmetrizer(const Sum& sum, const std::string& caller) {
 }  // namespace
 
 ExprPtr expand_A_op(const ProductPtr& product) {
-  bool has_A_operator = false;
+  const Tensor* A = antisymmetrizer(*product, "expand_A_op");
+  if (!A) return product;
+  if (A->bra_rank() <= 1 && A->ket_rank() <= 1)
+    return remove_tensor(product, reserved::antisymm_label());
 
-  // Check A and build replacement map
-  container::svector<container::map<Index, Index>> map_list;
-  Tensor A_tensor;
-  for (auto& term : product) {
-    if (term->is<Tensor>()) {
-      auto A = term->as<Tensor>();
-      if (A.label() == reserved::antisymm_label() && A.bra_rank() <= 1 &&
-          A.ket_rank() <= 1) {
-        return remove_tensor(product, reserved::antisymm_label());
-      } else if ((A.label() == reserved::antisymm_label())) {
-        has_A_operator = true;
-        A_tensor = A;
-        map_list = A_maps(A);
-        break;
-      }
-    }
-  }
-
-  if (!has_A_operator) return product;
+  const Tensor& A_tensor = *A;
+  const auto map_list = A_maps(A_tensor);
 
   const auto nf = rational{
       1, (factorial(A_tensor.bra_rank()) * factorial(A_tensor.ket_rank()))};
@@ -631,18 +628,9 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
   auto result = std::make_shared<Sum>();
 
   // Drops canonical-order assumption; handles arbitrary sequence and variables.
-  const auto& factors = product->factors();
-  auto it = ranges::find_if(factors, [](const ExprPtr& factor) {
-    return factor->is<Tensor>() &&
-           factor->as<Tensor>().label() == reserved::antisymm_label();
-  });
-
-  if (it == ranges::end(factors)) {
-    return product;
-  }
-
-  const Tensor& A_tensor = (*it)->as<Tensor>();
-  SEQUANT_ASSERT(A_tensor.label() == reserved::antisymm_label());
+  const Tensor* A = antisymmetrizer(*product, "symmetrize_expr");
+  if (!A) return product;
+  const Tensor& A_tensor = *A;
 
   auto A_is_nconserving = A_tensor.bra_rank() == A_tensor.ket_rank();
 
@@ -1637,6 +1625,8 @@ std::vector<ExprPtr> open_shell_CC_spintrace(const ExprPtr& expr) {
   SEQUANT_ASSERT(expr->is<Sum>() || expr->is<Product>());
   if (expr->is<Sum>())
     require_common_antisymmetrizer(expr->as<Sum>(), "open_shell_CC_spintrace");
+  else if (expr->is<Product>())
+    (void)antisymmetrizer(expr->as<Product>(), "open_shell_CC_spintrace");
   // Pop the antisymmetrizer A off a copy of the leading term to detect and
   // retrieve it. Energy-like expressions (e.g. CC energy) have none.
   // The input is assumed homogeneous: either every term carries a leading
