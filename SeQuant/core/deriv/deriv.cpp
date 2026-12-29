@@ -18,10 +18,10 @@
 #include <SeQuant/core/expressions/variable.hpp>
 #include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/index.hpp>
-#include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/math.hpp>
 #include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/reserved.hpp>
+#include <SeQuant/core/space.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/expr.hpp>
@@ -260,9 +260,7 @@ struct Elementary {
 
 /// whether the spaces of @p l and @p r overlap
 bool overlap(const Index& l, const Index& r) {
-  const auto registry = get_default_index_basis_registry();
-  SEQUANT_ASSERT(registry);
-  return registry->valid_intersection(l.space(), r.space());
+  return !disjoint(l.space(), r.space());
 }
 
 /// whether the slot @p l of a leaf can hold the slot @p y_l of an equivalent
