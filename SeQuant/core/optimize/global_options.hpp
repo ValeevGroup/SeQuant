@@ -389,16 +389,16 @@ struct GlobalOptimizationOptions {
   /// annealing; Genetic in its polish only
   bool table_moves = true;
   /// With fuse, whether the results are optimized a second time starting from
-  /// what factorize() (without recombination) makes of them, keeping the
-  /// cheaper of the two by the cost of the exported code. The search does not
-  /// find all that factorize() does and vice versa. Off by default, as
+  /// what factorize() makes of them, keeping the cheapest of the two outputs
+  /// and factorize()'s own by the cost of the exported code. The search does
+  /// not find all that factorize() does and vice versa. Off by default, as
   /// factorize() takes much longer and more memory than the rest on large
   /// expressions (minutes and gigabytes for a few thousand terms). Applies to
   /// optimize_result() of several ResultExpr. Input that factorize() does not
   /// support is optimized without it. The outputs are compared by the cost of
   /// the exported code with the DenseFLOPs objective, share_subexpressions and
-  /// no volatile leaves, else by what the search charges. Limits of the method,
-  /// e.g. Genetic::time_limit, apply to each of the two runs
+  /// no volatile leaves, else the two searches by what they charge. Limits of
+  /// the method, e.g. Genetic::time_limit, apply to each of the two runs
   bool factorize_start = false;
   /// A source of further alternatives for the summands of every sum, which the
   /// method decides about as it does about fusion (see SumRewriter, and fuse,

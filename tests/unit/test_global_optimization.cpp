@@ -2099,7 +2099,7 @@ TEST_CASE("global optimization can start from factorize() too",
     return opt::detail::factorized_cost(r, opts);
   };
   const auto plain = optimize_result(results, opts);
-  const auto factorized = opt::factorize(results, opts, {.recombine = false});
+  const auto factorized = opt::factorize(results, opts);
   opts.global->factorize_start = true;
   const auto both = optimize_result(results, opts);
 

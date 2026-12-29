@@ -934,7 +934,7 @@ labels given in :code:`index_spaces`:
      - none
      - No
    * - :code:`factorize_start`
-     - With :code:`fuse_terms`, optimize a second time starting from what factorization of the results makes of them and keep the cheaper output.
+     - With :code:`fuse_terms`, optimize a second time starting from what factorization of the results makes of them and keep the cheapest of both outputs and the factorization.
        Takes much longer and more memory on large expressions.
      - :code:`false`
      - No

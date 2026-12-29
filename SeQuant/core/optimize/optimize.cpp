@@ -706,13 +706,16 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
       opts.global->progress.report(progress);
     }
     try {
-      factorized = opt::factorize(result.results, opts, {.recombine = false});
+      factorized = opt::factorize(result.results, opts, {.recombine = true});
     } catch (const opt::FactorizeUnsupported&) {
       // the direct search does without
     }
   }
   result.global = jointly(result.results, opts);
   if (!factorized.empty()) {
+    // the search can lose some of what factorize() shares when it takes it in,
+    // hence this is a candidate too
+    std::vector<ResultExpr> unsearched = factorized;
     // the seed of the report reproduces both runs
     OptimizeOptions seeded = opts;
     if (auto* genetic = std::get_if<opt::Genetic>(&seeded.global->method))
@@ -727,9 +730,21 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
         opts.objective_function == ObjectiveFunction::DenseFLOPs &&
         opts.global->share_subexpressions &&
         !opts.batch_policy.is_volatile_leaf;
-    if (exported ? opt::detail::factorized_cost(factorized, opts) <
-                       opt::detail::factorized_cost(result.results, opts)
-                 : report.cost_global < result.global->cost_global) {
+    bool keep = false;
+    if (!exported) {
+      keep = report.cost_global < result.global->cost_global;
+    } else {
+      const double direct = opt::detail::factorized_cost(result.results, opts);
+      double seeded_cost = opt::detail::factorized_cost(factorized, opts);
+      const double as_is = opt::detail::factorized_cost(unsearched, opts);
+      if (as_is < seeded_cost) {
+        seeded_cost = as_is;
+        factorized = std::move(unsearched);
+        report.cost_global = static_cast<sequant::intmax_t>(std::round(as_is));
+      }
+      keep = seeded_cost < direct;
+    }
+    if (keep) {
       result.results = std::move(factorized);
       report.from_factorize = true;
       // the baselines are those of the input
