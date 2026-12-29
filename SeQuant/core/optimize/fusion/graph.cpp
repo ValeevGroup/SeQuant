@@ -123,7 +123,7 @@ Value value_of(const Node &node, const IndexCounts &counts,
     result.slots.push_back(idx);
     result.kinds.push_back(kinds.at(idx));
     data.push_back(named_colors.at(idx));
-    data.push_back(kinds.at(idx));
+    data.push_back(matching_kinds(kinds.at(idx)));
   }
   result.id = intern(metadata, std::move(data));
   return result;
@@ -153,7 +153,7 @@ std::size_t vertex_of(Vertices &vertices, const IndexColors &externals,
     auto it = std::ranges::find(residual.slots, idx);
     std::uint8_t kinds = 0;
     if (it != residual.slots.end()) {
-      kinds = residual.kinds[it - residual.slots.begin()];
+      kinds = matching_kinds(residual.kinds[it - residual.slots.begin()]);
       shared.insert(idx);
     }
     interface.push_back(std::to_wstring(kinds));
@@ -164,7 +164,7 @@ std::size_t vertex_of(Vertices &vertices, const IndexColors &externals,
     if (shared.contains(residual.slots[i])) continue;
     auto external = externals.find(residual.slots[i]);
     own.emplace_back(external == externals.end() ? 0 : external->second,
-                     residual.kinds[i]);
+                     matching_kinds(residual.kinds[i]));
   }
   std::ranges::sort(own);
   for (const auto &[ordinal, kinds] : own) {

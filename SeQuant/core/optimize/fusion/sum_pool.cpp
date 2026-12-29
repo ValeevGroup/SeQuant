@@ -12,6 +12,30 @@
 
 namespace sequant::opt::fusion {
 
+namespace {
+
+/// @returns @p kinds of @p idx, with the side that the @p summands fix: a
+/// tensor that is not bra-ket symmetric has it in its bra or in its ket,
+/// whereas the side on a symmetric one says nothing
+std::uint8_t on_fixed_side(const std::vector<Term> &summands, const Index &idx,
+                           std::uint8_t kinds) {
+  if (!(kinds & (Bra | Ket))) return kinds;
+  for (const Term &term : summands)
+    for (const ExprPtr &expr : term.root->tensors) {
+      const auto &tensor = expr->as<Tensor>();
+      if (tensor.braket_symmetry() == BraKetSymmetry::Symm) continue;
+      std::uint8_t side = 0;
+      if (std::ranges::find(tensor.bra(), idx) != tensor.bra().end())
+        side |= Bra;
+      if (std::ranges::find(tensor.ket(), idx) != tensor.ket().end())
+        side |= Ket;
+      if (side) return static_cast<std::uint8_t>((kinds & ~(Bra | Ket)) | side);
+    }
+  return kinds;
+}
+
+}  // namespace
+
 SumPool::SumPool(IndexColors externals) : externals_(std::move(externals)) {}
 
 const SumPool::Entry *SumPool::find(const Tensor &tensor) const {
@@ -99,7 +123,7 @@ std::optional<SumPool::Reference> SumPool::intern(
       std::uint8_t kind = 0;
       for (const auto &[slot, k] : kinds_of.begin()->second)
         if (slot == idx) kind = k;
-      form.kinds.push_back(kind);
+      form.kinds.push_back(on_fixed_side(form.summands, idx, kind));
     }
     for (const Index &idx : open) {
       if (!externals_.contains(idx)) continue;
@@ -107,7 +131,7 @@ std::optional<SumPool::Reference> SumPool::intern(
       for (const auto &[slot, k] : kinds_of.begin()->second)
         if (slot == idx) kind = k;
       form.order.push_back(idx);
-      form.kinds.push_back(kind);
+      form.kinds.push_back(on_fixed_side(form.summands, idx, kind));
     }
     if (!best || form.list < best->list) best = std::move(form);
   }

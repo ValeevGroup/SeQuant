@@ -243,7 +243,10 @@ std::optional<Orientation> orientation_of(const Summand &s, std::size_t l,
         if (std::ranges::find(tensor.aux(), idx) != tensor.aux().end())
           kind |= fusion::Aux;
       }
-      result.contracted[{kind_of(idx), kind}].push_back(idx);
+      result
+          .contracted[{kind_of(idx),
+                       fusion::matching_kinds(static_cast<std::uint8_t>(kind))}]
+          .push_back(idx);
     }
   }
   for (const Index &idx : in_right)

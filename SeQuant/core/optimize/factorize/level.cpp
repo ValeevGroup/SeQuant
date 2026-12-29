@@ -339,7 +339,7 @@ std::vector<std::size_t> Level::interface(
       if (std::ranges::find(tensor.aux(), idx) != tensor.aux().end())
         kinds |= fusion::Aux;
     }
-    result.push_back(kinds);
+    result.push_back(fusion::matching_kinds(static_cast<std::uint8_t>(kinds)));
   }
   for (const Index &idx : shape.open_indices(rest))
     if (auto it = colors.find(idx); it != colors.end())

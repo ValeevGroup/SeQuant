@@ -69,6 +69,14 @@ struct Value {
 /// bits telling which kinds of slot an index occupies
 enum SlotKind : std::uint8_t { Bra = 1, Ket = 2, Aux = 4, Proto = 8 };
 
+/// \returns \p kinds as far as they tell values apart: a bra and a ket slot are
+/// alike. Which of the two a bra-ket symmetric tensor has an index in says
+/// nothing, and for the other tensors the canonical form of their network does
+/// already
+[[nodiscard]] constexpr std::uint8_t matching_kinds(std::uint8_t kinds) {
+  return kinds & (Bra | Ket) ? (kinds & ~Ket) | Bra : kinds;
+}
+
 /// Assigns equal ids to equal values
 class ValueTable {
  public:

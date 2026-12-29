@@ -2430,6 +2430,32 @@ TEST_CASE("global optimization recombines the contractions of a sum",
   CHECK(difference == ex<Constant>(0));
 }
 
+TEST_CASE("how a bra-ket symmetric tensor is written does not matter",
+          "[optimize][global]") {
+  using namespace sequant;
+  // two terms with a common factor, g written one way and the other
+  const std::wstring first =
+      L"R{a1,a2;i1,i2} = -4 g{a3,a4;i3,i4}:N-S-S t{a1,a3;i3,i1}"
+      L" t{a2,a4;i2,i4}";
+  OptimizeOptions opts = global_options();
+  opts.objective_function = ObjectiveFunction::DenseFLOPs;
+  opts.global->fuse = true;
+  opts.idx_to_extent = [](const Index& i) -> std::size_t {
+    return i.space().base_key() == L"i" ? 80 : 600;
+  };
+  std::vector<double> global, factorized;
+  for (const wchar_t* g : {L"g{a3,a4;i3,a2}", L"g{i3,a2;a3,a4}"}) {
+    const std::vector<ResultExpr> results{deserialize<ResultExpr>(
+        first + L" - 2 " + g + L":N-S-S t{a4;i2} t{a1,a3;i3,i1}")};
+    global.push_back(opt::detail::factorized_cost(
+        optimize_result(results, opts).results, opts));
+    factorized.push_back(
+        opt::detail::factorized_cost(opt::factorize(results, opts, {}), opts));
+  }
+  CHECK(global[0] == global[1]);
+  CHECK(factorized[0] == factorized[1]);
+}
+
 TEST_CASE("the global optimization counts what the exported code costs",
           "[optimize][global]") {
   using namespace sequant;
