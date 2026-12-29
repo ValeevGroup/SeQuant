@@ -17,6 +17,13 @@ struct OptimizeResult {
 
 /// Optimize the expression for lower evaluation cost.
 ///
+/// In each term an index stays open (is not summed over) if it occurs in a
+/// single slot of the term, occurs only as a protoindex or as a protoindex of
+/// an open index, or is among the named indices of the default context (see
+/// CanonicalizeOptions::named_indices), whether or not the caller declared
+/// those with this call in mind; every other index is summed over. Prefer
+/// optimize(ResultExpr&, OptimizeOptions), which declares the result indices.
+///
 /// \param expr  Expression to be optimized.
 /// \param opts  Optimization parameters; see \c OptimizeOptions. By default:
 ///              the cost metric is flop count, index extents are taken from
