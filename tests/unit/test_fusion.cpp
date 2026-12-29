@@ -6,6 +6,7 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/op.hpp>
+#include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 
@@ -426,6 +427,38 @@ TEST_CASE("fusion", "[optimize][fusion]") {
     const ExprPtr fused = optimize_result(input, options).expr;
     REQUIRE(fused->is<Product>());
     REQUIRE(equal_after_expansion(input.expression(), fused));
+  }
+
+  SECTION("a residual with a symmetric tensor beside a product") {
+    const auto input = deserialize<ResultExpr>(
+        L"R{a3,a1;a8,i1} = "
+        L"-1 B{a3;a4;x1}:N-S-S B{a5;a6;x1}:N-S-S t{a1,a6;a7,i1}:N-N-S "
+        L"Y{a4,a7;a8,a5}:N-N-S"
+        L" + B{a5;a3;x1}:N-S-S B{i2;a4;x1}:N-S-S t{a1,a7;i1,i2}:N-N-S "
+        L"Y{a4,a5;a8,a7}:N-N-S"
+        L" - B{i2;a5;x1}:N-S-S B{i3;a4;x1}:N-S-S s{a3;i2}:N-N-S "
+        L"t{a1,a7;i1,i3}:N-N-S Y{a4,a5;a8,a7}:N-N-S"
+        L" + B{a5;a6;x1}:N-S-S B{i2;a4;x1}:N-S-S s{a3;i2}:N-N-S "
+        L"t{a1,a6;a7,i1}:N-N-S Y{a4,a7;a8,a5}:N-N-S");
+    // a1 and a6 stand for the large space, the other a for a small one
+    OptimizeOptions options{.idx_to_extent =
+                                [](const Index &idx) -> std::size_t {
+      const auto label = std::wstring(idx.full_label());
+      if (idx.space().base_key() == L"i") return 80;
+      if (idx.space().base_key() == L"x") return 1500;
+      return label == L"a_1" || label == L"a_6" || label == L"a_2" ? 1000 : 5;
+    }};
+    options.fuse = true;
+    const ExprPtr fused = optimize_result(input, options).expr;
+    CAPTURE(toUtf8(serialize(fused)));
+    REQUIRE(equal_after_expansion(input.expression(), fused));
+
+    // factorize() starts from such a fusion
+    options.fuse = false;
+    const auto factored = opt::factorize({input}, options);
+    CAPTURE(toUtf8(serialize(factored.at(0).expression())));
+    REQUIRE(
+        equal_after_expansion(input.expression(), factored.at(0).expression()));
   }
 
   SECTION("operators are left alone") {

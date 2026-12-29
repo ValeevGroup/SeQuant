@@ -123,7 +123,7 @@ Value value_of(const Node &node, const IndexCounts &counts,
     result.slots.push_back(idx);
     result.kinds.push_back(kinds.at(idx));
     data.push_back(named_colors.at(idx));
-    data.push_back(matching_kinds(kinds.at(idx)));
+    data.push_back(kinds.at(idx));
   }
   result.id = intern(metadata, std::move(data));
   return result;

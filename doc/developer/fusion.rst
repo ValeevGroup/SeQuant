@@ -48,9 +48,7 @@ When are two factors the same?
   names of dummy indices and the permutational symmetries irrelevant; the phase this implies is kept alongside;
 - the ids of its two operands, so that :math:`(AB)C` and :math:`A(BC)` differ: fusing them would change the order of
   contraction of one of them;
-- the kinds of slot (aux, proto, or bra and ket) of its open indices. Bra and ket count as one kind: which of the two an
-  index is in is either fixed by the tensor network, or, on a bra-ket symmetric tensor, a matter of how the term is
-  written, on which what is found must not depend;
+- the kinds of slot (bra, ket, aux or proto) of its open indices;
 - a distinct color per external index, so that :math:`A_{ia}` with :math:`i` external never matches :math:`A_{ja}` with
   :math:`j` external. Indices that are contracted with the rest of the term are interchangeable.
 
