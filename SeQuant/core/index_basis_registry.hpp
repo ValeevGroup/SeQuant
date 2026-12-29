@@ -1237,12 +1237,7 @@ class IndexBasisRegistry {
     if (space1 == space2) {
       return space1;
     } else {
-      const auto target_qns = space1.qns().intersection(space2.qns());
-      bool same_qns = space1.qns() == space2.qns();
-      if (!target_qns && !same_qns) {  // spaces with different quantum numbers
-                                       // do not intersect.
-        return IndexSpace::null;
-      }
+      if (disjoint(space1, space2)) return IndexSpace::null;
 
       // check the registry
       auto intersection_type = space1.type().intersection(space2.type());
