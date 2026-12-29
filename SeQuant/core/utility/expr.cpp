@@ -643,7 +643,8 @@ ExprPtr transform_expr(const Expr &expr,
         result->append(1, transform_expr(term, index_replacements),
                        Product::Flatten::No);
       } else {
-        throw Exception("Invalid Expr type in transform_product");
+        throw Exception("Invalid Expr type in transform_product: " +
+                        term->type_name());
       }
     }
     result->scale(scaling_factor);
@@ -666,7 +667,7 @@ ExprPtr transform_expr(const Expr &expr,
     }
     return result;
   } else {
-    throw Exception("Invalid Expr type in transform_expr");
+    throw Exception("Invalid Expr type in transform_expr: " + expr.type_name());
   }
 }
 

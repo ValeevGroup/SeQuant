@@ -23,6 +23,7 @@
 #include <SeQuant/core/utility/string.hpp>
 #include <SeQuant/domain/mbpt/biorthogonalization.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
+#include <SeQuant/domain/mbpt/op.hpp>
 #include <SeQuant/domain/mbpt/space_qns.hpp>  // mbpt::Spin
 #include <SeQuant/domain/mbpt/spin.hpp>
 
@@ -2349,6 +2350,15 @@ TEST_CASE("expand_A_op: kinds of antisymmetrizers", "[spin]") {
             deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S g{a_1,a_2;i_1,i_2}:A-C-S + "
                         L"Â{i_2,i_1;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S")),
         different);
+}
+
+TEST_CASE("expand_A_op: a factor it cannot permute is named", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  REQUIRE_THROWS_WITH(
+      expand_A_op(deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S") * op::t(2)),
+      Catch::Matchers::ContainsSubstring(
+          "Invalid Expr type in transform_product: "));
 }
 
 TEST_CASE("expand_A_op: an antisymmetrizer within a sum factor", "[spin]") {
