@@ -8,6 +8,39 @@
 
 namespace sequant::opt {
 
+std::string_view to_string(GlobalOptimizationProgress::Stage stage) {
+  using Stage = GlobalOptimizationProgress::Stage;
+  switch (stage) {
+    case Stage::Setup:
+      return "setup";
+    case Stage::Sequential:
+      return "sequential";
+    case Stage::Terms:
+      return "terms";
+    case Stage::Alternatives:
+      return "alternatives";
+    case Stage::FactorMoves:
+      return "factor moves";
+    case Stage::JointFactorMoves:
+      return "joint factor moves";
+    case Stage::BlockMoves:
+      return "block moves";
+    case Stage::ReleaseMoves:
+      return "release moves";
+    case Stage::Freeze:
+      return "freeze";
+    case Stage::Candidates:
+      return "candidates";
+    case Stage::Evolution:
+      return "evolution";
+    case Stage::Factorize:
+      return "factorize";
+    case Stage::Done:
+      return "done";
+  }
+  throw Exception("to_string: unknown stage");
+}
+
 namespace {
 
 void validate(const OptimizeOptions& opts) {
@@ -39,6 +72,8 @@ void validate(const OptimizeOptions& opts) {
       throw Exception("optimize: invalid parameters of the genetic method");
     }
   }
+  if (options.progress.report && !(options.progress.interval >= 0))
+    throw Exception("optimize: the progress interval must not be negative");
   if (options.acceptance.valueless_by_exception())
     throw Exception("optimize: unknown acceptance criterion");
   const auto* annealing = std::get_if<Annealing>(&options.acceptance);
@@ -60,6 +95,45 @@ std::uint64_t random_seed() {
 
 namespace sequant::opt::detail::global {
 
+Monitor::Monitor(const ProgressMonitoring& options)
+    : options_(options), start_(std::chrono::steady_clock::now()) {}
+
+void Monitor::stage(Stage stage, std::size_t total) {
+  progress_.stage = stage;
+  progress_.done = 0;
+  progress_.total = total;
+  begun_ = 0;
+}
+
+void Monitor::step(bool counts) {
+  if (counts) ++begun_;
+  // the one under way is not done
+  progress_.done = begun_ > 0 ? begun_ - 1 : 0;
+  report(/*always=*/false);
+}
+
+void Monitor::observe(const cost_t& cost) {
+  if (!best_ || cost < *best_) best_ = cost;
+}
+
+void Monitor::done(const cost_t& cost) {
+  stage(Stage::Done);
+  best_ = cost;
+  report(/*always=*/true);
+}
+
+void Monitor::report(bool always) {
+  if (!options_.report) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (!always && last_ &&
+      std::chrono::duration<double>(now - *last_).count() < options_.interval)
+    return;
+  last_ = now;
+  if (best_) progress_.cost = best_->convert_to<sequant::intmax_t>();
+  progress_.seconds = std::chrono::duration<double>(now - start_).count();
+  options_.report(progress_);
+}
+
 GlobalOptimizationReport optimize_jointly(
     std::vector<ExprPtr>& roots, const OptimizeOptions& opts,
     const std::vector<IndexSet>& externals,
@@ -70,6 +144,9 @@ GlobalOptimizationReport optimize_jointly(
   const GlobalOptimizationOptions& options = *opts.global;
   GlobalOptimizationReport report;
 
+  Monitor monitor(options.progress);
+  monitor.stage(Monitor::Stage::Setup);
+  monitor.step();
   Structure s;
   const std::vector<std::size_t> root_nodes =
       collect_structure(s, roots, externals, opts, symmetrizers);
@@ -79,7 +156,7 @@ GlobalOptimizationReport optimize_jointly(
   price_sum_factors(s, opts);
 
   // Stage 1
-  SearchState state(s, opts, options.share_subexpressions, report);
+  SearchState state(s, opts, options.share_subexpressions, report, &monitor);
   state.report_single_term();
   state.optimize_sequentially();
   report.cost_standalone = state.total().convert_to<sequant::intmax_t>();
@@ -115,6 +192,7 @@ GlobalOptimizationReport optimize_jointly(
     cost = state.best_total();
   }
   report.cost_global = cost.convert_to<sequant::intmax_t>();
+  monitor.done(cost);
 
   for (std::size_t a = 0; a < s.alternatives.size(); ++a)
     if (state.selected(a)) ++report.n_fused_groups;

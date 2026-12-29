@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -383,6 +384,35 @@ class Acceptor {
   std::mt19937_64 rng_;
 };
 
+/// Calls opt::ProgressMonitoring::report
+class Monitor {
+ public:
+  using Stage = GlobalOptimizationProgress::Stage;
+
+  explicit Monitor(const ProgressMonitoring& options);
+
+  /// Enters \p stage, which has \p total steps (0: unknown)
+  void stage(Stage stage, std::size_t total = 0);
+  void round(std::size_t round) { progress_.round = round; }
+  /// Called before a step of the stage, and without \p counts within one
+  void step(bool counts = true);
+  /// A complete state costs \p cost
+  void observe(const cost_t& cost);
+  /// The run ends with a state that costs \p cost
+  void done(const cost_t& cost);
+
+ private:
+  void report(bool always);
+
+  const ProgressMonitoring& options_;
+  GlobalOptimizationProgress progress_;
+  /// The steps of the stage that have begun
+  std::size_t begun_ = 0;
+  std::optional<cost_t> best_;
+  const std::chrono::steady_clock::time_point start_;
+  std::optional<std::chrono::steady_clock::time_point> last_;
+};
+
 /// \brief The factorizations of the terms and what they cost together.
 ///
 /// Keeps track of which term pays for which node, such that total() is the
@@ -390,12 +420,31 @@ class Acceptor {
 class SearchState {
  public:
   SearchState(Structure& s, const OptimizeOptions& opts, bool share,
-              GlobalOptimizationReport& report);
+              GlobalOptimizationReport& report, Monitor* monitor = nullptr);
 
   Structure& structure() { return s_; }
   GlobalOptimizationReport& report() { return report_; }
   SubnetPool& pool() { return pool_; }
   Acceptor& acceptor() { return acceptor_; }
+  /// Enters a stage of \p total steps (0: unknown), see Monitor
+  void stage(Monitor::Stage stage, std::size_t total = 0) {
+    if (monitor_) monitor_->stage(stage, total);
+  }
+  void round(std::size_t round) {
+    if (monitor_) monitor_->round(round);
+  }
+  /// Reports the cost of a complete state that the state does not hold
+  void found_cost(const cost_t& cost) {
+    if (monitor_) monitor_->observe(cost);
+  }
+  /// Reports a step of the current stage, and the cost if the state is
+  /// \p complete, i.e. every term is paid for, and no move is under way.
+  /// Without \p counts it is a step inside one of the stage
+  void progress(bool complete = true, bool counts = true) {
+    if (!monitor_) return;
+    if (complete && !logging()) monitor_->observe(total());
+    monitor_->step(counts);
+  }
   const OptimizeOptions& options() const { return opts_; }
   const RooflineParams& roofline() const { return cost_.roofline; }
   bool share() const { return share_; }
@@ -639,6 +688,7 @@ class SearchState {
 
   Structure& s_;
   GlobalOptimizationReport& report_;
+  Monitor* const monitor_;
   const OptimizeOptions& opts_;
   const CostParams cost_;
   const bool share_;

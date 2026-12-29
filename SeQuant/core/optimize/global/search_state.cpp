@@ -8,9 +8,10 @@
 namespace sequant::opt::detail::global {
 
 SearchState::SearchState(Structure& s, const OptimizeOptions& opts, bool share,
-                         GlobalOptimizationReport& report)
+                         GlobalOptimizationReport& report, Monitor* monitor)
     : s_(s),
       report_(report),
+      monitor_(monitor),
       opts_(opts),
       cost_(global_cost_params(s, opts)),
       share_(share),
@@ -631,6 +632,7 @@ void SearchState::repair_sum(const SumSite& site, const IndexSet& added) {
 std::size_t SearchState::factor_moves(bool all) {
   if (!allow_factor_moves_ || !allows_factor_moves(opts_)) return 0;
   std::size_t kept = 0;
+  stage(Monitor::Stage::FactorMoves);
   for (std::size_t r = 0; r < s_.roots.size(); ++r)
     kept += factor_moves(s_.roots[r], s_.root_externals[r],
                          s_.root_symmetrizers[r], Alternative::npos, all);
@@ -822,7 +824,9 @@ std::size_t SearchState::joint_factor_moves() {
   }
   if (acceptor_.explore()) acceptor_.shuffle(order);
   std::size_t kept = 0;
+  stage(Monitor::Stage::JointFactorMoves, order.size());
   for (std::vector<Candidate*>& group : order) {
+    progress();
     if (acceptor_.explore()) acceptor_.shuffle(group);
     // those that replace the most first, and no two of them the same summand
     else
@@ -1002,6 +1006,8 @@ std::size_t SearchState::factor_moves(std::size_t sum,
   else if (!all && opts_.global->factored_first)
     proposals.resize(n_factored);
   for (SumAlternative& proposal : proposals) {
+    // under a checkpoint this repairs a sum for a move of another stage
+    progress(/*complete=*/true, /*counts=*/!logging());
     const Checkpoint start = checkpoint();
     const std::size_t a =
         add_alternative(sum, std::move(proposal), externals, owner);
@@ -1045,7 +1051,9 @@ void SearchState::report_single_term() {
 }
 
 void SearchState::optimize_sequentially() {
+  stage(Monitor::Stage::Sequential, s_.terms.size());
   for (std::size_t ti = 0; ti < s_.terms.size(); ++ti) {
+    progress(/*complete=*/false);
     Term& t = s_.terms[ti];
     if (!t.flat) continue;
     optimize_term(t);

@@ -401,6 +401,12 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a boolean");
       }
       settings.report = value.get<bool>();
+    } else if (key == "progress") {
+      if (!value.is_number() || value.get<double>() < 0) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a non-negative number (seconds)");
+      }
+      settings.progress = value.get<double>();
     } else if (key == "share_subexpressions") {
       if (!value.is_boolean()) {
         throw Exception("Value for option '" + key + "' for " + name +
@@ -1050,6 +1056,22 @@ void OptimizationStep::apply_global(
   for_each_pool(
       settings.merge, datasets, working, kind() + ".global",
       [&](std::size_t pool, std::vector<ResultExpr> exprs) {
+        if (settings.progress) {
+          options.global->progress = {
+              .report =
+                  [this, step_id,
+                   pool](const opt::GlobalOptimizationProgress &p) {
+                    std::cerr
+                        << "[" << kind() << " " << step_id << " global] pool "
+                        << pool << " at " << static_cast<long>(p.seconds)
+                        << " s: " << opt::to_string(p.stage) << " " << p.done;
+                    if (p.total > 0) std::cerr << "/" << p.total;
+                    if (p.round > 0) std::cerr << ", round " << p.round;
+                    if (p.cost) std::cerr << ", best cost " << *p.cost;
+                    std::cerr << "\n";
+                  },
+              .interval = *settings.progress};
+        }
         OptimizeResults optimized = optimize_result(std::move(exprs), options);
         const opt::GlobalOptimizationReport &report = optimized.global.value();
         if (settings.report) {

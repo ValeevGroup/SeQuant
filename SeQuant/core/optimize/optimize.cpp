@@ -700,6 +700,11 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
   std::vector<ResultExpr> factorized;
   if (opts.global->fuse && opts.global->factorize_start) {
     // factorize() before the input is replaced by its optimized version
+    if (opts.global->progress.report) {
+      opt::GlobalOptimizationProgress progress;
+      progress.stage = opt::GlobalOptimizationProgress::Stage::Factorize;
+      opts.global->progress.report(progress);
+    }
     try {
       factorized = opt::factorize(result.results, opts, {.recombine = false});
     } catch (const opt::FactorizeUnsupported&) {

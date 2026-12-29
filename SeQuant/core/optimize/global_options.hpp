@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -269,6 +270,65 @@ struct SumAlternative {
 using SumRewriter = std::function<std::vector<SumAlternative>(
     const ExprPtr& sum, const IndexSet& externals)>;
 
+/// \brief What a running global optimization reports, see ProgressMonitoring
+struct GlobalOptimizationProgress {
+  /// What the search is doing
+  enum class Stage {
+    /// reading the expressions
+    Setup,
+    /// optimizing one term after the other
+    Sequential,
+    /// re-factorizing single terms (CoordinateDescent)
+    Terms,
+    /// trying the alternatives, e.g. of fusion
+    Alternatives,
+    /// taking factors out of one sum at a time
+    FactorMoves,
+    /// taking a factor out of several sums at once
+    JointFactorMoves,
+    BlockMoves,
+    ReleaseMoves,
+    /// fixing one term after the other (ProgressiveFreeze)
+    Freeze,
+    /// enumerating the candidates of every term (Genetic)
+    Candidates,
+    /// breeding a generation (Genetic)
+    Evolution,
+    /// running factorize(), see GlobalOptimizationOptions::factorize_start
+    Factorize,
+    /// the last report of a run
+    Done
+  };
+  Stage stage = Stage::Setup;
+  /// The sweep (CoordinateDescent) or generation (Genetic), from 1; 0 before
+  /// the first
+  std::size_t round = 0;
+  /// The steps of the stage that are done and how many there are (0: unknown)
+  std::size_t done = 0, total = 0;
+  /// The cost of the best complete state seen so far, in the units of
+  /// GlobalOptimizationReport::cost_global; unset while there is none
+  std::optional<sequant::intmax_t> cost;
+  /// Since the start of the run
+  double seconds = 0;
+};
+
+std::string_view to_string(GlobalOptimizationProgress::Stage stage);
+
+/// \brief Lets the caller follow a long-running global optimization.
+///
+/// \c report is called on the optimizing thread between two steps of the
+/// search, the first time at the start and then whenever \c interval has passed
+/// since the last call, and once more at the end. A single long step, e.g. the
+/// candidates of one huge term, delays the next call. It does not change the
+/// result; what it throws aborts the optimization. With factorize_start there
+/// are two runs, each with its own cost and time, and which output is returned
+/// is decided by another measure than the reported cost.
+struct ProgressMonitoring {
+  std::function<void(const GlobalOptimizationProgress&)> report = {};
+  /// In seconds; 0 reports every step
+  double interval = 60;
+};
+
 /// \brief Options of the joint optimization of several expressions.
 ///
 /// Set OptimizeOptions::global to jointly optimize the factorization of the
@@ -336,6 +396,8 @@ struct GlobalOptimizationOptions {
   /// which is one built-in source). The result is expressed with the
   /// replacements that are selected.
   SumRewriter rewrite_sum = {};
+  /// Reports how the search is getting on
+  ProgressMonitoring progress = {};
 };
 
 /// The costs are exact, in units of the objective function.

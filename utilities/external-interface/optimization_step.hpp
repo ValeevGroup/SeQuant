@@ -62,6 +62,8 @@ class OptimizationStep
     opt::Acceptance acceptance = opt::StrictAcceptance{};
     MergeInputs merge;
     bool report = false;
+    /// seconds between progress lines; unset: none
+    std::optional<double> progress;
     bool share_subexpressions = true;
     bool fuse = false;
     bool factor_moves = true;

@@ -169,7 +169,9 @@ class Evolution {
     std::size_t stall = 0, restarts = method_.restarts;
     for (std::size_t gen = 0; gen < method_.generations && !out_of_time();
          ++gen) {
-      ++state_.report().generations;
+      state_.round(++state_.report().generations);
+      state_.stage(Monitor::Stage::Evolution,
+                   method_.reproduction * population.size());
       std::vector<Individual> all = population;
       breed(population, mutation_rate(gen), all);
       if (std::ranges::any_of(all, [](const Individual& individual) {
@@ -177,6 +179,7 @@ class Evolution {
           }))
         take_up(all, population, best);
       population = select(std::move(all));
+      state_.found_cost(population.front().cost);
       if (population.front().cost < best.cost) {
         best = population.front();
         stall = 0;
@@ -337,7 +340,9 @@ class Evolution {
     lattices.reserve(n_);
     std::vector<Term> bases;
     bases.reserve(n_);
+    state_.stage(Monitor::Stage::Candidates, terms_.size());
     for (std::size_t ti : terms_) {
+      state_.progress(/*complete=*/false);
       Term base = s_.terms[ti];
       if (!base.flat) base.flat = base.flat_saved;
       lattices.push_back(state_.lattice(base));
@@ -354,7 +359,9 @@ class Evolution {
         own_nets_[terms_[k]] = find_shared_places({&lattices[k]});
     }
     std::size_t total = 0;
+    state_.stage(Monitor::Stage::Candidates, n_);
     for (std::size_t k = 0; k < n_; ++k) {
+      state_.progress(/*complete=*/false);
       const std::size_t ti = terms_[k];
       Term& base = bases[k];
       cands_[ti] = enumerate_candidates(lattices[k], nets_of(ti), own_term(ti),
@@ -732,6 +739,8 @@ class Evolution {
              std::vector<Individual>& all) {
     const std::size_t n_children = method_.reproduction * population.size();
     for (std::size_t c = 0; c < n_children && !out_of_time(); ++c) {
+      // the tally, not the state, holds what is being bred
+      state_.progress(/*complete=*/false);
       const Genome& a = parent(population);
       const Genome& b = parent(population);
       Genome child = crossover(a, b);

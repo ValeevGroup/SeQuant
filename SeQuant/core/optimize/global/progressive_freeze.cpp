@@ -13,7 +13,10 @@ class Freezing {
   /// Fixes the factorizations of all terms, one after the other
   void run() {
     start();
+    state_.stage(Monitor::Stage::Freeze, open_.size());
     while (!open_.empty()) {
+      // nothing is complete before the last term is fixed
+      state_.progress(/*complete=*/false);
       ++state_.report().iterations;
       // The most expensive term given what is fixed so far (first on ties)
       std::size_t ti = open_.front();
@@ -186,13 +189,16 @@ void progressive_freeze(SearchState& state, const ProgressiveFreeze& method) {
     for (bool again = true; again; ++round) {
       acceptor.heat(round);
       bool changed = false;
-      for (std::size_t a = 0; a < alternatives.size(); ++a)
+      state.stage(Monitor::Stage::Alternatives, alternatives.size());
+      for (std::size_t a = 0; a < alternatives.size(); ++a) {
+        state.progress();
         if ((all || alternatives[a].primary) && state.alternative_move(a)) {
           changed = true;
           ++report.n_changed;
           ++report.n_fusion_moves;
           if (acceptor.annealing()) state.save_if_best();
         }
+      }
       const std::size_t factored = state.factor_moves(all);
       report.n_changed += factored;
       report.n_fusion_moves += factored;

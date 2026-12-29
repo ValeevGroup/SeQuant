@@ -89,7 +89,9 @@ std::size_t block_moves(SearchState& state, const BlockMoveOptions& options) {
     return a.first < b.first;
   });
   std::size_t kept = 0;
+  state.stage(Monitor::Stage::BlockMoves, order.size());
   for (const auto& [net, terms] : order) {
+    state.progress();
     if (!block_move(state, net, *terms, options)) continue;
     ++kept;
     if (state.acceptor().annealing()) state.save_if_best();
@@ -103,7 +105,10 @@ std::size_t block_moves(SearchState& state, const BlockMoveOptions& options) {
 /// users are re-optimized at once. \returns the number kept
 std::size_t release_moves(SearchState& state) {
   std::size_t kept = 0;
-  for (const std::vector<std::size_t>& users : state.shared_users()) {
+  const auto shared = state.shared_users();
+  state.stage(Monitor::Stage::ReleaseMoves, shared.size());
+  for (const std::vector<std::size_t>& users : shared) {
+    state.progress();
     if (!rebuild(state, users, /*release_all=*/true)) continue;
     ++kept;
     if (state.acceptor().annealing()) state.save_if_best();
@@ -172,15 +177,19 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
     if (all && !staged) break;
     for (std::size_t it = 0; it < n_sweeps; ++it) {
       acceptor.heat(it);
-      ++report.iterations;
+      state.round(++report.iterations);
       std::size_t changed = 0;
+      state.stage(Monitor::Stage::Terms, s.terms.size());
       for (std::size_t ti = 0; ti < s.terms.size(); ++ti) {
+        state.progress();
         if (!s.terms[ti].flat || !refactor_term(state, ti)) continue;
         ++changed;
         if (annealing) state.save_if_best();
       }
       // there are none unless fusion or other alternatives are asked for
+      state.stage(Monitor::Stage::Alternatives, s.alternatives.size());
       for (std::size_t a = 0; a < s.alternatives.size(); ++a) {
+        state.progress();
         if ((all || s.alternatives[a].primary) && state.alternative_move(a)) {
           ++changed;
           ++report.n_fusion_moves;

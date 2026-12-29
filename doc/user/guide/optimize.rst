@@ -106,6 +106,16 @@ The global optimization does not support ``OptimizeOptions::term_batch_axes``, `
 Sums nested in products stay sums; their summands take part as summands of their own. Summands of fewer than three tensors are left untouched
 (unless they are fused, see below).
 
+Following a long run
+~~~~~~~~~~~~~~~~~~~~
+
+On large input the search can take hours. ``GlobalOptimizationOptions::progress`` (:class:`sequant::opt::ProgressMonitoring`) takes a function that is
+told, at the start, then every ``interval`` seconds (60) and at the end, what the search is doing, in which sweep or generation and after how many steps,
+and the cost of the best complete state so far (:class:`sequant::opt::GlobalOptimizationProgress`). That cost is unset until every summand has been
+optimized once, and never gets worse within a run. With ``factorize_start`` there are two runs, and the one whose output is returned need not be
+the one that reported the lower cost, as the outputs are compared as exported. The calls come from the optimizing thread between two steps of the search, hence a single long step delays the
+next one. Monitoring does not change the result.
+
 Modes
 ~~~~~
 

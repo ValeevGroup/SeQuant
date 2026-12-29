@@ -2123,6 +2123,64 @@ TEST_CASE("global optimization can start from factorize() too",
   CHECK_NOTHROW(optimize_result(mixed, opts));
 }
 
+TEST_CASE("a global optimization reports its progress", "[optimize][global]") {
+  using namespace sequant;
+  using Stage = opt::GlobalOptimizationProgress::Stage;
+  const std::vector<ResultExpr> results{deserialize<ResultExpr>(
+      L"R{a1;i1} = t{a2;i2} B{i2;a2;a9} B{a1;i1;a9} + t{a2;i1} B{a1;a2;a9}"
+      L" B{i3;a3;a9} t{a3;i3} + t{a2;i1} t{a1;i2} B{i2;a2;a9} B{i3;a3;a9}"
+      L" t{a3;i3} + B{a1;i1;a9} B{i3;a3;a9} t{a3;i3}")};
+  const std::vector<opt::GlobalMethod> methods{
+      opt::CoordinateDescent{}, opt::ProgressiveFreeze{},
+      opt::Genetic{.population = 4, .generations = 3, .seed = 1}};
+  for (const opt::GlobalMethod& method : methods) {
+    for (const bool annealing : {false, true}) {
+      CAPTURE(method.index(), annealing);
+      OptimizeOptions opts = global_options();
+      opts.global->method = method;
+      opts.global->fuse = true;
+      if (annealing) opts.global->acceptance = opt::Annealing{.seed = 1};
+      const auto silent = optimize_result(results, opts);
+
+      std::vector<opt::GlobalOptimizationProgress> seen;
+      opts.global->progress = {
+          .report =
+              [&seen](const opt::GlobalOptimizationProgress& p) {
+                seen.push_back(p);
+              },
+          .interval = 0};
+      const auto followed = optimize_result(results, opts);
+
+      CHECK(*followed.results.front().expression() ==
+            *silent.results.front().expression());
+      REQUIRE(seen.size() > 2);
+      CHECK(seen.front().stage == Stage::Setup);
+      CHECK_FALSE(seen.front().cost.has_value());
+      CHECK(seen.back().stage == Stage::Done);
+      CHECK(seen.back().cost == followed.global->cost_global);
+      std::optional<sequant::intmax_t> previous;
+      for (const auto& p : seen) {
+        CHECK_FALSE(opt::to_string(p.stage).empty());
+        if (p.total > 0) CHECK(p.done < p.total);
+        // once there is a cost it stays, never gets worse and is never below
+        // that of the result
+        if (previous) REQUIRE(p.cost.has_value());
+        if (p.cost) {
+          if (previous) CHECK(*p.cost <= *previous);
+          CHECK(*p.cost >= followed.global->cost_global);
+          previous = p.cost;
+        }
+      }
+
+      // only the first and the last with an interval that does not pass
+      seen.clear();
+      opts.global->progress.interval = 1e9;
+      optimize_result(results, opts);
+      CHECK(seen.size() == 2);
+    }
+  }
+}
+
 TEST_CASE("sum factors with protoindices keep their dummies apart",
           "[optimize][global]") {
   using namespace sequant;
