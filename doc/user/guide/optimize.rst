@@ -130,6 +130,16 @@ kept, whatever the mode:
   ``temperature * cooling^k``. The best state seen is returned. The ``seed`` of the random number generator is that of the mode if not given,
   or random, and is reported (``GlobalOptimizationReport::seed``) so that a run can be reproduced.
 
+``Annealing`` is worth a try when the quality of the result matters. The strict search is greedy: it keeps the first
+improvements that it comes across, which can lead it where no single move helps anymore, and which those are depends on
+such accidents as the order of the summands. The same expressions written in another order can therefore give a result
+of another cost; for the closed-shell CCSD equations (80 occupied and 600 virtual orbitals, ``fuse``) the operation
+counts ranged from 1.33e15 to 1.68e15, while ``Annealing`` with a ``temperature`` of 1 gave 1.33e15 for all orders and
+seeds tried. It is not better in general, though: for CCSDT the same settings gave results about 10% dearer than the
+strict search, and it took 4 to 10 times as long. A higher temperature is not better either: at 10, CCSD ranged up to
+1.78e15. So compare the two on the expressions at hand and keep the cheaper result. Set ``seed`` to make a run
+reproducible.
+
 The moves are changes of the factorization of one summand, of a block in several summands, and of fusion. With ``fuse``, ``table_moves`` (true)
 lets the search contract sums of operands with each other where the contractions of a result are linearly dependent, and ``factor_moves`` (true)
 also lets the search take factors out of the summands as they currently are, with what has been factored in place of the summands it replaces:

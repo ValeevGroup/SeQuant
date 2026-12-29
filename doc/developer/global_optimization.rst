@@ -180,6 +180,14 @@ One ``Acceptor`` decides for every switch, block move and alternative move of ev
 by p percent, T = ``temperature * cooling^k`` in sweep k. With annealing, at most ``sweeps + max_iterations`` sweeps are run per stage, and every
 kept move that reaches a new lowest total is remembered.
 
+Why annealing matters: with strict acceptance the search is path dependent. Factor moves are taken greedily, ties and
+near ties are decided by the order of the summands, and a move that is cheap early on can rule out a much larger gain
+that no single move leads back to. The initial state and the order in which terms are visited are not what decides
+this (neither changed the outcome when varied on CCSD); the choice among factorizations is. A hot sweep tries the
+proposals in random order and can leave such a basin again.
+The same randomness can lead away from a good greedy path, and the sweeps after the hot ones do not always find the way
+back (as on CCSDT), hence annealing does not replace the strict search.
+
 After each sweep, if ``block_moves`` is set, *block moves* are tried in the order of the number of terms that have the net (descending) and net
 id: the terms that contain the net as a candidate block but do not compute it are re-optimized with the net in ``pool.forced`` and the result is kept if the
 total dropped. Every alternative gets an *alternative move* (below). The sweep loop ends when a sweep changes nothing (and, with
