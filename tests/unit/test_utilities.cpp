@@ -268,6 +268,104 @@ TEST_CASE("has_symmetrizer", "[utilities]") {
   REQUIRE(has_symmetrizer(symmetrizer * t));
 }
 
+TEST_CASE("drop_terms_with_disjoint_kronecker", "[utilities]") {
+  using namespace sequant;
+
+  const Index a_up(L"a↑_1"), b_up(L"a↑_2"), a_down(L"a↓_1"), b_down(L"a↓_2"),
+      i_up(L"i↑_1"), i_down(L"i↓_1");
+  REQUIRE(disjoint(a_up.space(), a_down.space()));
+  auto const t = ex<Tensor>(L"t", bra{a_up}, ket{i_up});
+  auto const u = ex<Tensor>(L"u", bra{a_down}, ket{i_up});
+  auto const dropped = [](ExprPtr const& expr) {
+    auto result = expr->clone();
+    drop_terms_with_disjoint_kronecker(result);
+    return result;
+  };
+  auto const is_zero = [&](ExprPtr const& expr) {
+    auto const result = dropped(expr);
+    return result->is<Constant>() && result->is_zero();
+  };
+  auto const unchanged = [&](ExprPtr const& expr) {
+    return *dropped(expr) == *expr;
+  };
+
+  // no orbital is of both spins
+  const auto zero_delta = make_kronecker(a_down, a_up);
+  REQUIRE(is_zero(zero_delta));
+  REQUIRE(is_zero(zero_delta * t));
+  REQUIRE(is_zero(ex<Constant>(2) * t * zero_delta));
+  // a delta of indices of one space, or of a space and a subspace, stands
+  REQUIRE(unchanged(make_kronecker(b_up, a_up) * t));
+  REQUIRE(unchanged(make_kronecker(Index(L"p↑_1"), a_up) * t));
+  REQUIRE(unchanged(t));
+  REQUIRE(unchanged(ex<Constant>(2)));
+  ExprPtr null;
+  drop_terms_with_disjoint_kronecker(null);
+  REQUIRE(!null);
+
+  // only the terms that vanish are removed
+  {
+    const auto result = dropped(zero_delta * t + u + zero_delta * t);
+    REQUIRE(result->is<Sum>());
+    REQUIRE(result->size() == 1);
+    REQUIRE(*result->at(0) == *u);
+  }
+  REQUIRE(is_zero(zero_delta * t + zero_delta * t));
+  REQUIRE(unchanged(u + make_kronecker(b_up, a_up) * t));
+  // a term that is zero for another reason is not this function's to remove
+  REQUIRE(unchanged(ex<Product>(
+      ExprPtrList{u, ex<Product>(0, ExprPtrList{t}, Product::Flatten::No)},
+      Product::Flatten::No)));
+  // also in a sum that is a factor of a product
+  {
+    const auto v = ex<Tensor>(L"v", bra{i_up}, ket{a_down});
+    const auto nested = [&](ExprPtr const& sum) {
+      return ex<Product>(ExprPtrList{v, sum}, Product::Flatten::No);
+    };
+    const auto result = dropped(nested(zero_delta * t + u));
+    REQUIRE(result->is<Product>());
+    REQUIRE(*result->at(1) == *ex<Sum>(ExprPtrList{u}));
+    REQUIRE(is_zero(nested(zero_delta * t + zero_delta * t)));
+  }
+
+  // a permutation of the indices of an (anti)symmetrizer or a transposition
+  // operator can put an index of another space into the delta: the product
+  // is not known to vanish
+  for (auto const& op :
+       {ex<Tensor>(reserved::antisymm_label(), bra{a_down, b_up},
+                   ket{i_down, i_up}, Symmetry::Antisymm),
+        ex<Tensor>(reserved::symm_label(), bra{a_down, b_up},
+                   ket{i_down, i_up}),
+        ex<Tensor>(reserved::transposition_label(), bra{a_down, b_up},
+                   ket{i_down, i_up})}) {
+    // δ{a↓_1;a↑_1}: a↓_1 is an index of the operator
+    const auto w = ex<Tensor>(L"w", bra{a_up, b_up}, ket{i_down, i_up});
+    REQUIRE(unchanged(op * zero_delta * w));
+    REQUIRE(unchanged(op * zero_delta * w + u));
+    // also if the delta is in a sum that is a factor of the product
+    REQUIRE(
+        unchanged(ex<Product>(ExprPtrList{op, zero_delta * w + zero_delta * w},
+                              Product::Flatten::No)));
+    // whichever slot of the delta has the index of the operator
+    REQUIRE(unchanged(op * make_kronecker(a_up, a_down) * w));
+    // also if the delta is in a product that is a factor of the product
+    REQUIRE(unchanged(ex<Product>(
+        ExprPtrList{
+            op, ex<Product>(ExprPtrList{zero_delta, w}, Product::Flatten::No)},
+        Product::Flatten::No)));
+    // or the operator is in a factor of the product of the delta
+    REQUIRE(unchanged(ex<Product>(ExprPtrList{zero_delta, op * w + op * w},
+                                  Product::Flatten::No)));
+    // an operator of another term does not matter
+    REQUIRE(*dropped(op * w + zero_delta * w) == *ex<Sum>(ExprPtrList{op * w}));
+    // a delta of indices that the operator does not have vanishes
+    const Index c_up(L"a↑_3"), c_down(L"a↓_3");
+    const auto x =
+        ex<Tensor>(L"x", bra{a_down, b_up, c_up}, ket{i_down, i_up, c_down});
+    REQUIRE(is_zero(op * make_kronecker(c_down, c_up) * x));
+  }
+}
+
 TEST_CASE("result_symmetrization", "[utilities]") {
   using namespace sequant;
 

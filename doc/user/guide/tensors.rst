@@ -257,7 +257,10 @@ Element coordinates identify the elements of two spaces only if the spaces have 
 (``sequant::disjoint()``: their types share no base space, or their quantum numbers differ and share none), e.g. the orbitals of
 either spin, which are numbered alike, ``δ`` is zero: the leaf evaluator supplies the array of zeros. A product with it is evaluated
 as any other product, with that array, so the index of ``δ`` that the product sums over must be tiled as that index of the tensor is.
-The values of this array are never checked, with assertions enabled or not.
+The values of this array are never checked, with assertions enabled or not. A term with such a ``δ`` vanishes, so there is no need
+to evaluate it: :func:`sequant::drop_terms_with_disjoint_kronecker` removes these terms from an expression. It leaves alone a ``δ``
+that shares an index with an (anti)symmetrizer or a transposition operator, whose permutations can put an index of another space
+into the ``δ``, so apply it once these operators have been expanded.
 
 .. literalinclude:: /examples/user/tensors.cpp
    :language: cpp

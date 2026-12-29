@@ -5,6 +5,7 @@
 #include <SeQuant/core/expressions/abstract_tensor.hpp>
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/slotted_index.hpp>
+#include <SeQuant/core/space.hpp>
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/expr_matcher.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -13,6 +14,7 @@
 
 #include <range/v3/algorithm/all_of.hpp>
 #include <range/v3/algorithm/contains.hpp>
+#include <range/v3/algorithm/copy.hpp>
 #include <range/v3/range/conversion.hpp>
 #include <range/v3/view/concat.hpp>
 #include <range/v3/view/zip.hpp>
@@ -20,6 +22,7 @@
 #include <algorithm>
 #include <bitset>
 #include <climits>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -672,6 +675,70 @@ ExprPtr transform_expr(const Expr &expr,
 
 namespace {
 
+/// drop_terms_with_disjoint_kronecker() for a subexpression
+/// @param permuted the indices of the index-permuting operators of the
+/// products that @p expression is nested in
+/// @return true if @p expression was changed
+bool drop_terms_with_disjoint_kronecker(
+    ExprPtr &expression, const container::svector<Index> &permuted) {
+  auto const vanishing_delta = [](const Expr &e, auto const &permuted) {
+    if (!e.is<Tensor>()) return false;
+    const auto &t = e.as<Tensor>();
+    return t.label() == reserved::kronecker_label() &&
+           disjoint(t.bra()[0].space(), t.ket()[0].space()) &&
+           !ranges::contains(permuted, t.bra()[0]) &&
+           !ranges::contains(permuted, t.ket()[0]);
+  };
+  auto const set_to_zero = [&expression]() {
+    expression = ex<Constant>(0);
+    return true;
+  };
+
+  if (expression->is<Sum>()) {
+    bool changed = false;
+    Sum result{};
+    for (ExprPtr &term : expression.as<Sum>()) {
+      const bool term_changed =
+          drop_terms_with_disjoint_kronecker(term, permuted);
+      changed |= term_changed;
+      if (!term_changed || !term->is_zero()) result.append(term);
+    }
+    if (!changed) return false;
+    if (result.empty()) return set_to_zero();
+    // a new Sum: another expression may hold this one
+    expression = ex<Sum>(std::move(result));
+    return true;
+  }
+
+  if (expression->is<Product>()) {
+    // an operator anywhere in this product, its nested factors included, is
+    // taken to permute the indices of all of it
+    auto permuted_here = permuted;
+    expression->visit(
+        [&permuted_here](const ExprPtr &e) {
+          if (!e.is<Tensor>()) return;
+          const auto &t = e.as<Tensor>();
+          if (reserved::is_symmetrizer_label(t.label()) ||
+              t.label() == reserved::transposition_label())
+            ranges::copy(t.const_braketaux(),
+                         std::back_inserter(permuted_here));
+        },
+        true);
+    bool changed = false;
+    for (ExprPtr &factor : expression.as<Product>().factors()) {
+      if (vanishing_delta(*factor, permuted_here)) return set_to_zero();
+      if ((factor->is<Sum>() || factor->is<Product>()) &&
+          drop_terms_with_disjoint_kronecker(factor, permuted_here)) {
+        if (factor->is_zero()) return set_to_zero();
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  return vanishing_delta(*expression, permuted) && set_to_zero();
+}
+
 /// @return true if pop_tensor(@p expression, @p label) would find a tensor,
 /// i.e. one labeled @p label is reached through Sums and Products
 bool has_poppable_tensor(const Expr &expression, std::wstring_view label) {
@@ -685,6 +752,10 @@ bool has_poppable_tensor(const Expr &expression, std::wstring_view label) {
 }
 
 }  // namespace
+
+void drop_terms_with_disjoint_kronecker(ExprPtr &expression) {
+  if (expression) drop_terms_with_disjoint_kronecker(expression, {});
+}
 
 std::optional<ExprPtr> pop_tensor(ExprPtr &expression,
                                   std::wstring_view label) {
