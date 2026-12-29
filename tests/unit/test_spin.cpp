@@ -2224,6 +2224,32 @@ TEST_CASE("expand_A_op: the terms of a sum share the antisymmetrizer",
                               L"F{a_1,a_2;i_1,i_2}")));
 }
 
+TEST_CASE("expand_A_op: a factor that is a sum is antisymmetrized", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  const auto input = deserialize(
+      L"2 Â{i_1,i_2;a_1,a_2}:A-N-S (G{a_1,a_2;i_1,i_2}:N-N-N + "
+      L"f{a_1;i_1} f{a_2;i_2})");
+  REQUIRE(input->is<Product>());
+  REQUIRE(input->as<Product>().factor(1)->is<Sum>());
+
+  // of the product as it is: expand_A_op(const ExprPtr&) expands it first
+  auto expanded = expand_A_op(input.as_shared_ptr<Product>());
+  expand(expanded);
+  simplify(expanded);
+
+  auto reference = input->clone();
+  expand(reference);
+  reference = expand_A_op(reference);
+  simplify(reference);
+
+  REQUIRE(reference->is<Sum>());
+  REQUIRE(reference->size() == 6);  // 4 of G, 2 of f f
+  auto difference = expanded - reference;
+  simplify(difference);
+  REQUIRE(difference->is_zero());
+}
+
 TEST_CASE("spintrace: the terms of a sum share the antisymmetrizer", "[spin]") {
   using namespace sequant;
   using namespace sequant::mbpt;

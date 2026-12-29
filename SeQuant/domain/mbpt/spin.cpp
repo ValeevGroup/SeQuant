@@ -620,6 +620,7 @@ ExprPtr expand_A_op(const ProductPtr& product) {
       1, (factorial(A_tensor.bra_rank()) * factorial(A_tensor.ket_rank()))};
 
   auto new_result = std::make_shared<Sum>();
+  const auto temp_product = remove_tensor(product, reserved::antisymm_label());
   for (auto&& map : map_list) {
     // Get phase of the transformation
     int phase;
@@ -630,20 +631,7 @@ ExprPtr expand_A_op(const ProductPtr& product) {
       phase = bubble_sort_parity(transformed_list);
     }
 
-    ProductPtr new_product = std::make_shared<Product>();
-    new_product->scale(product->scalar());
-    auto temp_product = remove_tensor(product, reserved::antisymm_label());
-    for (auto&& term : *temp_product) {
-      if (term->is<Tensor>()) {
-        auto new_tensor = term->as<Tensor>();
-        new_tensor.transform_indices(map);
-        new_product->append(1, ex<Tensor>(new_tensor));
-      } else {
-        new_product->append(1, term);
-      }
-    }
-    new_product->scale(phase * nf);
-    new_result->append(new_product);
+    new_result->append(transform_expr(temp_product, map, rational{phase * nf}));
   }  // map_list
 
   return new_result;
