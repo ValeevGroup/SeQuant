@@ -536,6 +536,31 @@ container::svector<container::map<Index, Index>> A_maps(const Tensor& A) {
 
 namespace {
 
+/// @return true if expand() would rewrite @p expr: it has a product with a
+/// factor that is a sum or a product, or a sum with a summand that is a sum
+bool has_nested_sum_or_product(const Expr& expr) {
+  if (expr.is<Sum>()) {
+    for (auto&& summand : expr.as<Sum>().summands()) {
+      if (summand->is<Sum>() || has_nested_sum_or_product(*summand))
+        return true;
+    }
+  } else if (expr.is<Product>()) {
+    for (auto&& factor : expr.as<Product>().factors()) {
+      if (factor->is<Sum>() || factor->is<Product>()) return true;
+    }
+  }
+  return false;
+}
+
+/// expand() rewrites the expression that its argument points to, which is
+/// the caller's if the argument is a copy of the pointer only.
+/// @return @p expr if it has nothing to expand (the usual case), else an
+/// expanded copy of it
+ExprPtr expanded(const ExprPtr& expr) {
+  if (!has_nested_sum_or_product(*expr)) return expr;
+  return expand(expr->clone());
+}
+
 /// @param caller the name of the calling function, for the message
 /// @return the antisymmetrizer among the factors of @p product, if any
 /// @throw Exception if there are several: the callers handle one
@@ -955,8 +980,7 @@ ExprPtr closed_shell_spintrace_impl(const ExprPtr& expression,
   // non-symmetric.
   // full_expansion: it fully expands the antisymmetrizer directly (can be used
   // for v2 eqs, however it is not an optimized way).
-  ExprPtr expr = expression;
-  expand(expr);
+  ExprPtr expr = expanded(expression);
 
   if (has_tensor(expr, reserved::antisymm_label())) {
     if (full_expansion) {
@@ -1876,8 +1900,7 @@ ExprPtr spintrace_impl(const ExprPtr& expression, IdxGroups&& ext_index_groups,
   };
 
   // Expand antisymmetrizer operator (A) if present in the expression
-  ExprPtr expr = expression;
-  expand(expr);
+  ExprPtr expr = expanded(expression);
 
   if (has_tensor(expr, reserved::antisymm_label())) expr = expand_A_op(expr);
 

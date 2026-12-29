@@ -2324,3 +2324,31 @@ TEST_CASE("expand_A_op: kinds of antisymmetrizers", "[spin]") {
                         L"Â{i_2,i_1;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S")),
         different);
 }
+
+TEST_CASE("spintrace: the argument is left as it is", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  // expand() rewrites the summands of a sum in place
+  const std::wstring A = L"Â{i_1,i_2;a_1,a_2}:A-N-S";
+  auto make = [&]() {
+    auto sum = std::make_shared<Sum>();
+    sum->append(deserialize(L"2 x (" + A + L" g{a_1,a_2;i_1,i_2}:A-C-S + " + A +
+                            L" t{a_1,a_2;i_1,i_2}:A-N-S)"));
+    sum->append(deserialize(A + L" f{a_1;i_1} t{a_2;i_2}:A-N-S"));
+    return ExprPtr(sum);
+  };
+  const auto original = make();
+  REQUIRE(original->is<Sum>());
+  REQUIRE(original->as<Sum>().summand(0)->is<Product>());
+  const container::svector<container::svector<Index>> ext = {
+      {Index{L"i_1"}, Index{L"a_1"}}, {Index{L"i_2"}, Index{L"a_2"}}};
+
+  auto leaves_argument = [&](auto&& function) {
+    const auto argument = make();
+    function(argument);
+    return *argument == *original;
+  };
+  REQUIRE(leaves_argument([&](auto& e) { (void)spintrace(e, ext); }));
+  REQUIRE(
+      leaves_argument([&](auto& e) { (void)closed_shell_spintrace(e, ext); }));
+}
