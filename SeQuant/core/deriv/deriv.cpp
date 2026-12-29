@@ -1,5 +1,6 @@
 #include <SeQuant/core/deriv/deriv.hpp>
 
+#include <SeQuant/core/algorithm.hpp>
 #include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/container.hpp>
@@ -34,6 +35,7 @@
 #include <iterator>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -271,15 +273,221 @@ bool matches(const Index& l, const Index& y_l) {
          l.proto_indices().size() == y_l.proto_indices().size();
 }
 
-/// whether @p f , as it is written, is a leaf of the block of the equivalent
-/// form
-/// @p y : the label and ranks of y, and in each slot a slot that matches() y's
-bool leaf_of(const ExprPtr& f, const Tensor& y) {
-  if (!f->is<Tensor>()) return false;
+/// @return whether y⁺, the adjoint of @p y , holds the elements of y
+bool adjoint_holds_elements(const Tensor& y) {
+  return y.braket_symmetry() == BraKetSymmetry::Symm ||
+         base_field(y) == Field::Real;
+}
+
+/// the variance of the slot of @p y that holds @p i
+SlotVariance variance_of(const Tensor& y, const Index& i) {
+  const auto slots = y.slots();
+  return slots[slot_of(y, i)].variance();
+}
+
+/// whether the slots @p l and @p r of @p y are interchangeable:
+/// one basis instance, metric and field (the index spaces may differ), one
+/// variance, the same protoindices, and each protoindex list of y holds both
+/// or neither
+bool interchangeable(const Tensor& y, const Index& l, const Index& r) {
+  const auto& lb = l.basis();
+  const auto& rb = r.basis();
+  return lb.basis_instance() == rb.basis_instance() &&
+         lb.metric() == rb.metric() && lb.field() == rb.field() &&
+         variance_of(y, l) == variance_of(y, r) &&
+         l.proto_indices() == r.proto_indices() &&
+         std::ranges::all_of(y.braketaux(), [&](const Index& i) {
+           return std::ranges::count(i.proto_indices(), l) ==
+                  std::ranges::count(i.proto_indices(), r);
+         });
+}
+
+/// whether @p y is column-symmetric without slot symmetry
+bool column_symmetric(const Tensor& y) {
+  return y.symmetry() == Symmetry::Nonsymm &&
+         y.column_symmetry() == ColumnSymmetry::Symm;
+}
+
+/// the pairs of positions among the slots of @p x of two slots of one side
+/// that a symmetry of x relates: any two (Antisymm); those of two columns
+/// (column symmetry)
+container::svector<std::pair<std::size_t, std::size_t>> related_slots(
+    const Tensor& x) {
+  const bool antisymm = x.symmetry() == Symmetry::Antisymm;
+  const bool columns = column_symmetric(x);
+  const auto nb = x.bra_rank();
+  const auto nk = x.ket_rank();
+  // whether slot l of a side, paired with an earlier one, is related to it
+  const auto related = [&](std::size_t l) {
+    return antisymm || (columns && l < std::min(nb, nk));
+  };
+  container::svector<std::pair<std::size_t, std::size_t>> result;
+  for (std::size_t k = 0; k != nb; ++k)
+    for (std::size_t l = k + 1; l != nb; ++l)
+      if (related(l)) result.emplace_back(k, l);
+  for (std::size_t k = 0; k != nk; ++k)
+    for (std::size_t l = k + 1; l != nk; ++l)
+      if (related(l)) result.emplace_back(nb + k, nb + l);
+  return result;
+}
+
+/// the slots of @p y in its bra and in its ket that its symmetry permutes
+/// among interchangeable ones: those of a related pair that are
+/// interchangeable, and for column symmetry whose column partners are
+/// interchangeable too
+std::pair<container::svector<Index>, container::svector<Index>>
+interchangeable_slots(const Tensor& y) {
+  const auto slots = y.braketaux();
+  const auto nb = y.bra_rank();
+  const auto partner = [nb](std::size_t k) { return k < nb ? nb + k : k - nb; };
+  container::svector<bool> is_interchangeable(y.num_slots(), false);
+  for (const auto& [k, l] : related_slots(y))
+    if (interchangeable(y, slots[k], slots[l]) &&
+        (!column_symmetric(y) ||
+         interchangeable(y, slots[partner(k)], slots[partner(l)])))
+      is_interchangeable[k] = is_interchangeable[l] = true;
+  container::svector<Index> B, K;
+  for (std::size_t k = 0; k != is_interchangeable.size(); ++k)
+    if (is_interchangeable[k]) (k < nb ? B : K).push_back(slots[k]);
+  return {B, K};
+}
+
+/// the indices that the symmetrizer over the interchangeable slots of @p y
+/// (block_sum()) puts in the place of @p i : the slots of y interchangeable
+/// with i if i is one of them, else i alone
+container::svector<Index> images(const Tensor& y, const Index& i) {
+  auto [B, K] = interchangeable_slots(y);
+  for (auto* group : {&B, &K})
+    if (std::ranges::count(*group, i)) return std::move(*group);
+  return {i};
+}
+
+/// whether the basis of @p l includes that of every image of the slot @p y_l
+/// of @p y (images()): only then does renaming l to y_l stand, under the
+/// symmetrizer, for the Kronecker delta of the two
+bool includes_group(const Tensor& y, const Index& l, const Index& y_l) {
+  return std::ranges::all_of(images(y, y_l), [&l](const Index& g) {
+    return includes(l.basis(), g.basis());
+  });
+}
+
+/// whether the Kronecker delta of @p l and @p r is zero under the symmetrizer
+/// over the interchangeable slots of @p y : no image of l overlaps one of r
+bool vanishes(const Tensor& y, const Index& l, const Index& r) {
+  const auto rs = images(y, r);
+  return std::ranges::none_of(images(y, l), [&rs](const Index& g) {
+    return std::ranges::any_of(rs,
+                               [&g](const Index& h) { return overlap(g, h); });
+  });
+}
+
+/// the equivalent form of @p y that the tensor @p f is a leaf of the block of,
+/// and its sign relative to y: y with its interchangeable slots (or columns)
+/// permuted so that each slot of f @p fits the slot in its position, the
+/// label and the ranks of y being those of f; y itself where f fits it as it
+/// is written. None if there is no such permutation
+template <typename Fits>
+std::optional<std::pair<ExprPtr, int>> arranged(const ExprPtr& f,
+                                                const ExprPtr& y,
+                                                const Fits& fits) {
+  if (!f->is<Tensor>()) return std::nullopt;
   const auto& t = f->as<Tensor>();
-  return t.label() == y.label() && t.bra_rank() == y.bra_rank() &&
-         t.ket_rank() == y.ket_rank() && t.aux_rank() == y.aux_rank() &&
-         std::ranges::equal(t.braketaux(), y.braketaux(), matches);
+  const auto& y_t = y->as<Tensor>();
+  if (t.label() != y_t.label() || t.bra_rank() != y_t.bra_rank() ||
+      t.ket_rank() != y_t.ket_rank() || t.aux_rank() != y_t.aux_rank())
+    return std::nullopt;
+  const auto ls = t.braketaux();
+  const container::svector<Index> ys(y_t.braketaux().begin(),
+                                     y_t.braketaux().end());
+  if (std::ranges::equal(ls, ys, fits)) return std::pair{y, 1};
+  const auto [B, K] = interchangeable_slots(y_t);
+  if (B.empty() && K.empty()) return std::nullopt;
+  const auto nb = y_t.bra_rank();
+  const auto nk = y_t.ket_rank();
+  // the positions in [begin, end) of the slots of the group: an index of y
+  // may stand in its bra and in its ket
+  const auto positions = [&ys](const auto& group, std::size_t begin,
+                               std::size_t end) {
+    container::svector<std::size_t> result;
+    for (std::size_t k = begin; k != end; ++k)
+      if (std::ranges::count(group, ys[k])) result.push_back(k);
+    return result;
+  };
+  const auto pB = positions(B, 0, nb), pK = positions(K, nb, nb + nk);
+  for (std::size_t k = 0; k != ys.size(); ++k)
+    if (!std::ranges::count(pB, k) && !std::ranges::count(pK, k) &&
+        !fits(ls[k], ys[k]))
+      return std::nullopt;
+  // a perfect matching of the n places with the n slots that fit them
+  // (fit(place, slot)): the slot of each place, or none
+  using Order = container::svector<std::size_t>;
+  const auto match = [](std::size_t n,
+                        const auto& fit) -> std::optional<Order> {
+    constexpr auto none = std::numeric_limits<std::size_t>::max();
+    Order place_of(n, none);
+    container::svector<bool> seen;
+    const auto augment = [&](const auto& self, std::size_t place) -> bool {
+      for (std::size_t slot = 0; slot != n; ++slot) {
+        if (seen[slot] || !fit(place, slot)) continue;
+        seen[slot] = true;
+        if (place_of[slot] == none || self(self, place_of[slot])) {
+          place_of[slot] = place;
+          return true;
+        }
+      }
+      return false;
+    };
+    for (std::size_t place = 0; place != n; ++place) {
+      seen.assign(n, false);
+      if (!augment(augment, place)) return std::nullopt;
+    }
+    Order slot_of(n);
+    for (std::size_t slot = 0; slot != n; ++slot)
+      slot_of[place_of[slot]] = slot;
+    return slot_of;
+  };
+  const auto odd = [](const Order& order) {
+    int inversions = 0;
+    for (std::size_t k = 0; k != order.size(); ++k)
+      for (std::size_t l = k + 1; l != order.size(); ++l)
+        inversions += order[k] > order[l];
+    return inversions % 2 != 0;
+  };
+  auto slots = ys;
+  int sign = 1;
+  if (column_symmetric(y_t)) {
+    SEQUANT_ASSERT(pB.size() == pK.size());
+    const auto order = match(pB.size(), [&](std::size_t a, std::size_t b) {
+      return fits(ls[pB[a]], ys[pB[b]]) && fits(ls[pK[a]], ys[pK[b]]);
+    });
+    if (!order) return std::nullopt;
+    for (std::size_t a = 0; a != pB.size(); ++a) {
+      slots[pB[a]] = ys[pB[(*order)[a]]];
+      slots[pK[a]] = ys[pK[(*order)[a]]];
+    }
+  } else {
+    for (const auto* p : {&pB, &pK}) {
+      const auto order = match(p->size(), [&](std::size_t a, std::size_t b) {
+        return fits(ls[(*p)[a]], ys[(*p)[b]]);
+      });
+      if (!order) return std::nullopt;
+      for (std::size_t a = 0; a != p->size(); ++a)
+        slots[(*p)[a]] = ys[(*p)[(*order)[a]]];
+      if (odd(*order)) sign = -sign;
+    }
+  }
+  auto result = y->clone();
+  auto& r = result->as<Tensor>();
+  const auto bra_end = slots.begin() + static_cast<std::ptrdiff_t>(nb);
+  r.set_bra({slots.begin(), bra_end});
+  r.set_ket({bra_end, bra_end + static_cast<std::ptrdiff_t>(nk)});
+  return std::pair{result, sign};
+}
+
+/// arranged() for a leaf of a function: each slot matches() that of the form
+std::optional<std::pair<ExprPtr, int>> arranged(const ExprPtr& f,
+                                                const ExprPtr& y) {
+  return arranged(f, y, matches);
 }
 
 /// whether @p y is the metric of a basis or its inverse: the overlap in two
@@ -300,7 +508,8 @@ bool is_metric(const Tensor& y) {
 
 /// the derivative of @p leaf by @p y : the Kronecker delta of each label of
 /// @p leaf (slot index, protoindex) with that of @p y , contracted away where
-/// the label is summed (not in @p externals ) and runs over all of y's; for a
+/// the label is summed (not in @p externals ) and runs over all of y's and of
+/// the slots of y interchangeable with it (includes_group()); for a
 /// slot of another basis instance than y's, the overlap of the two bases,
 /// which transforms the elements of one into those of the other; and for a
 /// slot of another variance than y's over a basis with a general metric, the
@@ -318,8 +527,8 @@ bool is_metric(const Tensor& y) {
 /// none; and for a slot of a basis instance where y's has none
 /// @return one Elementary per choice of an order of each distinct protoindex
 /// list of y that is not its slots (one, unless such a list has two or more
-/// labels), but none that has a Kronecker delta between disjoint spaces, which
-/// is zero. @p leaf is a leaf of y's block (leaf_of())
+/// labels), but none that has a Kronecker delta that is zero (vanishes()). @p
+/// leaf is a leaf of y's block (arranged())
 container::svector<Elementary> elementary(
     const Tensor& leaf, const Tensor& y,
     const container::set<Index>& externals) {
@@ -411,9 +620,8 @@ container::svector<Elementary> elementary(
     // every rename first, so that each delta is written under all of them
     const auto rename = [&](const Pair& p) {
       const auto& [l, y_l, bra, variance, y_variance] = p;
-      if (l != y_l && !externals.contains(l) &&
-          includes(l.basis(), y_l.basis()) && !transformed(l, y_l, p) &&
-          !r.renames.contains(l))
+      if (l != y_l && !externals.contains(l) && includes_group(y, l, y_l) &&
+          !transformed(l, y_l, p) && !r.renames.contains(l))
         r.renames.emplace(l, y_l);
     };
     const auto delta = [&](const Pair& p) {
@@ -421,7 +629,7 @@ container::svector<Elementary> elementary(
       auto renamed = l;
       renamed.transform(r.renames);
       if (renamed == y_l) return;
-      zero = zero || !overlap(renamed, y_l);
+      zero = zero || vanishes(y, renamed, y_l);
       // the variable would have to name the basis that the leaf is written in
       if (renamed.basis().has_basis_instance() &&
           !y_l.basis().has_basis_instance())
@@ -529,7 +737,8 @@ container::set<std::wstring> labels_of(
 }
 
 /// D_y(E): the product rule over the factors of each of the @p terms of E,
-/// with elementary() for a leaf of y's label, the scalar rule for a scalar
+/// with elementary() for a leaf of y's block, by the arrangement of y that it
+/// is written in (arranged()) and with its sign, the scalar rule for a scalar
 /// @p y , the power rule for a TensorPower of a leaf of y's label, and the
 /// chain rule through the definitions @p defs for a leaf (or a TensorPower of
 /// one) that has one
@@ -569,11 +778,14 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
         return e == 1 ? ex<Constant>(1)
                       : ex<Constant>(e) * pow(b->clone(), e - 1);
       };
-      if (y->is<Tensor>() && leaf_of(base, y->as<Tensor>())) {
-        for (const auto& r : elementary(leaf, y->as<Tensor>(), externals)) {
+      if (const auto form =
+              y->is<Tensor>() ? arranged(base, y) : std::nullopt) {
+        const auto& [y_leaf, sign] = *form;
+        for (const auto& r :
+             elementary(leaf, y_leaf->as<Tensor>(), externals)) {
           SEQUANT_ASSERT(!r.unrenamed);
           auto p = product(k, r.renames);
-          p->as<Product>().scale(r.sign);
+          p->as<Product>().scale(r.sign * sign);
           if (power) p->as<Product>().append(1, lowered(r.renames));
           for (const auto& delta : r.deltas) p->as<Product>().append(1, delta);
           result.push_back(p);
@@ -634,12 +846,12 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
                      !renames.contains(l) && slot_of(leaf, l) >= 0;
             };
             if (summed(u) && in_y.contains(v) &&
-                includes(u.basis(), v.basis())) {
+                includes_group(y->as<Tensor>(), u, v)) {
               renames.emplace(u, v);
               continue;
             }
             if (summed(v) && in_y.contains(u) &&
-                includes(v.basis(), u.basis())) {
+                includes_group(y->as<Tensor>(), v, u)) {
               renames.emplace(v, u);
               continue;
             }
@@ -658,80 +870,6 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
   }
   return result.empty() ? ex<Constant>(0)
                         : ex<Sum>(result.begin(), result.end());
-}
-
-/// @return whether y⁺, the adjoint of @p y , holds the elements of y
-bool adjoint_holds_elements(const Tensor& y) {
-  return y.braket_symmetry() == BraKetSymmetry::Symm ||
-         base_field(y) == Field::Real;
-}
-
-/// the variance of the slot of @p y that holds @p i
-SlotVariance variance_of(const Tensor& y, const Index& i) {
-  const auto slots = y.slots();
-  return slots[slot_of(y, i)].variance();
-}
-
-/// whether the slots @p l and @p r of @p y are interchangeable:
-/// one basis, one variance, the same protoindices, and each protoindex list
-/// of y holds both or neither
-bool interchangeable(const Tensor& y, const Index& l, const Index& r) {
-  return l.basis() == r.basis() && variance_of(y, l) == variance_of(y, r) &&
-         l.proto_indices() == r.proto_indices() &&
-         std::ranges::all_of(y.braketaux(), [&](const Index& i) {
-           return std::ranges::count(i.proto_indices(), l) ==
-                  std::ranges::count(i.proto_indices(), r);
-         });
-}
-
-/// whether @p y is column-symmetric without slot symmetry
-bool column_symmetric(const Tensor& y) {
-  return y.symmetry() == Symmetry::Nonsymm &&
-         y.column_symmetry() == ColumnSymmetry::Symm;
-}
-
-/// the pairs of positions among the slots of @p x of two slots of one side
-/// that a symmetry of x relates: any two (Antisymm); those of two columns
-/// (column symmetry)
-container::svector<std::pair<std::size_t, std::size_t>> related_slots(
-    const Tensor& x) {
-  const bool antisymm = x.symmetry() == Symmetry::Antisymm;
-  const bool columns = column_symmetric(x);
-  const auto nb = x.bra_rank();
-  const auto nk = x.ket_rank();
-  // whether slot l of a side, paired with an earlier one, is related to it
-  const auto related = [&](std::size_t l) {
-    return antisymm || (columns && l < std::min(nb, nk));
-  };
-  container::svector<std::pair<std::size_t, std::size_t>> result;
-  for (std::size_t k = 0; k != nb; ++k)
-    for (std::size_t l = k + 1; l != nb; ++l)
-      if (related(l)) result.emplace_back(k, l);
-  for (std::size_t k = 0; k != nk; ++k)
-    for (std::size_t l = k + 1; l != nk; ++l)
-      if (related(l)) result.emplace_back(nb + k, nb + l);
-  return result;
-}
-
-/// the slots of @p y in its bra and in its ket that its symmetry permutes
-/// among interchangeable ones: those of a related pair that are
-/// interchangeable, and for column symmetry whose column partners are
-/// interchangeable too
-std::pair<container::svector<Index>, container::svector<Index>>
-interchangeable_slots(const Tensor& y) {
-  const auto slots = y.braketaux();
-  const auto nb = y.bra_rank();
-  const auto partner = [nb](std::size_t k) { return k < nb ? nb + k : k - nb; };
-  container::svector<bool> is_interchangeable(y.num_slots(), false);
-  for (const auto& [k, l] : related_slots(y))
-    if (interchangeable(y, slots[k], slots[l]) &&
-        (!column_symmetric(y) ||
-         interchangeable(y, slots[partner(k)], slots[partner(l)])))
-      is_interchangeable[k] = is_interchangeable[l] = true;
-  container::svector<Index> B, K;
-  for (std::size_t k = 0; k != is_interchangeable.size(); ++k)
-    if (is_interchangeable[k]) (k < nb ? B : K).push_back(slots[k]);
-  return {B, K};
 }
 
 /// P_y: @p G summed over the permutations of the interchangeable slots (or
@@ -831,7 +969,7 @@ void check_symmetries(const Tensor& leaf, const Tensor& x,
 }
 
 /// throws, with the message starting with @p where , for a @p leaf of the
-/// block of the equivalent form @p y (leaf_of()) whose protoindices do not
+/// block of the equivalent form @p y (arranged()) whose protoindices do not
 /// follow its slots as y's do: the same slots as protoindices, and one list
 /// where y has one; @p name names what y is an equivalent form of
 void check_layout(const Tensor& leaf, const Tensor& y, const std::string& where,
@@ -1022,8 +1160,9 @@ void check(const container::svector<Term>& terms, const ExprPtr& x,
       for (const auto& r : {x, x_adjoint})
         check_symmetries(b, r->as<Tensor>(), where);
       for (const auto& y : ys) {
-        const auto& y_t = y.first->as<Tensor>();
-        if (!leaf_of(base, y_t)) continue;
+        const auto form = arranged(base, y.first);
+        if (!form) continue;
+        const auto& y_t = form->first->as<Tensor>();
         check_layout(b, y_t, where);
         if (std::ranges::any_of(elementary(b, y_t, externals),
                                 &Elementary::unrenamed))
@@ -1078,9 +1217,10 @@ void check_held_fixed(const container::svector<Term>& terms, const Tensor& x,
       if (l[k] && r[k] && *l[k] != *r[k]) return true;
     return false;
   };
-  // whether the two may hold one element: the spaces of each slot overlap
-  const auto one_block = [](const Tensor& l, const Tensor& r) {
-    return std::ranges::equal(l.braketaux(), r.braketaux(), overlap);
+  // the arrangement of the form that the leaf may hold an element of: the
+  // spaces of each slot overlap
+  const auto one_block = [](const ExprPtr& form, const ExprPtr& leaf) {
+    return arranged(leaf, form, overlap);
   };
   // the forms that hold the elements of t or their conjugates: the adjoint of
   // a tensor with bra-ket symmetry holds no other
@@ -1120,15 +1260,17 @@ void check_held_fixed(const container::svector<Term>& terms, const Tensor& x,
           known = true;
           break;
         }
-        // a symmetry of the tensor may move the variances of its slots
-        const auto forms = forms_of(s);
-        if (std::ranges::any_of(forms,
-                                [&](const EquivalentForm& form) {
-                                  return one_block(form.first->as<Tensor>(), b);
-                                }) &&
-            std::ranges::none_of(forms, [&](const EquivalentForm& form) {
-              return !differ(variances(form.first->as<Tensor>()), v);
-            }))
+        // a symmetry of the tensor may move the variances of its slots: the
+        // leaf is compared with each form as the leaf is written, where it is
+        // written in one
+        bool shares = false, agrees = false;
+        for (const auto& form : forms_of(s)) {
+          const auto as_leaf = one_block(form.first, base);
+          shares = shares || as_leaf;
+          const auto& written = as_leaf ? as_leaf->first : form.first;
+          agrees = agrees || !differ(variances(written->as<Tensor>()), v);
+        }
+        if (shares && !agrees)
           throw Exception(
               where +
               "a tensor is written in two variances in a slot over the basis "
@@ -1392,15 +1534,14 @@ ExprPtr at_zero(const ExprPtr& E,
                                                     y->as<Variable>().label());
         continue;
       }
-      if (!leaf_of(base, y->as<Tensor>())) continue;
-      check_layout(base->as<Tensor>(), y->as<Tensor>(), where, "zeroed tensor");
+      const auto form = arranged(base, y);
+      if (!form) continue;
+      check_layout(base->as<Tensor>(), form->first->as<Tensor>(), where,
+                   "zeroed tensor");
       matched = true;
-      held =
-          held || std::ranges::equal(y->as<Tensor>().braketaux(),
-                                     base->as<Tensor>().braketaux(),
-                                     [](const Index& y_l, const Index& l) {
-                                       return includes(y_l.space(), l.space());
-                                     });
+      held = held || arranged(base, y, [](const Index& l, const Index& y_l) {
+               return matches(l, y_l) && includes(y_l.space(), l.space());
+             });
     }
     if (matched && !held)
       throw Exception(where +

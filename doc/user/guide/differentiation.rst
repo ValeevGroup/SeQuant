@@ -81,9 +81,9 @@ that independent element; in general it is that derivative times the number of o
 unchanged. The derivative by the bra-ket symmetric ``h{p_3;p_4}`` over one space, for example, is on its diagonal
 ``p_3 = p_4`` twice the derivative by the element.
 
-The result writes the part of this sum that permutes slots of one side over one basis as SeQuant's *normalized*
-antisymmetrizer ``Â`` over those slots, times the number of permutations it averages over (``Ŝ`` over the columns of an
-``x`` with ``ColumnSymmetry::Symm``). The symmetrizer stays one factor of the result and is never expanded. The
+The result writes the part of this sum that permutes slots of one side as SeQuant's *normalized* antisymmetrizer ``Â``
+over those slots, times the number of permutations it averages over (``Ŝ`` over the columns of an ``x`` with
+``ColumnSymmetry::Symm``). The symmetrizer stays one factor of the result and is never expanded. The
 antisymmetric ``t{a_1,a_2;i_1,i_2}`` by ``t{a_3,a_4;i_3,i_4}`` is thus ``4 Â{a_3,a_4;i_3,i_4}`` times four Kronecker
 deltas, the signed sum of the :math:`2! \cdot 2! = 4` arrangements of the doubles amplitude; in ``1/4 g t`` the 4
 cancels the :math:`1/4`:
@@ -94,9 +94,15 @@ cancels the :math:`1/4`:
    :end-before: end-snippet-2
    :dedent: 4
 
-Every other operation, such as exchanging an occupied with a virtual slot or bra with ket, gives terms of its own. A
-tensor of ``E`` over a larger index space than ``x`` can hold the elements of ``x`` in more than one slot order, and the
-result then has one term for each:
+The slots under one symmetrizer may be of different index spaces, such as an occupied and a virtual one. A Kronecker
+delta of a summed index of ``E`` with such a slot is summed away only if the index runs over the spaces of all of them;
+otherwise it stays as a factor, since the symmetrizer also puts the indices of the other slots into it. The antisymmetric
+``g{i_3,a_3;i_4,a_4}`` thus gets one ``Â{i_3,a_3;i_4,a_4}``, and with a ``g{a_2,i_2;i_1,a_1}`` in ``E`` four Kronecker
+deltas that vanish in every image of ``Â`` but one. To evaluate such a result, write the symmetrizers out and remove the
+terms that vanish (:func:`sequant::drop_terms_with_disjoint_kronecker`, see :doc:`tensors`).
+
+The exchange of bra and ket gives terms of its own. A tensor of ``E`` over a larger index space than ``x`` can hold the
+elements of ``x`` in both orders, and the result then has a term for each:
 
 .. literalinclude:: /examples/user/differentiation.cpp
    :language: cpp

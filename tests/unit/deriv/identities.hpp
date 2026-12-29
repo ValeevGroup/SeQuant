@@ -115,7 +115,11 @@ ExprPtr relabeled(const ExprPtr& x, std::wstring_view label);
 /// @p x with each index and protoindex renamed to the ordinal @p by higher
 ExprPtr renamed_apart(const ExprPtr& x, std::size_t by);
 
-/// @p e without the factors Â, Ŝ whose slots are all among @p indices
+/// @p e without the factors Â, Ŝ whose slots are all among @p indices : one
+/// whose bra slots are of one basis, and its ket slots, is removed (what it
+/// multiplies is contracted with a tensor that it leaves as it is); another
+/// one is written out as the mean of its images, of which those that put an
+/// index into a slot of another space matter
 ExprPtr without_projectors_over(const ExprPtr& e,
                                 const container::set<Index>& indices);
 

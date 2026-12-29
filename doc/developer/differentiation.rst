@@ -42,14 +42,20 @@ The convention sums the derivative by each position over every symmetry operatio
 operations in two:
 
 - Those that permute *interchangeable* slots are summed by one symmetrizer factor, never expanded or enumerated. Two
-  slots of one side that the symmetry of :math:`x` relates are interchangeable if they have one basis (index space and
-  basis instance) and one variance, carry the same protoindices, and are both or neither in each protoindex list of
-  :math:`x`. SeQuant's ``Â`` and ``Ŝ`` are normalized, so the sum over the :math:`n` permutations of interchangeable
-  slots is :math:`n` times the symmetrizer.
+  slots of one side that the symmetry of :math:`x` relates are interchangeable if their bases differ at most in the
+  index space (one basis instance, metric and field), they have one variance, carry the same protoindices, and are both
+  or neither in each protoindex list of :math:`x`. SeQuant's ``Â`` and ``Ŝ`` are normalized, so the sum over the
+  :math:`n` permutations of interchangeable slots is :math:`n` times the symmetrizer.
 - Every other operation writes :math:`x` in another slot order, a *symmetry-equivalent form*. The forms are enumerated
   directly as the distinct arrangements of the slots, in which interchangeable slots keep their order, each also
   followed by the exchange of bra and ket where that is an operation. Each carries the sign of its operation, times the
   phase of core's canonical form of :math:`x`, from which all of them are made.
+
+Interchangeable slots may thus be of different index spaces, and a leaf can be written with them in another order than
+the equivalent form has, ``g{a_2,i_2;…}`` for the form ``g{i_3,a_3;…}``. The leaf is compared with the form up to a
+permutation of the form's interchangeable slots (a matching of the leaf's slots with the slots of the form they can
+hold), and differentiated by the form so permuted, with the sign of the permutation: under the symmetrizer the permuted
+form stands for the same sum.
 
 Where the adjoint of :math:`x` holds its elements but the exchange of bra and ket is not an operation (a real tensor
 without bra-ket symmetry, or a bra-ket symmetric one with unequal bra and ket ranks), the equivalent forms of the
@@ -58,7 +64,8 @@ adjoint are a second family.
 The invariant that makes the sum exact is that leaves are compared with each equivalent form *as they are written*:
 neither a leaf nor the whole expression is canonicalized. The term of each equivalent form is then the plain gradient by
 that form, whatever the other factors are, and a leaf over a larger index space matches every form whose elements it
-holds and gives a term for each. Each term carries its symmetrizer in the layout of its own form, so every contraction
+holds and gives a term for each (one term, for the forms that the symmetrizer sums). Each term carries its symmetrizer
+in the layout of its own form, so every contraction
 still pairs a bra slot with a ket slot; canonicalizing a bra-ket symmetric leaf first could exchange its bra and ket and
 break that pairing.
 
@@ -75,11 +82,14 @@ All pairing of indices happens in one function, ``elementary``: the index of eac
 the index of :math:`y` in that slot, and protoindices that are not slots of the leaf are paired by position, summed over
 the orders of each (unordered) protoindex list of :math:`y`.
 
-For each pair, an index that is summed in the term and whose basis includes that of :math:`y`'s index is renamed to
-:math:`y`'s index in the rest of the term: this is the Kronecker delta summed away. Otherwise the delta stays as a
-factor: when the index is free, since renaming it would change the free indices of the result; when the leaf holds it
-twice (a trace); and when it runs over less than :math:`y`'s index, since summing the delta away would widen the
-remaining sum. A delta between two disjoint index spaces is zero, and the term is dropped.
+For each pair, an index that is summed in the term and whose basis includes that of :math:`y`'s index, and of every
+slot of :math:`y` interchangeable with it, is renamed to :math:`y`'s index in the rest of the term: this is the
+Kronecker delta summed away. Otherwise the delta stays as a factor: when the index is free, since renaming it would
+change the free indices of the result; when the leaf holds it twice (a trace); and when it runs over less than
+:math:`y`'s index or one of those the symmetrizer puts in its place, since summing the delta away would widen the
+remaining sum in that image. A delta between two disjoint index spaces in every image of the symmetrizer is zero, and
+the term is dropped; a delta that stays can be zero in some of the images, which is for whoever writes the symmetrizer
+out to find (:func:`sequant::drop_terms_with_disjoint_kronecker`).
 
 Whether an index is summed is read from the term: an index in two or more slots of the factors other than ``Â`` and
 ``Ŝ`` is summed, unless the caller stated it to be free. The symmetrizers are left out of the count because their

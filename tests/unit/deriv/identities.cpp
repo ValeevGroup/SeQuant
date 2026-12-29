@@ -22,6 +22,7 @@
 #include "numerical_check.hpp"
 
 #include <algorithm>
+#include <numeric>
 #include <utility>
 
 namespace sequant::deriv::test {
@@ -294,21 +295,77 @@ ExprPtr renamed_apart(const ExprPtr& x, std::size_t by) {
                    }));
 }
 
+namespace {
+
+/// whether the bra slots of @p projector are of one basis, and its ket slots:
+/// every permutation of the projector then keeps the basis of each slot
+bool one_basis_per_side(const Tensor& projector) {
+  const auto one_basis = [](const auto& slots) {
+    return std::ranges::all_of(slots, [&slots](const Index& i) {
+      return i.basis() == slots.begin()->basis();
+    });
+  };
+  return one_basis(projector.bra()) && one_basis(projector.ket());
+}
+
+/// @p projector applied to @p e : the mean of e with the indices of the
+/// projector permuted, over the permutations of its bra and of its ket
+/// slots, with their signs (Â), or of its columns (Ŝ)
+ExprPtr mean_of_images(const Tensor& projector, const ExprPtr& e) {
+  const bool columns = projector.label() == reserved::symm_label();
+  const container::svector<Index> B(projector.bra().begin(),
+                                    projector.bra().end()),
+      K(projector.ket().begin(), projector.ket().end());
+  container::svector<std::size_t> order_B(B.size()), order_K(K.size());
+  std::iota(order_B.begin(), order_B.end(), std::size_t{0});
+  std::iota(order_K.begin(), order_K.end(), std::size_t{0});
+  const auto parity = [](const auto& order) {
+    int inversions = 0;
+    for (std::size_t k = 0; k != order.size(); ++k)
+      for (std::size_t l = k + 1; l != order.size(); ++l)
+        inversions += order[k] > order[l];
+    return inversions % 2;
+  };
+  Expressions images;
+  do {
+    do {
+      const auto& order_ket = columns ? order_B : order_K;
+      container::map<Index, Index> to;
+      for (std::size_t k = 0; k != B.size(); ++k)
+        to.emplace(B[k], B[order_B[k]]);
+      for (std::size_t k = 0; k != K.size(); ++k)
+        to.emplace(K[k], K[order_ket[k]]);
+      const int sign = !columns && parity(order_B) != parity(order_K) ? -1 : 1;
+      images.push_back(ex<Constant>(sign) * transform_expr(e, to));
+    } while (!columns && std::next_permutation(order_K.begin(), order_K.end()));
+  } while (std::next_permutation(order_B.begin(), order_B.end()));
+  const auto count = static_cast<sequant::intmax_t>(images.size());
+  return ex<Constant>(rational{1, count}) * sum_of(std::move(images));
+}
+
+}  // namespace
+
 ExprPtr without_projectors_over(const ExprPtr& e,
                                 const container::set<Index>& indices) {
   Expressions terms;
   for (const auto& term : summands_of(e)) {
     Constant::scalar_type scalar = 1;
-    Expressions kept;
+    Expressions kept, written_out;
     for (const auto& f : factors_of(term, scalar)) {
       const bool over_indices =
           f->is<AbstractTensor>() && is_projector(*f) &&
           std::ranges::all_of(
               f->as<AbstractTensor>()._slots(),
               [&](const Index& i) { return indices.contains(i); });
-      if (!over_indices) kept.push_back(f);
+      if (!over_indices)
+        kept.push_back(f);
+      else if (!one_basis_per_side(f->as<Tensor>()))
+        written_out.push_back(f);
     }
-    terms.push_back(ex<Product>(scalar, kept, Product::Flatten::No));
+    ExprPtr rest = ex<Product>(scalar, kept, Product::Flatten::No);
+    for (const auto& p : written_out)
+      rest = mean_of_images(p->as<Tensor>(), rest);
+    terms.push_back(std::move(rest));
   }
   return sum_of(std::move(terms));
 }

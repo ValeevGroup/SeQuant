@@ -47,10 +47,15 @@ namespace sequant::deriv {
 /// equivalent forms of x, as the sign times the derivative by that equivalent
 /// form, except that the operations that permute interchangeable slots are
 /// summed by one Â or Ŝ factor. Two slots of one side are interchangeable if
-/// they have one basis, one variance, carry the same protoindices, and each
+/// their bases differ at most in the index space (one basis instance, metric
+/// and field), they have one variance, carry the same protoindices, and each
 /// protoindex list of x holds both or neither; two columns are interchangeable
 /// if their bra slots are interchangeable and their ket slots are
-/// interchangeable.
+/// interchangeable. A Kronecker delta of a summed index with an
+/// interchangeable slot is summed away only if the index runs over the spaces
+/// of all the slots interchangeable with it; otherwise it stays as a factor,
+/// and is zero in the images of the Â or Ŝ factor that give it two disjoint
+/// spaces (see drop_terms_with_disjoint_kronecker()).
 ///
 /// The adjoint. If x^+ holds other numbers than x (no bra-ket symmetry, or
 /// BraKetSymmetry::Conjugate, over a complex field), the derivative is
@@ -206,11 +211,13 @@ namespace sequant::deriv {
 /// earlier differentiate(), is checked as differentiate() checks a
 /// differentiation variable on its own. A leaf matches an equivalent form (see
 /// differentiate()) if it has the equivalent form's label and ranks and each of
-/// its slots can hold the equivalent form's slot in that position: an index
-/// space that overlaps that slot's and as many protoindices. A leaf with the
+/// its slots can hold the equivalent form's slot in that position, in some
+/// order of the form's interchangeable slots: an index space that overlaps
+/// that slot's and as many protoindices. A leaf with the
 /// label of a zeroed tensor vanishes if it lies inside that one tensor: if it
 /// matches an equivalent form of the tensor or of its adjoint and each of its
-/// slots lies within the index space of that equivalent form's slot, whatever
+/// slots lies within the index space of that equivalent form's slot (again in
+/// some order of its interchangeable slots), whatever
 /// the basis instances of the two: in another basis of the space the elements
 /// of the leaf are linear in those of the tensor. The result
 /// is a flat sum of products with its scalars combined and its summands that

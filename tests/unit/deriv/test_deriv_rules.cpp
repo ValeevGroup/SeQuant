@@ -263,14 +263,20 @@ TEST_CASE("deriv/rules/symmetry", "[deriv][rules]") {
   R(L"g{i_1,i_2;a_1,a_2}:N-C-S t{a_1,a_2;i_1,i_2}:N-N-S",
     L"t{a_3,a_4;i_3,i_4}:N-N-S",
     L"2 Ŝ{a_3,a_4;i_3,i_4}:N-N-S g{i_3,i_4;a_3,a_4}:N-C-S");
-  // mixed spaces: no operation keeps the block; the leaf is written the other
-  // way in E
+  // mixed spaces: one Â over the slots of both, whose Kronecker deltas vanish
+  // in every image but the one that keeps the block; the leaf is written the
+  // other way in E
   R(L"W{i_1,a_1;a_2,i_2}:N-N-N g{a_2,i_2;i_1,a_1}:A-C-S",
-    L"g{i_3,a_3;i_4,a_4}:A-C-S", L"-1 W{i_4,a_4;a_3,i_3}:N-N-N");
-  // the ket slots alone share a basis: a one-sided Â
+    L"g{i_3,a_3;i_4,a_4}:A-C-S",
+    L"-4 Â{i_3,a_3;i_4,a_4}:A-N-S * W{i_1,a_1;a_2,i_2}:N-N-N * "
+    L"δ{a_2;a_3}:N-S-S * δ{i_2;i_3}:N-S-S * δ{i_4;i_1}:N-S-S * "
+    L"δ{a_4;a_1}:N-S-S");
+  // the ket slots alone share a space: the Kronecker deltas vanish in the
+  // images of Â that permute the bra slots
   R(L"W{i_1,i_2;i_3,a_1}:N-N-N g{i_3,a_1;i_1,i_2}:A-C-S",
     L"g{i_4,a_4;i_5,i_6}:A-C-S",
-    L"2 Â{;i_5,i_6}:A-N-S W{i_5,i_6;i_4,a_4}:N-N-N");
+    L"4 Â{i_4,a_4;i_5,i_6}:A-N-S * W{i_5,i_6;i_3,a_1}:N-N-N * "
+    L"δ{i_3;i_4}:N-S-S * δ{a_1;a_4}:N-S-S");
   // complex Hermitian over two spaces: the other block is the conjugate, a
   // constant
   R(L"1/4 W{i_1,i_2;a_1,a_2}:A-N-S g{a_1,a_2;i_1,i_2}:A-C-S + 1/4 "
@@ -457,7 +463,10 @@ TEST_CASE("deriv/rules/real", "[deriv][rules]") {
   // otherwise
   R(L"W{a_3,i_4;p_1,a_2}:N-N-N g{p_1,a_2;a_3,i_4}:N-S-S",
     L"g{p_5,a_6;a_7,i_8}:N-S-S",
-    L"W{a_6,i_4;i_8,a_7}:N-N-N δ{p_5;i_4}:N-S-S + W{a_7,i_8;p_5,a_6}:N-N-N",
+    L"2 Ŝ{a_6,p_5;i_8,a_7}:N-N-S * W{a_3,i_4;p_5,a_2}:N-N-N * "
+    L"δ{a_2;a_6}:N-S-S * δ{a_7;a_3}:N-S-S * δ{i_8;i_4}:N-S-S + 2 "
+    L"Ŝ{i_8,a_7;a_6,p_5}:N-N-S * W{a_3,i_4;i_8,a_2}:N-N-N * "
+    L"δ{a_2;a_7}:N-S-S * δ{a_6;a_3}:N-S-S * δ{p_5;i_4}:N-S-S",
     real);
   // Hermitian over real spaces: the adjoint holds the same elements
   R(L"G{p_2;p_1}:N-N-N h{p_1;p_2}:N-C-N", L"h{p_3;p_4}:N-C-N",
@@ -538,61 +547,66 @@ TEST_CASE("deriv/rules/equivalent-forms", "[deriv][rules]") {
                     std::wstring_view expected, const t::Data& data = {}) {
     t::check_rule(f, x, expected, data);
   };
-  // the numerical check alone decides; the result is a sum of n terms
-  const auto R_terms = [&](std::wstring_view f, std::wstring_view x,
-                           std::size_t n, const t::Data& data = {}) {
-    t::check_rule(f, x, L"", data);
-    const auto r = differentiate(T(f), T(x));
-    REQUIRE(r->is<Sum>());
-    REQUIRE(r->as<Sum>().size() == n);
-  };
 
-  // a leaf over a union space matches several equivalent forms of x: a term
-  // per equivalent form
+  // a leaf over a union space matches several equivalent forms of x: those
+  // that the permutations of its slots give are the images of one projector,
+  // without Kronecker deltas; a bra-ket exchange gives a term of its own
   R(L"G{p_2;p_1}:N-N-N h{p_1;p_2}:N-S-N", L"h{i_3;a_4}:N-S-N",
     L"G{i_3;a_4}:N-N-N + G{a_4;i_3}:N-N-N");
   R(L"1/4 W{p_3,p_4;p_1,p_2}:N-N-N g{p_1,p_2;p_3,p_4}:A-N-S",
     L"g{i_5,a_5;i_6,a_6}:A-N-S",
-    L"1/4 W{i_6,a_6;i_5,a_5}:N-N-N - 1/4 W{a_6,i_6;i_5,a_5}:N-N-N - "
-    L"1/4 W{i_6,a_6;a_5,i_5}:N-N-N + 1/4 W{a_6,i_6;a_5,i_5}:N-N-N");
+    L"Â{i_5,a_5;i_6,a_6}:A-N-S * W{i_6,a_6;i_5,a_5}:N-N-N");
   R(L"W{i_1,i_2;p_1,p_2}:N-N-N g{p_1,p_2;i_1,i_2}:N-N-S",
     L"g{a_3,i_5;i_3,i_4}:N-N-S",
-    L"W{i_4,i_3;i_5,a_3}:N-N-N + W{i_3,i_4;a_3,i_5}:N-N-N");
+    L"2 Ŝ{i_5,a_3;i_4,i_3}:N-N-S * W{i_4,i_3;i_5,a_3}:N-N-N");
   R(L"W{p_3,p_4;p_1,p_2}:N-N-N g{p_1,p_2;p_3,p_4}:N-C-S",
     L"g{i_3,a_3;a_4,i_4}:N-C-S",
-    L"W{a_4,i_4;i_3,a_3}:N-N-N + W{i_4,a_4;a_3,i_3}:N-N-N");
+    L"2 Ŝ{i_3,a_3;a_4,i_4}:N-N-S * W{a_4,i_4;i_3,a_3}:N-N-N");
   R(L"W{p_3,p_4;p_1,p_2}:N-N-N g{p_1,p_2;p_3,p_4}:N-S-S",
     L"g{i_3,a_3;a_4,i_4}:N-S-S",
-    L"W{a_4,i_4;i_3,a_3}:N-N-N + W{a_3,i_3;i_4,a_4}:N-N-N + "
-    L"W{i_3,a_3;a_4,i_4}:N-N-N + W{i_4,a_4;a_3,i_3}:N-N-N");
-  // a leaf that matches one equivalent form, not the one x is written in
+    L"2 Ŝ{i_3,a_3;a_4,i_4}:N-N-S * W{a_4,i_4;i_3,a_3}:N-N-N + 2 "
+    L"Ŝ{a_4,i_4;i_3,a_3}:N-N-S * W{i_3,a_3;a_4,i_4}:N-N-N");
+  // a leaf that matches one equivalent form, not the one x is written in:
+  // the Kronecker deltas vanish in the images that it does not match
   R(L"W{p_2,a_2;p_1,a_1}:N-N-N g{p_1,a_1;p_2,a_2}:A-N-S",
-    L"g{i_5,a_5;i_6,a_6}:A-N-S", L"W{i_6,a_6;i_5,a_5}:N-N-N");
+    L"g{i_5,a_5;i_6,a_6}:A-N-S",
+    L"4 Â{i_5,a_5;i_6,a_6}:A-N-S * W{i_6,a_2;i_5,a_1}:N-N-N * "
+    L"δ{a_1;a_5}:N-S-S * δ{a_6;a_2}:N-S-S");
   R(L"G{a_1;p_1}:N-N-N h{p_1;a_1}:N-S-N", L"h{i_3;a_3}:N-S-N",
     L"G{a_3;i_3}:N-N-N");
-  // differentiation variables whose operations relate slots that are not
-  // interchangeable
+  // differentiation variables whose operations relate slots of different
+  // spaces or protoindices
   for (const auto x :
        {L"t{a_1<i_1>,a_2<i_2>;i_1,i_2}:A-N-S", L"h{p_1;i_1}:N-S-N",
         L"t{p_1,i_1;a_1,a_2}:A-N-S", L"t{a_1<i_1>,a_2<i_1>;i_1,i_2}:A-N-S"})
     R(L"f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N", x, L"0");
   R(L"1/4 W{a_1,a_2;p_1,p_2}:N-N-N t{p_1,p_2;a_1,a_2}:A-N-S",
     L"t{p_3,i_3;a_3,a_4}:A-N-S",
-    L"1/2 Â{;a_3,a_4}:A-N-S W{a_3,a_4;p_3,i_3}:N-N-N - "
-    L"1/2 Â{;a_3,a_4}:A-N-S W{a_3,a_4;i_3,p_3}:N-N-N");
+    L"-1 Â{i_3,p_3;a_3,a_4}:A-N-S * W{a_3,a_4;i_3,p_3}:N-N-N");
   // a bra-ket symmetric x with a union-space slot, the leaf written
   // otherwise (over real spaces in deriv/rules/real)
   R(L"W{a_3,i_4;p_1,a_2}:N-N-N g{p_1,a_2;a_3,i_4}:N-S-S",
     L"g{p_5,a_6;a_7,i_8}:N-S-S",
-    L"W{a_6,i_4;i_8,a_7}:N-N-N δ{p_5;i_4}:N-S-S + W{a_7,i_8;p_5,a_6}:N-N-N",
+    L"2 Ŝ{a_6,p_5;i_8,a_7}:N-N-S * W{a_3,i_4;p_5,a_2}:N-N-N * "
+    L"δ{a_2;a_6}:N-S-S * δ{a_7;a_3}:N-S-S * δ{i_8;i_4}:N-S-S + 2 "
+    L"Ŝ{i_8,a_7;a_6,p_5}:N-N-S * W{a_3,i_4;i_8,a_2}:N-N-N * "
+    L"δ{a_2;a_7}:N-S-S * δ{a_6;a_3}:N-S-S * δ{p_5;i_4}:N-S-S",
     {.real = {L"g", L"W"}});
   // a bra-ket exchange with interchangeable slots on both sides
   R(L"W{a_4,a_5;i_1,i_2}:N-N-N g{i_1,i_2;a_4,a_5}:A-S-S",
     L"g{a_12,a_13;i_14,i_15}:A-S-S",
     L"4 Â{i_14,i_15;a_12,a_13}:A-N-S W{a_12,a_13;i_14,i_15}:N-N-N");
-  // a three-slot cycle
-  R_terms(L"W{p_4;p_1,p_2,p_3}:N-N-N g{p_1,p_2,p_3;p_4}:A-N-S",
-          L"g{i_5,a_6,p_7;a_8}:A-N-S", 6);
+  // a three-slot cycle: the numerical check alone decides
+  R(L"W{p_4;p_1,p_2,p_3}:N-N-N g{p_1,p_2,p_3;p_4}:A-N-S",
+    L"g{i_5,a_6,p_7;a_8}:A-N-S", L"");
+  // a leaf that holds a summed index over a union space twice, by an x with
+  // interchangeable slots of two spaces
+  for (const auto f : {L"W{i_2;p_2}:N-N-N g{p_2,p_1;p_1,i_2}:A-N-S",
+                       L"W{i_2;p_2}:N-N-N g{p_1,p_2;p_1,i_2}:A-N-S"})
+    R(f, L"g{i_3,a_3;i_4,i_5}:A-N-S", L"");
+  for (const auto f : {L"W{i_2;p_2}:N-N-N g{p_2,p_1;i_2,p_1}:N-N-S",
+                       L"W{i_2;p_2}:N-N-N g{p_1,p_2;p_1,i_2}:N-N-S"})
+    R(f, L"g{i_3,a_3;i_4,i_5}:N-N-S", L"");
   // a union-space leaf with free indices
   R(L"h{p_1;p_2}:N-S-N", L"h{i_3;a_4}:N-S-N",
     L"δ{p_1;i_3}:N-S-S δ{a_4;p_2}:N-S-S + δ{p_1;a_4}:N-S-S δ{i_3;p_2}:N-S-S");
@@ -673,8 +687,12 @@ TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
     "but not all labels");
   X(E, T(L"t{a_1,a_2;i_1,i_2}:S-N-S"),
     "a differentiation variable with Symmetry::Symm is not supported");
-  X(E, T(L"w{i_1,i_2,a_1,a_2;i_3,i_4,a_3,a_4}:A-N-S"),
+  // slots that differ in their variance are not interchangeable; those that
+  // differ only in their space are
+  X(E, T(L"w{˄i_1,˄i_2,˅i_5,˅i_6;i_3,i_4,i_7,i_8}:A-N-S"),
     "the differentiation variable has two groups of interchangeable slots");
+  REQUIRE(differentiate(E, T(L"w{i_1,i_2,a_1,a_2;i_3,i_4,a_3,a_4}:A-N-S"))
+              ->is_zero());
   X(mbpt::op::H(1), T(L"t{a_2;i_2}:N-N-N"), "the function holds operators");
   // a hyperindex, by the scalar rule (by a tensor: deriv/rules/hadamard)
   REQUIRE_THAT(

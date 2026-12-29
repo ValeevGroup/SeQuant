@@ -87,8 +87,8 @@ int main() {
 
   {
     // start-snippet-3
-    // h over all orbitals holds the elements of h{i_3;a_4} in both slot
-    // orders: one term per order
+    // h over all orbitals holds the elements of h{i_3;a_4} with bra and ket in
+    // either order: one term per order
     const auto h = deserialize(L"h{i_3;a_4}:N-S-N");
     const auto E = deserialize(L"G{p_2;p_1}:N-N-N h{p_1;p_2}:N-S-N");
     const auto expected = deserialize(L"G{a_4;i_3}:N-N-N + G{i_3;a_4}:N-N-N");
