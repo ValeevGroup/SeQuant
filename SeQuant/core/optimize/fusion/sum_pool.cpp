@@ -34,6 +34,17 @@ std::uint8_t on_fixed_side(const std::vector<Term> &summands, const Index &idx,
   return kinds;
 }
 
+/// @returns the scalar factors of @p term, as one string
+std::wstring scalars_key(const Term &term) {
+  std::vector<std::wstring> scalars;
+  for (const ExprPtr &scalar : term.scalars)
+    scalars.push_back(scalar->to_latex());
+  std::ranges::sort(scalars);
+  std::wstring key;
+  for (const std::wstring &scalar : scalars) key += scalar + L" ";
+  return key;
+}
+
 }  // namespace
 
 SumPool::SumPool(IndexColors externals) : externals_(std::move(externals)) {}
@@ -46,6 +57,51 @@ const SumPool::Entry *SumPool::find(const Tensor &tensor) const {
 std::optional<SumPool::Reference> SumPool::intern(
     std::vector<Term> summands, const container::svector<Index> &open) {
   const std::size_t n_external = externals_.size();
+
+  // summands that cancel must have no say in how the sum is laid out. Only
+  // ones of the same tensors can, which spares canonicalizing all the others
+  {
+    using Like = std::pair<std::size_t, std::wstring>;
+    std::map<std::wstring, std::vector<std::size_t>> same_tensors;
+    for (std::size_t i = 0; i < summands.size(); ++i) {
+      std::vector<std::wstring> labels;
+      for (const ExprPtr &t : summands[i].root->tensors)
+        labels.emplace_back(t->as<Tensor>().label());
+      std::ranges::sort(labels);
+      std::wstring key = scalars_key(summands[i]);
+      for (const std::wstring &label : labels) key += label + L" ";
+      same_tensors[std::move(key)].push_back(i);
+    }
+
+    // every open index has its own color here, as X(p,q) - X(q,p) is not zero
+    IndexColors distinct = externals_;
+    for (const Index &idx : open)
+      distinct.try_emplace(idx, distinct.size() + 1);
+    std::vector<char> cancels(summands.size(), false);
+    for (const auto &[_, members] : same_tensors) {
+      if (members.size() < 2) continue;
+      std::map<Like, std::vector<std::size_t>> equal;
+      std::map<Like, Constant::scalar_type> totals;
+      for (const std::size_t i : members) {
+        const Term &term = summands[i];
+        const Value value = values_.value(*term.root, *term.root, distinct);
+        const Like like{value.id, scalars_key(term)};
+        equal[like].push_back(i);
+        totals.try_emplace(like, 0).first->second +=
+            term.coefficient * static_cast<int>(value.phase);
+      }
+      for (const auto &[like, total] : totals)
+        if (total == Constant::scalar_type{0})
+          for (const std::size_t i : equal.at(like)) cancels[i] = true;
+    }
+
+    std::vector<Term> remaining;
+    for (std::size_t i = 0; i < summands.size(); ++i)
+      if (!cancels[i]) remaining.push_back(std::move(summands[i]));
+    if (remaining.empty()) return std::nullopt;
+    summands = std::move(remaining);
+  }
+
   IndexColors colors = externals_;
   for (const Index &idx : open) colors.try_emplace(idx, n_external + 1);
 
@@ -88,14 +144,7 @@ std::optional<SumPool::Reference> SumPool::intern(
     std::map<const Term *, std::int8_t> phases;
     for (const Term &term : summands) {
       const Value value = values_.value(*term.root, *term.root, colors);
-      std::vector<std::wstring> scalars;
-      for (const ExprPtr &scalar : term.scalars)
-        scalars.push_back(scalar->to_latex());
-      std::ranges::sort(scalars);
-      std::wstring key;
-      for (const std::wstring &scalar : scalars) key += scalar + L" ";
-
-      auto [it, inserted] = merged.try_emplace({value.id, std::move(key)},
+      auto [it, inserted] = merged.try_emplace({value.id, scalars_key(term)},
                                                Constant::scalar_type{0}, &term);
       it->second.first += term.coefficient * static_cast<int>(value.phase);
       if (inserted) phases.emplace(&term, value.phase);
@@ -154,7 +203,6 @@ std::optional<SumPool::Reference> SumPool::intern(
     slots.push_back(best->order[i]);
     kinds.push_back(best->kinds[i]);
   }
-
   container::svector<Index> bra_slots, ket_slots, aux_slots;
   container::svector<std::pair<int, std::size_t>> place;
   for (std::size_t i = 0; i < slots.size(); ++i) {

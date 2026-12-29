@@ -8,6 +8,7 @@
 #include <SeQuant/core/op.hpp>
 #include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/fusion.hpp>
+#include <SeQuant/core/optimize/fusion/sum_pool.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 
 #include <algorithm>
@@ -486,4 +487,30 @@ TEST_CASE("fusion", "[optimize][fusion]") {
     const ExprPtr expr = deserialize(L"A{i1;a1} B{a1;i2} + C{i1;i2}");
     REQUIRE(opt::fuse(expr) == expr);
   }
+}
+
+TEST_CASE("a sum has one layout of its placeholder", "[optimize][fusion]") {
+  using namespace sequant;
+  using opt::fusion::SumPool;
+  const auto terms = [](std::initializer_list<std::wstring_view> summands) {
+    std::vector<opt::fusion::Term> result;
+    for (const std::wstring_view summand : summands)
+      result.push_back(opt::fusion::make_term(deserialize(summand)));
+    return result;
+  };
+  const container::svector<Index> open{Index(L"a_3"), Index(L"a_5")};
+  const std::wstring_view a = L"B{a5;a3;x1}:N-S-S u{x1}:N-N-N";
+  const std::wstring_view b =
+      L"-1 B{i3;a5;x1}:N-S-S s{a3;i3}:N-N-S u{x1}:N-N-N";
+
+  SumPool pool{opt::fusion::IndexColors{}};
+  REQUIRE(pool.intern(terms({L"D{a3;a9}:N-S-S E{a5;a9}:N-S-S"}), open));
+  const auto first = pool.intern(terms({a, b}), open);
+  // the same sum, with summands that cancel
+  const auto second = pool.intern(terms({a, b, L"D{a3;a9}:N-S-S E{a5;a9}:N-S-S",
+                                         L"-1 D{a3;a9}:N-S-S E{a5;a9}:N-S-S"}),
+                                  open);
+  REQUIRE(first);
+  REQUIRE(second);
+  CHECK(second->placeholder == first->placeholder);
 }
