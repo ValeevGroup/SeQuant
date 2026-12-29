@@ -229,7 +229,12 @@ class Result {
   ///         tiled range (for eval traces -- lets a reader spot a
   ///         sliced-vs-unsliced mode mismatch that a release build's elided
   ///         TA_ASSERT would otherwise let deadlock). Default empty for
-  ///         backends with no tiled range (e.g. DryRun).
+  ///         backends with no tiled range (e.g. DryRun). A distributed backend
+  ///         also appends where the data lives, per
+  ///         \c Logger::eval.placement while the eval trace is printed
+  ///         (\c Logger::eval.level > 0); at placement levels 2 and up that
+  ///         part is computed by a collective reduction, so the call must then
+  ///         be made on every rank.
   [[nodiscard]] virtual std::string trange_annot() const { return {}; }
 
   ///
@@ -269,6 +274,28 @@ class Result {
   [[nodiscard]] virtual ResultPtr prod(Result const&,
                                        std::array<std::any, 3> const&,
                                        DeNest DeNestFlag) const = 0;
+
+  ///
+  /// \brief prod() with \p delta the value of a Kronecker delta: a matrix
+  ///        whose element (i, j), in the element coordinates of its two
+  ///        modes, is 1 if i == j and 0 otherwise. The two modes may cover
+  ///        different element ranges. A delta of indices of disjoint spaces
+  ///        (sequant::disjoint()) is zero whatever the coordinates, and is
+  ///        given to prod() instead.
+  ///
+  /// The contraction of a tensor with a Kronecker delta over one mode renames
+  /// the mode and moves the tensor's elements to the element range of the
+  /// other mode of the delta: those outside it are dropped, and the rest of
+  /// the range is zero. A backend may override this to do that without
+  /// arithmetic; a product of any other form must still be evaluated.
+  ///
+  /// @note The annotations are [this, delta, result].
+  ///
+  [[nodiscard]] virtual ResultPtr prod_with_kronecker(
+      Result const& delta, std::array<std::any, 3> const& annot,
+      DeNest DeNestFlag) const {
+    return prod(delta, annot, DeNestFlag);
+  }
 
   ///
   /// \brief Permute this object according to the annotations in the argument.
@@ -397,6 +424,31 @@ class Result {
   ///
   /// \brief Add other Result object into this object.
   ///
+  /// \name keeping a value on disk
+  /// A backend that can keep a value on disk gives it a second, *on-disk*
+  /// form: a result that holds the same value without holding it in memory.
+  /// The on-disk form is for storage, not arithmetic: of the operations
+  /// above it need only support \c slice_mode, which reads a slice into
+  /// memory, and \c write_into_slice, which writes a block; the rest may
+  /// throw. \c size_in_bytes of an on-disk form is the size of the value,
+  /// wherever it is.
+  /// @{
+
+  /// \return this value in its on-disk form, or null if this kind of result
+  ///         cannot be kept on disk (the default). This result is unchanged;
+  ///         its memory is released when it is.
+  [[nodiscard]] virtual ResultPtr on_disk() const { return nullptr; }
+
+  /// \return whether this result is the on-disk form of a value.
+  [[nodiscard]] virtual bool is_on_disk() const noexcept { return false; }
+
+  /// \return the value of this on-disk result, whole, in memory. Only an
+  ///         on-disk form implements it; the default throws.
+  [[nodiscard]] virtual ResultPtr in_memory() const {
+    throw detail::unimplemented_method("in_memory");
+  }
+  /// @}
+
   virtual void add_inplace(Result const&) = 0;
 
   /// Diagnostic: the Frobenius norm of the held value (0 for scalars and

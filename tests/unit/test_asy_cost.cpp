@@ -318,10 +318,8 @@ TEST_CASE("asy_cost", "[AsyCost]") {
     REQUIRE(c.ops() == 100.0 * 100.0 * 100.0 * std::pow(400.0, 3));
     AsyCost::ExtentMap const ext{{named, 7}};
     REQUIRE(c.ops(ext) == 100.0 * 100.0 * 100.0 * std::pow(7.0, 3));
-    // the name is part of the symbol's identity, the extent is not
-    REQUIRE(AsyCost{AsyCost::ExponentMap{{IndexBasis{V, 2}, 3}}} !=
-            AsyCost{AsyCost::ExponentMap{{named, 3}}});
-    REQUIRE(AsyCost{AsyCost::ExponentMap{{IndexBasis{V, 2, L"P"}, 3}}} ==
+    // neither the name nor the extent is part of the symbol's identity
+    REQUIRE(AsyCost{AsyCost::ExponentMap{{IndexBasis{V, 2}, 3}}} ==
             AsyCost{AsyCost::ExponentMap{{named, 3}}});
   }
 }

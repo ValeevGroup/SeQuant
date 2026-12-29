@@ -48,19 +48,19 @@ std::size_t VertexPainter::to_hash_value(const AbstractTensor &tensor) const {
 }
 
 VertexPainter::Color VertexPainter::operator()(const BraGroup &group) {
-  Color color = to_color(group.id + 0xff);
+  Color color = slot_color(group.id + 0xff, group.variance);
 
   return ensure_uniqueness(color, group);
 }
 
 VertexPainter::Color VertexPainter::operator()(const KetGroup &group) {
-  Color color = to_color(group.id + 0xff00);
+  Color color = slot_color(group.id + 0xff00, group.variance);
 
   return ensure_uniqueness(color, group);
 }
 
 VertexPainter::Color VertexPainter::operator()(const AuxGroup &group) {
-  Color color = to_color(group.id + 3 * 0xff0000);
+  Color color = slot_color(group.id + 3 * 0xff0000, group.variance);
 
   return ensure_uniqueness(color, group);
 }
@@ -126,6 +126,15 @@ VertexPainter::Color VertexPainter::to_color(std::size_t color) const {
   return to_color({color});
 }
 
+VertexPainter::Color VertexPainter::slot_color(std::size_t color,
+                                               SlotVariance variance) const {
+  // an unspecified variance is not mixed in, so that the slots of tensors
+  // without variances keep their colors (bliss orders vertices by color value)
+  return variance == SlotVariance::Unspecified
+             ? to_color(color)
+             : to_color({color, static_cast<std::size_t>(variance)});
+}
+
 std::size_t VertexPainter::to_hash_value(
     std::initializer_list<std::size_t> hash_values) const {
   SEQUANT_ASSERT(hash_values.size() > 0);
@@ -176,19 +185,22 @@ bool VertexPainter::may_have_same_color(const VertexData &data,
 bool VertexPainter::may_have_same_color(const VertexData &data,
                                         const BraGroup &group) {
   return std::holds_alternative<BraGroup>(data) &&
-         std::get<BraGroup>(data).id == group.id;
+         std::get<BraGroup>(data).id == group.id &&
+         std::get<BraGroup>(data).variance == group.variance;
 }
 
 bool VertexPainter::may_have_same_color(const VertexData &data,
                                         const KetGroup &group) {
   return std::holds_alternative<KetGroup>(data) &&
-         std::get<KetGroup>(data).id == group.id;
+         std::get<KetGroup>(data).id == group.id &&
+         std::get<KetGroup>(data).variance == group.variance;
 }
 
 bool VertexPainter::may_have_same_color(const VertexData &data,
                                         const AuxGroup &group) {
   return std::holds_alternative<AuxGroup>(data) &&
-         std::get<AuxGroup>(data).id == group.id;
+         std::get<AuxGroup>(data).id == group.id &&
+         std::get<AuxGroup>(data).variance == group.variance;
 }
 
 bool VertexPainter::may_have_same_color(const VertexData &data,

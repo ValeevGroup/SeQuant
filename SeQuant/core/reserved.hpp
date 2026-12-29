@@ -9,6 +9,7 @@
 
 #include <array>
 #include <string>
+#include <string_view>
 
 namespace sequant {
 
@@ -23,6 +24,11 @@ inline const std::wstring& antisymm_label() {
 inline const std::wstring& symm_label() {
   static const std::wstring label = L"Ŝ";
   return label;
+}
+
+/// @return true if @p label is antisymm_label() or symm_label()
+inline bool is_symmetrizer_label(std::wstring_view label) {
+  return label == antisymm_label() || label == symm_label();
 }
 
 /// @brief returns the reserved label for the transposition operator

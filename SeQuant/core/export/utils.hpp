@@ -34,6 +34,13 @@ std::string basis_instance_tag(const Index &idx);
 /// digit or `_`, which would make the instance indistinguishable from the tag
 std::string block_tag(std::string space_tag, const Index &idx);
 
+/// @return the suffix of the name of @p tensor that tells it from the tensors
+/// of the same label and block whose slots have other variances: `_`
+/// followed by one letter per mode, in the order of its block tags, `u` for
+/// a contravariant slot, `d` for a covariant one and `n` for one of
+/// unspecified variance; empty if no slot of @p tensor has a variance
+std::string variance_tag(const Tensor &tensor);
+
 /// @return the dimension name of the mode @p idx: @p space_dim followed by
 /// `_` and basis_instance_tag(idx) if @p idx has a basis instance, since each
 /// basis has its own extent
@@ -56,6 +63,14 @@ std::string format_power_exponent(const Power::exponent_type &exponent,
 /// @return @p base_str, wrapped in parens iff @p base is a Constant whose
 ///         value is a non-integer or negative real
 std::string format_power_base(const ExprPtr &base, std::string base_str);
+
+/// @return a short human-readable description of @p tensor (label and index
+/// spaces) for use in diagnostics
+std::string describe(const Tensor &tensor);
+
+/// @return a short human-readable description of @p variable for use in
+/// diagnostics
+std::string describe(const Variable &variable);
 
 /// Formats a Power for export framework
 /// @param power the Power to format

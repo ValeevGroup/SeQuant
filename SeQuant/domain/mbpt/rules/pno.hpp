@@ -70,11 +70,11 @@ enum class ProjectionTerms : std::uint32_t {
 
 /// where a moved leg lands: its partner's pair (a basis stamp) or the
 /// integral's own pair, its two distinct occupied indices (PNO)
-enum class ProjectionDomain { PartnerPair, OwnPair };
+enum class ProjectionDomain : std::uint8_t { PartnerPair, OwnPair };
 
 /// the basis instance a moved leg takes: its partner's (the amplitude family)
 /// or the one ProjectionOptions::cell_instance names for the integral's cell
-enum class ProjectionBasis { Amplitude, Integral };
+enum class ProjectionBasis : std::uint8_t { Amplitude, Integral };
 
 struct ProjectionOptions {
   ProjectionTerms terms = ProjectionTerms::None;
@@ -90,7 +90,11 @@ struct ProjectionOptions {
 /// terms are returned as is) every `integral_label` tensor of a selected cell
 /// gets each virtual leg `x` that is not a residual external replaced by a
 /// fresh `x'` on the target pair and basis, times the overlap `s{x';x}`
-/// (`s{x;x'}` for a bra leg); a leg already there stays. An approximation,
+/// (`s{x;x'}` for a bra leg); a leg already there stays. If the basis of
+/// `x'` has a general metric, the slot of the integral that holds `x'` is
+/// covariant, as that of a matrix element, and the slot of the overlap that
+/// holds it contravariant; the slot of the overlap that holds `x` has the
+/// variance that the slot of the integral had. An approximation,
 /// exact only at complete domains, and opt-in: with the default
 /// ProjectionOptions::terms (`None`) nothing changes. Run it after spin
 /// tracing and before density fitting.
@@ -101,8 +105,9 @@ struct ProjectionOptions {
 /// to a fresh index, so the overlaps chain through the leg: `x' s{x';x}`
 /// ... `s{x;x''} x''`.
 /// @throw Exception if an integral of an R2 term carries auxiliary indices,
-/// `Integral` lacks `cell_instance`, or `PartnerPair` is combined with
-/// `Amplitude`
+/// `Integral` lacks `cell_instance`, `PartnerPair` is combined with
+/// `Amplitude`, or the variance of a moved leg's slot changes in an integral
+/// that is not a Tensor
 [[nodiscard]] ExprPtr project_integral_domains(ExprPtr const& expr,
                                                ProjectionOptions const& opts);
 

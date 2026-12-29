@@ -20,6 +20,19 @@
 
 namespace sequant::detail {
 
+std::string describe(const Tensor &tensor) {
+  std::string str = toUtf8(tensor.label());
+  str += ":";
+  for (const Index &idx : tensor.indices()) {
+    str += toUtf8(idx.space().reduce_key(idx.label()));
+  }
+  return str + variance_tag(tensor);
+}
+
+std::string describe(const Variable &variable) {
+  return toUtf8(variable.label());
+}
+
 std::string basis_instance_tag(const Index &idx) {
   if (!idx.basis().has_basis_instance()) return {};
   // widened so that the magnitude of the most negative instance fits
@@ -38,6 +51,18 @@ std::string block_tag(std::string space_tag, const Index &idx) {
                     " ends in a digit or '_', so a basis instance appended to "
                     "it cannot be told from the tag; tag the space otherwise");
   return space_tag += instance;
+}
+
+std::string variance_tag(const Tensor &tensor) {
+  if (!tensor.slot_variances().specified()) return {};
+  std::string tag = "_";
+  for (const IndexSlot slot : tensor.slots()) {
+    if (!slot.index().nonnull()) continue;
+    tag += slot.variance() == SlotVariance::Contravariant ? 'u'
+           : slot.variance() == SlotVariance::Covariant   ? 'd'
+                                                          : 'n';
+  }
+  return tag;
 }
 
 std::string dim_name(std::string space_dim, const Index &idx) {

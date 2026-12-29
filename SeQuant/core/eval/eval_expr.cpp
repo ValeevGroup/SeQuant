@@ -56,11 +56,13 @@ namespace detail {
 inline constexpr std::wstring_view label_tensor{L"I"};
 inline constexpr std::wstring_view label_scalar{L"Z"};
 
+/// @param variances_of maps the indices of the bra, ket and aux slots of the
+/// intermediate to the variances of those slots
 template <std::ranges::range Bra, std::ranges::range Ket,
-          std::ranges::range Aux>
+          std::ranges::range Aux, typename VariancesOf>
 ExprPtr make_tensor(const BinarizationOptions& opts, bra<Bra> b, ket<Ket> k,
                     aux<Aux> a, Symmetry symm, BraKetSymmetry bksymm,
-                    ColumnSymmetry csymm) {
+                    ColumnSymmetry csymm, VariancesOf const& variances_of) {
   // This function is creating intermediate tensors, which don't come with
   // an externally provided "correct"/canonical order of its indices.
   // Hence, we are free to define our own canonical order, which we
@@ -75,25 +77,79 @@ ExprPtr make_tensor(const BinarizationOptions& opts, bra<Bra> b, ket<Ket> k,
     indices.insert(indices.end(), begin(a), end(a));
 
     std::ranges::sort(indices);
-    return ex<Tensor>(label_tensor, bra(), ket(), aux(std::move(indices)), symm,
-                      bksymm, csymm);
+    const Index::index_vector none;
+    const SlotVariances variances = variances_of(none, none, indices);
+    return ex<Tensor>(label_tensor, bra(), ket(), aux(std::move(indices)),
+                      TensorSymmetries{.perm = symm,
+                                       .braket = bksymm,
+                                       .column = csymm,
+                                       .variance = variances});
   } else {
     std::ranges::sort(b);
     std::ranges::sort(k);
     std::ranges::sort(a);
 
+    const SlotVariances variances = variances_of(b, k, a);
     return ex<Tensor>(label_tensor, std::move(b), std::move(k), std::move(a),
-                      symm, bksymm, csymm);
+                      TensorSymmetries{.perm = symm,
+                                       .braket = bksymm,
+                                       .column = csymm,
+                                       .variance = variances});
   }
 }
 
 template <std::ranges::range Bra, std::ranges::range Ket,
-          std::ranges::range Aux>
+          std::ranges::range Aux, typename VariancesOf>
 ExprPtr make_tensor_wo_symmetries(const BinarizationOptions& opts, bra<Bra>&& b,
-                                  ket<Ket>&& k, aux<Aux>&& a) {
-  return make_tensor<Bra, Ket, Aux>(opts, b, k, a, Symmetry::Nonsymm,
-                                    BraKetSymmetry::Nonsymm,
-                                    ColumnSymmetry::Nonsymm);
+                                  ket<Ket>&& k, aux<Aux>&& a,
+                                  VariancesOf const& variances_of) {
+  return make_tensor<Bra, Ket, Aux, VariancesOf>(
+      opts, b, k, a, Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
+      ColumnSymmetry::Nonsymm, variances_of);
+}
+
+/// @return a function that gives an intermediate made of the indices of
+/// @p t the variances of its slots: each index brings the variance of its
+/// slot of @p t
+auto variances_of_indices_of(Tensor const& t) {
+  return [&t](auto const& b, auto const& k, auto const& a) {
+    return t.slot_variances_of(b, k, a);
+  };
+}
+
+/// @param tensors a range of pointers to Tensor objects
+/// @return a function that gives an intermediate made of the indices of
+/// @p tensors the variances of its slots: each index brings the variance of
+/// its slot of a tensor, and one that tensors hold in slots of different
+/// variance has none
+template <std::ranges::forward_range Tensors>
+auto variances_of_indices_of(Tensors const& tensors) {
+  return [&tensors](auto const& b, auto const& k, auto const& a) {
+    container::svector<SlotVariances> sources;
+    for (Tensor const* t : tensors)
+      if (t->slot_variances().specified())
+        sources.push_back(t->slot_variances_of(b, k, a));
+    SlotVariances result;
+    auto common = [&](SlotVarianceList SlotVariances::*list, std::size_t size) {
+      for (std::size_t slot = 0; slot != size; ++slot) {
+        CommonSlotVariance common;
+        for (auto const& source : sources) common.add((source.*list)[slot]);
+        if (common.get() != SlotVariance::Unspecified)
+          (result.*list).set(slot, common.get());
+      }
+    };
+    common(&SlotVariances::bra, std::ranges::size(b));
+    common(&SlotVariances::ket, std::ranges::size(k));
+    common(&SlotVariances::aux, std::ranges::size(a));
+    return result;
+  };
+}
+
+/// an intermediate with the slots of @p t and no symmetry
+ExprPtr make_tensor_wo_symmetries(Tensor const& t,
+                                  const BinarizationOptions& opts) {
+  return make_tensor_wo_symmetries(opts, bra(t.bra()), ket(t.ket()),
+                                   aux(t.aux()), variances_of_indices_of(t));
 }
 
 ExprPtr make_tensor(Tensor const& t, bool with_symm,
@@ -105,7 +161,7 @@ ExprPtr make_tensor(Tensor const& t, bool with_symm,
       with_symm ? t.column_symmetry() : ColumnSymmetry::Nonsymm;
 
   return make_tensor(opts, bra(t.bra()), ket(t.ket()), aux(t.aux()), symm,
-                     bksymm, csymm);
+                     bksymm, csymm, variances_of_indices_of(t));
 }
 
 ExprPtr make_variable() { return ex<Variable>(label_scalar); }
@@ -113,15 +169,17 @@ ExprPtr make_variable() { return ex<Variable>(label_scalar); }
 }  // namespace detail
 
 std::string EvalExpr::indices_annot() const noexcept {
-  using ranges::views::filter;
-  using ranges::views::join;
-  using ranges::views::transform;
-
   if (!is_tensor()) return {};
-  auto outer = csv_labels(canon_indices_  //
+  return indices_annot(canon_indices_);
+}
+
+std::string EvalExpr::indices_annot(index_vector const& indices) {
+  using ranges::views::filter;
+
+  auto outer = csv_labels(indices  //
                           | filter(ranges::not_fn(&Index::has_proto_indices)));
 
-  auto inner = csv_labels(canon_indices_  //
+  auto inner = csv_labels(indices  //
                           | filter(&Index::has_proto_indices));
 
   return outer + (inner.empty() ? "" : (";" + inner));
@@ -154,6 +212,7 @@ EvalExpr::EvalExpr(Tensor const& tnsr)
     auto& t = expr_->as<Tensor>();
     auto phase = TensorBlockCanonicalizer{}.apply(t);
     canon_phase_ = phase ? -1 : 1;
+    respelled_ = true;
     hash_value_ = hash_terminal_tensor(t);
     canon_indices_ = t.const_indices() | ranges::to<index_vector>;
   }
@@ -182,9 +241,9 @@ EvalExpr::EvalExpr(EvalOp op, ResultType res, ExprPtr const& ex,
                    std::shared_ptr<bliss::Graph> connectivity)
     : op_type_{op},
       result_type_{res},
+      canon_phase_{p},
       expr_{ex.clone()},
       canon_indices_{std::move(ixs)},
-      canon_phase_{p},
       hash_value_{h},
       connectivity_{std::move(connectivity)} {
   if (connectivity_ != nullptr) {
@@ -287,6 +346,15 @@ std::string EvalExpr::label() const noexcept {
 
 std::int8_t EvalExpr::canon_phase() const noexcept { return canon_phase_; }
 
+std::int8_t EvalExpr::leaf_phase() const noexcept {
+  return respelled_ ? canon_phase_ : std::int8_t{1};
+}
+
+const EvalBatchInfo& EvalExpr::batch_info() const noexcept {
+  static const EvalBatchInfo defaults;
+  return batch_.get() ? *batch_.get() : defaults;
+}
+
 bool EvalExpr::has_connectivity_graph() const noexcept {
   return connectivity_ != nullptr;
 }
@@ -308,19 +376,16 @@ namespace {
 /// \return combined hash values of the elements.
 ///
 /// @note An Index object's IndexSpace type and quantum numbers, and its basis
-///       instance and name (if any), contribute to the hash.
+///       instance (if any), contribute to the hash.
 ///
 template <typename T>
 size_t hash_indices(T const& indices) noexcept {
   size_t h = 0;
-  for (auto const& idx : indices) {
+  for (Index const& idx : indices) {
     hash::combine(h, hash::value(idx.space().type().to_int32()));
     hash::combine(h, hash::value(idx.space().qns().to_int32()));
-    if (idx.basis().has_basis_instance()) {
+    if (idx.basis().has_basis_instance())
       hash::combine(h, hash::value(*idx.basis().basis_instance()));
-      if (idx.basis().has_name())
-        hash::combine(h, hash::value(idx.basis().name()));
-    }
     if (idx.has_proto_indices()) {
       hash::combine(h, hash::value(idx.proto_indices().size()));
       for (auto&& i : idx.proto_indices())
@@ -334,6 +399,13 @@ size_t hash_terminal_tensor(Tensor const& tnsr) noexcept {
   size_t h = 0;
   hash::combine(h, hash::value(tnsr.label()));
   hash::combine(h, hash_indices(tnsr.const_slots()));
+  // tensors of one label that differ in the variance of a slot hold
+  // different data
+  if (const auto variances = tnsr.slot_variances(); variances.specified()) {
+    hash::combine(h, hash::value(variances.bra.bits()));
+    hash::combine(h, hash::value(variances.ket.bits()));
+    hash::combine(h, hash::value(variances.aux.bits()));
+  }
   return h;
 }
 }  // namespace
@@ -375,28 +447,117 @@ IndexSet all_indices(ExprPtr const& expr) {
 }
 
 ///
+/// \return the tensor that stands for the result of the Sum, Power or
+///         Broadcast \p node as a factor of a network
+///
+/// The value of such a node is laid out by its canonical indices, and nodes
+/// of one hash are one value in that layout whatever their indices are
+/// labeled. Its \c expr() does not tell them apart from other nodes, nor one
+/// layout from another: every intermediate has the same label, and the slots
+/// of its bra, of its ket and of its aux are each ordered by the labels of the
+/// indices. The tensor returned has the slots of each of the three in the
+/// order of the canonical indices, and a label made of the hash of the node
+/// and of the positions of its slots in the canonical layout, since which of
+/// those are in the bra and which in the ket is not fixed by the hash (nodes
+/// of bra-ket symmetric factors can differ in it). The canonical indices that
+/// are only proto-indices of the slots follow the aux, in their order: the
+/// proto-indices of a slot are not ordered, so without these the network
+/// would not tell which of them is which in the layout.
+///
+ExprPtr factor_in_canonical_layout(EvalExprNode const& node) {
+  auto const& t = node->as_tensor();
+  auto const& layout = node->canon_indices();
+  auto const position = [&layout](Index const& ix) {
+    auto const it = std::ranges::find(layout, ix);
+    SEQUANT_ASSERT(it != layout.end());
+    return std::distance(layout.begin(), it);
+  };
+  std::wstring label{t.label()};
+  label += L'#' + std::to_wstring(node->hash_value());
+  SlotVariances variances = t.slot_variances();
+  // the variance of a slot moves with its index
+  auto const sorted = [&position, &label](auto const& slots,
+                                          SlotVarianceList& variances) {
+    auto indices = slots | ranges::to<container::svector<Index>>;
+    auto perm = ranges::views::iota(std::size_t{0}, indices.size()) |
+                ranges::to<container::svector<std::size_t>>;
+    std::ranges::sort(perm, std::less{},
+                      [&](std::size_t i) { return position(indices[i]); });
+    variances = variances.permuted(perm);
+    container::svector<Index> result;
+    for (std::size_t const i : perm) {
+      label += L'.' + std::to_wstring(position(indices[i]));
+      result.push_back(std::move(indices[i]));
+    }
+    return result;
+  };
+  auto b = sorted(t.bra(), variances.bra);
+  auto k = sorted(t.ket(), variances.ket);
+  auto a = sorted(t.aux(), variances.aux);
+  // the canonical indices that are in no slot are there only as proto-indices
+  // of those that are
+  for (std::size_t pos = 0; pos != layout.size(); ++pos) {
+    Index const& ix = layout[pos];
+    if (ranges::any_of(t.slots(), [&ix](auto const& s) { return s == ix; }))
+      continue;
+    label += L'.' + std::to_wstring(pos);
+    a.push_back(ix);
+  }
+  return ex<Tensor>(std::move(label), bra(std::move(b)), ket(std::move(k)),
+                    aux(std::move(a)),
+                    TensorSymmetries{.perm = t.symmetry(),
+                                     .braket = t.braket_symmetry(),
+                                     .column = t.column_symmetry(),
+                                     .variance = variances});
+}
+
+///
 /// \brief Collect tensors appearing as a factor at the leaf node of a product
 ///        sub-tree, or, at the root node of a sum sub-tree or of an inlined
 ///        equation (see EvalExpr::is_equation_boundary).
 ///
+/// \param[in,out] phase multiplied by the sign by which each factor of the
+///        sub-tree as written differs from what is collected for it (see
+///        EvalExpr::leaf_phase for a leaf, EvalExpr::canon_phase otherwise).
+///
 template <typename Rng>
 void collect_tensor_factors(EvalExprNode const& node,  //
-                            Rng& collect) {
+                            Rng& collect, std::int8_t& phase) {
   static_assert(std::is_same_v<ranges::range_value_t<Rng>, ExprWithHash>);
 
+  // Treat a unary node (Adjoint, Power) and an inlined equation the same as
+  // Sum here: each produces a tensor result that enters a parent Product as
+  // a single factor — the parent shouldn't recurse past its boundary, just
+  // collect the tensor that stands for the node and move on.
   if (auto op = node->op_type();
       node->is_tensor() && (!op || *op == EvalOp::Sum || is_unary(*op) ||
-                            node->is_equation_boundary()))
-    // Treat a unary node (Adjoint, Power) and an inlined equation the same as
-    // Sum here: each produces a tensor result that enters a parent Product as
-    // a single factor — the parent shouldn't recurse past its boundary, just
-    // collect the tensor held in node->expr() and move on.
-    collect.emplace_back(
-        ExprWithHash{.expr = node->expr(), .hash = node->hash_value()});
-  else if (node->op_type() == EvalOp::Product && !node.leaf() &&
-           !node->is_equation_boundary()) {
-    collect_tensor_factors(node.left(), collect);
-    collect_tensor_factors(node.right(), collect);
+                            node->is_equation_boundary())) {
+    // a leaf, an Adjoint and the head of an inlined equation are tensors as
+    // written, known to the network by their labels
+    bool const as_written =
+        !op || *op == EvalOp::Adjoint || node->is_equation_boundary();
+    collect.emplace_back(ExprWithHash{
+        .expr = as_written ? node->expr() : factor_in_canonical_layout(node),
+        .hash = node->hash_value()});
+    // The sign of the factor as written relative to what its expr() is in
+    // the network:
+    // - a leaf: its canonical spelling, hence leaf_phase;
+    // - an inlined equation: the head as written, with the symmetry of the
+    //   head, by which the network accounts for the order of its slots, hence
+    //   1 (so is the expr() of an Adjoint, whose phase is 1);
+    // - any other node: a tensor without symmetry that stands for the
+    //   canonical form of the node, hence canon_phase.
+    phase *= node->is_equation_boundary() ? std::int8_t{1}
+             : op                         ? node->canon_phase()
+                                          : node->leaf_phase();
+  } else if (node->op_type() == EvalOp::Product && !node.leaf() &&
+             !node->is_equation_boundary()) {
+    collect_tensor_factors(node.left(), collect, phase);
+    collect_tensor_factors(node.right(), collect, phase);
+  } else if (node->is_equation_boundary()) {
+    // a scalar equation is no factor of the network: only its hash stands
+    // for it in the hash of the product, hence canon_phase
+    phase *= node->canon_phase();
   }
 }
 
@@ -484,8 +645,7 @@ EvalExprNode binarize(TensorPower const& power, IndexSet const& uncontract,
   auto operand =
       impl::binarize(power.base(), uncontract, opts, node_counter, inline_ctx);
   auto const& t = operand->as_tensor();
-  auto expr = detail::make_tensor_wo_symmetries(opts, bra(t.bra()),
-                                                ket(t.ket()), aux(t.aux()));
+  auto expr = detail::make_tensor_wo_symmetries(t, opts);
   auto canon_indices = operand->canon_indices();
   // base = phase * canonical operand, so base^e = phase^e * operand^e; a
   // non-integer exponent never meets phase -1 (pow() rejects antisymmetric
@@ -514,29 +674,85 @@ EvalExprNode sum_chain(std::vector<EvalExprNode>&& summands,
 
   SEQUANT_ASSERT(all_tensors | all_scalars);
 
-  auto hvals = summands | transform([](auto&& n) { return n->hash_value(); });
+  // A Sum has phase 1: its value is that of its summands as written, each the
+  // canonical form its hash stands for times its phase, so the phase is part
+  // of what identifies the summand
+  // A Sum is laid out as its first summand is; where the slots of another
+  // summand go in that layout is part of what identifies the summand as well
+  auto const& layout = summands.front()->canon_indices();
+  auto hvals = summands | transform([&layout](auto&& n) {
+                 auto h = n->hash_value();
+                 if (n->canon_phase() != 1) hash::combine(h, n->canon_phase());
+                 // an index that the layout lacks is given the position
+                 // past its end: such a Sum has no value, but is exported
+                 auto const& indices = n->canon_indices();
+                 if (!std::ranges::equal(indices, layout))
+                   for (Index const& ix : indices) {
+                     auto const pos = std::ranges::find(layout, ix);
+                     hash::combine(h, hash::value(static_cast<std::size_t>(
+                                          std::distance(layout.begin(), pos))));
+                   }
+                 return h;
+               }) |
+               ranges::to_vector;
 
   // Every binary Sum produced by fold_left_to_node below folds the running
   // accumulator (the chain seed, or a prior chain Sum) in as the left
   // operand (see fold_left_to_node in binary_node.hpp: the accumulator is
   // always `l`), so every chain Sum node accumulates its left operand in
   // place -- see EvalExpr::accumulate_in_place.
+  // an index that two summands hold in slots of different variance; it has no
+  // variance in any Sum of the chain from then on
+  container::set<Index> clashing;
+  // a slot of a Sum has the variance of the summands that give its index one,
+  // and none if they differ
+  auto const variances_of_summands = [&clashing](Tensor const& left,
+                                                 Tensor const& right) {
+    return [&](auto const& b, auto const& k, auto const& a) {
+      SlotVariances result;
+      if (!left.slot_variances().specified() &&
+          !right.slot_variances().specified())
+        return result;
+      const SlotVariances l = left.slot_variances_of(b, k, a);
+      const SlotVariances r = right.slot_variances_of(b, k, a);
+      auto common = [&](SlotVarianceList SlotVariances::*list,
+                        auto const& indices) {
+        std::size_t slot = 0;
+        for (Index const& index : indices) {
+          CommonSlotVariance both;
+          both.add((l.*list)[slot]);
+          both.add((r.*list)[slot]);
+          if (both.differ()) clashing.insert(index);
+          if (both.specified() && !clashing.contains(index))
+            (result.*list).set(slot, both.get());
+          ++slot;
+        }
+      };
+      common(&SlotVariances::bra, b);
+      common(&SlotVariances::ket, k);
+      common(&SlotVariances::aux, a);
+      return result;
+    };
+  };
+
   auto make_sum = [i = 0,                                        //
                    hs = imed_hashes(hvals) | ranges::to_vector,  //
-                   all_tensors, &opts](EvalExpr const& left,
-                                       EvalExpr const&) mutable -> EvalExpr {
+                   all_tensors, &opts, &variances_of_summands](
+                      EvalExpr const& left,
+                      EvalExpr const& right) mutable -> EvalExpr {
     auto h = ranges::at(hs, ++i);
     if (all_tensors) {
       auto const& t = left.as_tensor();
-      EvalExpr result{
-          EvalOp::Sum,         //
-          ResultType::Tensor,  //
-          detail::make_tensor_wo_symmetries(opts, bra(t.bra()), ket(t.ket()),
-                                            aux(t.aux())),  //
-          left.canon_indices(),                             //
-          1,                                                //
-          h,                                                //
-          nullptr};
+      // laid out as the left summand
+      EvalExpr result{EvalOp::Sum,         //
+                      ResultType::Tensor,  //
+                      detail::make_tensor_wo_symmetries(
+                          opts, bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                          variances_of_summands(t, right.as_tensor())),
+                      left.canon_indices(),  //
+                      1,                     //
+                      h,                     //
+                      nullptr};
       result.set_accumulate_in_place(true);
       return result;
     } else {
@@ -610,31 +826,34 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
     auto const& uncontracted_idxs = ltr_uncontr_idxs.imed[i];
     if (left->is_scalar() && right->is_scalar()) {
       // scalar * scalar
-      return {EvalOp::Product,
-              ResultType::Scalar,
-              detail::make_variable(),
-              {},
-              1,
-              h,
-              nullptr};
+      return {
+          EvalOp::Product,
+          ResultType::Scalar,
+          detail::make_variable(),
+          {},
+          static_cast<std::int8_t>(left->canon_phase() * right->canon_phase()),
+          h,
+          nullptr};
     } else if (left->is_scalar() || right->is_scalar()) {
       // scalar * tensor or tensor * scalar
       auto const& tl = left->is_tensor() ? left : right;
       auto const& t = tl->as_tensor();
-      return {
-          EvalOp::Product,     //
-          ResultType::Tensor,  //
-          detail::make_tensor_wo_symmetries(opts, bra(t.bra()), ket(t.ket()),
-                                            aux(t.aux())),  //
-          tl->canon_indices(),                              //
-          tl->canon_phase(),                                //
-          h,
-          nullptr};
+      return {EvalOp::Product,                             //
+              ResultType::Tensor,                          //
+              detail::make_tensor_wo_symmetries(t, opts),  //
+              tl->canon_indices(),                         //
+              static_cast<std::int8_t>(left->canon_phase() *
+                                       right->canon_phase()),  //
+              h,
+              nullptr};
     } else {
       // tensor * tensor
       container::svector<ExprWithHash> subfacs;
-      collect_tensor_factors(left, subfacs);
-      collect_tensor_factors(right, subfacs);
+      // the canonical form of the network is that of the factors' canonical
+      // forms; the factors as written differ from those by their own phases
+      std::int8_t factor_phase = 1;
+      collect_tensor_factors(left, subfacs, factor_phase);
+      collect_tensor_factors(right, subfacs, factor_phase);
       auto ts = subfacs | transform([](auto&& t) { return t.expr; });
       IndexGroups<IndexVec> const target_indices = [prod = ex<Product>(ts),
                                                     &uncontracted_idxs]() {
@@ -655,6 +874,16 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
         return result;
       }();
 
+      // an index of the result brings the variance of its slot in a factor;
+      // one that factors hold in slots of different variance has none
+      auto const factor_tensors =
+          subfacs | transform([](auto const& factor) -> Tensor const* {
+            return &factor.expr->template as<Tensor>();
+          }) |
+          ranges::to<container::svector<Tensor const*>>;
+      auto const variances_of_factors =
+          detail::variances_of_indices_of(factor_tensors);
+
       auto tn = TensorNetwork(ts);
       auto named_indices = tn.ext_indices();
       for (auto&& ix : uncontracted_idxs) named_indices.emplace(ix);
@@ -664,24 +893,26 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
           &named_indices);
       hash::combine(h, canon.hash_value());
       bool const scalar_result = canon.named_indices_canonical.empty();
+      auto const phase = static_cast<std::int8_t>(canon.phase * factor_phase);
       EvalExpr result =
           scalar_result
               ? EvalExpr{EvalOp::Product,          //
                          ResultType::Scalar,       //
                          detail::make_variable(),  //
                          {},                       //
-                         canon.phase,              //
+                         phase,                    //
                          h,
                          std::move(canon.graph)}
-              : EvalExpr{EvalOp::Product,     //
-                         ResultType::Tensor,  //
-                         detail::make_tensor_wo_symmetries(
-                             opts, bra(target_indices.bra),
-                             ket(target_indices.ket), aux(target_indices.aux)),
-                         canon.get_indices<Index::index_vector>(),  //
-                         canon.phase,                               //
-                         h,
-                         std::move(canon.graph)};
+              : EvalExpr{
+                    EvalOp::Product,     //
+                    ResultType::Tensor,  //
+                    detail::make_tensor_wo_symmetries(
+                        opts, bra(target_indices.bra), ket(target_indices.ket),
+                        aux(target_indices.aux), variances_of_factors),
+                    canon.get_indices<Index::index_vector>(),  //
+                    phase,                                     //
+                    h,
+                    std::move(canon.graph)};
       // This is a genuine contraction (DP) node: the optimizer's
       // node_batch_axes carries one entry per such node, in the same
       // left-first post-order (children -- built by the recursive
@@ -695,6 +926,7 @@ EvalExprNode binarize(Product const& prod, IndexSet const& uncontract,
         auto const& ann = opts.node_batch_axes[node_counter];
         result.set_node_slice_mask(ann.axes);
         result.set_batch_loops_opened_here(ann.opened_here);
+        result.set_root_scope(ann.root_scope);
         result.set_batch_order_aware(ann.order_aware);
         result.set_batch_effective_count(ann.effective_count);
       }
@@ -793,29 +1025,31 @@ bool same_spaces(A const& a, B const& b) {
 }
 
 /// \return true if \p x and \p y have the same bra, ket and aux ranks and
-///         slots alike in every position (see same_spaces)
-template <typename X, typename Y>
-bool same_slot_spaces(X const& x, Y const& y) {
+///         slots alike in every position: the same spaces (see same_spaces)
+///         and the same variance
+bool same_slots(Tensor const& x, Tensor const& y) {
   return same_spaces(x.bra(), y.bra()) && same_spaces(x.ket(), y.ket()) &&
-         same_spaces(x.aux(), y.aux());
+         same_spaces(x.aux(), y.aux()) &&
+         x.slot_variances() == y.slot_variances();
 }
 
-/// \return true if \p x with bra and ket swapped has the slot spaces of \p y
-template <typename X, typename Y>
-bool swapped_slot_spaces(X const& x, Y const& y) {
+/// \return true if \p x with bra and ket swapped has the slots of \p y (see
+///         same_slots)
+bool swapped_slots(Tensor const& x, Tensor const& y) {
+  SlotVariances swapped = x.slot_variances();
+  std::swap(swapped.bra, swapped.ket);
   return same_spaces(x.ket(), y.bra()) && same_spaces(x.bra(), y.ket()) &&
-         same_spaces(x.aux(), y.aux());
+         same_spaces(x.aux(), y.aux()) && swapped == y.slot_variances();
 }
 
-/// \return true if two heads cannot be told apart by the leaves naming them:
-///         the same shape, or, if either is bra-ket symmetric, the same shape
-///         with bra and ket swapped
-bool same_shape(ResultExpr const& x, ResultExpr const& y) {
-  if (x.produces_tensor() != y.produces_tensor()) return false;
-  if (same_slot_spaces(x, y)) return true;
+/// \return true if two tensor heads cannot be told apart by the leaves naming
+///         them: the same slots, or, if either is bra-ket symmetric, the same
+///         slots with bra and ket swapped
+bool same_shape(Tensor const& x, Tensor const& y) {
+  if (same_slots(x, y)) return true;
   return (x.braket_symmetry() == BraKetSymmetry::Symm ||
           y.braket_symmetry() == BraKetSymmetry::Symm) &&
-         swapped_slot_spaces(x, y);
+         swapped_slots(x, y);
 }
 
 }  // namespace
@@ -834,14 +1068,15 @@ struct InlineContext {
       ResultExpr const& res = system_[k];
       if (!res.has_label())
         throw Exception("inline: every equation needs a labelled head");
+      Tensor head = res.produces_tensor() ? res.result_as_tensor() : Tensor{};
       auto& same_label = by_label_[res.label()];
       for (std::size_t j : same_label)
-        if (same_shape(system_[j], res))
+        if (system_[j].produces_tensor() == res.produces_tensor() &&
+            (!res.produces_tensor() || same_shape(heads_[j], head)))
           throw Exception("inline: duplicate definition of " +
                           toUtf8(res.label()));
       same_label.push_back(k);
-      heads_.push_back(res.produces_tensor() ? res.result_as_tensor()
-                                             : Tensor{});
+      heads_.push_back(std::move(head));
 
       auto use = [this](Index const& ix) {
         used_labels_.emplace(ix.label());
@@ -863,10 +1098,13 @@ struct InlineContext {
     bool swapped;
   };
 
-  /// \return the equation whose tensor head \p leaf names, if any; a leaf
-  ///         that spells a bra-ket symmetric head with bra and ket swapped
-  ///         names it too, unless another head with its label matches it as
-  ///         written
+  /// \return the equation whose tensor head \p leaf names, if any: the head
+  ///         with its label and its slots (see same_slots()). A leaf that
+  ///         spells a bra-ket symmetric head with bra and ket swapped names
+  ///         it too, unless another head with its label matches it as
+  ///         written. A leaf that differs from every head with its label in
+  ///         the space or the variance of a slot names another block of the
+  ///         tensor, not a head
   /// \throw Exception if \p leaf matches a head but not its symmetries, or
   ///        spells a conjugate-symmetric head swapped
   std::optional<TensorMatch> match(Tensor const& leaf) const {
@@ -884,13 +1122,13 @@ struct InlineContext {
       return TensorMatch{.k = k, .swapped = swapped};
     };
     for (std::size_t k : it->second)
-      if (system_[k].produces_tensor() && same_slot_spaces(leaf, heads_[k]))
+      if (system_[k].produces_tensor() && same_slots(leaf, heads_[k]))
         return matched(k, false);
     for (std::size_t k : it->second) {
       if (!system_[k].produces_tensor()) continue;
       Tensor const& head = heads_[k];
       // a swapped spelling names the same object only if bra-ket symmetric
-      if (!swapped_slot_spaces(leaf, head) ||
+      if (!swapped_slots(leaf, head) ||
           head.braket_symmetry() == BraKetSymmetry::Nonsymm)
         continue;
       if (head.braket_symmetry() == BraKetSymmetry::Conjugate)
@@ -965,7 +1203,6 @@ struct InlineContext {
       }
       map_slots(head.aux(), leaf->aux());
       transform_indices(head, renaming);
-      reset_tags(head);
     }
     // every other index of the rhs (a dummy, or every index under a scalar
     // head) gets a fresh one, so the subtree cannot collide with the
@@ -1161,5 +1398,20 @@ container::svector<EvalExprNode> binarize_system(
 }
 
 }  // namespace impl
+
+namespace detail {
+
+void reject_slot_variances(EvalExpr const& leaf) {
+  if (leaf.is_tensor() && leaf.as_tensor().slot_variances().specified())
+    throw Exception(
+        "evaluation needs the leaf tensor " +
+        toUtf8(io::serialization::to_string(leaf.as_tensor(),
+                                            {.annot_symm = false})) +
+        " in the form that the variances of its slots call for, but the leaf "
+        "evaluator does not declare that it reads them; see "
+        "sequant::variance_aware()");
+}
+
+}  // namespace detail
 
 }  // namespace sequant

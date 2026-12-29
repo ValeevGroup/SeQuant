@@ -12,8 +12,10 @@
 #include <SeQuant/core/export/julia_itensor.hpp>
 #include <SeQuant/core/export/julia_tensor_kit.hpp>
 #include <SeQuant/core/export/julia_tensor_operations.hpp>
+#include <SeQuant/core/export/name_recycling.hpp>
 #include <SeQuant/core/export/python_einsum.hpp>
 #include <SeQuant/core/export/reordering_context.hpp>
+#include <SeQuant/core/export/stack_checker.hpp>
 #include <SeQuant/core/export/text_generator.hpp>
 #include <SeQuant/core/index_basis_registry.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
@@ -394,7 +396,7 @@ TEMPLATE_LIST_TEST_CASE("export_tests", "[export]", KnownGenerators) {
         current.filename().string() + " - " + CurrentGen{}.get_format_name();
 
     SECTION(section_name) {
-      CurrentGen generator;
+      StackCheckingGenerator<CurrentGen> generator{CurrentGen{}};
       CurrentCtx context;
 
       configure_context_defaults(context);
@@ -620,8 +622,9 @@ TEST_CASE("export", "[export]") {
   }
 
   SECTION("generation_optimizer") {
-    TextGenerator<TextGeneratorContext> textgen;
-    GenerationOptimizer<TextGenerator<TextGeneratorContext>> generator(textgen);
+    StackCheckingGenerator<TextGenerator<TextGeneratorContext>> textgen{
+        TextGenerator<TextGeneratorContext>{}};
+    GenerationOptimizer<decltype(textgen)> generator(textgen);
     TextGeneratorContext ctx;
 
     Variable v1{L"v1"};
@@ -972,8 +975,22 @@ TEST_CASE("export-broadcast-sum", "[export]") {
     CHECK_THAT(generator.get_generated_code(), !ContainsSubstring("+="));
   }
 
+  SECTION("TensorOperations: diagonal of a summand") {
+    JuliaTensorOperationsGenerator<> generator;
+    JuliaTensorOperationsGeneratorContext ctx;
+    configure_context_defaults(ctx);
+
+    REQUIRE_THROWS_WITH(
+        export_expression(to_export_tree(deserialize<ResultExpr>(
+                              L"D{i_1;a_1} = f{i_1;i_1} + g{i_1;a_1}")),
+                          generator, ctx),
+        "Julia TensorOperations: cannot take the diagonal of f over index "
+        "i_1");
+  }
+
   SECTION("GenerationOptimizer forwards the broadcast") {
-    GenerationOptimizer<TextGenerator<>> generator{TextGenerator<>{}};
+    GenerationOptimizer<StackCheckingGenerator<TextGenerator<>>> generator{
+        StackCheckingGenerator<TextGenerator<>>{TextGenerator<>{}}};
     TextGeneratorContext ctx;
 
     export_expression(to_export_tree(deserialize<ResultExpr>(expr)), generator,
@@ -981,6 +998,77 @@ TEST_CASE("export-broadcast-sum", "[export]") {
     CHECK_THAT(generator.get_generated_code(),
                ContainsSubstring("+= ε[a_1] (broadcast over i_1)") &&
                    ContainsSubstring("+= -1 ε[i_1] (broadcast over a_1)"));
+  }
+}
+
+TEST_CASE("generation_optimizer with crossing unload/load pairs", "[export]") {
+  // The second term loads its operands in the opposite order of the first one,
+  // so that the pairs (Unload v2, Load v2) and (Unload v3, Load v3) cross.
+  GenerationOptimizer<
+      StackCheckingGenerator<TextGenerator<TextGeneratorContext>>>
+      generator{StackCheckingGenerator<TextGenerator<TextGeneratorContext>>{
+          TextGenerator<TextGeneratorContext>{}}};
+  TextGeneratorContext ctx;
+
+  export_expression(
+      to_export_tree(deserialize<ResultExpr>(L"v1 = v3 v2 + v2 v3")), generator,
+      ctx);
+
+  REQUIRE_THAT(generator.get_generated_code(),
+               DiffedStringEquals("Declare variable v1\n"
+                                  "Declare variable v2\n"
+                                  "Declare variable v3\n"
+                                  "\n"
+                                  "Create v1 and initialize to zero\n"
+                                  "Load v2\n"
+                                  "Load v3\n"
+                                  "Compute v1 += v3 v2\n"
+                                  "Unload v3\n"
+                                  "Load v3\n"
+                                  "Compute v1 += v2 v3\n"
+                                  "Unload v3\n"
+                                  "Unload v2\n"
+                                  "Persist v1\n"));
+}
+
+TEST_CASE("StackCheckingGenerator", "[export]") {
+  const Variable a{L"a"};
+  const Variable b{L"b"};
+  const Tensor t{L"t", bra{L"i_1"}, ket{L"a_1"}};
+
+  SECTION("stack-like order") {
+    MemoryStack stack;
+    stack.allocate(a);
+    stack.allocate(t);
+    stack.allocate(b);
+    REQUIRE_NOTHROW(stack.release(b, "unload"));
+    REQUIRE_NOTHROW(stack.release(t, "unload"));
+    // Allocating again changes the order
+    stack.allocate(b);
+    REQUIRE_NOTHROW(stack.release(b, "unload"));
+    REQUIRE_NOTHROW(stack.release(a, "persist"));
+    REQUIRE_NOTHROW(stack.require_empty());
+  }
+
+  SECTION("violations") {
+    MemoryStack stack;
+    REQUIRE_THROWS_AS(stack.release(a, "unload"), Exception);
+
+    stack.allocate(a);
+    stack.allocate(b);
+    REQUIRE_THROWS_AS(stack.release(a, "unload"), Exception);
+    REQUIRE_THROWS_AS(stack.release(t, "unload"), Exception);
+    REQUIRE_THROWS_AS(stack.require_empty(), Exception);
+  }
+
+  SECTION("generator") {
+    StackCheckingGenerator<TextGenerator<TextGeneratorContext>> generator{
+        TextGenerator<TextGeneratorContext>{}};
+    TextGeneratorContext ctx;
+
+    generator.load(a, false, ctx);
+    generator.load(b, false, ctx);
+    REQUIRE_THROWS_AS(generator.unload(a, ctx), Exception);
   }
 }
 
@@ -1148,6 +1236,71 @@ TEST_CASE("PythonEinsumGenerator", "[export]") {
     REQUIRE_THAT(code, Catch::Matchers::ContainsSubstring("E +="));
     REQUIRE_THAT(code, Catch::Matchers::ContainsSubstring("->'"));
     REQUIRE_THAT(code, Catch::Matchers::ContainsSubstring(".einsum('"));
+  }
+}
+
+TEST_CASE("export-slot-variance", "[export]") {
+  using Catch::Matchers::ContainsSubstring;
+  auto resetter = to_export_context();
+  auto registry = get_default_context().index_basis_registry();
+  const IndexSpace occ = registry->retrieve_space("i");
+  const IndexSpace virt = registry->retrieve_space("a");
+  auto tensor = [](std::wstring_view spec) {
+    return deserialize(spec)->as<Tensor>();
+  };
+  const Tensor overlap = tensor(L"s{˅a1;˅a2}");
+  const Tensor inverse = tensor(L"s{˄a1;˄a2}");
+  const Tensor unmarked = tensor(L"s{a1;a2}");
+  const Tensor mixed = tensor(L"t{˄a1;i1}");
+
+  // tensors that differ in the variance of a slot have different data, hence
+  // different names; a tensor without variances is named as before
+  SECTION("ITF") {
+    ItfContext ctx;
+    ctx.set_tag(occ, "o");
+    ctx.set_tag(virt, "v");
+    const ItfGenerator<ItfContext> generator;
+    CHECK_THAT(generator.represent(overlap, ctx),
+               ContainsSubstring("s:vv_dd["));
+    CHECK_THAT(generator.represent(inverse, ctx),
+               ContainsSubstring("s:vv_uu["));
+    CHECK_THAT(generator.represent(unmarked, ctx), ContainsSubstring("s:vv["));
+    CHECK_THAT(generator.represent(mixed, ctx), ContainsSubstring("t:vo_un["));
+  }
+  SECTION("Julia") {
+    JuliaTensorOperationsGeneratorContext ctx;
+    ctx.set_tag(occ, "o");
+    ctx.set_tag(virt, "v");
+    const JuliaTensorOperationsGenerator<> generator;
+    CHECK_THAT(generator.represent(inverse, ctx),
+               ContainsSubstring("s_vv_uu["));
+    CHECK_THAT(generator.represent(unmarked, ctx), ContainsSubstring("s_vv["));
+  }
+  SECTION("text") {
+    const TextGenerator<TextGeneratorContext> generator;
+    CHECK(generator.represent(inverse, TextGeneratorContext{}) ==
+          "s_uu[a_1, a_2]");
+    CHECK(generator.represent(unmarked, TextGeneratorContext{}) ==
+          "s[a_1, a_2]");
+  }
+  // the two forms of one label and block are two tensors of an expression
+  SECTION("Python einsum") {
+    NumPyEinsumGenerator generator;
+    NumPyEinsumGeneratorContext ctx;
+    ctx.set_shape(occ, "nocc");
+    ctx.set_shape(virt, "nvirt");
+    ctx.set_tag(occ, "o");
+    ctx.set_tag(virt, "v");
+    ResultExpr result(Tensor(L"R", bra{L"a_1"}, ket{L"a_4"}),
+                      deserialize(L"s{˄a1;˄a2} * f{˅a2;˅a3} * s{˄a3;˄a4} + "
+                                  L"s{˅a1;˅a2} * g{˄a2;˄a3} * s{˅a3;˅a4}"));
+    export_expression(to_export_tree(result), generator, ctx);
+    const auto code = generator.get_generated_code();
+    CHECK_THAT(code,
+               ContainsSubstring("s_vv_uu") && ContainsSubstring("s_vv_dd") &&
+                   ContainsSubstring("f_vv_dd") &&
+                   ContainsSubstring("g_vv_uu") && ContainsSubstring("R_vv"));
+    CHECK_THAT(code, !ContainsSubstring("R_vv_"));
   }
 }
 
@@ -1335,6 +1488,79 @@ TEST_CASE("export-irrep-name", "[export][irreps]") {
   CHECK_THAT(code, !ContainsSubstring("f:cc //"));
 }
 
+TEST_CASE("export-name-recycling-irreps", "[export][irreps]") {
+  using point_groups::D2;
+  using Irrep = Z2Irrep<D2>;
+  auto resetter = to_export_context();
+
+  // X1 is defined in both groups, with the IRREP of its first factor
+  auto setup = [](std::wstring first, std::wstring second) {
+    ItfContext ctx;
+    configure_context_defaults(ctx);
+    ctx.set_irrep_context(IrrepContext<Z2Algebra<D2>>(
+        resolve_by_label<Irrep>({{L"t", {make_irrep<D2>("B1")}},
+                                 {L"v", {make_irrep<D2>("B2")}},
+                                 {L"f", {make_irrep<D2>("A")}},
+                                 {L"g", {make_irrep<D2>("A")}}})));
+    auto groups = parse_expression_spec(
+        "section G1:\nX1{a1;i1} = " + toUtf8(first) +
+            "{a1;i2} f{i2;i1}\nR1{a1;i1} = X1{a1;i2} g{i2;i1}\n"
+            "section G2:\nX1{a1;i1} = " +
+            toUtf8(second) +
+            "{a1;i2} f{i2;i1}\nR2{a1;i1} = X1{a1;i2} g{i2;i1}\n",
+        false);
+    return std::make_pair(std::move(ctx), std::move(groups));
+  };
+  auto overwrites = [](const ExportNode<> &tree) {
+    return tree->is_tensor() && tree->as_tensor().label().starts_with(L"X");
+  };
+  auto label_of = [](const ExpressionGroup<> &group, std::size_t pos) {
+    return std::wstring((*std::next(group.begin(), pos))->as_tensor().label());
+  };
+  auto uses_label = [](const ExpressionGroup<> &group, std::size_t pos,
+                       const std::wstring &label) {
+    return to_expr(*std::next(group.begin(), pos))->to_latex().find(label) !=
+           std::wstring::npos;
+  };
+
+  const bool conflicts_only = GENERATE(false, true);
+  CAPTURE(conflicts_only);
+  const auto compat = opt::ShapeCompatibility::ExactBlock;
+  const auto labels = opt::IntermediateNamePool::default_label_generator();
+
+  SECTION("different IRREPs") {
+    auto [ctx, groups] = setup(L"t", L"v");
+    recycle_intermediate_names(groups, ctx, overwrites, compat, labels,
+                               conflicts_only);
+    CHECK(label_of(groups[0], 0) != label_of(groups[1], 0));
+    // Uses follow the definition
+    CHECK(uses_label(groups[0], 1, label_of(groups[0], 0)));
+    CHECK(uses_label(groups[1], 1, label_of(groups[1], 0)));
+  }
+
+  SECTION("redefinition with conflicting and matching IRREPs") {
+    auto [ctx, groups] = setup(L"t", L"v");
+    // Redefine X1 in the second group with the IRREPs it has in the first
+    groups[1].add(to_export_tree(
+        deserialize<ResultExpr>("X1{a1;i1} = t{a1;i2} f{i2;i1}")));
+    groups[1].add(to_export_tree(
+        deserialize<ResultExpr>("R3{a1;i1} = X1{a1;i2} g{i2;i1}")));
+    recycle_intermediate_names(groups, ctx, overwrites, compat, labels,
+                               conflicts_only);
+    // Only the definition with the other IRREPs must not share the name
+    CHECK(label_of(groups[1], 0) != label_of(groups[0], 0));
+    CHECK(uses_label(groups[1], 1, label_of(groups[1], 0)));
+    CHECK(uses_label(groups[1], 3, label_of(groups[1], 2)));
+  }
+
+  SECTION("same IRREPs") {
+    auto [ctx, groups] = setup(L"t", L"t");
+    recycle_intermediate_names(groups, ctx, overwrites, compat, labels,
+                               conflicts_only);
+    CHECK(label_of(groups[0], 0) == label_of(groups[1], 0));
+  }
+}
+
 TEST_CASE("export-irreps", "[export][irreps]") {
   using point_groups::D2;
   using Irrep = Z2Irrep<D2>;
@@ -1416,5 +1642,64 @@ TEST_CASE("export-irreps", "[export][irreps]") {
         parse_expression_spec("R{a1;i1} = t{a1;i2} f{i2;i3} f{i3;i1}", false);
     ItfGenerator<ItfContext> generator;
     REQUIRE_THROWS_AS(export_groups<>(groups, generator, ctx), Exception);
+  }
+}
+
+TEST_CASE("export-leaf-reordered-with-a-sign", "[export]") {
+  using Catch::Matchers::ContainsSubstring;
+
+  // The generated code reads a leaf in its canonical spelling; a leaf written
+  // in another order of an antisymmetric bundle (D{a_1,i_3;i_1,i_2} for
+  // D{i_3,a_1;i_1,i_2}) must be read with the sign of the reordering.
+  auto resetter = to_export_context();
+
+  const auto code_of = [](std::wstring_view input) {
+    TextGenerator<TextGeneratorContext> generator;
+    TextGeneratorContext ctx;
+    export_expression(to_export_tree(deserialize<ResultExpr>(input)), generator,
+                      ctx);
+    return generator.get_generated_code();
+  };
+  const std::string D = "D[i_3, a_1, i_1, i_2]";
+  const std::string R4 = "Compute R[a_1, i_3, i_1, i_2] += ";
+  const std::string R2 = "Compute R[a_1, i_1] += ";
+
+  SECTION("alone") {
+    CHECK_THAT(code_of(L"R{a_1,i_3;i_1,i_2} = D{a_1,i_3;i_1,i_2}:A-S-S"),
+               ContainsSubstring(R4 + "-1 " + D + "\n"));
+    CHECK_THAT(code_of(L"R{a_1,i_3;i_1,i_2} = D{i_3,a_1;i_1,i_2}:A-S-S"),
+               ContainsSubstring(R4 + D + "\n"));
+  }
+  SECTION("scaled") {
+    CHECK_THAT(code_of(L"R{a_1,i_3;i_1,i_2} = 2 D{a_1,i_3;i_1,i_2}:A-S-S"),
+               ContainsSubstring(R4 + "-2 " + D + "\n"));
+  }
+  SECTION("power") {
+    CHECK_THAT(code_of(L"R{a_1,i_3;i_1,i_2} = D{a_1,i_3;i_1,i_2}:A-S-S^(-1)"),
+               ContainsSubstring(R4 + "-1 " + D + "^(-1)\n"));
+    CHECK_THAT(code_of(L"R{a_1,i_3;i_1,i_2} = D{a_1,i_3;i_1,i_2}:A-S-S^(-2)"),
+               ContainsSubstring(R4 + D + "^(-2)\n"));
+  }
+  SECTION("contracted") {
+    CHECK_THAT(code_of(L"R{a_1;i_1} = D{a_1,i_3;i_1,i_2}:A-S-S t{i_2;i_3}"),
+               ContainsSubstring(R2 + "-1 " + D + " t[i_2, i_3]\n"));
+    CHECK_THAT(code_of(L"R{a_1;i_1} = 3 D{a_1,i_3;i_1,i_2}:A-S-S t{i_2;i_3}"),
+               ContainsSubstring(R2 + "-3 " + D + " t[i_2, i_3]\n"));
+    // the signs of two such leaves cancel
+    CHECK_THAT(
+        code_of(L"R = D{a_1,i_3;i_1,i_2}:A-S-S "
+                L"E{i_1,i_2;a_1,i_3}:A-S-S"),
+        ContainsSubstring("Compute R += " + D + " E[i_3, a_1, i_1, i_2]\n"));
+  }
+  SECTION("summed") {
+    const auto both = code_of(
+        L"R{a_1,i_3;i_1,i_2} = D{a_1,i_3;i_1,i_2}:A-S-S "
+        L"+ 2 D{i_3,a_1;i_1,i_2}:A-S-S");
+    CHECK_THAT(both, ContainsSubstring(R4 + "-1 " + D + "\n") &&
+                         ContainsSubstring(R4 + "2 " + D + "\n"));
+    CHECK_THAT(code_of(L"R{a_1,i_3;i_1,i_2} = D{a_1,i_3;i_1,i_2}:A-S-S + "
+                       L"B{a_1;i_1} C{i_3;i_2}"),
+               ContainsSubstring(R4 + "-1 " + D + "\n") &&
+                   ContainsSubstring(R4 + "B[a_1, i_1] C[i_3, i_2]\n"));
   }
 }

@@ -252,8 +252,11 @@ when no named indices are set, if it occurs in a single bra or ket slot of its t
 slot cannot be summed over, so when named indices are set they must include every such index of a term that contains
 an RDM; ``ref_av`` fails otherwise. A dummy RDM index is summed over the active space and is relabeled into it; an
 external one keeps its label, and if its space extends beyond the active space the RDM takes an active-space index tied
-to the external one by a Kronecker delta. The active-space index carries no basis instance or protoindices of the index
-it replaces. An RDM index whose space does not overlap the active space, one lying entirely in the vacuum-occupied
+to the external one by a Kronecker delta. The active-space index is in the basis instance of the index
+it replaces, and has its protoindices. An index in a named basis that has no registered part in the active space (an AO index) is
+instead projected on the active space's own basis: dummy or not, it keeps its label outside the RDM, and its overlap with the
+active-space index ties the two; ``ref_av`` fails if such an index is in both the bra and the ket of the RDM, which would take two
+projections. An RDM index whose space does not overlap the active space, one lying entirely in the vacuum-occupied
 space or entirely outside the reference-occupied space, is left as is, although the normal-ordered expectation value
 it stands for vanishes there.
 ``vac_av`` always computes full contractions and honors these options, but it computes the Wick vacuum average, which

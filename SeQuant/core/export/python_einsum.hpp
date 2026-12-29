@@ -365,7 +365,7 @@ class PythonEinsumGeneratorBase : public Generator<Context> {
       }
     }
 
-    return name;
+    return name + detail::variance_tag(tensor);
   }
 
   /// Backend-specific methods to be overridden by derived classes

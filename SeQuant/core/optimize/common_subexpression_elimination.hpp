@@ -1,6 +1,7 @@
 #ifndef SEQUANT_COMMON_SUBEXPRESSION_ELIMINATION_HPP
 #define SEQUANT_COMMON_SUBEXPRESSION_ELIMINATION_HPP
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/binary_node.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
@@ -146,9 +147,14 @@ class SubexpressionReplacer {
         std::ranges::stable_sort(indices, std::less<>{},
                                  [](const Index &idx) { return idx.basis(); });
 
+        const Index::index_vector none;
+        const SlotVariances variances =
+            tree->as_tensor().slot_variances_of(none, none, indices);
         return ex<Tensor>(label, bra(), ket(), aux(std::move(indices)),
-                          Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
-                          ColumnSymmetry::Nonsymm);
+                          TensorSymmetries{.perm = Symmetry::Nonsymm,
+                                           .braket = BraKetSymmetry::Nonsymm,
+                                           .column = ColumnSymmetry::Nonsymm,
+                                           .variance = variances});
       }
 
       return ex<Variable>(label);
@@ -164,12 +170,19 @@ class SubexpressionReplacer {
       // Since tree node objects are immutable, we have to disassemble
       // and reassemble the tree in order to get the desired outcome.
 
+      // The CSE holds the canonical form of the tree, which every tree it
+      // stands for is its own phase times (see below); the tree as written,
+      // which to_expr() gives, is its phase times that form.
+      ExprPtr canonical = to_expr(tree);
+      if (tree->canon_phase() != 1) {
+        canonical = ex<Constant>(tree->canon_phase()) * canonical;
+      }
       ResultExpr intermediate = [&]() {
         if (expr->is<Tensor>()) {
-          return ResultExpr(expr->as<Tensor>(), to_expr(tree));
+          return ResultExpr(expr->as<Tensor>(), std::move(canonical));
         }
 
-        return ResultExpr(expr->as<Variable>(), to_expr(tree));
+        return ResultExpr(expr->as<Variable>(), std::move(canonical));
       }();
 
       intermediate_definition = expr_to_tree(intermediate);

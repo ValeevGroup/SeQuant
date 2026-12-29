@@ -36,7 +36,9 @@ class TensorPower : public Expr, public AbstractTensor {
   ///            cloned
   /// @param[in] exponent any rational; a non-integer exponent requires the
   ///            symmetry of @p base to not be Symmetry::Antisymm
-  /// @throw Exception if a precondition is violated (via SEQUANT_ENFORCE)
+  /// @throw Exception if a precondition is violated, as SEQUANT_ENFORCE does
+  ///        (under SEQUANT_ASSERT_BEHAVIOR=ABORT it aborts instead; pow()
+  ///        checks the same preconditions and always throws)
   TensorPower(ExprPtr base, exponent_type exponent);
 
   /// @return the base expression
@@ -90,7 +92,7 @@ class TensorPower : public Expr, public AbstractTensor {
   const_any_view_randsz _aux() const override;
   const_any_view_rand _braket() const override;
   const_any_view_rand _braketaux() const override;
-  const_any_view_rand _slots() const override;
+  const_any_slot_view_randsz _slots() const override;
   std::size_t _bra_rank() const override;
   std::size_t _bra_net_rank() const override;
   std::size_t _ket_rank() const override;
@@ -101,16 +103,21 @@ class TensorPower : public Expr, public AbstractTensor {
   Hermiticity _hermiticity() const override;
   Field _base_field() const override;
   std::size_t _color() const override;
-  /// @return a nonzero hash of the exponent and the TensorPower type id
+  /// @return a nonzero hash of the exponent, the TensorPower type id and the
+  /// salt of the base, if nonzero
   std::size_t _color_salt() const override;
+  SlotVariances _slot_variances() const override;
   bool _is_cnumber() const override;
   std::wstring_view _label() const override;
   std::wstring _to_latex() const override;
   std::size_t _hash_value() const override;
   bool _transform_indices(
       const container::map<Index, Index>& index_map) override;
-  void _reset_tags() override;
   void _swap_bra_ket() override;
+  void _permute_bra(std::span<const std::size_t> perm) override;
+  void _permute_ket(std::span<const std::size_t> perm) override;
+  void _permute_aux(std::span<const std::size_t> perm) override;
+  void _permute_columns(std::span<std::size_t> perm) override;
   any_view_randsz _bra_mutable() override;
   any_view_randsz _ket_mutable() override;
   any_view_randsz _aux_mutable() override;

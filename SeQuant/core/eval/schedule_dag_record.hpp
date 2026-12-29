@@ -108,14 +108,15 @@ inline std::string output_kind_name(OutputKind k) {
 ///    the scalar), id "<key>#scale"; its right operand, the Constant leaf
 ///    holding the scalar, is (term key, number of tree positions), id
 ///    "<key>#scalar" (spec 6.1 names no id for it; it is a DAG value too);
-///  - a unary node (an Adjoint, a conjugated factor, or a Power, a
-///    TensorPower factor) takes one tree ordinal as a leaf would; its operand
-///    is id "<key>#<ordinal>/0" and its Constant sentinel (Adjoint's
-///    Constant{1}, Power's exponent) "<key>#<ordinal>/1", both at the same
-///    (term, node); when the operand is a subtree (an inlined equation), its
-///    other nodes are "<operand id>.<j>" in left-first post-order, a unary
-///    node among them taking one j with its own "/0" and "/1" below, all at
-///    the same (term, node);
+///  - a unary node (an Adjoint, a conjugated factor; a Power, a TensorPower
+///    factor; or a Broadcast, a summand that lacks some of its head's modes)
+///    takes one tree ordinal as a leaf would; its operand is id
+///    "<key>#<ordinal>/0" and its Constant sentinel (Adjoint's and
+///    Broadcast's Constant{1}, Power's exponent) "<key>#<ordinal>/1", both at
+///    the same (term, node); when the operand is a subtree (an inlined
+///    equation), its other nodes are "<operand id>.<j>" in left-first
+///    post-order, a unary node among them taking one j with its own "/0" and
+///    "/1" below, all at the same (term, node);
 ///  - the k-th partial sum of a root's left-fold Sum: (root label, k), id
 ///    "<label>+<k>".
 ///
@@ -188,6 +189,12 @@ inline std::string form_label(std::string const& label,
 /// \param is_volatile the node-level volatility predicate the evaluation
 ///        runs with (see \c evaluate_ordered_schedule), which decides
 ///        persistence; empty means no leaf is volatile
+/// \param cm when non-null, every value record is priced by this cost model:
+///        \c modeled_footprint = \c detail::cell_footprint at \p block_of
+///        (the per-batch slab) and \c modeled_size = \c memsize over the
+///        carried modes; null leaves both 0
+/// \param block_of the block (sliced) extent of a batched mode, as the
+///        schedule was built with; empty means 1
 /// \throws sequant::Exception when the forest and \p roots disagree (tree or
 ///         summand count, a Sum spine node that is not an in-place Sum), or
 ///         when a value, block step or legality record cannot be resolved
@@ -197,7 +204,9 @@ DagRecord record_dag(
     OrderedSchedule const& ordered, R const& forest,
     std::vector<RootRecord> const& roots,
     std::function<bool(std::ranges::range_value_t<R> const&)> const&
-        is_volatile = {}) {
+        is_volatile = {},
+    dryrun::CostModel const* cm = nullptr,
+    std::function<std::size_t(Index const&)> const& block_of = {}) {
   // nodes are keyed by address across two passes over the forest
   static_assert(
       std::is_lvalue_reference_v<std::ranges::range_reference_t<R const>>,
@@ -424,6 +433,7 @@ DagRecord record_dag(
       rec.outputs.emplace_back(vid_name(v), detail::output_kind_name(kind));
       if (!escape_block[v]) escape_block[v] = id;
     }
+    rec.output_after.assign(b.output_after.begin(), b.output_after.end());
     return id;
   };
   visit(visit, ordered.root, std::nullopt);
@@ -442,16 +452,15 @@ DagRecord record_dag(
   // ---- 5. persistence: the engine's flag, read off the cell table the
   // ordered executor builds from this schedule, on the value's outermost
   // cell (the fewest enclosing loop instances; an Assemble before a Build at
-  // the same depth): the complete form the rest of the DAG consumes. The flag
-  // needs no lives, so the batch count is a constant.
+  // the same depth): the complete form the rest of the DAG consumes.
   auto const resolve = [&](std::size_t vid) -> Node const& {
     return *at_point[rich.cells.at(vid).occurrences.front().point];
   };
   SlicedModeAssignment const sliced_modes =
       compute_sliced_mode_assignment(ordered, rich);
-  CellTableInputs table_inputs = sequant::eval::detail::make_cell_table_inputs(
-      ordered, rich, sliced_modes, resolve, is_volatile);
-  table_inputs.n_batches_of = [](LoopKey const&) { return std::size_t{1}; };
+  CellTableInputs const table_inputs =
+      sequant::eval::detail::make_cell_table_inputs(ordered, rich, sliced_modes,
+                                                    resolve, is_volatile);
   CellTable const table = build_cell_table(table_inputs);
   struct Outermost {
     std::size_t depth = 0;
@@ -599,6 +608,17 @@ DagRecord record_dag(
     rec.persistent = outermost[v].persistent;
     rec.first_use = c.first_use;
     rec.last_use = c.last_use;
+    if (cm) {
+      // the same two numbers the dry-run meter and the static peak sweep use:
+      // the home-relative slab (sliced modes at block extent) and the full
+      // value (every mode at the regime's extent)
+      std::function<std::size_t(Index const&)> const one =
+          [](Index const&) -> std::size_t { return 1; };
+      rec.modeled_footprint = ::sequant::eval::detail::cell_footprint(
+          c.carried, c.home_modes, *cm, block_of ? block_of : one);
+      rec.modeled_size = cm->memsize(
+          container::svector<Index>(c.carried.begin(), c.carried.end()));
+    }
     auto const lit = legality_of.find(value_key_of(c));
     if (lit == legality_of.end())
       throw Exception("record_dag: value " + rec.id +

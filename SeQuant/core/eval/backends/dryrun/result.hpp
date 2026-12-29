@@ -19,7 +19,9 @@
 #include <algorithm>
 #include <any>
 #include <array>
+#include <atomic>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <utility>
@@ -68,6 +70,77 @@ class ResultDryRunNested;
     ExtentOverrides overrides = {}, ExtentOverrides lobounds = {});
 
 namespace detail {
+
+/// A byte size computed on first request and kept until \c reset(); copies
+/// carry the stored value. Atomic so that \c size_in_bytes() const stays safe
+/// to call concurrently on a token shared between evaluations running on
+/// different threads; nothing in SeQuant does that itself.
+class SizeMemo {
+ public:
+  SizeMemo() = default;
+  SizeMemo(SizeMemo const& other) noexcept
+      : v_{other.v_.load(std::memory_order_relaxed)} {}
+  SizeMemo& operator=(SizeMemo const& other) noexcept {
+    v_.store(other.v_.load(std::memory_order_relaxed),
+             std::memory_order_relaxed);
+    return *this;
+  }
+
+  template <typename F>
+  [[nodiscard]] std::size_t get(F&& compute) const {
+    std::size_t v = v_.load(std::memory_order_relaxed);
+    if (v == k_unknown_) {
+      v = std::forward<F>(compute)();
+      v_.store(v, std::memory_order_relaxed);
+    }
+    return v;
+  }
+
+  void reset() noexcept { v_.store(k_unknown_, std::memory_order_relaxed); }
+
+ private:
+  // A size equal to this (only an overflowed one can be) is never memoized,
+  // only recomputed on every request.
+  static constexpr std::size_t k_unknown_ =
+      std::numeric_limits<std::size_t>::max();
+  mutable std::atomic<std::size_t> v_{k_unknown_};
+};
+
+/// A dry-run result's extent overrides together with the byte size they
+/// imply, computed on first request (\c size). Reads see the overrides as a
+/// const \c ExtentOverrides; every change goes through assignment or \c
+/// modify, which forget the size. A moved-from object keeps the size; do not
+/// read it.
+class SizedOverrides {
+ public:
+  SizedOverrides() = default;
+  explicit SizedOverrides(ExtentOverrides ov) : ov_{std::move(ov)} {}
+
+  operator ExtentOverrides const&() const noexcept { return ov_; }
+
+  SizedOverrides& operator=(ExtentOverrides ov) {
+    ov_ = std::move(ov);
+    bytes_.reset();
+    return *this;
+  }
+
+  /// Applies \p f(ExtentOverrides&) to the overrides.
+  template <typename F>
+  void modify(F&& f) {
+    bytes_.reset();
+    std::forward<F>(f)(ov_);
+  }
+
+  /// \return the byte size, \p compute() on first request
+  template <typename F>
+  [[nodiscard]] std::size_t size(F&& compute) const {
+    return bytes_.get(std::forward<F>(compute));
+  }
+
+ private:
+  ExtentOverrides ov_;
+  SizeMemo bytes_;
+};
 
 /// Whether any index of \p idx carries proto-indices, i.e. whether a result
 /// over \p idx is nested.
@@ -417,17 +490,18 @@ struct DryRunOps {
   }
 
   [[nodiscard]] static ResultPtr permute(
-      container::svector<Index> const& idx, ExtentOverrides const& ov,
-      std::shared_ptr<CostModel const> const& cm,
+      ExtentOverrides const& ov, std::shared_ptr<CostModel const> const& cm,
       std::array<std::any, 2> const& ann, ExtentOverrides const& lob = {}) {
+    auto const pre = std::any_cast<annot_t>(ann[0]);
     auto const post = std::any_cast<annot_t>(ann[1]);
     // Reordering modes moves each mode's position, so the positional overrides
-    // must move with them: `ov` is positional against `idx` (the pre-permute
-    // canon order); project it onto `post` by label.
+    // must move with them: project them from `pre` onto `post` by label. The
+    // value's own index list cannot stand in for `pre`: a CSE-shared value
+    // keeps the labels of whichever occurrence produced it.
     return make_dryrun_result(
         container::svector<Index>(post.begin(), post.end()), cm,
-        remap_overrides_by_annot(ov, idx, post),
-        remap_overrides_by_annot(lob, idx, post));
+        remap_overrides_by_annot(ov, pre, post),
+        remap_overrides_by_annot(lob, pre, post));
   }
 
   [[nodiscard]] static ResultPtr slice_mode(
@@ -458,17 +532,18 @@ struct DryRunOps {
     SEQUANT_ASSERT(mode < idx.size());
     SEQUANT_ASSERT(block_lo < block_hi);
     Index const& mix = idx[mode];
-    // Tile/width consistency: the block's own modelled extent on the shared
-    // mode index must equal the slice width it is being written into. The
-    // block's overrides are positional against its own index list, so locate
-    // the shared index there (its mode need not equal the dest's `mode`).
+    // The block is a per-batch form of this same value, so its modes are this
+    // result's modes position for position (as the TA backend requires). Its
+    // labels may be another occurrence's -- a shared value passed through by
+    // pow or a scalar product keeps the producer's -- so they are never
+    // matched against \p idx.
     auto const bov = overrides_of(block);
     auto const bidx = indices_of(block);
+    SEQUANT_ASSERT(bidx.size() == idx.size());
+    // Tile/width consistency: the block's modelled extent on `mode` must equal
+    // the slice width it is being written into.
     std::size_t const block_extent = [&] {
-      if (auto const bpos = find_position(bidx, mix)) {
-        if (auto ov_it = bov.find(*bpos); ov_it != bov.end())
-          return ov_it->second;
-      }
+      if (auto ov_it = bov.find(mode); ov_it != bov.end()) return ov_it->second;
       return cm->regime().extent(mix);
     }();
     if (block_extent != block_hi - block_lo) {
@@ -493,15 +568,12 @@ struct DryRunOps {
     // The block's absolute position on this mode (if it is a slice) must be
     // the destination slice it is written into.
     auto const blob = lobounds_of(block);
-    auto const bpos = find_position(bidx, mix);
-    if (bpos) {
-      if (auto lit = blob.find(*bpos);
-          lit != blob.end() && lit->second != block_lo)
-        throw Exception(std::format(
-            "[dryrun] write_into_slice: block lobound {} on mode {} ({}) != "
-            "destination slice lobound {}",
-            lit->second, mode, toUtf8(mix.full_label()), block_lo));
-    }
+    if (auto lit = blob.find(mode);
+        lit != blob.end() && lit->second != block_lo)
+      throw Exception(std::format(
+          "[dryrun] write_into_slice: block lobound {} on mode {} ({}) != "
+          "destination slice lobound {}",
+          lit->second, mode, toUtf8(mix.full_label()), block_lo));
     // Every other mode the block shares with the destination must realize the
     // destination's range there (e.g. the same enclosing batch): the scatter
     // places the block along `mode` only. Compare the block with the
@@ -511,11 +583,12 @@ struct DryRunOps {
       auto view_ov = ov;
       auto view_lob = lob;
       view_ov[mode] = block_extent;
-      if (bpos && blob.count(*bpos))
+      if (blob.count(mode))
         view_lob[mode] = block_lo;
       else
         view_lob.erase(mode);
-      check_shared_ranges("write_into_slice", idx, view_ov, view_lob, bidx, bov,
+      // both sides spelled by `idx`: a positional comparison
+      check_shared_ranges("write_into_slice", idx, view_ov, view_lob, idx, bov,
                           blob, cm);
     }
     // Merge the block's range into the assembled coverage, requiring
@@ -681,14 +754,12 @@ class ResultDryRun final : public Result {
 
   [[nodiscard]] ResultPtr permute(
       std::array<std::any, 2> const& ann) const override {
-    return detail::DryRunOps::permute(indices_, overrides_, cm_, ann,
-                                      lobounds_);
+    return detail::DryRunOps::permute(overrides_, cm_, ann, lobounds_);
   }
 
   [[nodiscard]] ResultPtr adjoint(
       std::array<std::any, 2> const& ann) const override {
-    return detail::DryRunOps::permute(indices_, overrides_, cm_, ann,
-                                      lobounds_);
+    return detail::DryRunOps::permute(overrides_, cm_, ann, lobounds_);
   }
 
   [[nodiscard]] ResultPtr pow(rational const& /*exponent*/) const override {
@@ -716,9 +787,10 @@ class ResultDryRun final : public Result {
 
   void write_into_slice(Result const& block, std::size_t mode,
                         std::size_t block_lo, std::size_t block_hi) override {
-    detail::DryRunOps::write_into_slice(indices_, overrides_, assembled_, cm_,
-                                        block, mode, block_lo, block_hi,
-                                        lobounds_);
+    overrides_.modify([&](ExtentOverrides& ov) {
+      detail::DryRunOps::write_into_slice(indices_, ov, assembled_, cm_, block,
+                                          mode, block_lo, block_hi, lobounds_);
+    });
   }
 
   void add_inplace(Result const& other) override {
@@ -749,12 +821,15 @@ class ResultDryRun final : public Result {
   }
 
   [[nodiscard]] std::size_t size_in_bytes() const final {
-    return cm_->memsize(indices_, overrides_);
+    return overrides_.size(
+        [this] { return cm_->memsize(indices_, overrides_); });
   }
 
   container::svector<Index> indices_;
   std::shared_ptr<CostModel const> cm_;
-  ExtentOverrides overrides_;
+  /// positional extent overrides, with the size_in_bytes() they imply
+  /// memoized: the meter asks every live token for it on every op
+  detail::SizedOverrides overrides_;
   ExtentOverrides lobounds_;  // positional lobounds of sliced modes
   AssembledCoverage assembled_;
 };
@@ -855,14 +930,12 @@ class ResultDryRunNested final : public Result {
 
   [[nodiscard]] ResultPtr permute(
       std::array<std::any, 2> const& ann) const override {
-    return detail::DryRunOps::permute(indices_, overrides_, cm_, ann,
-                                      lobounds_);
+    return detail::DryRunOps::permute(overrides_, cm_, ann, lobounds_);
   }
 
   [[nodiscard]] ResultPtr adjoint(
       std::array<std::any, 2> const& ann) const override {
-    return detail::DryRunOps::permute(indices_, overrides_, cm_, ann,
-                                      lobounds_);
+    return detail::DryRunOps::permute(overrides_, cm_, ann, lobounds_);
   }
 
   [[nodiscard]] ResultPtr pow(rational const& /*exponent*/) const override {
@@ -890,9 +963,10 @@ class ResultDryRunNested final : public Result {
 
   void write_into_slice(Result const& block, std::size_t mode,
                         std::size_t block_lo, std::size_t block_hi) override {
-    detail::DryRunOps::write_into_slice(indices_, overrides_, assembled_, cm_,
-                                        block, mode, block_lo, block_hi,
-                                        lobounds_);
+    overrides_.modify([&](ExtentOverrides& ov) {
+      detail::DryRunOps::write_into_slice(indices_, ov, assembled_, cm_, block,
+                                          mode, block_lo, block_hi, lobounds_);
+    });
   }
 
   void add_inplace(Result const& other) override {
@@ -925,14 +999,17 @@ class ResultDryRunNested final : public Result {
   }
 
   [[nodiscard]] std::size_t size_in_bytes() const final {
-    return cm_->memsize(indices_, overrides_);
+    return overrides_.size(
+        [this] { return cm_->memsize(indices_, overrides_); });
   }
 
   container::svector<Index> outer_;
   container::svector<Index> inner_;
   container::svector<Index> indices_;  // canon order; outer_++inner_ content
   std::shared_ptr<CostModel const> cm_;
-  ExtentOverrides overrides_;
+  /// positional extent overrides, with the size_in_bytes() they imply
+  /// memoized: the meter asks every live token for it on every op
+  detail::SizedOverrides overrides_;
   ExtentOverrides lobounds_;  // positional lobounds of sliced modes
   AssembledCoverage assembled_;
 };

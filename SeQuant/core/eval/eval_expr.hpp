@@ -15,10 +15,13 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace sequant {
@@ -28,7 +31,7 @@ class Tensor;
 ///
 /// \brief defines types of binary
 ///        operations that can be performed on two EvalExpr objects.
-enum class EvalOp {
+enum class EvalOp : std::uint8_t {
 
   ///
   /// \brief Represents the sum of two EvalExpr objects. Such as a tensor plus
@@ -88,9 +91,27 @@ enum class EvalOp {
 /// \details Represents the type of the result of @c EvalOp on two EvalExpr
 ///          objects (or, single EvalExpr object if `this->is_primary()`).
 ///
-enum class ResultType { Tensor, Scalar };
+enum class ResultType : std::uint8_t { Tensor, Scalar };
 
 struct EvalOpSetter;
+
+/// Per-node batching state of an EvalExpr. Almost all nodes carry none of
+/// it, hence EvalExpr stores it out of line and only on demand. The inline
+/// capacities cover the typical number of batched indices per node.
+struct EvalBatchInfo {
+  static constexpr std::size_t inline_capacity = 4;
+  using mode_vector =
+      container::svector<std::pair<Index, BatchModeType>, inline_capacity>;
+  using index_vector = container::svector<Index, inline_capacity>;
+
+  mode_vector node_slice_mask{};
+  mode_vector batch_loops_opened_here{};
+  index_vector sliced_modes{};
+  index_vector occurrence_home{};
+  std::size_t value_key = 0;
+  std::size_t batch_effective_count = 1;
+  bool batch_order_aware = false;
+};
 
 ///
 /// \brief The EvalExpr is a building block of binary trees used to evaluate
@@ -284,6 +305,14 @@ class EvalExpr {
   [[nodiscard]] std::string indices_annot() const noexcept;
 
   ///
+  /// \param indices The indices of a tensor, in the order of its modes.
+  /// \return A string usable as TiledArray annotation of that tensor: the
+  ///         labels of the indices without protoindices, then, after a
+  ///         semicolon, of those with protoindices, if any.
+  ///
+  [[nodiscard]] static std::string indices_annot(index_vector const& indices);
+
+  ///
   /// \return Canonically ordered indices -- non-empty if this object represents
   /// a tensor result.
   ///
@@ -293,6 +322,15 @@ class EvalExpr {
   /// \return The canonicalization phase (+1 or -1).
   ///
   [[nodiscard]] std::int8_t canon_phase() const noexcept;
+
+  ///
+  /// \return The sign (+1 or -1) by which expr() differs from the tensor
+  ///         this object was constructed from: canon_phase() for a tensor
+  ///         whose expr() is its canonical spelling, with the slots of its
+  ///         bundles reordered; 1 for every other object, whose expr() is as
+  ///         written (a tensor of tensors, the result of an operation).
+  ///
+  [[nodiscard]] std::int8_t leaf_phase() const noexcept;
 
   ///
   /// \return Whether this expression has a connectivity graph
@@ -322,17 +360,17 @@ class EvalExpr {
   /// optimizer). The runtime batched evaluator slices exactly these indices
   /// at this node.
   ///
-  [[nodiscard]] container::svector<std::pair<Index, BatchModeType>> const&
+  [[nodiscard]] container::svector_base<std::pair<Index, BatchModeType>> const&
   node_slice_mask() const noexcept {
-    return node_slice_mask_;
+    return batch_info().node_slice_mask;
   }
 
   ///
   /// \brief Sets the batch modes for this node; see \c node_slice_mask.
   ///
   void set_node_slice_mask(
-      container::svector<std::pair<Index, BatchModeType>> modes) noexcept {
-    node_slice_mask_ = std::move(modes);
+      container::svector<std::pair<Index, BatchModeType>> modes) {
+    assign_batch_field(&EvalBatchInfo::node_slice_mask, std::move(modes));
   }
 
   ///
@@ -347,9 +385,9 @@ class EvalExpr {
   /// \c peak_profile's \c OccurrenceRec::ectx) does not multi-count one loop as
   /// one-per-carrying-node.
   ///
-  [[nodiscard]] container::svector<std::pair<Index, BatchModeType>> const&
+  [[nodiscard]] container::svector_base<std::pair<Index, BatchModeType>> const&
   batch_loops_opened_here() const noexcept {
-    return batch_loops_opened_here_;
+    return batch_info().batch_loops_opened_here;
   }
 
   ///
@@ -357,9 +395,20 @@ class EvalExpr {
   /// \c batch_loops_opened_here.
   ///
   void set_batch_loops_opened_here(
-      container::svector<std::pair<Index, BatchModeType>> modes) noexcept {
-    batch_loops_opened_here_ = std::move(modes);
+      container::svector<std::pair<Index, BatchModeType>> modes) {
+    assign_batch_field(&EvalBatchInfo::batch_loops_opened_here,
+                       std::move(modes));
   }
+
+  ///
+  /// \return true iff this node is produced at the root scope whatever loops
+  /// are opened above it (\c NodeBatchAnnotation::root_scope): the loops of
+  /// its ancestors do not enclose it or its subtree.
+  ///
+  [[nodiscard]] bool root_scope() const noexcept { return root_scope_; }
+
+  /// \brief Sets \c root_scope.
+  void set_root_scope(bool v) noexcept { root_scope_ = v; }
 
   ///
   /// \brief Canonical batch modes that slice this node in every occurrence
@@ -368,15 +417,16 @@ class EvalExpr {
   /// contributes its proto indices. Set by \c stamp_lifetime_masks; empty by
   /// default (off path).
   ///
-  [[nodiscard]] container::svector<Index> const& sliced_modes() const noexcept {
-    return sliced_modes_;
+  [[nodiscard]] container::svector_base<Index> const& sliced_modes()
+      const noexcept {
+    return batch_info().sliced_modes;
   }
 
   ///
   /// \brief Sets the cross-occurrence sliced-mode mask; see \c sliced_modes.
   ///
-  void set_sliced_modes(container::svector<Index> m) noexcept {
-    sliced_modes_ = std::move(m);
+  void set_sliced_modes(container::svector<Index> m) {
+    assign_batch_field(&EvalBatchInfo::sliced_modes, std::move(m));
   }
 
   ///
@@ -384,7 +434,7 @@ class EvalExpr {
   /// block-agnostic). Equivalent to \c sliced_modes().empty().
   ///
   [[nodiscard]] bool mask_all_full() const noexcept {
-    return sliced_modes_.empty();
+    return sliced_modes().empty();
   }
 
   ///
@@ -396,14 +446,14 @@ class EvalExpr {
   /// sliced_modes), which folds occurrences by node identity and by label and
   /// serves the forest-descent path's residency. Empty = whole.
   ///
-  [[nodiscard]] container::svector<Index> const& occurrence_home()
+  [[nodiscard]] container::svector_base<Index> const& occurrence_home()
       const noexcept {
-    return occurrence_home_;
+    return batch_info().occurrence_home;
   }
 
   /// \brief Sets this occurrence's home; see \c occurrence_home.
-  void set_occurrence_home(container::svector<Index> m) noexcept {
-    occurrence_home_ = std::move(m);
+  void set_occurrence_home(container::svector<Index> m) {
+    assign_batch_field(&EvalBatchInfo::occurrence_home, std::move(m));
   }
 
   ///
@@ -413,10 +463,14 @@ class EvalExpr {
   /// are numbered; 0 = not stamped (\c value_key_of then falls back to the
   /// structural key).
   ///
-  [[nodiscard]] std::size_t value_key() const noexcept { return value_key_; }
+  [[nodiscard]] std::size_t value_key() const noexcept {
+    return batch_info().value_key;
+  }
 
   /// \brief Sets this occurrence's value key; see \c value_key.
-  void set_value_key(std::size_t k) noexcept { value_key_ = k; }
+  void set_value_key(std::size_t k) {
+    assign_batch_field(&EvalBatchInfo::value_key, k);
+  }
 
   ///
   /// \brief Whether this \c Sum node's result should be accumulated in place
@@ -465,7 +519,7 @@ class EvalExpr {
   /// \c NodeBatchAnnotation::effective_count.
   ///
   [[nodiscard]] std::size_t batch_effective_count() const noexcept {
-    return batch_effective_count_;
+    return batch_info().batch_effective_count;
   }
 
   ///
@@ -475,19 +529,21 @@ class EvalExpr {
   /// \c NodeBatchAnnotation::order_aware.
   ///
   [[nodiscard]] bool batch_order_aware() const noexcept {
-    return batch_order_aware_;
+    return batch_info().batch_order_aware;
   }
 
   ///
   /// \brief Sets the order-aware placement gate; see \c batch_order_aware.
   ///
-  void set_batch_order_aware(bool v) noexcept { batch_order_aware_ = v; }
+  void set_batch_order_aware(bool v) {
+    assign_batch_field(&EvalBatchInfo::batch_order_aware, v);
+  }
 
   ///
   /// \brief Sets the effective use count; see \c batch_effective_count.
   ///
-  void set_batch_effective_count(std::size_t count) noexcept {
-    batch_effective_count_ = count;
+  void set_batch_effective_count(std::size_t count) {
+    assign_batch_field(&EvalBatchInfo::batch_effective_count, count);
   }
 
  protected:
@@ -495,43 +551,94 @@ class EvalExpr {
 
   ResultType result_type_;
 
-  ExprPtr expr_;
-
-  index_vector canon_indices_;
-
   std::int8_t canon_phase_{1};
-
-  size_t hash_value_;
-
-  std::shared_ptr<bliss::Graph> connectivity_;
-
-  /// See \c node_slice_mask.
-  container::svector<std::pair<Index, BatchModeType>> node_slice_mask_{};
-
-  /// See \c batch_loops_opened_here.
-  container::svector<std::pair<Index, BatchModeType>>
-      batch_loops_opened_here_{};
-
-  /// See \c sliced_modes.
-  container::svector<Index> sliced_modes_{};
-  container::svector<Index> occurrence_home_{};
-  std::size_t value_key_ = 0;
-
-  /// See \c batch_order_aware.
-  bool batch_order_aware_ = false;
-
-  /// See \c batch_effective_count.
-  std::size_t batch_effective_count_ = 1;
 
   /// See \c accumulate_in_place.
   bool accumulate_in_place_ = false;
 
   /// See \c is_equation_boundary.
   bool equation_boundary_ = false;
+
+  /// See \c root_scope.
+  bool root_scope_ = false;
+
+  /// Whether expr_ is the canonical spelling of the tensor this was
+  /// constructed from; see \c leaf_phase.
+  bool respelled_ = false;
+
+  ExprPtr expr_;
+
+  index_vector canon_indices_;
+
+  size_t hash_value_;
+
+  std::shared_ptr<bliss::Graph> connectivity_;
+
+  /// Copyable owner of the lazily allocated EvalBatchInfo; null while all
+  /// batching state has its default value.
+  class BatchInfoPtr {
+   public:
+    BatchInfoPtr() = default;
+    BatchInfoPtr(const BatchInfoPtr& other)
+        : ptr_(other.ptr_ ? std::make_unique<EvalBatchInfo>(*other.ptr_)
+                          : nullptr) {}
+    BatchInfoPtr(BatchInfoPtr&&) noexcept = default;
+    BatchInfoPtr& operator=(const BatchInfoPtr& other) {
+      if (this != &other) {
+        ptr_ =
+            other.ptr_ ? std::make_unique<EvalBatchInfo>(*other.ptr_) : nullptr;
+      }
+      return *this;
+    }
+    BatchInfoPtr& operator=(BatchInfoPtr&&) noexcept = default;
+
+    const EvalBatchInfo* get() const noexcept { return ptr_.get(); }
+    EvalBatchInfo& get_or_create() {
+      if (!ptr_) ptr_ = std::make_unique<EvalBatchInfo>();
+      return *ptr_;
+    }
+
+   private:
+    std::unique_ptr<EvalBatchInfo> ptr_;
+  };
+
+  /// @return the batching state, or its defaults if none was ever set
+  const EvalBatchInfo& batch_info() const noexcept;
+
+  /// Moves the elements of @p values into the container @p field; the
+  /// batching state is allocated only if @p values is non-empty (the default
+  /// is empty).
+  template <typename Container, typename Values>
+    requires(!std::is_arithmetic_v<Container>)
+  void assign_batch_field(Container EvalBatchInfo::*field, Values&& values) {
+    if (values.empty() && !batch_.get()) return;
+    (batch_.get_or_create().*field)
+        .assign(std::make_move_iterator(values.begin()),
+                std::make_move_iterator(values.end()));
+  }
+
+  /// Sets the scalar @p field to @p value; the batching state is allocated only
+  /// if @p value differs from the default.
+  template <typename T>
+  void assign_batch_field(T EvalBatchInfo::*field, T value)
+    requires std::is_arithmetic_v<T>
+  {
+    if (!batch_.get() && value == batch_info().*field) return;
+    batch_.get_or_create().*field = value;
+  }
+
+  /// See \c node_slice_mask, \c batch_loops_opened_here, \c sliced_modes,
+  /// \c occurrence_home, \c value_key, \c batch_effective_count and
+  /// \c batch_order_aware.
+  BatchInfoPtr batch_;
 };
 
 struct EvalOpSetter {
-  void set(EvalExpr& expr, EvalOp op) { expr.op_type_ = op; }
+  /// \note the result of an operation has no leaf phase
+  void set(EvalExpr& expr, EvalOp op) {
+    expr.op_type_ = op;
+    expr.respelled_ = false;
+  }
   void reset(EvalExpr& expr) { expr.op_type_ = std::nullopt; }
 };
 
@@ -632,9 +739,79 @@ concept leaf_node_evaluator =
       { f(n) } -> std::same_as<ResultPtr>;
     };
 
+/// true if a leaf evaluator of type \tparam F declares that it supplies
+/// every leaf tensor in the form that the variances of its slots
+/// (Tensor::slot_variances()) call for, e.g. the inverse of the overlap for
+/// an overlap with two contravariant slots. Evaluation asks a leaf evaluator
+/// that does not declare this for no such leaf. Declared by wrapping the
+/// evaluator with variance_aware(), or by specializing this for its type
+/// (before the type is first used for evaluation). A const or reference
+/// type, and a std::reference_wrapper, declare what the type they refer to
+/// does; any other wrapper, e.g. a std::function, declares nothing.
+template <typename F>
+inline constexpr bool variance_aware_leaf_evaluator = false;
+template <typename F>
+  requires(!std::same_as<F, std::remove_cvref_t<F>>)
+inline constexpr bool variance_aware_leaf_evaluator<F> =
+    variance_aware_leaf_evaluator<std::remove_cvref_t<F>>;
+template <typename F>
+inline constexpr bool variance_aware_leaf_evaluator<std::reference_wrapper<F>> =
+    variance_aware_leaf_evaluator<F>;
+
 }  // namespace meta
 
+/// A leaf evaluator that forwards to another and declares for it that it is
+/// meta::variance_aware_leaf_evaluator. Made by variance_aware().
+template <typename F>
+class VarianceAwareLeafEvaluator {
+ public:
+  explicit VarianceAwareLeafEvaluator(F evaluator)
+      : evaluator_(std::move(evaluator)) {}
+
+  template <typename Node>
+    requires meta::leaf_node_evaluator<Node, F const&>
+  ResultPtr operator()(Node const& node) const {
+    return evaluator_(node);
+  }
+
+ private:
+  F evaluator_;
+};
+
+namespace meta {
+template <typename F>
+inline constexpr bool
+    variance_aware_leaf_evaluator<VarianceAwareLeafEvaluator<F>> = true;
+}  // namespace meta
+
+/// \param evaluator a leaf evaluator that reads the slot variances of the leaf
+///        tensors it is asked for; held by value
+/// \return \p evaluator , declared to be
+///         meta::variance_aware_leaf_evaluator
+template <typename F>
+VarianceAwareLeafEvaluator<std::remove_cvref_t<F>> variance_aware(
+    F&& evaluator) {
+  return VarianceAwareLeafEvaluator<std::remove_cvref_t<F>>(
+      std::forward<F>(evaluator));
+}
+
 namespace detail {
+/// \return \p evaluator behind the type-erased interface \tparam Erased ,
+/// e.g. a std::function, declared to be meta::variance_aware_leaf_evaluator
+/// if \tparam F is
+template <typename Erased, typename F>
+auto erase_leaf_evaluator(F const& evaluator) {
+  if constexpr (meta::variance_aware_leaf_evaluator<F>)
+    return variance_aware(Erased{evaluator});
+  else
+    return Erased{evaluator};
+}
+
+/// \throw Exception if \p leaf is a tensor with a specified slot variance;
+/// called for a leaf evaluator that is not
+/// meta::variance_aware_leaf_evaluator
+void reject_slot_variances(EvalExpr const& leaf);
+
 /// the definitions a system binarization inlines; see
 /// binarize(std::span<const ResultExpr>, const BinarizationOptions&)
 struct InlineContext;
@@ -783,14 +960,17 @@ struct InlinedSystem {
 /// Creates the evaluation trees of a system of equations, inlining each
 /// definition into its uses.
 ///
-/// A Tensor leaf whose label, bra/ket/aux ranks and per-slot index spaces
-/// and proto-index counts match the head of an equation, or match it with bra
-/// and ket swapped if the head is bra-ket symmetric (BraKetSymmetry::Symm), and
+/// A Tensor leaf whose label, bra/ket/aux ranks and per-slot index spaces,
+/// proto-index counts and variances match the head of an equation, or match
+/// it with bra and ket swapped if the head is bra-ket symmetric
+/// (BraKetSymmetry::Symm), and
 /// a Variable leaf whose label matches a scalar head, is replaced by that
 /// equation's tree, binarized as by binarize(ResultExpr const&) after renaming
 /// the head's indices to the leaf's and the other indices of its rhs to fresh
 /// ones. The subtree enters the consumer as one factor; its root carries the
 /// (renamed) head. Definitions inline recursively and may appear in any order.
+/// A leaf that differs from every head with its label in the space or the
+/// variance of a slot is another block of the tensor and stays a leaf.
 /// @param system the equations; every head must be labelled
 /// @param opts the options of every equation; \c opts.node_batch_axes must
 ///        be empty: it annotates the nodes of a single term, so stamp the
@@ -826,8 +1006,26 @@ rational power_exponent(meta::eval_node auto const& node) {
 }
 
 ///
+/// \return The sign (+1 or -1) by which the value of the EvalOp::Power node
+///         @p node differs from the power of the expression its base is read
+///         as: expr() of a leaf, which lacks the leaf's sign (see
+///         EvalExpr::leaf_phase), and the value as written of any other base.
+///
+std::int8_t power_phase(meta::eval_node auto const& node) {
+  SEQUANT_ASSERT(node->op_type() == EvalOp::Power);
+  auto const& base = node.left();
+  // the node carries the sign of its base to the exponent
+  return base.leaf() && base->leaf_phase() != 1 ? node->canon_phase()
+                                                : std::int8_t{1};
+}
+
+///
 /// Converts an `EvalExpr` to `ExprPtr`, passing the expression of every
 /// terminal through @p leaf_map.
+///
+/// The result is the value of @p node as written: a leaf whose expression,
+/// its canonical spelling, differs from the leaf as written by a sign (see
+/// EvalExpr::leaf_phase) contributes that sign.
 ///
 /// An inlined equation below @p node (see EvalExpr::is_equation_boundary) is a
 /// terminal: it contributes its head, not its rhs; @p node itself, boundary or
@@ -843,7 +1041,13 @@ ExprPtr to_expr(meta::eval_node auto const& node, LeafMap&& leaf_map) {
   auto const op = node->op_type();
   auto const& evxpr = *node;
 
-  if (node.leaf()) return leaf_map(evxpr.expr());
+  // the expression of @c phase times @c e
+  auto const signed_expr = [](std::int8_t phase, ExprPtr e) -> ExprPtr {
+    return phase == 1 ? e : ex<Constant>(phase) * e;
+  };
+
+  if (node.leaf())
+    return signed_expr(evxpr.leaf_phase(), leaf_map(evxpr.expr()));
 
   // Adjoint is unary and stores the marker-bearing tensor directly in its
   // own ExprPtr; the bare-leaf left child and Constant(1) right child are
@@ -855,7 +1059,12 @@ ExprPtr to_expr(meta::eval_node auto const& node, LeafMap&& leaf_map) {
                                      : to_expr(c, leaf_map);
   };
 
-  if (op == EvalOp::Power) return pow(child(node.left()), power_exponent(node));
+  if (op == EvalOp::Power) {
+    auto const& base = node.left();
+    return signed_expr(power_phase(node),
+                       pow(base.leaf() ? leaf_map(base->expr()) : child(base),
+                           power_exponent(node)));
+  }
 
   // the broadcast is implied by the Sum under a head that holds the node
   if (op == EvalOp::Broadcast) return child(node.left());
@@ -863,17 +1072,22 @@ ExprPtr to_expr(meta::eval_node auto const& node, LeafMap&& leaf_map) {
   if (op == EvalOp::Product) {
     auto prod = Product{};
 
-    ExprPtr lexpr = child(node.left());
-    ExprPtr rexpr = child(node.right());
-
-    prod.append(1, lexpr, Product::Flatten::No);
-    prod.append(1, rexpr, Product::Flatten::No);
+    // the sign of a leaf goes into the scalar of the product
+    for (auto const* c : {&node.left(), &node.right()}) {
+      if (c->leaf())
+        prod.append((*c)->leaf_phase(), leaf_map((*c)->expr()),
+                    Product::Flatten::No);
+      else
+        prod.append(1, child(*c), Product::Flatten::No);
+    }
 
     SEQUANT_ASSERT(!prod.empty());
 
-    if (prod.size() == 1 && !prod.factor(0)->is<Tensor>()) {
-      return ex<Product>(Product{prod.scalar(), prod.factor(0)->begin(),
-                                 prod.factor(0)->end(), Product::Flatten::No});
+    if (prod.size() == 1 && prod.factor(0)->is<Product>()) {
+      // a product times a scalar: one product, of both scalars
+      auto const& inner = prod.factor(0)->as<Product>();
+      return ex<Product>(Product{prod.scalar() * inner.scalar(), inner.begin(),
+                                 inner.end(), Product::Flatten::No});
     } else {
       return ex<Product>(std::move(prod));
     }

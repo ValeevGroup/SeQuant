@@ -24,6 +24,8 @@
 #include <range/v3/algorithm/find.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -44,6 +46,16 @@ std::tuple<std::size_t, std::size_t> get_pos(const AST &ast,
 
   return {std::distance(begin, range.begin()),
           std::distance(range.begin(), range.end())};
+}
+
+/// @return @p x as an int64 if it is an integer within the range of int64
+inline std::optional<std::int64_t> exact_int64(double x) {
+  // casting a value outside [-2^63, 2^63) (or NaN) to int64 is undefined
+  constexpr double bound = 9223372036854775808.0;  // 2^63
+  if (!(x >= -bound && x < bound)) return std::nullopt;
+  const auto i = static_cast<std::int64_t>(x);
+  if (static_cast<double>(i) != x) return std::nullopt;
+  return i;
 }
 
 /// @return the basis that @p label, with the optional explicit @p instance,
@@ -166,6 +178,52 @@ make_indices(const io::serialization::v1::ast::IndexGroups &groups,
   return {std::move(braIndices), std::move(ketIndices), std::move(auxiliaries)};
 }
 
+/// @return the variances of the slots that hold the indices of @p groups ,
+/// as the variance marks of the indices give them
+/// @throw SerializationError if an index is marked in a list of more slots
+/// than a tensor can record the variances of
+template <typename PositionCache, typename Iterator>
+SlotVariances make_variances(
+    const io::serialization::v1::ast::IndexGroups &groups,
+    const PositionCache &position_cache, const Iterator &begin) {
+  using io::serialization::v1::ast::Index;
+  const auto to_list = [&](const std::vector<Index> &indices) {
+    SlotVarianceList list;
+    for (std::size_t slot = 0; slot != indices.size(); ++slot) {
+      if (indices[slot].variance == Index::unmarked) continue;
+      if (indices.size() > SlotVarianceList::max_size) {
+        auto [offset, length] =
+            get_pos(indices[slot].label, position_cache, begin);
+        throw SerializationError(
+            offset, length,
+            "The variance of a slot can be given only if the tensor has at "
+            "most " +
+                std::to_string(SlotVarianceList::max_size) +
+                " bra, ket or aux slots");
+      }
+      list.set(slot, indices[slot].variance == Index::contravariant
+                         ? SlotVariance::Contravariant
+                         : SlotVariance::Covariant);
+    }
+    return list;
+  };
+  return {.bra = to_list(groups.reverse_bra_ket ? groups.ket : groups.bra),
+          .ket = to_list(groups.reverse_bra_ket ? groups.bra : groups.ket),
+          .aux = to_list(groups.auxiliaries)};
+}
+
+/// @return the creators or annihilators (as @p action says) that hold
+/// @p indices , in order, with @p variances
+template <Statistics S, typename Indices>
+container::svector<Op<S>> make_ops(Indices &&indices, Action action,
+                                   const SlotVarianceList &variances) {
+  container::svector<Op<S>> ops;
+  std::size_t slot = 0;
+  for (auto &index : indices)
+    ops.emplace_back(std::move(index), action, variances[slot++]);
+  return ops;
+}
+
 template <typename Iterator>
 Symmetry to_perm_symmetry(char c, std::size_t offset, const Iterator &,
                           Symmetry default_symmetry) {
@@ -257,13 +315,22 @@ ColumnSymmetry to_column_symmetry(char c, std::size_t offset, const Iterator &,
 
 template <typename PositionCache, typename Iterator>
 Constant to_constant(const io::serialization::v1::ast::Number &number,
-                     const PositionCache &, const Iterator &) {
-  if (static_cast<std::int64_t>(number.numerator) == number.numerator &&
-      static_cast<std::int64_t>(number.denominator) == number.denominator) {
+                     const PositionCache &position_cache,
+                     const Iterator &begin) {
+  if (number.denominator == 0) {
+    auto [offset, length] = get_pos(number, position_cache, begin);
+    throw SerializationError(offset, length, "Division by zero");
+  }
+  // the grammar's floating-point parser also reads "inf" and "nan"
+  if (!std::isfinite(number.numerator / number.denominator)) {
+    auto [offset, length] = get_pos(number, position_cache, begin);
+    throw SerializationError(offset, length, "Number is not finite");
+  }
+  const auto numerator = exact_int64(number.numerator);
+  const auto denominator = exact_int64(number.denominator);
+  if (numerator && denominator) {
     // Integer fraction
-    return Constant(
-        ::sequant::rational(static_cast<std::int64_t>(number.numerator),
-                            static_cast<std::int64_t>(number.denominator)));
+    return Constant(::sequant::rational(*numerator, *denominator));
   } else {
     // Construct from floating point value
     return Constant(::sequant::rational(number.numerator / number.denominator));
@@ -349,11 +416,17 @@ struct Transformer {
                       (tensor.symmetry.value().column_symm ==
                            ast::SymmetrySpec::unspecified ||
                        tensor.symmetry.value().column_symm == 'S')));
+      const SlotVariances variances =
+          make_variances(tensor.indices, position_cache.get(), begin.get());
       Vacuum vac = fit == ranges::begin(FNOperator::labels())
                        ? Vacuum::Physical
                        : tilde_vacuum(Statistics::FermiDirac);
-      return ex<FNOperator>(cre(std::move(ketIndices)),
-                            ann(std::move(braIndices)), vac);
+      return ex<FNOperator>(
+          cre(make_ops<Statistics::FermiDirac>(std::move(ketIndices),
+                                               Action::Create, variances.ket)),
+          ann(make_ops<Statistics::FermiDirac>(
+              std::move(braIndices), Action::Annihilate, variances.bra)),
+          vac);
     }
     decltype(ranges::begin(BNOperator::labels())) bit;
     if ((bit = ranges::find(BNOperator::labels(), tensor.name)) !=
@@ -366,12 +439,21 @@ struct Transformer {
                       (tensor.symmetry.value().column_symm ==
                            ast::SymmetrySpec::unspecified ||
                        tensor.symmetry.value().column_symm == 'S')));
+      const SlotVariances variances =
+          make_variances(tensor.indices, position_cache.get(), begin.get());
       Vacuum vac = bit == ranges::begin(BNOperator::labels())
                        ? Vacuum::Physical
                        : tilde_vacuum(Statistics::BoseEinstein);
-      return ex<BNOperator>(cre(std::move(ketIndices)),
-                            ann(std::move(braIndices)), vac);
+      return ex<BNOperator>(
+          cre(make_ops<Statistics::BoseEinstein>(
+              std::move(ketIndices), Action::Create, variances.ket)),
+          ann(make_ops<Statistics::BoseEinstein>(
+              std::move(braIndices), Action::Annihilate, variances.bra)),
+          vac);
     }
+
+    const SlotVariances variances =
+        make_variances(tensor.indices, position_cache.get(), begin.get());
 
     // whether the input spelled a symmetry out, as opposed to inheriting it
     // from the Context/DeserializationOptions defaults. Only a *spelled-out*
@@ -453,21 +535,26 @@ struct Transformer {
                 syms.hermiticity = symm;
             },
             braket_symm);
+      syms.variance = variances;
       return ex<Tensor>(tensor.name, bra(std::move(braIndices)),
                         ket(std::move(ketIndices)), aux(std::move(auxiliaries)),
                         syms);
     }
 
-    // Dispatch to correct Tensor constructor (taking either BraKetSymmetry or
-    // Hermiticity)
-    return std::visit(
-        [&](auto symm) {
-          return ex<Tensor>(tensor.name, bra(std::move(braIndices)),
-                            ket(std::move(ketIndices)),
-                            aux(std::move(auxiliaries)), perm_symm, symm,
-                            column_symm);
+    TensorSymmetries syms{
+        .perm = perm_symm, .column = column_symm, .variance = variances};
+    std::visit(
+        [&syms](auto symm) {
+          if constexpr (std::is_same_v<decltype(symm), BraKetSymmetry>) {
+            syms.braket = symm;
+          } else {
+            syms.hermiticity = symm;
+          }
         },
         braket_symm);
+    return ex<Tensor>(tensor.name, bra(std::move(braIndices)),
+                      ket(std::move(ketIndices)), aux(std::move(auxiliaries)),
+                      syms);
   }
 
   ExprPtr operator()(
@@ -490,19 +577,21 @@ struct Transformer {
     ExprPtr base = boost::apply_visitor(*this, power.base);
 
     // exponent must be a rational, reject otherwise
-    if (static_cast<std::int64_t>(power.exponent.numerator) !=
-            power.exponent.numerator ||
-        static_cast<std::int64_t>(power.exponent.denominator) !=
-            power.exponent.denominator) {
+    const auto numerator = exact_int64(power.exponent.numerator);
+    const auto denominator = exact_int64(power.exponent.denominator);
+    if (!numerator || !denominator) {
       auto [offset, length] = get_pos(power, position_cache.get(), begin.get());
       throw SerializationError(
           offset, length,
           "Power exponent must be a rational number (integer numerator and "
           "denominator)");
     }
-    sequant::rational exponent(
-        static_cast<std::int64_t>(power.exponent.numerator),
-        static_cast<std::int64_t>(power.exponent.denominator));
+    if (*denominator == 0) {
+      auto [offset, length] = get_pos(power, position_cache.get(), begin.get());
+      throw SerializationError(offset, length,
+                               "Power exponent has a zero denominator");
+    }
+    sequant::rational exponent(*numerator, *denominator);
 
     if (power.conjugated && base->is<AbstractTensor>()) {
       auto [offset, length] = get_pos(power, position_cache.get(), begin.get());

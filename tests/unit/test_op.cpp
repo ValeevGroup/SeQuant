@@ -199,21 +199,32 @@ TEST_CASE("op", "[elements]") {
     CHECK(nopseq_empty == nopseq_empty_from_ops);
   }
 
-  SECTION("ordering ignores tags on equal indices") {
-    Index first(L"i_1"), second(L"i_1");
-    first.tag().assign(1);
-    second.tag().assign(2);
-    REQUIRE_FALSE(fcre(first) < fcre(second));
-    REQUIRE_FALSE(fcre(second) < fcre(first));
-  }
+  SECTION("variance") {
+    constexpr auto C = SlotVariance::Covariant;
+    constexpr auto X = SlotVariance::Contravariant;
+    const Index i1(L"i_1");
+    REQUIRE(fcre(i1).variance() == SlotVariance::Unspecified);
+    REQUIRE(fcre(i1, C).variance() == C);
+    REQUIRE(bann(i1, X).variance() == X);
 
-  SECTION("ordering with one tagged index") {
-    Index tagged(L"i_1"), untagged(L"i_1"), other(L"i_2");
-    tagged.tag().assign(1);
-    REQUIRE_FALSE(fcre(tagged) < fcre(untagged));
-    REQUIRE_FALSE(fcre(untagged) < fcre(tagged));
-    REQUIRE(fcre(tagged) < fcre(other));
-    REQUIRE_FALSE(fcre(other) < fcre(tagged));
+    // the variance is part of the operator's identity
+    REQUIRE(fcre(i1, C) == fcre(i1, C));
+    REQUIRE(fcre(i1, C) != fcre(i1, X));
+    REQUIRE(fcre(i1, C) != fcre(i1));
+    REQUIRE(hash_value(fcre(i1, C)) == hash_value(fcre(i1, C)));
+    REQUIRE(hash_value(fcre(i1, C)) != hash_value(fcre(i1, X)));
+    REQUIRE(hash_value(fcre(i1, C)) != hash_value(fcre(i1)));
+    // and the last key of the order
+    REQUIRE(fcre(i1) < fcre(i1, C));
+    REQUIRE(fcre(i1, C) < fcre(i1, X));
+    REQUIRE(!(fcre(i1, X) < fcre(i1, C)));
+    REQUIRE(fcre(i1, X) < fcre(Index(L"i_2"), C));
+    REQUIRE(fcre(i1, X) < fann(i1, C));
+
+    // the adjoint keeps it
+    auto op = fcre(i1, X);
+    op.adjoint();
+    REQUIRE(op == fann(i1, X));
   }
 
   SECTION("hermiticity") {
@@ -650,41 +661,12 @@ TEST_CASE("op", "[elements]") {
           L"{a_1^{{i_1}{i_2}}}{a_2^{{i_1}{i_2}}}}}}");
     }
 
-    SECTION("ketsub naive typesetting") {
+    SECTION("tensor typesetting") {
       Context ctx = get_default_context();
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::KetSuper);
-      ctx.set(BraKetTypesetting::KetSub);
-      auto resetter = set_scoped_default_context(ctx);
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::KetSub);
-
-      REQUIRE(to_latex(nop1) == L"{\\tilde{a}_{{i_1}{i_2}}^{{a_1}{a_2}}}");
-      REQUIRE(
-          to_latex(nop2) ==
-          L"{\\tilde{a}_{{i_1}{i_2}}^{{a_1^{{i_1}{i_2}}}{a_2^{{i_1}{i_2}}}}}");
-      REQUIRE(to_latex(nop3) ==
-              L"{\\tilde{a}_{{i_1}{i_2}}^{\\textvisiblespace\\,{a_2}}}");
-      REQUIRE(to_latex(nop4) ==
-              L"{\\tilde{a}_{\\textvisiblespace\\,{i_2}}^{{a_1}{a_2}}}");
-      REQUIRE(to_latex(nop5) == L"{\\tilde{a}_{{i_1}}}");
-      REQUIRE(to_latex(nop6) == L"{\\tilde{a}^{{a_1}}}");
-      REQUIRE(
-          to_latex(nopseq1) ==
-          L"{{\\tilde{a}_{{i_1}{i_2}}^{{a_1}{a_2}}}{\\tilde{a}_{{i_1}{i_2}}^{"
-          L"{a_1^{{i_1}{i_2}}}{a_2^{{i_1}{i_2}}}}}}");
-    }
-
-    SECTION("brasub tensor typesetting") {
-      Context ctx = get_default_context();
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::BraSub);
       REQUIRE(get_default_context().braket_slot_typesetting() ==
               BraKetSlotTypesetting::Naive);
       ctx.set(BraKetSlotTypesetting::TensorPackage);
       auto resetter = set_scoped_default_context(ctx);
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::BraSub);
       REQUIRE(get_default_context().braket_slot_typesetting() ==
               BraKetSlotTypesetting::TensorPackage);
 

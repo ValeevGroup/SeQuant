@@ -392,6 +392,37 @@ TEST_CASE("intermediate name recycling", "[optimize]") {
     CHECK(pool.lowest_available(L"I", variable).label == L"I");
   }
 
+  SECTION("slot variances") {
+    // a name freed by a tensor is not reused as that tensor by one whose
+    // slots have other variances: the two are different blocks
+    check({L"I1{˄a1;˄a2} = A{˄a1;i1} B{i1;˄a2}",
+           L"R1{a1;a2} = I1{˄a1;˄a3} F{˅a3;a2}",
+           L"I2{˅a1;˅a2} = C{˅a1;i1} D{i1;˅a2}",
+           L"R2{a1;a2} = I2{˅a1;˅a3} G{˄a3;a2}",
+           L"I3{˅a1;˅a2} = C{˅a1;i1} E{i1;˅a2}",
+           L"R3{a1;a2} = I3{˅a1;˅a3} G{˄a3;a2}"},
+          {L"I1{˄a1;˄a2} = A{˄a1;i1} B{i1;˄a2}",
+           L"R1{a1;a2} = I1{˄a1;˄a3} F{˅a3;a2}",
+           L"I1{˅a1;˅a2} = C{˅a1;i1} D{i1;˅a2}",
+           L"R2{a1;a2} = I1{˅a1;˅a3} G{˄a3;a2}",
+           L"I1{˅a1;˅a2} = C{˅a1;i1} E{i1;˅a2}",
+           L"R3{a1;a2} = I1{˅a1;˅a3} G{˄a3;a2}"},
+          {.is_recyclable = recyclable_prefixes({L"I"})}, 3, 2);
+
+    // slots are rearranged onto slots of the same variance
+    check({L"I1{;;˄a1,˅a2} = A{˄a1;i1} B{i1;˅a2}",
+           L"R1{a1;a2} = I1{;;˄a1,˅a3} F{˄a3;a2}",
+           L"I2{;;˅a1,˄a2} = C{˅a1;i1} D{i1;˄a2}",
+           L"R2{a1;a2} = I2{;;˅a1,˄a3} G{˅a3;a2}"},
+          {L"I1{;;˄a1,˅a2} = A{˄a1;i1} B{i1;˅a2}",
+           L"R1{a1;a2} = I1{;;˄a1,˅a3} F{˄a3;a2}",
+           L"I1{;;˄a2,˅a1} = C{˅a1;i1} D{i1;˄a2}",
+           L"R2{a1;a2} = I1{;;˄a3,˅a1} G{˅a3;a2}"},
+          {.is_recyclable = recyclable_prefixes({L"I"}),
+           .shape_compatibility = ShapeCompatibility::IndexMultiset},
+          2, 1);
+  }
+
   SECTION("extra compatibility") {
     const std::vector<std::wstring> inputs = {L"X1 = A B", L"R1 = X1 C",
                                               L"X2 = D E", L"R2 = X2 F"};

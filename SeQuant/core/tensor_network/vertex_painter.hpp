@@ -1,6 +1,7 @@
 #ifndef SEQUANT_TENSOR_NETWORK_VERTEX_PAINTER_H
 #define SEQUANT_TENSOR_NETWORK_VERTEX_PAINTER_H
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expressions/abstract_tensor.hpp>
 #include <SeQuant/core/index.hpp>
@@ -17,19 +18,31 @@ using ProtoBundle =
     std::decay_t<decltype(std::declval<const Index &>().proto_indices())>;
 
 struct BraGroup {
-  explicit BraGroup(std::size_t id) : id(id) {}
+  explicit BraGroup(std::size_t id,
+                    SlotVariance variance = SlotVariance::Unspecified)
+      : id(id), variance(variance) {}
 
   std::size_t id;
+  /// slots of different variance are not interchangeable
+  SlotVariance variance;
 };
 struct KetGroup {
-  explicit KetGroup(std::size_t id) : id(id) {}
+  explicit KetGroup(std::size_t id,
+                    SlotVariance variance = SlotVariance::Unspecified)
+      : id(id), variance(variance) {}
 
   std::size_t id;
+  /// slots of different variance are not interchangeable
+  SlotVariance variance;
 };
 struct AuxGroup {
-  explicit AuxGroup(std::size_t id) : id(id) {}
+  explicit AuxGroup(std::size_t id,
+                    SlotVariance variance = SlotVariance::Unspecified)
+      : id(id), variance(variance) {}
 
   std::size_t id;
+  /// slots of different variance are not interchangeable
+  SlotVariance variance;
 };
 /// column in a group of columns produces single braket slot
 struct ColumnGroup {
@@ -145,6 +158,9 @@ class VertexPainter {
 
   /// produces a (not necessaryly unique) Color from an input size_t-sized color
   Color to_color(std::size_t color) const;
+  /// @return the color of a slot vertex whose color without a variance is
+  /// made from @p color , for a slot of variance @p variance
+  Color slot_color(std::size_t color, SlotVariance variance) const;
 
   /// produces a (not necessaryly unique) Color from several input size_t-sized
   /// hash values

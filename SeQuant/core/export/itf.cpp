@@ -1,3 +1,4 @@
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/export/itf.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/space.hpp>
@@ -125,8 +126,8 @@ bool ItfContext::rewrite(Tensor &tensor) const {
     // SeQuant, so we have to use this hacky approach in order to make use of
     // it.
 
-    container::svector<Index> bra = tensor.bra();
-    container::svector<Index> ket = tensor.ket();
+    container::svector<Index> bra(tensor.bra().begin(), tensor.bra().end());
+    container::svector<Index> ket(tensor.ket().begin(), tensor.ket().end());
 
     for (std::size_t i = 0; i < 2; ++i) {
       if (needs_swap(bra.at(i).basis(), ket.at(i).basis())) {
@@ -194,10 +195,14 @@ bool ItfContext::rewrite(Tensor &tensor) const {
       }
     }
 
-    tensor =
-        Tensor(std::move(label), sequant::bra(std::move(bra)),
-               sequant::ket(std::move(ket)), tensor.aux(), tensor.symmetry(),
-               tensor.braket_symmetry(), tensor.column_symmetry());
+    const SlotVariances variances =
+        tensor.slot_variances_of(bra, ket, tensor.aux());
+    tensor = Tensor(std::move(label), sequant::bra(std::move(bra)),
+                    sequant::ket(std::move(ket)), tensor.aux(),
+                    TensorSymmetries{.perm = tensor.symmetry(),
+                                     .braket = tensor.braket_symmetry(),
+                                     .column = tensor.column_symmetry(),
+                                     .variance = variances});
 
     modified = true;
   }

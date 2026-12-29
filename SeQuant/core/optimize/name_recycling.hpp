@@ -1,6 +1,7 @@
 #ifndef SEQUANT_CORE_OPTIMIZE_NAME_RECYCLING_HPP
 #define SEQUANT_CORE_OPTIMIZE_NAME_RECYCLING_HPP
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
 #include <SeQuant/core/expr.hpp>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <cwctype>
 #include <functional>
 #include <map>
@@ -27,7 +29,7 @@ namespace sequant::opt {
 
 /// Determines under which conditions an intermediate may take over the name
 /// (and thereby the storage) of another intermediate
-enum class ShapeCompatibility {
+enum class ShapeCompatibility : std::uint8_t {
   /// The tensors must have the exact same block structure: the same number of
   /// bra, ket and aux slots, the same sequence of index bases (including
   /// proto-index bases) and the same symmetries
@@ -94,7 +96,8 @@ inline bool same_slot_groups(const Tensor &lhs, const Tensor &rhs) {
 /// @returns Whether @p lhs and @p rhs have the same block structure (ignoring
 /// their labels)
 inline bool same_block(const Tensor &lhs, const Tensor &rhs) {
-  if (!same_slot_groups(lhs, rhs) || !same_symmetries(lhs, rhs)) {
+  if (!same_slot_groups(lhs, rhs) || !same_symmetries(lhs, rhs) ||
+      lhs.slot_variances() != rhs.slot_variances()) {
     return false;
   }
 
@@ -104,8 +107,10 @@ inline bool same_block(const Tensor &lhs, const Tensor &rhs) {
   for (auto lit = lhs_slots.begin(), rit = rhs_slots.begin();
        lit != lhs_slots.end(); ++lit, ++rit) {
     SEQUANT_ASSERT(rit != rhs_slots.end());
-    if (lit->nonnull() != rit->nonnull() ||
-        (lit->nonnull() && !same_slot_type(*lit, *rit))) {
+    const Index &lidx = *lit;
+    const Index &ridx = *rit;
+    if (lidx.nonnull() != ridx.nonnull() ||
+        (lidx.nonnull() && !same_slot_type(lidx, ridx))) {
       return false;
     }
   }
@@ -143,6 +148,15 @@ inline std::optional<SlotMap> slot_map_onto(const Tensor &layout,
   container::svector<Index> candidate_slots(candidate.const_slots().begin(),
                                             candidate.const_slots().end());
 
+  auto variances_of = [](const Tensor &tensor) {
+    container::svector<SlotVariance> variances;
+    for (const IndexSlot slot : tensor.const_slots())
+      variances.push_back(slot.variance());
+    return variances;
+  };
+  const auto layout_variances = variances_of(layout);
+  const auto candidate_variances = variances_of(candidate);
+
   SlotMap slot_map(layout_slots.size());
   container::svector<bool> taken(candidate_slots.size(), false);
 
@@ -155,7 +169,8 @@ inline std::optional<SlotMap> slot_map_onto(const Tensor &layout,
     for (std::size_t k = group_begin; k < group_end; ++k) {
       bool found = false;
       for (std::size_t j = group_begin; j < group_end; ++j) {
-        if (!taken[j] && same_slot_type(layout_slots[k], candidate_slots[j])) {
+        if (!taken[j] && layout_variances[k] == candidate_variances[j] &&
+            same_slot_type(layout_slots[k], candidate_slots[j])) {
           taken[j] = true;
           slot_map[k] = j;
           found = true;
@@ -188,9 +203,30 @@ inline Tensor relabeled(const Tensor &tensor, std::wstring_view label,
                                   tensor.const_slots().end());
   SEQUANT_ASSERT(slot_map.size() == slots.size());
 
+  // the variance of a slot moves with its index
+  const SlotVariances source_variances = tensor.slot_variances();
+  auto source_variance = [&](std::size_t source) {
+    if (source < tensor.bra_rank()) return source_variances.bra[source];
+    source -= tensor.bra_rank();
+    return source < tensor.ket_rank()
+               ? source_variances.ket[source]
+               : source_variances.aux[source - tensor.ket_rank()];
+  };
+  SlotVariances variances;
   container::svector<Index> rearranged;
   rearranged.reserve(slots.size());
   for (std::size_t source : slot_map) {
+    if (const SlotVariance variance = source_variance(source);
+        variance != SlotVariance::Unspecified) {
+      const std::size_t slot = rearranged.size();
+      if (slot < tensor.bra_rank())
+        variances.bra.set(slot, variance);
+      else if (slot < tensor.bra_rank() + tensor.ket_rank())
+        variances.ket.set(slot - tensor.bra_rank(), variance);
+      else
+        variances.aux.set(slot - tensor.bra_rank() - tensor.ket_rank(),
+                          variance);
+    }
     rearranged.push_back(slots.at(source));
   }
 
@@ -204,7 +240,8 @@ inline Tensor relabeled(const Tensor &tensor, std::wstring_view label,
                 TensorSymmetries{.perm = tensor.symmetry(),
                                  .braket = tensor.braket_symmetry(),
                                  .hermiticity = tensor.hermiticity(),
-                                 .column = tensor.column_symmetry()});
+                                 .column = tensor.column_symmetry(),
+                                 .variance = variances});
 }
 
 /// @returns A copy of @p variable that is labeled @p label
@@ -425,10 +462,15 @@ class IntermediateNamePool {
   /// @param basename The basename to derive the label from via the pool's
   /// LabelGenerator
   /// @param candidate The Tensor or Variable the label is meant for
-  /// @returns A label that has not been reserved and that, together with the
-  /// block of @p candidate, has not been known to this pool before. The
-  /// respective object is marked as being in use.
-  std::wstring fresh_label(std::wstring_view basename, const Expr &candidate) {
+  /// @param acceptable Predicate invoked with @p candidate relabeled to the
+  /// label under consideration
+  /// @returns A label that has not been reserved, that, together with the
+  /// block of @p candidate, has not been known to this pool before and for
+  /// which @p acceptable (if provided) returns true. The respective object is
+  /// marked as being in use.
+  std::wstring fresh_label(
+      std::wstring_view basename, const Expr &candidate,
+      const std::function<bool(const Expr &)> &acceptable = {}) {
     ExprPtr object = candidate.clone();
 
     for (std::size_t counter = 1;; ++counter) {
@@ -438,7 +480,7 @@ class IntermediateNamePool {
       }
 
       set_label(*object, label);
-      if (objects_.contains(*object)) {
+      if (objects_.contains(*object) || (acceptable && !acceptable(*object))) {
         continue;
       }
 
@@ -607,6 +649,11 @@ struct NameRecyclingOptions {
   /// IRREPs or batching)
   std::function<bool(const TreeNode &previous, const TreeNode &current)>
       extra_compatible = {};
+  /// Additional requirement for a name (given as the tensor or variable it
+  /// would be assigned to) to be used for the value defined by the given tree
+  /// (e.g. to keep names unique across IRREPs of values in other groups)
+  std::function<bool(const TreeNode &definition, const Expr &named)>
+      name_acceptable = {};
   /// Ranges [begin, end) of tree positions that are executed repeatedly (e.g.
   /// inside a loop). A value that is used inside such a range but is defined
   /// outside of it, stays alive until the end of the range.
@@ -773,7 +820,15 @@ NameRecyclingResult recycle_intermediate_names(
   // Value currently (or most recently) holding a given name
   detail::ObjectMap holder(identity);
 
+  auto name_acceptable = [&](const Expr &named, const Value &value) {
+    return !opts.name_acceptable ||
+           opts.name_acceptable(tree_at(value.first_def), named);
+  };
+
   auto previous_def_compatible = [&](const Expr &freed, const Value &value) {
+    if (!name_acceptable(freed, value)) {
+      return false;
+    }
     if (!opts.extra_compatible) {
       return true;
     }
@@ -813,7 +868,12 @@ NameRecyclingResult recycle_intermediate_names(
         value.slot_map = std::move(recycled->slot_map);
       } else {
         value.renamed = ex<Tensor>(detail::relabeled(
-            original, pool.fresh_label(basename, original), SlotMap{}));
+            original,
+            pool.fresh_label(basename, original,
+                             [&](const Expr &named) {
+                               return name_acceptable(named, value);
+                             }),
+            SlotMap{}));
       }
     } else {
       const Variable &original = value.original->as<Variable>();
@@ -824,8 +884,11 @@ NameRecyclingResult recycle_intermediate_names(
       value.renamed = ex<Variable>(
           recycled.has_value()
               ? std::move(recycled.value())
-              : detail::relabeled(original,
-                                  pool.fresh_label(basename, original)));
+              : detail::relabeled(
+                    original, pool.fresh_label(
+                                  basename, original, [&](const Expr &named) {
+                                    return name_acceptable(named, value);
+                                  })));
     }
 
     holder.insert_or_assign(value.renamed, v);
