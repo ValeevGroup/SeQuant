@@ -173,17 +173,17 @@ class Values {
 };
 
 /// A summand of two operands
-struct Summand {
+struct TwoOperands {
   Scalar coefficient{1};
   std::array<ExprPtr, 2> operand;
 };
 
-std::optional<Summand> operands_of(const ExprPtr &summand) {
+std::optional<TwoOperands> operands_of(const ExprPtr &summand) {
   if (!summand->is<Product>()) return std::nullopt;
   const auto &product = summand->as<Product>();
   if (product.factors().size() != 2) return std::nullopt;
-  return Summand{.coefficient = product.scalar(),
-                 .operand = {product.factors()[0], product.factors()[1]}};
+  return TwoOperands{.coefficient = product.scalar(),
+                     .operand = {product.factors()[0], product.factors()[1]}};
 }
 
 /// @returns what @p a and @p b need to share to be renamed into each other:
@@ -197,7 +197,7 @@ std::wstring kind_of(const Index &idx) {
 }
 
 /// indices that may be exchanged with each other
-using Group = std::vector<Index>;
+using IndexGroup = std::vector<Index>;
 
 /// A summand with one of its operands on the left
 struct Orientation {
@@ -205,16 +205,16 @@ struct Orientation {
   ExprPtr left = {}, right = {};
   /// the external indices of the left operand only and of the right one only,
   /// by kind, see kind_of()
-  std::map<std::wstring, Group> left_outer = {}, right_outer = {};
+  std::map<std::wstring, IndexGroup> left_outer = {}, right_outer = {};
   /// the contracted indices, by kind and the slot they have on the left
-  std::map<std::pair<std::wstring, int>, Group> contracted = {};
+  std::map<std::pair<std::wstring, int>, IndexGroup> contracted = {};
   /// what has to agree for contractions to be added up
   std::wstring pattern = {};
 };
 
 /// @returns @p s with operand @p l on the left, nothing if that operand is not
 /// a product of tensors
-std::optional<Orientation> orientation_of(const Summand &s, std::size_t l,
+std::optional<Orientation> orientation_of(const TwoOperands &s, std::size_t l,
                                           const Externals &externals) {
   Tensors tensors;
   Scalar scalar = 1;
@@ -283,7 +283,7 @@ std::optional<Orientation> orientation_of(const Summand &s, std::size_t l,
 /// to
 struct Frame {
   /// in the order of the groups of the first contraction
-  std::vector<Group> contracted, left_outer, right_outer;
+  std::vector<IndexGroup> contracted, left_outer, right_outer;
   /// all indices that are not dummies of an operand
   Externals named;
 };
@@ -417,17 +417,17 @@ class Tables {
   static bool namings_of(const Orientation &o, const Class &c, Images images,
                          const Take &take) {
     // per group of indices: what they are, and in which order they are named
-    std::vector<Group> from;
+    std::vector<IndexGroup> from;
     for (const auto *side : {&o.left_outer, &o.right_outer})
       for (const auto &[_, group] : *side) from.push_back(group);
     for (const auto &[_, group] : o.contracted) from.push_back(group);
-    std::vector<const Group *> to;
+    std::vector<const IndexGroup *> to;
     for (const auto *side :
          {&c.frame.left_outer, &c.frame.right_outer, &c.frame.contracted})
-      for (const Group &group : *side) to.push_back(&group);
+      for (const IndexGroup &group : *side) to.push_back(&group);
     // dummies that have a name of the frame make way for it
     IndexSet taken;
-    for (const Group &group : c.frame.contracted)
+    for (const IndexGroup &group : c.frame.contracted)
       taken.insert(group.begin(), group.end());
     IndexSet own = indices_in(o.left);
     collect_indices(o.right, own);
@@ -441,7 +441,7 @@ class Tables {
       outside.insert(group.begin(), group.end());
     const auto aside = fusion::fresh_names(own, taken, outside);
     std::size_t namings = 1;
-    for (const Group &group : from)
+    for (const IndexGroup &group : from)
       for (std::size_t n = 2; n <= group.size() && namings <= max_namings; ++n)
         namings *= n;
     const std::size_t outer = o.left_outer.size() + o.right_outer.size();
@@ -514,7 +514,7 @@ class Tables {
       column.coefficient *= Scalar(chosen->sign);
   }
 
-  static bool next_naming(std::vector<Group> &from) {
+  static bool next_naming(std::vector<IndexGroup> &from) {
     for (auto &group : from)
       if (std::ranges::next_permutation(group).found) return true;
     return false;
@@ -962,7 +962,7 @@ struct Contraction {
 };
 
 /// The grouping being built, and the state of its random choices
-struct Choice {
+struct TableChoice {
   std::size_t variant;
   std::mt19937_64 rng;
 
@@ -992,7 +992,7 @@ bool may_form(const Contraction &contraction, const MayPair &may_pair) {
 /// leave the fewest entries, the sparsest u, the largest product, or any. Where
 /// no such product may be formed, a row is taken off on its own.
 std::vector<Contraction> peeled(const Class &c, std::vector<Vector> columns,
-                                const MayPair &may_pair, Choice &choice) {
+                                const MayPair &may_pair, TableChoice &choice) {
   std::vector<Contraction> result;
   for (;;) {
     std::map<std::size_t, Vector> rows;
@@ -1070,7 +1070,8 @@ std::vector<Contraction> peeled(const Class &c, std::vector<Vector> columns,
 /// with @p columns
 std::vector<Contraction> decomposed(const Class &c,
                                     const std::vector<Vector> &columns,
-                                    const MayPair &may_pair, Choice &choice) {
+                                    const MayPair &may_pair,
+                                    TableChoice &choice) {
   if (!choice.eliminates()) return peeled(c, columns, may_pair, choice);
   const std::vector<Vector> found = directions(c, columns);
   Echelon echelon;
@@ -1104,7 +1105,7 @@ std::vector<Contraction> decomposed(const Class &c,
 /// @returns false if there would not be fewer of them
 bool contract(const Class &c, const Externals &externals,
               const Surroundings &around, Images images, const Prices &prices,
-              Choice &choice, std::vector<ExprPtr> &result) {
+              TableChoice &choice, std::vector<ExprPtr> &result) {
   std::vector<Vector> columns(c.columns.size());
   for (std::size_t r = 0; r < c.entries.size(); ++r)
     for (const auto &[col, value] : c.entries[r])
@@ -1161,7 +1162,7 @@ bool contract(const Class &c, const Externals &externals,
 std::optional<std::vector<ExprPtr>> recombine_sum(
     const std::vector<ExprPtr> &sum, const Externals &externals,
     const Surroundings &around, const Prices &prices, Images images,
-    Choice &choice) {
+    TableChoice &choice) {
   if (sum.size() < 2) return std::nullopt;
   Tables tables(externals);
 
@@ -1170,7 +1171,7 @@ std::optional<std::vector<ExprPtr>> recombine_sum(
   std::vector<std::size_t> order(sum.size());
   std::iota(order.begin(), order.end(), 0);
   if (choice.random()) std::ranges::shuffle(order, choice.rng);
-  std::vector<std::pair<std::size_t, Summand>> open;
+  std::vector<std::pair<std::size_t, TwoOperands>> open;
   for (const std::size_t s : order) {
     const auto summand = operands_of(sum[s]);
     if (!summand) continue;
@@ -1299,7 +1300,8 @@ std::set<Occupancy> occupancies_of(const ExprPtr &expr, const Index &idx) {
 std::optional<ExprPtr> recombined(const ExprPtr &expr,
                                   const Externals &externals,
                                   const Prices &prices, Images images,
-                                  const Surroundings &around, Choice &choice) {
+                                  const Surroundings &around,
+                                  TableChoice &choice) {
   if (expr->is<Sum>()) {
     std::vector<ExprPtr> summands;
     bool changed = false;
@@ -1358,9 +1360,10 @@ std::optional<ExprPtr> recombined(const ExprPtr &expr,
                                   const Prices &prices, Images images,
                                   const Surroundings &around,
                                   const Grouping &grouping) {
-  Choice choice{.variant = grouping.variant,
-                .rng = std::mt19937_64(grouping.seed * 6364136223846793005ull +
-                                       grouping.variant)};
+  TableChoice choice{
+      .variant = grouping.variant,
+      .rng = std::mt19937_64(grouping.seed * 6364136223846793005ull +
+                             grouping.variant)};
   return recombined(expr, externals, prices, images, around, choice);
 }
 
