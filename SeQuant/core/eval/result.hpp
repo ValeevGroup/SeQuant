@@ -279,7 +279,9 @@ class Result {
   /// \brief prod() with \p delta the value of a Kronecker delta: a matrix
   ///        whose element (i, j), in the element coordinates of its two
   ///        modes, is 1 if i == j and 0 otherwise. The two modes may cover
-  ///        different element ranges.
+  ///        different element ranges. A delta of indices of disjoint spaces
+  ///        (sequant::disjoint()) is zero whatever the coordinates, and is
+  ///        given to prod() instead.
   ///
   /// The contraction of a tensor with a Kronecker delta over one mode renames
   /// the mode and moves the tensor's elements to the element range of the
