@@ -372,6 +372,13 @@ Randomness and determinism
 Annealing and the genetic algorithm draw from a ``std::mt19937_64`` that is seeded with ``seed`` or, if not set, with a random device; the seed is returned in the report.
 Ties are broken explicitly where the order of a container would otherwise matter (the order of block moves, equal genomes), so that equal inputs and seeds give equal results.
 
+``Restarts`` are a wrapper around all of this (``search_jointly`` in ``optimize/optimize.cpp``), hence work alike for
+every method and acceptance. Each run gets its own clone of the expressions, made before any run starts, as
+expressions fill caches when read. A further run differs from the first in the order of the summands of every sum,
+which decides ties and near ties, and in the seeds; both are drawn from a generator seeded with the seed of the restarts
+and the number of the run, so that neither depends on the number of runs or threads. The cheapest run by
+``cost_global`` is taken, the first of those with equal cost.
+
 Termination
 -----------
 

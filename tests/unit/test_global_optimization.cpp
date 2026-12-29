@@ -34,6 +34,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -2428,6 +2429,76 @@ TEST_CASE("global optimization recombines the contractions of a sum",
   rapid_simplify(difference);
   simplify(difference);
   CHECK(difference == ex<Constant>(0));
+}
+
+TEST_CASE("restarts of the global optimization", "[optimize][global]") {
+  using namespace sequant;
+  const std::vector<ResultExpr> results{deserialize<ResultExpr>(
+      L"R{i1;i2} = P{i1;a1} D{a1;i2} + P{i1;a1} E{a1;i2}"
+      L" + 2 P{i1;a1} F{a1;i2} + Q{i1;a1} D{a1;i2} + 2 Q{i1;a1} E{a1;i2}"
+      L" + 3 Q{i1;a1} F{a1;i2} + 2 C{i1;a1} D{a1;i2} + 3 C{i1;a1} E{a1;i2}"
+      L" + 5 C{i1;a1} F{a1;i2} + P{i1;a1} G{a1;a2} H{a2;i2}")};
+  const std::vector<std::pair<opt::GlobalMethod, opt::Acceptance>> searches{
+      {opt::CoordinateDescent{}, opt::StrictAcceptance{}},
+      {opt::CoordinateDescent{}, opt::Annealing{.seed = 1}},
+      {opt::ProgressiveFreeze{}, opt::StrictAcceptance{}},
+      {opt::Genetic{.generations = 3, .seed = 1}, opt::StrictAcceptance{}}};
+  for (const auto& [method, acceptance] : searches) {
+    OptimizeOptions opts = global_options();
+    opts.objective_function = ObjectiveFunction::DenseFLOPs;
+    opts.global->method = method;
+    opts.global->acceptance = acceptance;
+    opts.global->fuse = true;
+    opts.idx_to_extent = [](const Index& i) -> std::size_t {
+      return i.space().base_key() == L"i" ? 80 : 600;
+    };
+    const auto once = optimize_result(results, opts);
+    CHECK(once.global->restart_costs.empty());
+
+    std::vector<OptimizeResults> restarted;
+    for (const std::size_t threads : {1, 4}) {
+      std::set<std::size_t> reporting;
+      std::set<std::thread::id> used;
+      std::size_t n_done = 0;
+      opts.global->restarts = {.count = 3, .seed = 7, .threads = threads};
+      opts.global->progress = {
+          .report =
+              [&](const opt::GlobalOptimizationProgress& p) {
+                reporting.insert(p.run);
+                used.insert(std::this_thread::get_id());
+                if (p.stage == opt::GlobalOptimizationProgress::Stage::Done)
+                  ++n_done;
+              },
+          .interval = 0};
+      restarted.push_back(optimize_result(results, opts));
+      CHECK(reporting == std::set<std::size_t>{0, 1, 2, 3});
+      CHECK(n_done == 1);
+      CHECK(used.size() <= threads);
+
+      // what the callback throws comes out as it is
+      struct Cancel {};
+      opts.global->progress.report =
+          [](const opt::GlobalOptimizationProgress&) { throw Cancel{}; };
+      CHECK_THROWS_AS(optimize_result(results, opts), Cancel);
+    }
+    const auto& report = *restarted.front().global;
+    REQUIRE(report.restart_costs.size() == 4);
+    CHECK(report.restart_costs.front() == once.global->cost_global);
+    CHECK(report.cost_global == report.restart_costs[report.best_restart]);
+    CHECK(report.cost_global ==
+          *std::ranges::min_element(report.restart_costs));
+    CHECK(report.seed == once.global->seed);
+    CHECK(restarted.back().global->restart_costs == report.restart_costs);
+    CHECK(serialize(restarted.back().results.front().expression()) ==
+          serialize(restarted.front().results.front().expression()));
+    ExprPtr difference =
+        restarted.front().results.front().expression()->clone() -
+        results.front().expression()->clone();
+    expand(difference);
+    rapid_simplify(difference);
+    simplify(difference);
+    CHECK(difference == ex<Constant>(0));
+  }
 }
 
 TEST_CASE("how a bra-ket symmetric tensor is written does not matter",

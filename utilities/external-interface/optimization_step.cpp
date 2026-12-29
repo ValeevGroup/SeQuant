@@ -437,6 +437,18 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a boolean");
       }
       settings.factorize_start = value.get<bool>();
+    } else if (key == "restarts" || key == "restart_seed" ||
+               key == "restart_threads") {
+      if (!value.is_number_unsigned()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a non-negative integer");
+      }
+      if (key == "restarts")
+        settings.restarts.count = value.get<std::size_t>();
+      else if (key == "restart_seed")
+        settings.restarts.seed = value.get<std::uint64_t>();
+      else
+        settings.restarts.threads = value.get<std::size_t>();
     } else if (key == "table_moves") {
       if (!value.is_boolean()) {
         throw Exception("Value for option '" + key + "' for " + name +
@@ -1050,6 +1062,7 @@ void OptimizationStep::apply_global(
   OptimizeOptions options = options_;
   options.global = opt::GlobalOptimizationOptions{
       .method = settings.method,
+      .restarts = settings.restarts,
       .acceptance = settings.acceptance,
       .share_subexpressions = settings.share_subexpressions,
       .fuse = settings.fuse,
@@ -1066,12 +1079,16 @@ void OptimizationStep::apply_global(
         if (settings.progress) {
           options.global->progress = {
               .report =
-                  [this, step_id,
-                   pool](const opt::GlobalOptimizationProgress &p) {
-                    std::cerr
-                        << "[" << kind() << " " << step_id << " global] pool "
-                        << pool << " at " << static_cast<long>(p.seconds)
-                        << " s: " << opt::to_string(p.stage) << " " << p.done;
+                  [this, step_id, pool,
+                   settings_restarts = settings.restarts.count](
+                      const opt::GlobalOptimizationProgress &p) {
+                    std::cerr << "[" << kind() << " " << step_id
+                              << " global] pool " << pool << " at "
+                              << static_cast<long>(p.seconds) << " s";
+                    if (settings_restarts > 0)
+                      std::cerr << " (run " << p.run << ")";
+                    std::cerr << ": " << opt::to_string(p.stage) << " "
+                              << p.done;
                     if (p.total > 0) std::cerr << "/" << p.total;
                     if (p.round > 0) std::cerr << ", round " << p.round;
                     if (p.cost) std::cerr << ", best cost " << *p.cost;
@@ -1082,6 +1099,13 @@ void OptimizationStep::apply_global(
         OptimizeResults optimized = optimize_result(std::move(exprs), options);
         const opt::GlobalOptimizationReport &report = optimized.global.value();
         if (settings.report) {
+          if (!report.restart_costs.empty()) {
+            std::cerr << "[" << kind() << " " << step_id << " global] pool "
+                      << pool << ": cost by run";
+            for (const auto &cost : report.restart_costs)
+              std::cerr << " " << cost;
+            std::cerr << ", run " << report.best_restart << " taken\n";
+          }
           std::cerr
               << "[" << kind() << " " << step_id << " global] pool " << pool
               << ": " << report.n_refactored << "/" << report.n_terms

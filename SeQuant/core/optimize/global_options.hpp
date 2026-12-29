@@ -312,6 +312,9 @@ struct GlobalOptimizationProgress {
   std::optional<sequant::intmax_t> cost;
   /// Since the start of the run
   double seconds = 0;
+  /// The run that reports, from 0, see Restarts. With restarts, the cost above
+  /// is the lowest that any run has reported
+  std::size_t run = 0;
 };
 
 std::string_view to_string(GlobalOptimizationProgress::Stage stage);
@@ -331,6 +334,26 @@ struct ProgressMonitoring {
   double interval = 60;
 };
 
+/// \brief Further searches from other starting points, of which the cheapest
+/// result is taken
+///
+/// The first run searches the input as it is. Every further one searches it
+/// with the summands of every sum in a random order, which makes it break ties
+/// and hence go another way, and seeds the annealing and Genetic anew. The runs
+/// are independent of each other, hence done in parallel.
+struct Restarts {
+  SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Number of runs besides the first
+  std::size_t count = 0;
+  /// Seed of the orders and of the seeds of the further runs. The same seed,
+  /// with that of the method or acceptance (see
+  /// GlobalOptimizationReport::seed), reproduces the result
+  std::uint64_t seed = 0;
+  /// Number of runs at a time, each of which needs the memory of a whole
+  /// optimization; 0: sequant::num_threads(). The result does not depend on it
+  std::size_t threads = 0;
+};
+
 /// \brief Options of the joint optimization of several expressions.
 ///
 /// Set OptimizeOptions::global to jointly optimize the factorization of the
@@ -348,6 +371,10 @@ struct ProgressMonitoring {
 struct GlobalOptimizationOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
   GlobalMethod method = CoordinateDescent{};
+  /// Searches from further starting points. OptimizeOptions::idx_to_extent,
+  /// rewrite_sum and the volatility predicate are then called from several
+  /// threads at a time
+  Restarts restarts = {};
   /// Which moves are kept: re-factorizations of terms, block moves and
   /// alternative moves. The evolution of Genetic has its own selection; this
   /// applies to the optimizers that provide its initial states and to its
@@ -414,6 +441,12 @@ struct GlobalOptimizationReport {
   /// Seed of the random number generator (0 if none was used): that of the
   /// genetic method, else that of the annealing
   std::uint64_t seed = 0;
+  /// With Restarts, the cost_global of every run of the search, and the one
+  /// that the rest of this report is of (but for seed, which is that of the
+  /// first run). With from_factorize, cost_global can be lower than any of
+  /// them: that of factorize()'s own output
+  std::vector<sequant::intmax_t> restart_costs = {};
+  std::size_t best_restart = 0;
   /// Total number of summands considered
   std::size_t n_terms = 0;
   /// Summands that were (re-)factorized (products of >= 3 factors)

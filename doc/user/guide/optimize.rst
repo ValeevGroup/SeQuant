@@ -116,6 +116,23 @@ optimized once, and never gets worse within a run. With ``factorize_start`` ther
 the one that reported the lower cost, as the outputs are compared as exported. The calls come from the optimizing thread between two steps of the search, hence a single long step delays the
 next one. Monitoring does not change the result.
 
+Restarts
+~~~~~~~~
+
+The search goes one way from the input, and which way that is depends on accidents such as the order of the summands.
+``GlobalOptimizationOptions::restarts`` (:class:`sequant::opt::Restarts`) has it done again from other starting points,
+with every mode and acceptance: ``count`` further runs, each with the summands of every sum in a random order and with
+its own seed for ``Annealing`` and ``Genetic``. The cheapest of all results, by what the search charges, is returned. The first
+run is the one without restarts, hence restarts never make that cost worse. ``GlobalOptimizationReport::restart_costs`` tells what the runs
+arrived at, which also shows how much the result of a single run is to be trusted.
+
+The runs are independent and done in parallel, ``threads`` at a time (by default ``sequant::num_threads()``). Each needs
+as much memory as a single optimization, so limit ``threads`` on large input. The result does not depend on it: the
+``seed`` of the restarts, together with the seed in the report, reproduces the result. With ``progress``, the calls come
+from all runs, one at a time, and tell which run they are of (``GlobalOptimizationProgress::run``); the cost is the
+lowest of all runs, and ``Done`` is reported once, when all have finished. If a run throws, the runs not yet started
+are skipped and the exception is rethrown once the others are through. ``idx_to_extent``, ``rewrite_sum`` and the volatility predicate must be safe to call concurrently.
+
 Modes
 ~~~~~
 

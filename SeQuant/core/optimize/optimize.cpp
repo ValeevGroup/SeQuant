@@ -31,12 +31,16 @@
 #include <range/v3/view/iota.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -567,6 +571,130 @@ ExprPtr pop_overall_symmetrizer(ExprPtr& expr) {
   return pop_symmetrizer(expr).value();
 }
 
+/// Puts the summands of every sum in \p expr into a random order
+void shuffle_summands(ExprPtr& expr, std::mt19937_64& rng) {
+  if (expr->is<Sum>()) {
+    std::vector<ExprPtr> summands(expr->as<Sum>().summands().begin(),
+                                  expr->as<Sum>().summands().end());
+    for (ExprPtr& summand : summands) shuffle_summands(summand, rng);
+    // std::shuffle differs between standard libraries
+    for (std::size_t i = summands.size(); i > 1; --i)
+      std::swap(summands[i - 1], summands[rng() % i]);
+    expr = ex<Sum>(summands.begin(), summands.end());
+  } else if (expr->is<Product>()) {
+    const auto& product = expr->as<Product>();
+    std::vector<ExprPtr> factors(product.factors().begin(),
+                                 product.factors().end());
+    for (ExprPtr& factor : factors) shuffle_summands(factor, rng);
+    expr = ex<Product>(product.scalar(), factors.begin(), factors.end(),
+                       Product::Flatten::No);
+  }
+}
+
+/// The joint optimization of \p roots, with the restarts that \p opts ask for
+opt::GlobalOptimizationReport search_jointly(
+    std::vector<ExprPtr>& roots, OptimizeOptions const& opts,
+    std::vector<IndexSet> const& externals,
+    std::vector<ExprPtr> const& symmetrizers) {
+  const opt::Restarts restarts = opts.global->restarts;
+  if (restarts.count == 0)
+    return opt::detail::global::optimize_jointly(roots, opts, externals,
+                                                 symmetrizers);
+
+  struct Run {
+    std::vector<ExprPtr> roots, symmetrizers;
+    OptimizeOptions opts;
+    opt::GlobalOptimizationReport report;
+  };
+  std::mutex progress_mutex;
+  std::optional<sequant::intmax_t> best_cost;
+  std::size_t finished = 0;
+  const auto start = std::chrono::steady_clock::now();
+  // everything that runs share is copied here, before they start: expressions
+  // fill their caches when read
+  std::vector<Run> runs(restarts.count + 1);
+  for (std::size_t k = 0; k < runs.size(); ++k) {
+    Run& run = runs[k];
+    run.opts = opts;
+    for (const ExprPtr& root : roots) run.roots.push_back(root->clone());
+    for (const ExprPtr& s : symmetrizers)
+      run.symmetrizers.push_back(s ? s->clone() : nullptr);
+    if (k > 0) {
+      std::seed_seq sequence{restarts.seed, restarts.seed >> 32,
+                             std::uint64_t{k}};
+      std::mt19937_64 rng(sequence);
+      for (ExprPtr& root : run.roots) shuffle_summands(root, rng);
+      const std::uint64_t seed = rng();
+      if (auto* genetic = std::get_if<opt::Genetic>(&run.opts.global->method))
+        genetic->seed = seed;
+      if (auto* annealing =
+              std::get_if<opt::Annealing>(&run.opts.global->acceptance))
+        annealing->seed = seed;
+    }
+    if (const auto& report = opts.global->progress.report)
+      run.opts.global->progress.report =
+          [&progress_mutex, &best_cost, &finished, &report, &runs, start,
+           k](const opt::GlobalOptimizationProgress& progress) {
+            std::scoped_lock lock(progress_mutex);
+            // done is the whole optimization, hence the last run to finish
+            if (progress.stage ==
+                    opt::GlobalOptimizationProgress::Stage::Done &&
+                ++finished < runs.size())
+              return;
+            opt::GlobalOptimizationProgress of_run = progress;
+            of_run.run = k;
+            of_run.seconds = std::chrono::duration<double>(
+                                 std::chrono::steady_clock::now() - start)
+                                 .count();
+            if (of_run.cost && (!best_cost || *of_run.cost < *best_cost))
+              best_cost = of_run.cost;
+            of_run.cost = best_cost;
+            report(of_run);
+          };
+  }
+
+  // a failure stops the runs that have not started
+  std::atomic<std::size_t> next{0};
+  std::atomic<bool> failed{false};
+  std::vector<std::exception_ptr> errors(runs.size());
+  const std::size_t threads = std::min(
+      runs.size(), restarts.threads > 0
+                       ? restarts.threads
+                       : static_cast<std::size_t>(sequant::num_threads()));
+  // threads of their own, as sequant::for_each is serial without a parallel
+  // standard library
+  sequant::parallel_do(
+      [&](int) {
+        for (std::size_t k = next++; k < runs.size() && !failed; k = next++) {
+          Run& run = runs[k];
+          try {
+            run.report = opt::detail::global::optimize_jointly(
+                run.roots, run.opts, externals, run.symmetrizers);
+          } catch (...) {
+            errors[k] = std::current_exception();
+            failed = true;
+          }
+        }
+      },
+      static_cast<int>(threads));
+  for (const std::exception_ptr& error : errors)
+    if (error) std::rethrow_exception(error);
+
+  // the first of the cheapest, whichever finished first
+  std::size_t best = 0;
+  std::vector<sequant::intmax_t> costs;
+  for (std::size_t k = 0; k < runs.size(); ++k) {
+    costs.push_back(runs[k].report.cost_global);
+    if (costs[k] < costs[best]) best = k;
+  }
+  roots = std::move(runs[best].roots);
+  opt::GlobalOptimizationReport report = std::move(runs[best].report);
+  report.seed = runs.front().report.seed;
+  report.restart_costs = std::move(costs);
+  report.best_restart = best;
+  return report;
+}
+
 /// Replaces every one of \p roots by its optimized version, all of them
 /// optimized jointly (opts.global must be set). \p externals are those of the
 /// \p roots.
@@ -590,8 +718,7 @@ opt::GlobalOptimizationReport optimize_jointly(
       root = root->as<Product>().factor(0);
     }
   }
-  auto report = opt::detail::global::optimize_jointly(roots, opts, externals,
-                                                      symmetrizers);
+  auto report = search_jointly(roots, opts, externals, symmetrizers);
   if (opts.reorder == ReorderSum::Reorder)
     for (std::size_t i = 0; i < roots.size(); ++i)
       if (roots[i]->is<Sum>())

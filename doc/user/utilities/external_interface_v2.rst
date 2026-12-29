@@ -933,6 +933,18 @@ labels given in :code:`index_spaces`:
      - Print what the search is doing and the cost of the best candidate so far to standard error, at most every this many seconds.
      - none
      - No
+   * - :code:`restarts`
+     - Number of further searches from other starting points (other summand orders and seeds); the cheapest result is taken.
+     - :code:`0`
+     - No
+   * - :code:`restart_seed`
+     - Seed of the orders and seeds of the restarts.
+     - :code:`0`
+     - No
+   * - :code:`restart_threads`
+     - Number of runs at a time, each of which needs the memory of a whole optimization; 0 takes the number of threads.
+     - :code:`0`
+     - No
    * - :code:`factorize_start`
      - With :code:`fuse_terms`, optimize a second time starting from what factorization of the results makes of them and keep the cheapest of both outputs and the factorization.
        Takes much longer and more memory on large expressions.
