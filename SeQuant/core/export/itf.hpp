@@ -443,7 +443,9 @@ class ItfGenerator : public Generator<Context> {
 
     if (named_by_label(tensor, usage, ctx)) {
       throw Exception("ITF can't tell apart two inputs or results named '" +
-                      name + "'");
+                      name +
+                      "'. Give the index spaces that their blocks differ in "
+                      "distinct tags");
     }
 
     std::size_t n = 2;
