@@ -8,6 +8,7 @@
 
 #include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
+#include <SeQuant/core/context.hpp>
 #include <SeQuant/core/density.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/hash.hpp>
@@ -2166,4 +2167,136 @@ TEST_CASE("spintrace-named-basis", "[spin][basis]") {
                       Catch::Matchers::ContainsSubstring("a↓"));
     CHECK_THROWS_AS(spintrace(term(m1_half)), Exception);
   }
+}
+
+TEST_CASE("expand_A_op: the terms of a sum share the antisymmetrizer",
+          "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  const std::wstring text =
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S g{i_3,i_4;i_1,i_2}:A-C-S "
+      L"t{a_1,a_2;i_3,i_4}:A-N-S + "
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S g{i_3,a_1;a_3,i_1}:A-C-S "
+      L"t{a_2,a_3;i_2,i_3}:A-N-S";
+  auto reference = expand_A_op(deserialize(text));
+  simplify(reference);
+
+  // unless they are named, the indices of the antisymmetrizer are summed
+  // ones to the canonicalizer, which may rename them in each term on its own.
+  // Whether it does depends on the method: for these terms Topological does
+  // and Complete does not, so the method is set here
+  const auto topological = CanonicalizeOptions::default_options().copy_and_set(
+      CanonicalizationMethod::Topological);
+  {
+    auto ctx = get_default_context();
+    ctx.set(topological);
+    const auto scope = set_scoped_default_context(ctx);
+    auto renamed = deserialize(text);
+    simplify(renamed);
+    REQUIRE_THROWS_WITH(
+        expand_A_op(renamed),
+        Catch::Matchers::ContainsSubstring("different antisymmetrizers"));
+  }
+  {
+    const auto A = deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S");
+    container::set<Index> named;
+    for (const auto& index : A->as<Tensor>().const_indices())
+      named.insert(index);
+    auto ctx = get_default_context();
+    ctx.set(topological.copy_and_set(named));
+    const auto scope = set_scoped_default_context(ctx);
+    auto kept = deserialize(text);
+    simplify(kept);
+    auto expanded = expand_A_op(kept);
+    simplify(expanded);
+    auto difference = expanded - reference;
+    simplify(difference);
+    REQUIRE(difference->is_zero());
+  }
+  // the same indices in another order are another antisymmetrizer
+  REQUIRE_THROWS_AS(
+      expand_A_op(deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S G{a_1,a_2;i_1,i_2} + "
+                              L"Â{i_2,i_1;a_1,a_2}:A-N-S F{a_1,a_2;i_1,i_2}")),
+      Exception);
+  // terms without one are left alone
+  REQUIRE_NOTHROW(
+      expand_A_op(deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S G{a_1,a_2;i_1,i_2} + "
+                              L"F{a_1,a_2;i_1,i_2}")));
+}
+
+TEST_CASE("spintrace: the terms of a sum share the antisymmetrizer", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  using Catch::Matchers::ContainsSubstring;
+  const auto mismatched = deserialize(
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S g{a_1,a_2;i_1,i_2}:A-C-S + "
+      L"Â{i_2,i_1;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S");
+  REQUIRE_THROWS_WITH(symmetrize_expr(mismatched),
+                      ContainsSubstring("different antisymmetrizers"));
+  REQUIRE_THROWS_WITH(open_shell_CC_spintrace(mismatched),
+                      ContainsSubstring("different antisymmetrizers"));
+  // the closed-shell tracers go through one of the two
+  const container::svector<container::svector<Index>> ext = {
+      {Index{L"i_1"}, Index{L"a_1"}}, {Index{L"i_2"}, Index{L"a_2"}}};
+  REQUIRE_THROWS_WITH(closed_shell_spintrace(mismatched, ext),
+                      ContainsSubstring("different antisymmetrizers"));
+  REQUIRE_THROWS_WITH(closed_shell_spintrace(mismatched, ext, true),
+                      ContainsSubstring("different antisymmetrizers"));
+
+  // closed_shell_CC_spintrace() traces a sum term by term with one method
+  // (V2), so it checks the sum itself
+  for (auto method :
+       {BiorthogonalizationMethod::V1, BiorthogonalizationMethod::V2}) {
+    REQUIRE_THROWS_WITH(
+        closed_shell_CC_spintrace(mismatched, {.method = method}),
+        ContainsSubstring("different antisymmetrizers"));
+  }
+
+  const auto matched = deserialize(
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S g{a_1,a_2;i_1,i_2}:A-C-S + "
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S");
+  REQUIRE_NOTHROW(symmetrize_expr(matched));
+  REQUIRE_NOTHROW(open_shell_CC_spintrace(matched));
+  REQUIRE_NOTHROW(closed_shell_spintrace(matched, ext));
+}
+
+TEST_CASE("expand_A_op: kinds of antisymmetrizers", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  using Catch::Matchers::ContainsSubstring;
+  const auto different = ContainsSubstring("different antisymmetrizers");
+
+  // a rank-1 antisymmetrizer is only removed, but it names the indices of the
+  // result all the same
+  REQUIRE_THROWS_WITH(expand_A_op(deserialize(L"Â{i_1;a_1}:A-N-S f{a_1;i_1} + "
+                                              L"Â{i_2;a_2}:A-N-S f{a_2;i_2}")),
+                      different);
+  REQUIRE_NOTHROW(
+      expand_A_op(deserialize(L"Â{i_1;a_1}:A-N-S f{a_1;i_1} + "
+                              L"Â{i_1;a_1}:A-N-S t{a_1;i_1}")));
+
+  // terms of different ranks
+  REQUIRE_THROWS_WITH(
+      expand_A_op(deserialize(L"Â{i_1;a_1}:A-N-S f{a_1;i_1} + "
+                              L"Â{i_1,i_2;a_1,a_2}:A-N-S G{a_1,a_2;i_1,i_2}")),
+      different);
+
+  // an antisymmetrizer that does not conserve the particle number
+  const std::wstring R = L"R{a_1;i_1,i_2}:N-N-N", L = L"L{a_1;i_1,i_2}:N-N-N";
+  REQUIRE_THROWS_WITH(expand_A_op(deserialize(L"Â{i_1,i_2;a_1}:A-N-S " + R +
+                                              L" + Â{i_2,i_1;a_1}:A-N-S " + L)),
+                      different);
+  const auto ip = expand_A_op(deserialize(L"Â{i_1,i_2;a_1}:A-N-S " + R +
+                                          L" + Â{i_1,i_2;a_1}:A-N-S " + L));
+  REQUIRE(ip->is<Sum>());
+  REQUIRE(ip->size() == 4);  // the 2 orders of i_1, i_2, of each term
+
+  // spintrace() expands the antisymmetrizer by expand_A_op(), after
+  // external_indices() has asserted the same of the sum, if asserts are on
+  if (assert_behavior() == AssertBehavior::Ignore)
+    REQUIRE_THROWS_WITH(
+        spintrace(
+            deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S g{a_1,a_2;i_1,i_2}:A-C-S + "
+                        L"Â{i_2,i_1;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S")),
+        different);
 }

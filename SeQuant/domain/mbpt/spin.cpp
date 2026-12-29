@@ -7,6 +7,7 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/index.hpp>
+#include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/math.hpp>
 #include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/reserved.hpp>
@@ -533,6 +534,43 @@ container::svector<container::map<Index, Index>> A_maps(const Tensor& A) {
   return result;
 }
 
+namespace {
+
+/// @return the antisymmetrizer among the factors of @p product, if any
+const Tensor* antisymmetrizer(const Product& product) {
+  for (auto&& factor : product.factors()) {
+    if (factor->is<Tensor>() &&
+        factor->as<Tensor>().label() == reserved::antisymm_label())
+      return &factor->as<Tensor>();
+  }
+  return nullptr;
+}
+
+/// The antisymmetrizer of a term says which index is in which slot of the
+/// result, so a function that drops or rewrites it term by term needs it to
+/// be the same in all terms.
+/// @param caller the name of that function, for the message
+/// @throw Exception if two terms of @p sum have different antisymmetrizers
+void require_common_antisymmetrizer(const Sum& sum, const std::string& caller) {
+  const Tensor* A = nullptr;
+  for (auto&& summand : sum.summands()) {
+    if (!summand->is<Product>()) continue;
+    const Tensor* A_of_summand = antisymmetrizer(summand->as<Product>());
+    if (!A_of_summand) continue;
+    if (!A)
+      A = A_of_summand;
+    else if (*A != *A_of_summand)
+      throw Exception(
+          caller + ": the terms of the sum have different antisymmetrizers, " +
+          toUtf8(serialize(*A)) + " and " + toUtf8(serialize(*A_of_summand)) +
+          "; the terms must have one result. If they do, and "
+          "canonicalization renamed or reordered the indices of the "
+          "antisymmetrizer, give them as CanonicalizeOptions::named_indices");
+  }
+}
+
+}  // namespace
+
 ExprPtr expand_A_op(const ProductPtr& product) {
   bool has_A_operator = false;
 
@@ -723,6 +761,7 @@ ExprPtr symmetrize_expr(const ExprPtr& expr) {
   if (expr->is<Product>())
     return symmetrize_expr(expr.as_shared_ptr<Product>());
   else if (expr->is<Sum>()) {
+    require_common_antisymmetrizer(expr->as<Sum>(), "symmetrize_expr");
     auto result = std::make_shared<Sum>();
     for (auto&& summand : *expr) {
       result->append(symmetrize_expr(summand));
@@ -741,6 +780,7 @@ ExprPtr expand_A_op(const ExprPtr& expr) {
   if (expr->is<Product>())
     return expand_A_op(expr.as_shared_ptr<Product>());
   else if (expr->is<Sum>()) {
+    require_common_antisymmetrizer(expr->as<Sum>(), "expand_A_op");
     auto result = std::make_shared<Sum>();
     for (auto&& summand : *expr) {
       result->append(expand_A_op(summand));
@@ -1087,6 +1127,9 @@ container::svector<ResultExpr> closed_shell_spintrace(const ResultExpr& expr,
 ExprPtr closed_shell_CC_spintrace_v1(ExprPtr const& expr,
                                      ClosedShellCCSpintraceOptions options) {
   SEQUANT_ASSERT(options.method == BiorthogonalizationMethod::V1);
+  if (expr->is<Sum>())
+    require_common_antisymmetrizer(expr->as<Sum>(),
+                                   "closed_shell_CC_spintrace");
   using ranges::views::transform;
 
   auto const ext_idxs = external_indices(expr);
@@ -1107,6 +1150,9 @@ ExprPtr closed_shell_CC_spintrace_v1(ExprPtr const& expr,
 ExprPtr closed_shell_CC_spintrace_v2(ExprPtr const& expr,
                                      ClosedShellCCSpintraceOptions options) {
   SEQUANT_ASSERT(options.method == BiorthogonalizationMethod::V2);
+  if (expr->is<Sum>())
+    require_common_antisymmetrizer(expr->as<Sum>(),
+                                   "closed_shell_CC_spintrace");
   using ranges::views::transform;
   auto const ext_idxs = external_indices(expr);
   ExprPtr st_expr;
@@ -1589,6 +1635,8 @@ std::vector<ExprPtr> open_shell_spintrace(
 
 std::vector<ExprPtr> open_shell_CC_spintrace(const ExprPtr& expr) {
   SEQUANT_ASSERT(expr->is<Sum>() || expr->is<Product>());
+  if (expr->is<Sum>())
+    require_common_antisymmetrizer(expr->as<Sum>(), "open_shell_CC_spintrace");
   // Pop the antisymmetrizer A off a copy of the leading term to detect and
   // retrieve it. Energy-like expressions (e.g. CC energy) have none.
   // The input is assumed homogeneous: either every term carries a leading

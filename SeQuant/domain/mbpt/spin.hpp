@@ -197,11 +197,23 @@ ExprPtr symmetrize_expr(const ProductPtr& product);
 /// @brief Expand an expression containing the antisymmetrization (A) tensor
 /// @param expr any ExprPtr
 /// @return an ExprPtr containing sum of expanded terms if A is present
+/// @throw Exception if @p expr is a sum with two terms whose antisymmetrizers
+/// differ (see expand_A_op(const ExprPtr&))
 ExprPtr symmetrize_expr(const ExprPtr& expr);
 
 /// @brief Expand an expression containing the antisymmetrization (A) tensor
+///
+/// The antisymmetrizer of a term holds the indices of the result, each in its
+/// slot, and the expansion drops it: the expanded terms can be told apart by
+/// the names of these indices only. The terms of a sum must therefore have
+/// the same antisymmetrizer, with the same indices in the same slots.
+/// Canonicalization is sure to keep it only if its indices are named (see
+/// CanonicalizeOptions::named_indices); otherwise they count as summed, and
+/// may be renamed and reordered term by term.
 /// @param expr any ExprPtr
 /// @return an ExprPtr containing sum of expanded terms if A is present
+/// @throw Exception if @p expr is a sum with two terms whose antisymmetrizers
+/// differ
 ExprPtr expand_A_op(const ExprPtr& expr);
 
 /// @brief Generates a vector of replacement maps for particle permutation
@@ -384,6 +396,8 @@ std::vector<ExprPtr> open_shell_spintrace(
 /// collapse to a single expression which sums over all spin combinations
 /// @param expr the input expression
 /// @return vector of spin-traced expressions for each spincase
+/// @throw Exception if @p expr is a sum with two terms whose antisymmetrizers
+/// differ (see expand_A_op(const ExprPtr&))
 /// @warning when an "antisymmetrizer" tensor A is present it is assumed to be at the
 /// front of each tensor network, hence must use "complete" canonicalization to produce
 /// the input expression.
