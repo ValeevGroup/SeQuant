@@ -160,9 +160,8 @@ inline int num_threads() { return detail::nthreads_accessor(); }
 /// @throw the exception thrown by an instance, once all have finished;
 /// ParallelExceptions if several throw
 template <typename Lambda>
-void parallel_do(Lambda&& lambda) {
+void parallel_do(Lambda&& lambda, int nthreads) {
   std::vector<std::thread> threads;
-  const auto nthreads = num_threads();
   const auto overlays = detail::implicit_context_overlays();
   detail::ParallelExceptionCollector exceptions;
   for (int thread_id = 0; thread_id != nthreads; ++thread_id) {
@@ -178,6 +177,12 @@ void parallel_do(Lambda&& lambda) {
   for (int thread_id = 0; thread_id < nthreads - 1; ++thread_id)
     threads[thread_id].join();
   exceptions.rethrow();
+}
+
+/// parallel_do() with num_threads() threads
+template <typename Lambda>
+void parallel_do(Lambda&& lambda) {
+  parallel_do(std::forward<Lambda>(lambda), num_threads());
 }
 
 /// Parallel version of std::for_each , using either parallel C++ algorithms
