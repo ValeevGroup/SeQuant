@@ -1075,6 +1075,47 @@ TEST_CASE("canonicalize_named_index_absent", "[algorithms]") {
   REQUIRE(canonicalized(with_absent) == expected);
 }
 
+// an index that occurs only as a protoindex is never relabeled, so no
+// anonymous index may be relabeled to it, whether or not it is named
+TEST_CASE("canonicalize_pure_protoindex_label", "[algorithms]") {
+  using namespace sequant;
+  // i_1 is a protoindex of the named a_1<i_1> and a_2<i_1>, i_2 of the
+  // anonymous a_3<i_2>; i_7 is anonymous and first in line for the label i_1
+  const auto input = L"f{a_1<i_1>;a_3<i_2>} t{a_3<i_2>;i_7} g{i_7;a_2<i_1>}";
+  auto slot_indices = [](const ExprPtr& e) {
+    container::set<Index> result;
+    for (const auto& factor : e->as<Product>()) {
+      const auto& t = factor->as<Tensor>();
+      result.insert(t.const_indices().begin(), t.const_indices().end());
+    }
+    return result;
+  };
+  const auto f = deserialize(input)->as<Product>().factor(0);
+  const Index a1 = f->as<Tensor>().bra().at(0);
+  const Index a3 = f->as<Tensor>().ket().at(0);
+  const Index a2 =
+      deserialize(input)->as<Product>().factor(2)->as<Tensor>().ket().at(0);
+  const Index i1 = a1.proto_indices().at(0);
+  const Index i2 = a3.proto_indices().at(0);
+  for (const auto method :
+       {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
+        CanonicalizationMethod::Lexicographic})
+    for (const auto& named :
+         {container::set<Index>{a1, a2}, container::set<Index>{a1, a2, i1},
+          container::set<Index>{a1, a2, i1, i2}}) {
+      auto scope = scoped_canonicalize_options(
+          {.method = method, .named_indices = named});
+      auto e = deserialize(input);
+      canonicalize(e);
+      REQUIRE(e->is<Product>());
+      const auto slots = slot_indices(e);
+      REQUIRE(slots.contains(a1));
+      REQUIRE(slots.contains(a2));
+      REQUIRE(!slots.contains(i1));
+      REQUIRE(!slots.contains(i2));
+    }
+}
+
 TEST_CASE("current_contexts_version", "[algorithms]") {
   using namespace sequant;
   const auto version = current_contexts_version();
