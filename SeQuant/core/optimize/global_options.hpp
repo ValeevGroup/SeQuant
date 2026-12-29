@@ -255,8 +255,8 @@ struct SumAlternative {
   /// Positions of the summands that are replaced; each of them must be a
   /// product
   std::vector<std::size_t> summands;
-  /// The product that replaces them. It may have sums as factors: their
-  /// summands are optimized like all other ones
+  /// The product that replaces them, or a sum of products. These may have
+  /// sums as factors: their summands are optimized like all other ones
   ExprPtr replacement;
 };
 
@@ -284,6 +284,8 @@ struct GlobalOptimizationProgress {
     Alternatives,
     /// taking factors out of one sum at a time
     FactorMoves,
+    /// replacing tables of contractions by fewer
+    TableMoves,
     /// taking a factor out of several sums at once
     JointFactorMoves,
     BlockMoves,
@@ -379,6 +381,13 @@ struct GlobalOptimizationOptions {
   /// only once the search has settled without them. If unset, all are tried
   /// right away. Annealing disregards it at times, see Annealing::exploration
   bool factored_first = true;
+  /// With fuse, whether the search also writes the contractions that the
+  /// summands of a result are made of as fewer contractions of sums with sums,
+  /// where they are linearly dependent (see factorize() and
+  /// FactorizationOptions::recombine). CoordinateDescent and ProgressiveFreeze
+  /// try this once their other moves have settled, and at random while
+  /// annealing; Genetic in its polish only
+  bool table_moves = true;
   /// With fuse, whether the results are optimized a second time starting from
   /// what factorize() (without recombination) makes of them, keeping the
   /// cheaper of the two by the cost of the exported code. The search does not
@@ -424,6 +433,9 @@ struct GlobalOptimizationReport {
   std::size_t n_block_moves = 0;
   /// Number of release moves of CoordinateDescent that were kept
   std::size_t n_release_moves = 0;
+  /// Number of table moves that were kept, see
+  /// GlobalOptimizationOptions::table_moves (included in n_fusion_moves)
+  std::size_t n_table_moves = 0;
   /// Whether the output is the one that started from factorize(), see
   /// GlobalOptimizationOptions::factorize_start
   bool from_factorize = false;

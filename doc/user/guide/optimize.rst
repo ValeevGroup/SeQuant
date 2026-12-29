@@ -130,7 +130,8 @@ kept, whatever the mode:
   ``temperature * cooling^k``. The best state seen is returned. The ``seed`` of the random number generator is that of the mode if not given,
   or random, and is reported (``GlobalOptimizationReport::seed``) so that a run can be reproduced.
 
-The moves are changes of the factorization of one summand, of a block in several summands, and of fusion. With ``fuse``, ``factor_moves`` (true)
+The moves are changes of the factorization of one summand, of a block in several summands, and of fusion. With ``fuse``, ``table_moves`` (true)
+lets the search contract sums of operands with each other where the contractions of a result are linearly dependent, and ``factor_moves`` (true)
 also lets the search take factors out of the summands as they currently are, with what has been factored in place of the summands it replaces:
 ``t (a + b) + t c`` becomes ``t (a + b + c)``. Which moves are tried first is a heuristic that biases the search, it does not exclude any:
 with ``factored_first`` (true) the proposals that build on earlier factorizations come first and the others once the search has settled. A hot

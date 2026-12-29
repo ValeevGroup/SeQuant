@@ -104,6 +104,8 @@ struct Term {
 /// selected if the term \c replacement is active
 struct Alternative {
   std::size_t replacement = 0;
+  /// The other terms of the replacement, if that is a sum
+  std::vector<std::size_t> siblings = {};
   /// What it was made of, to tell a proposal that offers it again
   ExprPtr expr = {};
   /// The positions of the summands of its sum that it replaces
@@ -556,6 +558,12 @@ class SearchState {
   /// Adds what discover() found, unless it is there already. \returns the
   /// alternative
   std::size_t adopt(const Discovery& found);
+  /// Table moves, if the options ask for them: replaces the summands of a
+  /// result that recombined() writes as fewer contractions, one result after
+  /// the other, and keeps that if the acceptor() does. \returns the number kept
+  std::size_t table_moves();
+  /// whether table_moves() is to be had at all
+  bool may_move_tables() const;
   /// factor_moves() for one sum
   std::size_t factor_moves(std::size_t sum, const IndexSet& externals,
                            const ExprPtr& symmetrizer, std::size_t owner,

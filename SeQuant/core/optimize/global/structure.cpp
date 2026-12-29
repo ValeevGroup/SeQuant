@@ -330,6 +330,8 @@ class Collector {
     }
 
     Sum::summands_type live;
+    // the position of every live summand among the children
+    std::vector<std::size_t> position;
     std::vector<std::vector<std::size_t>> originals;
     std::vector<bool> derived;
     for (std::size_t k = 0; k < node.children.size(); ++k) {
@@ -338,6 +340,7 @@ class Collector {
       const Term& t = s_.terms[child.term];
       if (!t.active) continue;
       live.push_back(t.flat ? t.flat : t.result);
+      position.push_back(k);
       const bool replaces = t.replaces != Alternative::npos;
       if (replaces)
         originals.push_back(s_.alternatives[t.replaces].summands);
@@ -347,6 +350,8 @@ class Collector {
     }
     if (live.size() < 2) return {};
 
+    // the stand-ins of sums are put back where a proposal is made of them
+    const Sum::summands_type now = live;
     // the user's rewrite_sum does not know the stand-ins of sums
     auto found = candidates(ex<Sum>(std::move(live)), externals, symmetrizer,
                             /*rewrite=*/false)
@@ -361,9 +366,22 @@ class Collector {
         summands.insert(summands.end(), originals[k].begin(),
                         originals[k].end());
       sort_unique(summands);
-      ExprPtr replacement =
-          without_placeholders(a.replacement, externals, reserved);
-      if (!replacement || !replacement->is<Product>()) continue;
+      // a replacement of several terms goes as a whole: the terms of it that
+      // the proposal does not use stay as they are
+      Sum::summands_type kept;
+      for (std::size_t j = 0; j < now.size(); ++j)
+        if (std::ranges::find(a.summands, j) == a.summands.end() &&
+            std::ranges::includes(summands, originals[j]))
+          kept.push_back(now[j]);
+      ExprPtr whole = a.replacement;
+      if (!kept.empty()) {
+        kept.insert(kept.begin(), whole);
+        whole = ex<Sum>(std::move(kept));
+      }
+      ExprPtr replacement = without_placeholders(whole, externals, reserved);
+      if (!replacement ||
+          !(replacement->is<Product>() || replacement->is<Sum>()))
+        continue;
       auto& of_summands = known[summands];
       if (std::ranges::any_of(of_summands, [&replacement](const ExprPtr& e) {
             return *e == *replacement;
@@ -471,12 +489,20 @@ class Collector {
                      const IndexSet& externals, bool primary,
                      const std::vector<std::size_t>& outer = {}) {
     sort_unique(a.summands);
+    std::vector<ExprPtr> parts;
+    if (a.replacement && a.replacement->is<Sum>())
+      for (const ExprPtr& part : a.replacement->as<Sum>().summands())
+        parts.push_back(part);
+    else
+      parts.push_back(a.replacement);
     if (a.summands.empty() ||
-        a.summands.back() >= s_.nodes[me].children.size() || !a.replacement ||
-        !a.replacement->is<Product>())
+        a.summands.back() >= s_.nodes[me].children.size() || parts.empty() ||
+        !std::ranges::all_of(parts, [](const ExprPtr& part) {
+          return part && part->is<Product>();
+        }))
       throw Exception(
-          "optimize: an alternative needs summands of its sum and a product "
-          "that replaces them");
+          "optimize: an alternative needs summands of its sum and a product, "
+          "or a sum of products, that replaces them");
     for (std::size_t k : a.summands) {
       const Node& child = s_.nodes[s_.nodes[me].children[k]];
       if (child.kind != Node::Kind::Term)
@@ -489,15 +515,20 @@ class Collector {
     }
 
     // collecting the replacement may add alternatives of its own sums
-    const std::size_t c = collect(a.replacement, externals);
+    std::vector<std::size_t> nodes;
+    for (const ExprPtr& part : parts) nodes.push_back(collect(part, externals));
     const std::size_t id = s_.alternatives.size();
-    s_.alternatives.push_back({.replacement = s_.nodes[c].term,
+    s_.alternatives.push_back({.replacement = s_.nodes[nodes.front()].term,
                                .expr = a.replacement,
                                .summands = a.summands,
                                .primary = primary});
-    s_.nodes[me].children.push_back(c);
-    s_.terms[s_.nodes[c].term].replaces = id;
-    for_each_term(c, [&](Term& t) { t.needs.push_back(id); });
+    for (std::size_t c : nodes) {
+      const std::size_t term = s_.nodes[c].term;
+      if (c != nodes.front()) s_.alternatives[id].siblings.push_back(term);
+      s_.nodes[me].children.push_back(c);
+      s_.terms[term].replaces = id;
+      for_each_term(c, [&](Term& t) { t.needs.push_back(id); });
+    }
     // those that replace one of the same summands, which each summand of a
     // root node knows as what takes it out
     std::vector<std::size_t> conflicts;

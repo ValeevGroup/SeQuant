@@ -942,6 +942,10 @@ labels given in :code:`index_spaces`:
      - With :code:`fuse_terms`, also factor what has been factored already, while searching.
      - :code:`true`
      - No
+   * - :code:`table_moves`
+     - With :code:`fuse_terms`, contract sums with sums where the contractions of a result are linearly dependent, while searching.
+     - :code:`true`
+     - No
    * - :code:`factored_first`
      - With :code:`factor_moves`, try what builds on earlier factorizations first and the rest once the search has settled.
      - :code:`true`

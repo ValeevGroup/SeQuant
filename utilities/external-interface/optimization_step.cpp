@@ -437,6 +437,12 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a boolean");
       }
       settings.factorize_start = value.get<bool>();
+    } else if (key == "table_moves") {
+      if (!value.is_boolean()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a boolean");
+      }
+      settings.table_moves = value.get<bool>();
     } else if (key == "factored_first") {
       if (!value.is_boolean()) {
         throw Exception("Value for option '" + key + "' for " + name +
@@ -1049,6 +1055,7 @@ void OptimizationStep::apply_global(
       .fuse = settings.fuse,
       .factor_moves = settings.factor_moves,
       .factored_first = settings.factored_first,
+      .table_moves = settings.table_moves,
       .factorize_start = settings.factorize_start};
   // the summands have been reordered by the optimization of each expression
   options.reorder = ReorderSum::NoReorder;
@@ -1075,34 +1082,31 @@ void OptimizationStep::apply_global(
         OptimizeResults optimized = optimize_result(std::move(exprs), options);
         const opt::GlobalOptimizationReport &report = optimized.global.value();
         if (settings.report) {
-          std::cerr << "[" << kind() << " " << step_id << " global] pool "
-                    << pool << ": " << report.n_refactored << "/"
-                    << report.n_terms << " terms, " << report.iterations
-                    << " sweeps, " << report.n_changed << " changes ("
-                    << report.n_block_moves << " block moves, "
-                    << report.n_release_moves << " release moves, "
-                    << report.n_fusion_moves << " fusion moves, "
-                    << report.n_fused_groups
-                    << " fused groups), single-term cost "
-                    << report.cost_single_term << " ("
-                    << report.cost_single_term_cse
-                    << " with reuse), unique cost " << report.cost_standalone
-                    << " -> " << report.cost_global << "; "
-                    << report.n_shared_nets << " subnetworks in >= 2 terms, "
-                    << report.n_shared_nets_split
-                    << " of them factored in more than one way"
-                    << (report.from_factorize ? ", started from factorize" : "")
-                    << (report.n_candidates
-                            ? ", " + std::to_string(report.n_candidates) +
-                                  " candidates, " +
-                                  std::to_string(report.generations) +
-                                  " generations, " +
-                                  std::to_string(report.n_discovered) +
-                                  " fusions discovered"
-                            : "")
-                    << (report.seed ? ", seed " + std::to_string(report.seed)
-                                    : "")
-                    << "\n";
+          std::cerr
+              << "[" << kind() << " " << step_id << " global] pool " << pool
+              << ": " << report.n_refactored << "/" << report.n_terms
+              << " terms, " << report.iterations << " sweeps, "
+              << report.n_changed << " changes (" << report.n_block_moves
+              << " block moves, " << report.n_release_moves
+              << " release moves, " << report.n_fusion_moves
+              << " fusion moves (" << report.n_table_moves << " table moves), "
+              << report.n_fused_groups << " fused groups), single-term cost "
+              << report.cost_single_term << " (" << report.cost_single_term_cse
+              << " with reuse), unique cost " << report.cost_standalone
+              << " -> " << report.cost_global << "; " << report.n_shared_nets
+              << " subnetworks in >= 2 terms, " << report.n_shared_nets_split
+              << " of them factored in more than one way"
+              << (report.from_factorize ? ", started from factorize" : "")
+              << (report.n_candidates
+                      ? ", " + std::to_string(report.n_candidates) +
+                            " candidates, " +
+                            std::to_string(report.generations) +
+                            " generations, " +
+                            std::to_string(report.n_discovered) +
+                            " fusions discovered"
+                      : "")
+              << (report.seed ? ", seed " + std::to_string(report.seed) : "")
+              << "\n";
         }
         return std::move(optimized.results);
       });

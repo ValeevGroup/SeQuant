@@ -196,6 +196,17 @@ If ``release_moves`` is set, *release moves* follow, the counterpart of the bloc
 widely shared first) all users release what they own before the first of them is re-optimized, and the result is judged by the total. Without them an
 intermediate that was worth computing for the terms that came first stays for good, as it is free to each user while the others still pay for it.
 
+Then, with ``fuse`` and ``table_moves``, *table moves* are tried: the summands of every result, as they currently are, are read as one table of
+contractions and contracted as sums with sums where the contractions are linearly dependent (the recombination of :func:`sequant::opt::factorize`, see
+:ref:`fusion-recombination`), with the images of the summands under the result's symmetrizer. Summands of the outcome that are images of one another are
+added up (``add_up_images``), as they are one intermediate in the exported code but not to the search. What differs from the current summands becomes
+one alternative, which replaces them and is judged by the total like any other. Factoring out a common operand takes one operand at a time, hence cannot
+reach such a form: a table of rank 2 whose three rows are all different needs two contractions, three after factoring.
+
+A table move is tried once the other moves have settled (and in the last sweep, and at random while annealing). Tried in every sweep, it locks the
+terms into a table before their contraction orders have settled, which gave costlier results for coupled-cluster residuals. This is an order of
+trial, not a restriction.
+
 The result is rebuilt from the terms (``rebuild``), substituting every sum factor for its placeholder. There, and only there, dummy indices are
 guaranteed to be unique within each product: moves name what they add apart as far as they need to reason about it, but any combination of
 alternatives can put two sums into one product.

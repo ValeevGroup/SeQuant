@@ -202,7 +202,16 @@ void progressive_freeze(SearchState& state, const ProgressiveFreeze& method) {
       const std::size_t factored = state.factor_moves(all);
       report.n_changed += factored;
       report.n_fusion_moves += factored;
-      again = changed || factored > 0 || acceptor.hot();
+      again = changed || factored > 0;
+      // see coordinate_descent()
+      if ((!again && all) || (state.may_move_tables() && acceptor.explore())) {
+        const std::size_t tables = state.table_moves();
+        report.n_changed += tables;
+        report.n_fusion_moves += tables;
+        report.n_table_moves += tables;
+        again = again || tables > 0;
+      }
+      again = again || acceptor.hot();
     }
   }
   acceptor.cool();

@@ -2394,6 +2394,42 @@ TEST_CASE("nested sums that sum over different indices are told apart",
   CHECK(difference == ex<Constant>(0));
 }
 
+TEST_CASE("global optimization recombines the contractions of a sum",
+          "[optimize][global]") {
+  using namespace sequant;
+  // a 3 x 3 table of contractions of rank 2, in which every operand has another
+  // combination: factoring out leaves three contractions
+  const std::vector<ResultExpr> results{deserialize<ResultExpr>(
+      L"R{i1;i2} = P{i1;a1} D{a1;i2} + P{i1;a1} E{a1;i2}"
+      L" + 2 P{i1;a1} F{a1;i2} + Q{i1;a1} D{a1;i2} + 2 Q{i1;a1} E{a1;i2}"
+      L" + 3 Q{i1;a1} F{a1;i2} + 2 C{i1;a1} D{a1;i2} + 3 C{i1;a1} E{a1;i2}"
+      L" + 5 C{i1;a1} F{a1;i2}")};
+  OptimizeOptions opts = global_options();
+  opts.objective_function = ObjectiveFunction::DenseFLOPs;
+  opts.global->fuse = true;
+  opts.idx_to_extent = [](const Index& i) -> std::size_t {
+    return i.space().base_key() == L"i" ? 80 : 600;
+  };
+  const auto cost = [&opts](const std::vector<ResultExpr>& r) {
+    return opt::detail::factorized_cost(r, opts);
+  };
+  opts.global->table_moves = false;
+  const auto without = optimize_result(results, opts);
+  opts.global->table_moves = true;
+  const auto with = optimize_result(results, opts);
+
+  CHECK(without.global->n_table_moves == 0);
+  CHECK(with.global->n_table_moves > 0);
+  CHECK(cost(with.results) < cost(without.results));
+  CHECK(with.global->cost_global.convert_to<double>() == cost(with.results));
+  ExprPtr difference = with.results.front().expression()->clone() -
+                       results.front().expression()->clone();
+  expand(difference);
+  rapid_simplify(difference);
+  simplify(difference);
+  CHECK(difference == ex<Constant>(0));
+}
+
 TEST_CASE("the global optimization counts what the exported code costs",
           "[optimize][global]") {
   using namespace sequant;

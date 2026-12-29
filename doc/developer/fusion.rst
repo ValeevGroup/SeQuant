@@ -271,6 +271,8 @@ For a sum:
 - The residuals of a group form a sum of their own, which is factorized in the same way. Equal residuals are added up
   first, which is where permuted forms cancel or merge.
 
+.. _fusion-recombination:
+
 Every factor taken out this way is one tensor network, contracted with a sum. The hand-factorized coupled-cluster
 equations also contract sums with sums, as in :math:`(2t - t') V` (D. A. Matthews, J. F. Stanton, *J. Chem. Phys.*
 **142**, 064108 (2015), `doi:10.1063/1.4907278 <https://doi.org/10.1063/1.4907278>`_). These are found afterwards, in
