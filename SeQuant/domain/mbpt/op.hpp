@@ -1384,11 +1384,13 @@ inline IndexSpace::Type vacuum_occupied_type() {
   return ibr->vacuum_occupied_space();
 }
 
-/// @return true if the reference occupied space is the Wick vacuum's
+/// @return true if the reference occupied space is the Wick vacuum's; a
+/// registry that declares no reference-occupied space has an empty one
 inline bool reference_is_vacuum() {
   const auto ibr = get_default_context().index_basis_registry();
   SEQUANT_ASSERT(ibr, "the default context has no IndexBasisRegistry");
-  return ibr->reference_occupied_space() == vacuum_occupied_type();
+  return ibr->reference_occupied_space(/* nulltype_ok = */ true) ==
+         vacuum_occupied_type();
 }
 
 /// @brief Enforces that the reference is the Wick vacuum

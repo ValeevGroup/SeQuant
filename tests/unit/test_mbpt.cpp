@@ -525,6 +525,21 @@ TEST_CASE("mbpt reference average relative to the physical vacuum", "[mbpt]") {
     CHECK(op::tensor::vac_av(deserialize(L"a{p_1;p_2} + a{p_1,p_3;p_2,p_4}")) ==
           zero);
   }
+
+  SECTION("a registry without a reference-occupied space") {
+    // the reference is then the vacuum
+    auto ctx_resetter =
+        set_scoped_physical_context({.reference_occupied = false});
+    CHECK(mbpt::detail::reference_is_vacuum());
+    CHECK(mbpt::detail::ref_av_full_contractions());
+    CHECK(op::tensor::ref_av(deserialize(L"a{p_1;p_2}")) == zero);
+    const auto aa = deserialize(L"a{p_1;} * a{;p_2}");
+    ExprPtr ref, vac;
+    REQUIRE_NOTHROW(ref = op::tensor::ref_av(aa));
+    REQUIRE_NOTHROW(vac = op::tensor::vac_av(aa));
+    CHECK(ref != zero);
+    CHECK_THAT(ref, EquivalentTo(vac));
+  }
 }
 
 TEST_CASE("mbpt", "[mbpt][valgrind_skip]") {

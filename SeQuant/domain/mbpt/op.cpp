@@ -1421,8 +1421,9 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
 
   // N.B. reference < vacuum is not yet supported
   const auto vacuum_occupied = detail::vacuum_occupied_type();
-  if (ibr->reference_occupied_space().intersection(vacuum_occupied) !=
-      vacuum_occupied) {
+  const auto reference_occupied =
+      ibr->reference_occupied_space(/* nulltype_ok = */ true);
+  if (reference_occupied.intersection(vacuum_occupied) != vacuum_occupied) {
     throw Exception(
         "mbpt::tensor::expectation_value_impl: vacuum occupied orbitals must "
         "be same as or "
@@ -1451,7 +1452,7 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
   // will replace FNOPs with RDMs. i.e. "multi-reference" RDM replacement rules
   // work in the limit of one reference.
   const bool physical = get_default_context().vacuum() == Vacuum::Physical;
-  if (multiproduct || ibr->reference_occupied_space() == IndexSpace::Type{} ||
+  if (multiproduct || !reference_occupied ||
       (!physical && ibr->reference_occupied_space(Spin::any) ==
                         ibr->vacuum_occupied_space(Spin::any))) {
     restore_scalars(result);
