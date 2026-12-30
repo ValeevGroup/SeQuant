@@ -229,6 +229,22 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
       return set_scoped_default_context(context_sf);
     });
 
+    // a normal operator: no full contractions, itself otherwise
+    {
+      const auto nop = ex<FNOperator>(cre({L"i_1"}), ann({L"i_2"}), V);
+      for (const auto& input :
+           {nop, ex<Product>(ExprPtrList{nop}), nop + nop}) {
+        const auto full_contractions = FWickTheorem{input->clone()}.compute();
+        REQUIRE(full_contractions == ex<Constant>(0));
+      }
+      REQUIRE_THAT(
+          FWickTheorem{nop->clone()}.full_contractions(false).compute(),
+          EquivalentTo(L"a{i_2;i_1}"));
+      // the unit operator is left alone
+      const auto unit = ex<FNOperator>(cre(), ann(), V);
+      REQUIRE(FWickTheorem{unit->clone()}.compute() == unit);
+    }
+
     // number operator
     {
       {
