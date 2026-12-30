@@ -29,6 +29,7 @@
 #include <range/v3/algorithm/none_of.hpp>
 #include <range/v3/algorithm/sort.hpp>
 #include <range/v3/view/filter.hpp>
+#include <range/v3/view/map.hpp>
 #include <range/v3/view/transform.hpp>
 
 #include <cstdint>
@@ -864,6 +865,8 @@ bool reduce_wick_impl(std::shared_ptr<Product> &expr,
 
     // extract current indices
     auto idx_counter = get_used_indices_with_counts(expr);
+    // a rule renames the protoindices of the other indices too
+    enforce_one_index_per_label(idx_counter | ranges::views::keys);
 
     auto all_indices =
         idx_counter |

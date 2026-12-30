@@ -1472,6 +1472,20 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
     REQUIRE(term == ex<Constant>(0));
   }
 
+  // the reduction renames protoindices, so it checks that a label names one
+  // index (see enforce_one_index_per_label())
+  SECTION("reduce rejects indices of one label and different protoindices") {
+    // SEQUANT_ENFORCE aborts if asserts do
+    if (assert_behavior() != AssertBehavior::Abort) {
+      const Index i1{L"i_1"}, i2{L"i_2"};
+      const Index y1(L"a_1", {i1}), y2(L"a_1", {i2});
+      auto term = make_kronecker(i1, i2) * ex<Tensor>(L"f", bra{y1}, ket{y2});
+      REQUIRE_THROWS_WITH(FWickTheorem{term->clone()}.reduce(term),
+                          Catch::Matchers::ContainsSubstring(
+                              "have one label and different protoindices"));
+    }
+  }
+
   // a standing self-delta is an ordinary tensor to what follows Wick's theorem
   SECTION("a standing self-delta survives the passes after Wick") {
     // n_v
