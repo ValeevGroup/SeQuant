@@ -1565,24 +1565,7 @@ ExprPtr WickTheorem<S>::compute_contractions(
   // current context already does that, as in the per-summand WickTheorems,
   // whose parallel workers see the scope of the top-level one
   auto disable_nop_canonicalization = []() {
-    const auto nop_labels = NormalOperator<S>::labels();
-    SEQUANT_ASSERT(nop_labels.size() == 2);
-    // the canonicalizers are looked up in the context for arbitrary statistics
-    const auto current_ctx = get_default_context_snapshot();
-    if (ranges::all_of(nop_labels, [&current_ctx](const auto &label) {
-          return std::dynamic_pointer_cast<NullTensorCanonicalizer>(
-                     current_ctx.nondefault_tensor_canonicalizer_ptr(label)) !=
-                 nullptr;
-        }))
-      return detail::ImplicitContextResetter<
-          container::map<Statistics, Context>>{};
-    // the shared instance, so that the scopes of successive calls have the
-    // same canonicalization configuration, hence the same Context::version()
-    return set_scoped_modified_default_context([&nop_labels](Context &ctx) {
-      for (const auto &label : nop_labels)
-        ctx.set_tensor_canonicalizer(label,
-                                     NullTensorCanonicalizer::instance());
-    });
+    return detail::disable_tensor_canonicalization(NormalOperator<S>::labels());
   };
 
   // have an Expr as input? Apply recursively ...

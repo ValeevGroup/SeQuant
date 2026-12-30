@@ -6,6 +6,8 @@
 #define SEQUANT_WICK_HPP
 
 #include <SeQuant/core/algorithm.hpp>
+#include <SeQuant/core/container.hpp>
+#include <SeQuant/core/context.hpp>
 #include <SeQuant/core/density.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/index_projection.hpp>
@@ -47,6 +49,16 @@
 #include <utility>
 
 namespace sequant {
+
+namespace detail {
+
+/// @return an object that scopes a default context in which the tensors
+/// labeled by @p labels are not canonicalized; it installs nothing, and is
+/// empty, if the current context already does that
+[[nodiscard]] ImplicitContextResetter<container::map<Statistics, Context>>
+disable_tensor_canonicalization(const container::svector<std::wstring> &labels);
+
+}  // namespace detail
 
 /// Applies Wick's theorem to a sequence of normal-ordered operators.
 ///
