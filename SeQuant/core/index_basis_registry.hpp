@@ -537,12 +537,7 @@ class IndexBasisRegistry {
   /// field of their own change with their spaces, those with one keep it.
   /// @param f the Field
   /// @return reference to `this`
-  IndexBasisRegistry& field(Field f) {
-    for (auto& [label, basis] : bases_)
-      if (basis.space()) mutable_space(basis).field(f);
-    refresh_followers();
-    return clear_memoized_data_and_return_this();
-  }
+  IndexBasisRegistry& field(Field f);
 
   /// @brief sets the metric of the named basis instance registered under a
   /// label
