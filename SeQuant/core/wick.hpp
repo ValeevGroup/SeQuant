@@ -1936,6 +1936,191 @@ extern template class WickTheorem<Statistics::FermiDirac>;
 using BWickTheorem = WickTheorem<Statistics::BoseEinstein>;
 using FWickTheorem = WickTheorem<Statistics::FermiDirac>;
 
+/// Applies Wick's theorem to an expression whose normal operators can be of
+/// either statistics: the fermionic operators are contracted by
+/// WickTheorem<Statistics::FermiDirac>, then the bosonic ones by
+/// WickTheorem<Statistics::BoseEinstein>, each relative to the vacuum of the
+/// context for its statistics. An operator of one statistics commutes with
+/// the operators of the other, so each theorem keeps the operators of the
+/// other statistics as they are.
+template <>
+class WickTheorem<Statistics::Arbitrary> {
+ public:
+  using Stats = WickTheorem<Statistics::FermiDirac>::Stats;
+
+  /// @param expr_input input expression
+  /// @note see WickTheorem<S>::WickTheorem(const
+  /// std::shared_ptr<NormalOperatorSequence<S>>&) for which indices are
+  /// external
+  explicit WickTheorem(ExprPtr expr_input);
+
+  /// Controls whether next call to compute() will full contractions only or all
+  /// (including partial) contractions, of the operators of every statistics.
+  /// By default compute() generates full contractions only.
+  /// @param fc if false, will evaluate all contractions.
+  /// @return reference to @c *this , for daisy-chaining
+  WickTheorem &full_contractions(bool fc) {
+    fermi_options_.full_contractions = fc;
+    bose_options_.full_contractions = fc;
+    return *this;
+  }
+
+  /// Like full_contractions(bool), for the operators of statistics @p s only
+  /// @param fc if false, will evaluate all contractions.
+  /// @param s the statistics of the operators, Statistics::FermiDirac or
+  /// Statistics::BoseEinstein
+  /// @return reference to @c *this , for daisy-chaining
+  /// @throw Exception if @p s is Statistics::Arbitrary
+  WickTheorem &full_contractions(bool fc, Statistics s) {
+    options(s, "full_contractions").full_contractions = fc;
+    return *this;
+  }
+
+  /// Controls the use of topological equivalence, see
+  /// WickTheorem<S>::use_topology(). By default the use of topology is enabled.
+  /// @param ut if true, will utilize the topology to minimize work.
+  /// @return reference to @c *this , for daisy-chaining
+  WickTheorem &use_topology(bool ut) {
+    use_topology_ = ut;
+    return *this;
+  }
+
+  /// @name operator connectivity specifiers
+  ///
+  /// Ensures that the given pairs of normal operators of statistics @p s are
+  /// connected, see WickTheorem<S>::set_nop_connections(). Operators of
+  /// different statistics do not contract with each other, so they cannot be
+  /// required to connect.
+  /// @param op_index_pairs the list of pairs of op indices to be connected in
+  /// the result; the ordinals count the NormalOperator<s> objects of each term
+  /// of the (expanded) input, since canonicalization can reorder operators of
+  /// different statistics
+  /// @param s the statistics of the operators, Statistics::FermiDirac or
+  /// Statistics::BoseEinstein
+  /// @throw Exception if @p op_index_pairs contains duplicates or negative
+  /// ordinals, or @p s is Statistics::Arbitrary
+  ///@{
+
+  /// @tparam IndexPairContainer a sequence of std::pair<Integer,Integer>
+  template <typename IndexPairContainer>
+  WickTheorem &set_nop_connections(const IndexPairContainer &op_index_pairs,
+                                   Statistics s) {
+    options(s, "set_nop_connections").connect =
+        validated(op_index_pairs, "set_nop_connections");
+    return *this;
+  }
+
+  /// @tparam Integer an integral type
+  template <typename Integer = long>
+  WickTheorem &set_nop_connections(
+      std::initializer_list<std::pair<Integer, Integer>> op_index_pairs,
+      Statistics s) {
+    return this->set_nop_connections<decltype(op_index_pairs)>(op_index_pairs,
+                                                               s);
+  }
+  ///@}
+
+  /// @name avoided-connectivity specifiers
+  ///
+  /// Ensures that no contraction is ever made between the given pairs of
+  /// normal operators of statistics @p s, see
+  /// WickTheorem<S>::set_nop_avoided_connections().
+  /// @param op_index_pairs the list of pairs of op indices that must not be
+  /// directly contracted; the ordinals are those of set_nop_connections()
+  /// @param s the statistics of the operators, Statistics::FermiDirac or
+  /// Statistics::BoseEinstein
+  /// @throw Exception if @p op_index_pairs contains duplicates or negative
+  /// ordinals, or @p s is Statistics::Arbitrary
+  ///@{
+
+  /// @tparam IndexPairContainer a sequence of std::pair<Integer,Integer>
+  template <typename IndexPairContainer>
+  WickTheorem &set_nop_avoided_connections(
+      const IndexPairContainer &op_index_pairs, Statistics s) {
+    options(s, "set_nop_avoided_connections").avoid =
+        validated(op_index_pairs, "set_nop_avoided_connections");
+    return *this;
+  }
+
+  /// @tparam Integer an integral type
+  template <typename Integer = long>
+  WickTheorem &set_nop_avoided_connections(
+      std::initializer_list<std::pair<Integer, Integer>> op_index_pairs,
+      Statistics s) {
+    return this->set_nop_avoided_connections<decltype(op_index_pairs)>(
+        op_index_pairs, s);
+  }
+  ///@}
+
+  /// Computes and returns the result
+  /// @param count_only if true, will return the total number of terms, as a
+  /// Constant; the default is false.
+  /// @param skip_input_canonicalization whether to skip initial
+  /// canonicalization of the input expression; the default is false.
+  /// @return the result of applying Wick's theorem; either a Constant, a
+  /// Product, or a Sum
+  /// @warning this is not reentrant, but is optionally threaded internally
+  /// @throw Exception if a term of the (expanded) input has operators of both
+  /// statistics and @p count_only is true
+  /// @throw Exception whenever WickTheorem<S>::compute() does, for the
+  /// statistics of the operators of the input
+  ExprPtr compute(bool count_only = false,
+                  bool skip_input_canonicalization = false);
+
+  /// Statistics accessor
+  /// @return statistics of compute calls since creation
+  const Stats &stats() const { return stats_; }
+
+ private:
+  using nop_pairs_type =
+      container::svector<std::pair<std::size_t, std::size_t>>;
+
+  /// how the operators of one statistics are contracted
+  struct Options {
+    bool full_contractions = true;
+    /// the pairs given to set_nop_connections()
+    nop_pairs_type connect;
+    /// the pairs given to set_nop_avoided_connections()
+    nop_pairs_type avoid;
+  };
+
+  /// @param caller name of the public setter, used in exception messages
+  /// @return the options for the operators of statistics @p s
+  /// @throw Exception if @p s is Statistics::Arbitrary
+  Options &options(Statistics s, std::string_view caller);
+
+  /// @param caller name of the public setter, used in exception messages
+  /// @return @p op_index_pairs
+  /// @throw Exception if @p op_index_pairs contains duplicates or negative
+  /// ordinals
+  template <typename IndexPairContainer>
+  static nop_pairs_type validated(const IndexPairContainer &op_index_pairs,
+                                  std::string_view caller) {
+    nop_pairs_type result;
+    for (const auto &[first, second] : op_index_pairs) {
+      if (std::cmp_less(first, 0) || std::cmp_less(second, 0))
+        throw Exception("WickTheorem::" + std::string(caller) +
+                        ": nop index out of range");
+      result.emplace_back(first, second);
+    }
+    if (has_duplicates(result))
+      throw Exception("WickTheorem::" + std::string(caller) +
+                      "(arg): arg contains duplicates");
+    return result;
+  }
+
+  /// applies WickTheorem<S>, configured by @p opts, to @p input
+  template <Statistics S>
+  ExprPtr contract(ExprPtr input, const Options &opts, bool count_only,
+                   bool skip_input_canonicalization);
+
+  ExprPtr expr_input_;
+  bool use_topology_ = true;
+  Options fermi_options_;
+  Options bose_options_;
+  Stats stats_;
+};
+
 }  // namespace sequant
 
 #include <SeQuant/core/wick.impl.hpp>
