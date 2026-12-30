@@ -85,7 +85,7 @@ TEST_CASE("deriv/rules/scalars", "[deriv][rules]") {
   REQUIRE(differentiate(T(L"x x^(2)"), x) == T(L"3 x^(2)"));
 }
 
-TEST_CASE("deriv/rules/tensors", "[deriv][rules]") {
+TEST_CASE("deriv/rules/tensors", "[deriv][rules][valgrind_skip]") {
   using sequant::deriv::test::check_rule;
   const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
     return sequant::deriv::test::differentiate(E, {x});
@@ -243,7 +243,7 @@ TEST_CASE("deriv/rules/tensors", "[deriv][rules]") {
       L"k{a_2<i_5,i_6>;a_4<i_7,i_8>}:N-N-N");
 }
 
-TEST_CASE("deriv/rules/symmetry", "[deriv][rules]") {
+TEST_CASE("deriv/rules/symmetry", "[deriv][rules][valgrind_skip]") {
   using sequant::deriv::test::check_rule;
   const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
     return sequant::deriv::test::differentiate(E, {x});
@@ -416,7 +416,7 @@ TEST_CASE("deriv/rules/bra-ket-symmetric", "[deriv][rules]") {
     L"W{a_5;;p_6}:N-N-N", {});
 }
 
-TEST_CASE("deriv/rules/real", "[deriv][rules]") {
+TEST_CASE("deriv/rules/real", "[deriv][rules][valgrind_skip]") {
   namespace t = sequant::deriv::test;
   const auto R = [](std::wstring_view f, std::wstring_view x,
                     std::wstring_view expected, const t::Data& data) {
@@ -539,7 +539,7 @@ TEST_CASE("deriv/rules/real", "[deriv][rules]") {
   }
 }
 
-TEST_CASE("deriv/rules/equivalent-forms", "[deriv][rules]") {
+TEST_CASE("deriv/rules/equivalent-forms", "[deriv][rules][valgrind_skip]") {
   namespace t = sequant::deriv::test;
   const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
     return sequant::deriv::test::differentiate(E, {x});
