@@ -670,6 +670,18 @@ bool SearchState::alternatives_move(const std::vector<std::size_t>& as,
       index_term(ti);
       claim(t);
     }
+    // A term was ordered before those that come after it claimed what they
+    // compute. Moves that are made of several steps are worth ordering it again
+    if (!judged)
+      for (std::size_t ti : to) {
+        Term& t = s_.terms[ti];
+        if (!t.flat) continue;
+        for (const Key& k : release(t)) worklist.push_back(k);
+        unindex_term(ti);
+        optimize_term(t);
+        index_term(ti);
+        claim(t);
+      }
   } catch (const std::exception&) {
     ok = false;
   }

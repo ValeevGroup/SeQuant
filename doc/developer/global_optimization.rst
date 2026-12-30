@@ -263,6 +263,9 @@ group that is rejected is therefore applied once more, its sums are factored aga
 proposes for whole sums, it is restricted to groups whose sums have few summands, unless an annealing sweep gets past that, which it does the more rarely the larger they are (its time and memory would grow quadratically
 otherwise).
 
+A move made of several steps orders the terms it brings back a second time before it is judged (``alternatives_move``), as a term that is ordered
+early knows nothing of what those after it compute.
+
 The new terms inherit from the term with the sum which alternatives they need and which take them out.
 
 *Alternatives*: the collector adds the replacement of every alternative as an extra summand child of the sum. The terms of the replacement, including
