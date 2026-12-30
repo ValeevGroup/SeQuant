@@ -1092,6 +1092,10 @@ TEST_CASE("one_index_per_label", "[algorithms]") {
       container::svector<Index>{a1_i1, a1_i1, a2_i5, i1, i5}));
   REQUIRE_NOTHROW(
       enforce_one_index_per_label(container::svector<Index>{a1, a1, i1}));
+  // an unnamed basis instance is not part of the label, and the rule is
+  // about protoindices only
+  REQUIRE_NOTHROW(enforce_one_index_per_label(
+      container::svector<Index>{a1, a1.replace_basis_instance(2)}));
 
   // a dummy that keeps its label while its protoindex is relabeled is not
   // taken for another dummy: a_2<i_5> stays a_2 where i_5 becomes i_2
@@ -1131,6 +1135,14 @@ TEST_CASE("one_index_per_label", "[algorithms]") {
   REQUIRE_THROWS_AS(
       enforce_one_index_per_label(container::svector<Index>{a1, a1_i1}),
       Exception);
+  // the label of an index without an ordinal
+  REQUIRE_THROWS_AS(enforce_one_index_per_label(container::svector<Index>{
+                        Index(uocc, {i1}), Index(uocc, {i5})}),
+                    Exception);
+  // an unnamed basis instance is not part of the label
+  REQUIRE_THROWS_AS(enforce_one_index_per_label(container::svector<Index>{
+                        a1_i1, a1_i5.replace_basis_instance(2)}),
+                    Exception);
   // the indices of a tensor network are checked
   for (const auto method :
        {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,

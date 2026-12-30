@@ -70,6 +70,8 @@ concept range_of_castables_to_index =
 /// Unlike SeQuant1's ParticleIndex, Index supports dependencies
 /// between indices to be able to express e.g. hierarchical partitioning of
 /// index spaces or hierarchical nesting of spaces.
+/// In a term a label names one index: indices that have one label and different protoindices
+/// (`a_1<i_1>` and `a_1<i_2>`, or `a_1` and `a_1<i_1>`) do not occur together, see enforce_one_index_per_label().
 ///
 /// Since Index objects are most of the time created from string representation,
 /// Index will use default Context's index basis registry to map base labels to index spaces.
@@ -1094,11 +1096,17 @@ void enforce_protoindices_named(const Indices &named_indices) {
 /// `a_1<i_1>` do not occur together either). Indices are replaced by renaming
 /// their protoindices too (see Index::transform), so `a_1<i_1>` and `a_1<i_2>`
 /// would become one index where `i_2` is replaced by `i_1`.
-/// @param indices a range of Index objects
+/// The label is Index::label(), so it tells a named basis from the own basis
+/// of its space (`a_1<i_1>` and `μ̃_1<i_2>` are two labels) and not an unnamed
+/// basis instance.
+/// @param indices a range of Index objects, by reference
 /// @throw Exception (see SEQUANT_ENFORCE) if two indices of @p indices have
 /// the same label and different protoindices
 template <typename Indices>
 void enforce_one_index_per_label(const Indices &indices) {
+  static_assert(
+      std::is_lvalue_reference_v<decltype(*ranges::begin(indices))>,
+      "enforce_one_index_per_label: the range must refer to its indices");
   bool have_proto_indices = false;
   for (const Index &idx : indices)
     if ((have_proto_indices = idx.has_proto_indices())) break;
