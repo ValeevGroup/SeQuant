@@ -34,7 +34,9 @@
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -722,6 +724,52 @@ TEST_CASE("optimize", "[optimize]") {
         REQUIRE(record.terms[0].factors == whole_record.terms[0].factors);
       }
       REQUIRE(key() != whole_record.terms[0].key);
+    }
+
+    SECTION("set_scoped_result_indices covers a sum handled in pieces") {
+      auto resetter = set_scoped_default_context(
+          get_default_context_snapshot().set(thc_extents()));
+      // the third summand is that of the previous section
+      auto const E2 = deserialize<ResultExpr>(
+          std::wstring(E2_thc) +
+              L" + u{;;x1,i1} Z{;;a1,x1} Z{;;a2,x1} u{;;x2,i1} Z{;;a1,x2} "
+              L"Z{;;a2,x2}"
+              L" + t{;;x1,i1} X{;;a2,x1} X{;;a1,x1} t{;;x2,i1} X{;;a2,x2} "
+              L"X{;;a1,x2} Y{;;a3,x1} Y{;;a3,x2}",
+          nonsymm);
+      auto const& summands = E2.expression()->as<Sum>().summands();
+      REQUIRE(summands.size() == 3);
+      // term key -> recorded factors
+      using Records = std::map<std::string, std::vector<std::string>>;
+      auto records_of = [](opt::schedule::RecordSession& recording) {
+        Records result;
+        for (auto const& term : recording.finish().terms)
+          result.emplace(term.key, term.factors);
+        return result;
+      };
+      auto whole = E2;
+      opt::schedule::RecordSession whole_recording("E2");
+      OptimizeOptions whole_opts;
+      whole_opts.recording = &whole_recording;
+      optimize(whole, whole_opts);
+      auto const whole_records = records_of(whole_recording);
+      REQUIRE(whole_records.size() == 3);
+      auto n_recorded = [&] {
+        return std::ranges::count_if(summands, [&](ExprPtr const& summand) {
+          return whole_records.contains(
+              opt::schedule::term_key(opt::schedule::canonical_term(summand)));
+        });
+      };
+      REQUIRE(n_recorded() < 3);
+      auto scope = set_scoped_result_indices(E2);
+      REQUIRE(n_recorded() == 3);
+      // one summand alone, the others as one Sum
+      opt::schedule::RecordSession recording("E2");
+      OptimizeOptions opts;
+      opts.recording = &recording;
+      optimize(summands[2], opts);
+      optimize(ex<Sum>(ExprPtrList{summands[0], summands[1]}), opts);
+      REQUIRE(records_of(recording) == whole_records);
     }
 
     SECTION("plain expression keeps the context's named indices open") {
