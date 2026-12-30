@@ -286,31 +286,22 @@ std::optional<std::size_t> TensorNetworkV3::Graph::vertex_to_tensor_idx(
 
 namespace {
 
-/// @return @p is_anonymous, false also for an Index that is one of
-/// @p pure_proto_indices or differs from one of them or from a named one only
-/// by basis instance: a fresh index must take neither a named label nor that
-/// of an index that occurs only as a protoindex, which is never relabeled
+/// @return @p is_anonymous, false also for an Index that differs from a named
+/// one only by basis instance: a fresh index must not take a named label
 template <typename IsAnonymous>
 auto fresh_anonymous_index_validator(
     const tensor_network::NamedIndexSet &named_indices,
-    const tensor_network::NamedIndexSet &pure_proto_indices,
     IsAnonymous is_anonymous) {
-  const auto has_instance = [](const Index &idx) {
-    return idx.basis().has_basis_instance();
-  };
-  const bool kept_have_instances =
-      ranges::any_of(named_indices, has_instance) ||
-      ranges::any_of(pure_proto_indices, has_instance);
-  return [&named_indices, &pure_proto_indices, kept_have_instances,
-          is_anonymous](const Index &idx) {
-    if (!is_anonymous(idx) || pure_proto_indices.contains(idx)) return false;
-    if (!kept_have_instances && !idx.basis().has_basis_instance()) return true;
-    const auto has_label_of = [&idx](const Index &kept) {
-      return kept.space() == idx.space() && kept.ordinal() == idx.ordinal() &&
-             kept.proto_indices() == idx.proto_indices();
-    };
-    return ranges::none_of(named_indices, has_label_of) &&
-           ranges::none_of(pure_proto_indices, has_label_of);
+  const bool named_has_instances = ranges::any_of(
+      named_indices,
+      [](const Index &named) { return named.basis().has_basis_instance(); });
+  return [&named_indices, named_has_instances, is_anonymous](const Index &idx) {
+    if (!is_anonymous(idx)) return false;
+    if (!named_has_instances && !idx.basis().has_basis_instance()) return true;
+    return ranges::none_of(named_indices, [&idx](const Index &named) {
+      return named.space() == idx.space() && named.ordinal() == idx.ordinal() &&
+             named.proto_indices() == idx.proto_indices();
+    });
   };
 }
 
@@ -341,9 +332,7 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
 
   // index factory to generate anonymous indices
   IndexFactory idxfac(
-      fresh_anonymous_index_validator(named_indices, pure_proto_indices_,
-                                      is_anonymous_index),
-      1);
+      fresh_anonymous_index_validator(named_indices, is_anonymous_index), 1);
 
   // make the graph
   Graph graph = create_graph(
@@ -566,6 +555,20 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
 
     idxrepl_emplace(idx, idxfac.make(idx));
   }
+
+  // a dummy that occurs only as a protoindex is not an edge; these are
+  // relabeled after the edges, also in the order of the canonical graph
+  container::svector<std::pair<unsigned int, const Index *>>
+      dummy_proto_indices;
+  for (const auto &[i, idx] : ranges::views::enumerate(pure_proto_indices_)) {
+    if (!is_anonymous_index(idx)) continue;
+    dummy_proto_indices.emplace_back(
+        canonize_perm[index_idx_to_vertex[edges_.size() + i]], &idx);
+  }
+  std::ranges::sort(dummy_proto_indices, {},
+                    &std::pair<unsigned int, const Index *>::first);
+  for (const auto &[rank, idx] : dummy_proto_indices)
+    idxrepl_emplace(*idx, idxfac.make(*idx));
 
   if (Logger::instance().canonicalize) {
     for (const auto &idxpair : idxrepl) {
@@ -818,9 +821,7 @@ ExprPtr TensorNetworkV3::canonicalize(
     // index factory to generate anonymous indices
     // -> start reindexing anonymous indices from 1
     IndexFactory idxfac(
-        fresh_anonymous_index_validator(named_indices, pure_proto_indices_,
-                                        is_anonymous_index),
-        1);
+        fresh_anonymous_index_validator(named_indices, is_anonymous_index), 1);
 
     container::map<Index, Index> idxrepl;
 
@@ -836,6 +837,20 @@ ExprPtr TensorNetworkV3::canonicalize(
       // (see canonicalize_graph)
       if (index != replacement || index.has_proto_indices())
         idxrepl.emplace(index, std::move(replacement));
+    }
+
+    // a dummy that occurs only as a protoindex is not an edge; these are
+    // relabeled after the edges, in the order in which the edges refer to them
+    NamedIndexSet relabeled_proto_indices;
+    for (const auto &edge : edges_) {
+      for (const Index &proto : edge.idx().proto_indices()) {
+        if (is_named_index(proto) || !pure_proto_indices_.contains(proto) ||
+            !relabeled_proto_indices.emplace(proto).second)
+          continue;
+        Index replacement = idxfac.make(proto);
+        if (proto != replacement)
+          idxrepl.emplace(proto, std::move(replacement));
+      }
     }
 
     // Done computing canonical index replacement list

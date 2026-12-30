@@ -52,7 +52,9 @@ Translating that permutation back into an actual relabeling is the job of the (d
 reordering is an odd permutation) for the tensor that vertex belongs to. It then:
 
 - relabels anonymous (dummy) indices via an ``IndexFactory``, in canonical-rank order, so isomorphic networks get identical dummy-index
-  names;
+  names. An index that occurs only as a protoindex has an index vertex but is not an edge; unless it is named it is a dummy as well,
+  relabeled after the edges, also in canonical-rank order (``TensorNetworkV3::canonicalize`` adds the protoindices of the named
+  indices it is given to the named ones, so a named index keeps its protoindices);
 - physically permutes each tensor's bra/ket/column slots per the recorded canonical order, accumulating a sign for antisymmetric
   permutations;
 - sorts the tensors themselves by their core vertex's canonical rank, subject to a "do these tensors commute" relation, since a

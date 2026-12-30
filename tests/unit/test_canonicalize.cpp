@@ -1130,13 +1130,25 @@ TEST_CASE("canonicalize_named_index_names_protoindices", "[algorithms]") {
   }
 }
 
-// an index that occurs only as a protoindex is never relabeled, so no
-// anonymous index may be relabeled to it, whether or not it is named
-TEST_CASE("canonicalize_pure_protoindex_label", "[algorithms]") {
+// an index that occurs only as a protoindex is a dummy unless it is named or
+// is a protoindex of a named index; a dummy one is relabeled like any other
+// dummy, and no dummy takes the label of one that is not
+TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
   using namespace sequant;
-  // i_1 is a protoindex of the named a_1<i_1> and a_2<i_1>, i_2 of the
-  // anonymous a_3<i_2>; i_7 is anonymous and first in line for the label i_1
-  const auto input = L"f{a_1<i_1>;a_3<i_2>} t{a_3<i_2>;i_7} g{i_7;a_2<i_1>}";
+  const auto methods = {CanonicalizationMethod::Topological,
+                        CanonicalizationMethod::Complete,
+                        CanonicalizationMethod::Lexicographic};
+  auto canonicalized = [](const ExprPtr& input, CanonicalizationMethod method,
+                          const container::set<Index>& named) {
+    auto scope =
+        scoped_canonicalize_options({.method = method, .named_indices = named});
+    auto e = input->clone();
+    canonicalize(e);
+    auto again = e->clone();
+    canonicalize(again);
+    REQUIRE(again == e);
+    return e;
+  };
   auto slot_indices = [](const ExprPtr& e) {
     container::set<Index> result;
     for (const auto& factor : e->as<Product>()) {
@@ -1145,30 +1157,121 @@ TEST_CASE("canonicalize_pure_protoindex_label", "[algorithms]") {
     }
     return result;
   };
-  const auto f = deserialize(input)->as<Product>().factor(0);
-  const Index a1 = f->as<Tensor>().bra().at(0);
-  const Index a3 = f->as<Tensor>().ket().at(0);
-  const Index a2 =
-      deserialize(input)->as<Product>().factor(2)->as<Tensor>().ket().at(0);
-  const Index i1 = a1.proto_indices().at(0);
-  const Index i2 = a3.proto_indices().at(0);
-  for (const auto method :
-       {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
-        CanonicalizationMethod::Lexicographic})
-    for (const auto& named :
-         {container::set<Index>{a1, a2}, container::set<Index>{a1, a2, i1},
-          container::set<Index>{a1, a2, i1, i2}}) {
-      auto scope = scoped_canonicalize_options(
-          {.method = method, .named_indices = named});
-      auto e = deserialize(input);
-      canonicalize(e);
-      REQUIRE(e->is<Product>());
-      const auto slots = slot_indices(e);
-      REQUIRE(slots.contains(a1));
-      REQUIRE(slots.contains(a2));
-      REQUIRE(!slots.contains(i1));
-      REQUIRE(!slots.contains(i2));
+  const Index i1{L"i_1"}, i2{L"i_2"}, i3{L"i_3"}, i5{L"i_5"}, i7{L"i_7"};
+  const auto uocc = Index{L"a_1"}.space();
+
+  SECTION("protoindex of a summed index") {
+    // i_1 is a protoindex of the named a_1<i_1> and a_2<i_1>; the summed
+    // a_3<i_2> has the only occurrences of i_2 (i_9 in the second form)
+    const auto x =
+        deserialize(L"f{a_1<i_1>;a_3<i_2>} t{a_3<i_2>;i_7} g{i_7;a_2<i_1>}");
+    const auto y =
+        deserialize(L"f{a_1<i_1>;a_5<i_9>} t{a_5<i_9>;i_4} g{i_4;a_2<i_1>}");
+    const Index a1(uocc, 1, {i1}), a2(uocc, 2, {i1});
+    for (const auto method : methods) {
+      // i_2 is a dummy whether or not i_1 is named
+      for (const auto& named :
+           {container::set<Index>{a1, a2}, container::set<Index>{a1, a2, i1}}) {
+        const auto cx = canonicalized(x, method, named);
+        CAPTURE(to_wstring(method), serialize(cx));
+        REQUIRE(cx == canonicalized(y, method, named));
+        REQUIRE(slot_indices(cx) ==
+                container::set<Index>{a1, a2, i2, Index(uocc, 1, {i3})});
+      }
+      // a named i_2 is not
+      const container::set<Index> named{a1, a2, i1, i2};
+      const auto cx = canonicalized(x, method, named);
+      CAPTURE(to_wstring(method), serialize(cx));
+      REQUIRE(cx != canonicalized(y, method, named));
+      REQUIRE(slot_indices(cx) ==
+              container::set<Index>{a1, a2, i3, Index(uocc, 1, {i2})});
     }
+  }
+
+  SECTION("summed protoindex only") {
+    const auto x = deserialize(L"f{a_1<i_1>;a_2<i_1>} g{a_2<i_1>;a_1<i_1>}");
+    const auto y = deserialize(L"f{a_3<i_5>;a_4<i_5>} g{a_4<i_5>;a_3<i_5>}");
+    for (const auto method : methods) {
+      const auto cx = canonicalized(x, method, {});
+      CAPTURE(to_wstring(method), serialize(cx));
+      REQUIRE(cx == canonicalized(y, method, {}));
+      REQUIRE(slot_indices(cx) == container::set<Index>{Index(uocc, 1, {i1}),
+                                                        Index(uocc, 2, {i1})});
+      // so the two are one term of a sum
+      {
+        auto scope = scoped_canonicalize_options(
+            {.method = method, .named_indices = container::set<Index>{}});
+        ExprPtr sum = x->clone() + y->clone();
+        simplify(sum);
+        REQUIRE(sum == ex<Constant>(2) * cx);
+      }
+      const auto cy = canonicalized(y, method, {i5});
+      REQUIRE(slot_indices(cy) == container::set<Index>{Index(uocc, 1, {i5}),
+                                                        Index(uocc, 2, {i5})});
+    }
+  }
+
+  SECTION("several protoindices") {
+    // the two protoindices are told apart by g only
+    const auto x =
+        deserialize(L"f{a_1<i_2,i_9>;a_1<i_2,i_9>} g{a_2<i_9>;a_2<i_9>}");
+    const auto y =
+        deserialize(L"f{a_1<i_2,i_9>;a_1<i_2,i_9>} g{a_2<i_2>;a_2<i_2>}");
+    for (const auto method : {CanonicalizationMethod::Topological,
+                              CanonicalizationMethod::Complete}) {
+      const auto cx = canonicalized(x, method, {});
+      CAPTURE(to_wstring(method), serialize(cx));
+      REQUIRE(cx == canonicalized(y, method, {}));
+    }
+  }
+
+  SECTION("same label, different protoindices") {
+    // as in canonicalize_dummy_keeps_label, with pure protoindices
+    const auto x = deserialize(L"f{a_1<i_5>;a_1<i_5>} g{a_1<i_1>;a_1<i_1>}");
+    const auto y = deserialize(L"f{a_1<i_1>;a_1<i_1>} g{a_1<i_5>;a_1<i_5>}");
+    const auto z = deserialize(L"f{a_3<i_2>;a_3<i_2>} g{a_4<i_3>;a_4<i_3>}");
+    for (const auto method : methods) {
+      const auto cx = canonicalized(x, method, {});
+      CAPTURE(to_wstring(method), serialize(cx));
+      REQUIRE(slot_indices(cx) == container::set<Index>{Index(uocc, 1, {i1}),
+                                                        Index(uocc, 2, {i2})});
+      REQUIRE(cx == canonicalized(y, method, {}));
+      REQUIRE(cx == canonicalized(z, method, {}));
+    }
+  }
+
+  SECTION("protoindices of named indices") {
+    for (const auto method : methods) {
+      // also of one that is not an index of the network
+      const auto absent =
+          canonicalized(deserialize(L"f{a_3<i_9>;a_3<i_9>} g{i_7;i_7}"), method,
+                        {Index(uocc, 1, {i1})});
+      CAPTURE(to_wstring(method), serialize(absent));
+      REQUIRE(slot_indices(absent) ==
+              container::set<Index>{Index(uocc, 1, {i3}), i2});
+    }
+  }
+
+  SECTION("basis instances") {
+    // a dummy does not take the label of a protoindex of a named index, also
+    // if the two differ by basis instance
+    for (const auto& [proto, dummy] :
+         {std::pair{i1.replace_basis_instance(1), i7},
+          std::pair{i1, i7.replace_basis_instance(1)}}) {
+      const Index a1(uocc, 1, {proto}), a2(uocc, 2, {proto});
+      const ExprPtr x = ex<Tensor>(L"f", bra{a1}, ket{dummy}) *
+                        ex<Tensor>(L"g", bra{dummy}, ket{a2});
+      for (const auto method : methods) {
+        const auto cx = canonicalized(x, method, {a1, a2});
+        CAPTURE(to_wstring(method), serialize(cx));
+        const auto slots = slot_indices(cx);
+        REQUIRE(slots.size() == 3);
+        REQUIRE(slots.contains(a1));
+        REQUIRE(slots.contains(a2));
+        for (const auto& idx : slots) REQUIRE(idx.label() != i1.label());
+      }
+    }
+  }
 }
 
 TEST_CASE("current_contexts_version", "[algorithms]") {
