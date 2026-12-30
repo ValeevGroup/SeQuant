@@ -693,7 +693,12 @@ inline bool complete_slot_variances(std::shared_ptr<Product> &product) {
 }
 
 /// applies the replacement rules to every tensor of @p product and updates
-/// @p all_indices accordingly
+/// @p all_indices accordingly. The rules rename protoindices too, which can
+/// make an index that no rule replaces coincide with another index of the
+/// product, e.g. `i_2 -> i_1` turns `a_1<i_2>` into `a_1<i_1>`: indices that
+/// have one label and differ by their protoindices are distinct only while
+/// the protoindices are. The rules do not identify such indices, so one that
+/// would coincide with another is given a fresh label.
 inline void apply_index_replacement_rules(
     std::shared_ptr<Product> &product,
     const container::map<Index, Index> &const_replrules,
@@ -702,12 +707,7 @@ inline void apply_index_replacement_rules(
 
   // a rule applies to an index only once, but to the protoindices of its
   // image too
-  const auto rules = replace_proto_indices_of_images(const_replrules);
-  for (auto it = ranges::begin(exrng); it != ranges::end(exrng); ++it) {
-    const auto &factor = *it;
-    if (factor->is<AbstractTensor>())
-      factor->as<AbstractTensor>()._transform_indices(rules);
-  }
+  auto rules = replace_proto_indices_of_images(const_replrules);
 
   // update all_indices
   std::set<Index, Index::LabelCompare> all_indices_new;
@@ -717,6 +717,54 @@ inline void apply_index_replacement_rules(
         [[maybe_unused]] auto insertion_result = all_indices_new.emplace(
             dst_it != const_replrules.end() ? dst_it->second : idx);
       });
+
+  // the indices that the rules reach only through their protoindices, by
+  // what they become
+  container::map<Index, container::svector<Index, 1>> renamed_by_proto;
+  // what the other indices become: the images of those that a rule replaces,
+  // and those that stay as they are
+  container::set<Index> taken;
+  {
+    container::set<Index> indices;
+    for (auto it = ranges::begin(exrng); it != ranges::end(exrng); ++it) {
+      if (!(*it)->is<AbstractTensor>()) continue;
+      for (const IndexSlot slot : (*it)->as<AbstractTensor>()._slots())
+        if (slot.index().nonnull()) indices.emplace(slot.index());
+    }
+    for (const Index &idx : indices) {
+      if (const auto it = rules.find(idx); it != rules.end()) {
+        taken.emplace(it->second);
+        continue;
+      }
+      Index renamed = idx;
+      if (renamed.transform_proto_indices(rules))
+        renamed_by_proto[std::move(renamed)].emplace_back(idx);
+      else
+        taken.emplace(idx);
+    }
+  }
+  // all_indices holds one index per label, so its update can miss an image
+  for (const auto &[src, dst] : rules) all_indices_new.emplace(dst);
+  IndexFactory idxfac([&all_indices_new](const Index &idx) {
+    return !all_indices_new.contains(idx);
+  });
+  for (const auto &[renamed, sources] : renamed_by_proto) {
+    // one of them can be the renamed index, unless another index is it
+    // already, or a rule would replace it in turn
+    const bool free = !taken.contains(renamed) && !rules.contains(renamed);
+    for (std::size_t i = free ? 1 : 0; i < sources.size(); ++i) {
+      const Index fresh = idxfac.make(renamed);
+      all_indices_new.emplace(fresh);
+      rules.emplace(sources[i], fresh);
+    }
+  }
+
+  for (auto it = ranges::begin(exrng); it != ranges::end(exrng); ++it) {
+    const auto &factor = *it;
+    if (factor->is<AbstractTensor>())
+      factor->as<AbstractTensor>()._transform_indices(rules);
+  }
+
   std::swap(all_indices_new, all_indices);
 }
 

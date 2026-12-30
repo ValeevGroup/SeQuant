@@ -1433,6 +1433,99 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
     REQUIRE(delta_counts == std::multiset<std::size_t>{4, 3, 3, 2});
   }
 
+  // indices that have one label and differ by their protoindices stay distinct
+  // when a delta makes their protoindices one
+  SECTION("a delta between protoindices does not merge the indices") {
+    auto proto = [](const wchar_t* label, const wchar_t* proto_label) {
+      return Index(label, {proto_label});
+    };
+    auto contracted = [](const wchar_t* cre_label, const wchar_t* ann_label) {
+      return ex<FNOperator>(cre({cre_label}), ann({})) *
+             ex<FNOperator>(cre({}), ann({ann_label}));
+    };
+    ExprPtr result;
+    // the dummy of u is given the label of the external a_1<i_1> when the
+    // input is canonicalized, and its protoindex i_3 becomes i_1
+    SECTION("a dummy and an external index") {
+      result = FWickTheorem{ex<Tensor>(L"t", bra{proto(L"a_1", L"i_1")},
+                                       ket{proto(L"a_2", L"i_1")}) *
+                            ex<Tensor>(L"w", bra{L"i_1"}, ket{}) *
+                            ex<Tensor>(L"v", bra{}, ket{L"i_3"}) *
+                            ex<Tensor>(L"u", bra{proto(L"a_3", L"i_3")},
+                                       ket{proto(L"a_3", L"i_3")}) *
+                            contracted(L"i_1", L"i_3")}
+                   .compute();
+      REQUIRE_THAT(result,
+                   EquivalentTo(L"v{;i_1}:N-N-N u{a_3<i_1>;a_3<i_1>}:N-N-N "
+                                L"t{a_1<i_1>;a_2<i_1>}:N-N-N w{i_1;}:N-N-N"));
+    }
+
+    // their protoindices become one dummy
+    SECTION("two dummies") {
+      result = FWickTheorem{ex<Tensor>(L"x", bra{proto(L"a_1", L"i_4")},
+                                       ket{proto(L"a_1", L"i_4")}) *
+                            ex<Tensor>(L"y", bra{L"i_4"}, ket{}) *
+                            ex<Tensor>(L"v", bra{}, ket{L"i_3"}) *
+                            ex<Tensor>(L"u", bra{proto(L"a_1", L"i_3")},
+                                       ket{proto(L"a_1", L"i_3")}) *
+                            contracted(L"i_4", L"i_3")}
+                   .compute(/* count_only = */ false,
+                            /* skip_input_canonicalization = */ true);
+      REQUIRE_THAT(result,
+                   EquivalentTo(L"v{;i_1}:N-N-N u{a_2<i_1>;a_2<i_1>}:N-N-N "
+                                L"x{a_1<i_1>;a_1<i_1>}:N-N-N y{i_1;}:N-N-N"));
+    }
+
+    // the dummy a_1<i_3> of u becomes a_1<i_1>, which is another dummy that a
+    // delta replaces
+    SECTION("a dummy and a replaced dummy") {
+      result =
+          FWickTheorem{ex<Tensor>(L"t", bra{proto(L"a_7", L"i_1")},
+                                  ket{proto(L"a_8", L"i_1")}) *
+                       ex<Tensor>(L"w", bra{L"i_1"}, ket{}) *
+                       ex<Tensor>(L"v", bra{}, ket{L"i_3"}) *
+                       ex<Tensor>(L"u", bra{proto(L"a_1", L"i_3")},
+                                  ket{proto(L"a_1", L"i_3")}) *
+                       ex<Tensor>(L"z", bra{}, ket{proto(L"a_1", L"i_1")}) *
+                       ex<Tensor>(L"q", bra{L"a_5"}, ket{}) *
+                       contracted(L"i_1", L"i_3") *
+                       ex<FNOperator>(cre({}), ann({proto(L"a_1", L"i_1")})) *
+                       ex<FNOperator>(cre({L"a_5"}), ann({}))}
+              .compute(/* count_only = */ false,
+                       /* skip_input_canonicalization = */ true);
+      REQUIRE_THAT(
+          result,
+          EquivalentTo(
+              L"v{;i_1}:N-N-N z{;a_1<i_1>}:N-N-N u{a_2<i_1>;a_2<i_1>}:N-N-N "
+              L"q{a_1<i_1>;}:N-N-N t{a_7<i_1>;a_8<i_1>}:N-N-N w{i_1;}:N-N-N"));
+    }
+
+    // the fresh label is not that of an index a delta makes in the same pass
+    // (the one a_1<i_3> and a_2<i_3> become)
+    SECTION("a dummy and the image of a rule") {
+      result =
+          FWickTheorem{ex<Tensor>(L"x", bra{proto(L"a_1", L"i_1")},
+                                  ket{proto(L"a_2", L"i_1")}) *
+                       ex<Tensor>(L"y", bra{proto(L"a_5", L"i_1")},
+                                  ket{proto(L"a_5", L"i_1")}) *
+                       ex<Tensor>(L"w", bra{proto(L"a_5", L"i_3")},
+                                  ket{proto(L"a_5", L"i_3")}) *
+                       ex<Tensor>(L"u", bra{}, ket{proto(L"a_1", L"i_3")}) *
+                       ex<Tensor>(L"v", bra{proto(L"a_2", L"i_3")}, ket{}) *
+                       ex<Tensor>(L"p", bra{}, ket{L"i_3"}) *
+                       contracted(L"i_1", L"i_3") *
+                       ex<FNOperator>(cre({}), ann({proto(L"a_1", L"i_3")})) *
+                       ex<FNOperator>(cre({proto(L"a_2", L"i_3")}), ann({}))}
+              .compute(/* count_only = */ false,
+                       /* skip_input_canonicalization = */ true);
+      REQUIRE_THAT(
+          result,
+          EquivalentTo(L"x{a_1<i_1>;a_2<i_1>}:N-N-N u{;a_4<i_1>}:N-N-N "
+                       L"y{a_5<i_1>;a_5<i_1>}:N-N-N p{;i_1}:N-N-N "
+                       L"w{a_3<i_1>;a_3<i_1>}:N-N-N v{a_4<i_1>;}:N-N-N"));
+    }
+  }
+
   // a standing self-delta is an ordinary tensor to what follows Wick's theorem
   SECTION("a standing self-delta survives the passes after Wick") {
     // n_v

@@ -199,7 +199,10 @@ Reducing the result
 
 Raw contraction output can contain chains of Kronecker deltas and overlaps introduced by the space-projection cases above.
 ``WickTheorem::reduce()`` turns these into an index-replacement map and substitutes it through the expression, collapsing delta chains
-and eliminating deltas wherever the internal/external status of the indices they bind allows it. Before the deltas of a pass are
+and eliminating deltas wherever the internal/external status of the indices they bind allows it. The substitution renames
+protoindices too, and indices that have one label and differ by their protoindices are distinct only while the protoindices are:
+an index that a substitution of its protoindices would make coincide with another one, which no delta identifies it with, is given
+a fresh label instead. Before the deltas of a pass are
 applied, a slot without a variance whose index is summed with a slot of a Kronecker delta or an overlap that has one is given the
 opposite variance, the only one for which the sum does not depend on the basis; this is how a slot of an operator over a whole space
 gets its variance once a contraction ties it to a basis. A Kronecker delta without variances that is summed so takes one slot of each
