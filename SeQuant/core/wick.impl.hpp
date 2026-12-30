@@ -29,6 +29,7 @@
 #include <range/v3/algorithm/none_of.hpp>
 #include <range/v3/algorithm/sort.hpp>
 #include <range/v3/view/filter.hpp>
+#include <range/v3/view/map.hpp>
 #include <range/v3/view/transform.hpp>
 
 #include <cstdint>
@@ -466,7 +467,18 @@ compute_index_replacement_rules(
         return kronecker_equivalent ? unpaired_indices.contains(idx)
                                     : noncovariant_indices.contains(idx);
       };
-      do_skip = do_skip || (keeps_overlap(bra) && keeps_overlap(ket));
+      // nor is a noncovariant index rotated to the basis of an external one
+      auto is_external = [&](const Index &idx) {
+        return !kronecker_equivalent && external_indices.contains(idx);
+      };
+      const bool both_keep = keeps_overlap(bra) && keeps_overlap(ket);
+      const bool one_external = (keeps_overlap(bra) && is_external(ket)) ||
+                                (is_external(bra) && keeps_overlap(ket));
+      // which is zero if their spaces are disjoint
+      if (!do_skip && one_external &&
+          !ibr->intersection(resolved_space(bra), resolved_space(ket)))
+        return Outcome::Zero;
+      do_skip = do_skip || both_keep || one_external;
     }
     // - overlap between 2 different basis instances: not an identity, the
     //   overlap stands. A Kronecker delta between them is an error: basis
@@ -853,6 +865,8 @@ bool reduce_wick_impl(std::shared_ptr<Product> &expr,
 
     // extract current indices
     auto idx_counter = get_used_indices_with_counts(expr);
+    // a rule renames the protoindices of the other indices too
+    enforce_one_index_per_label(idx_counter | ranges::views::keys);
 
     auto all_indices =
         idx_counter |

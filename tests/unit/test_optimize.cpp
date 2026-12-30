@@ -1421,9 +1421,9 @@ TEST_CASE("optimize", "[optimize]") {
                    L"R{i1;i2} = 2 CSE1{;;i1,i2} - CSE1{;;i2,i1}"}},
                  // ToT CSE: the intermediate itself has proto-indexed
                  // indices (tensor-of-tensor)
-                 {{L"R1{i1;i2} = (g{i1;a1} C{a1;a1<i1>}) h{a1<i1>;i2}",
-                   L"R2{i1;i2} = (g{i1;a1} C{a1;a1<i1>}) k{a1<i1>;i2}"},
-                  {L"CSE1{;;a1<i1>,i1} = g{i1;a1} C{a1;a1<i1>}",
+                 {{L"R1{i1;i2} = (g{i1;a2} C{a2;a1<i1>}) h{a1<i1>;i2}",
+                   L"R2{i1;i2} = (g{i1;a2} C{a2;a1<i1>}) k{a1<i1>;i2}"},
+                  {L"CSE1{;;a1<i1>,i1} = g{i1;a2} C{a2;a1<i1>}",
                    L"R1{i1;i2} = CSE1{;;a1<i1>,i1} h{a1<i1>;i2}",
                    L"R2{i1;i2} = CSE1{;;a1<i1>,i1} k{a1<i1>;i2}"}},
                  // In this case it is important that the computation of the
@@ -2758,11 +2758,11 @@ TEST_CASE("quadratic bubble: early-K integral vs late-K t·(gC)",
   // share/contract Κ_1, i_3, i_4.
   auto nested = deserialize(
       L"( g{i_4;μ̃_1;Κ_1} * C{μ̃_1;a_3<i_1,i_3>}"
-      L"  * t{a_1<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
-      L"  * C{a_1<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
+      L"  * t{a_5<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
+      L"  * C{a_5<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
       L"* ( g{i_3;μ̃_4;Κ_1} * C{μ̃_4;a_4<i_2,i_4>}"
-      L"  * t{a_2<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
-      L"  * C{a_2<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
+      L"  * t{a_6<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
+      L"  * C{a_6<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
       {.def_perm_symm = Symmetry::Nonsymm});
   Product flatp{};
   for (auto const& half : nested->as<Product>().factors())
@@ -2980,11 +2980,11 @@ TEST_CASE("peak-threshold-gating", "[optimize][threshold]") {
 
   auto nested = deserialize(
       L"( g{i_4;μ̃_1;Κ_1} * C{μ̃_1;a_3<i_1,i_3>}"
-      L"  * t{a_1<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
-      L"  * C{a_1<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
+      L"  * t{a_5<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
+      L"  * C{a_5<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
       L"* ( g{i_3;μ̃_4;Κ_1} * C{μ̃_4;a_4<i_2,i_4>}"
-      L"  * t{a_2<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
-      L"  * C{a_2<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
+      L"  * t{a_6<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
+      L"  * C{a_6<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
       {.def_perm_symm = Symmetry::Nonsymm});
   Product flatp{};
   for (auto const& half : nested->as<Product>().factors())
@@ -3901,11 +3901,11 @@ TEST_CASE("select_root_perf_first_ceiling", "[optimize][batch]") {
   // contracts Κ immediately). Flatten to a single 12-tensor product.
   auto nested = deserialize(
       L"( g{i_4;μ̃_1;Κ_1} * C{μ̃_1;a_3<i_1,i_3>}"
-      L"  * t{a_1<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
-      L"  * C{a_1<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
+      L"  * t{a_5<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
+      L"  * C{a_5<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
       L"* ( g{i_3;μ̃_4;Κ_1} * C{μ̃_4;a_4<i_2,i_4>}"
-      L"  * t{a_2<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
-      L"  * C{a_2<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
+      L"  * t{a_6<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
+      L"  * C{a_6<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
       {.def_perm_symm = Symmetry::Nonsymm});
   Product flatp{};
   for (auto const& half : nested->as<Product>().factors())
