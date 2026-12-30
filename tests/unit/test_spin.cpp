@@ -2533,3 +2533,83 @@ TEST_CASE("spintrace: the argument is left as it is", "[spin]") {
   }));
   REQUIRE(leaves_argument([](auto& e) { (void)open_shell_CC_spintrace(e); }));
 }
+
+TEST_CASE("symmetrizers permute labels", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+
+  auto term = [](std::wstring_view str) {
+    return deserialize<ExprPtr>(str, {.def_perm_symm = Symmetry::Nonsymm});
+  };
+
+  SECTION("an index follows its protoindices") {
+    // a_3<i_1> is not an index of the symmetrizer: it is rewritten too
+    REQUIRE_THAT(
+        S_maps(term(L"Ŝ{i_1,i_2;a_1<i_1>,a_2<i_2>} X{a_1<i_1>;i_1} "
+                    L"Y{a_2<i_2>;i_2} Z{a_3<i_1>;a_3<i_1>}")),
+        EquivalentTo("1/2 X{a_1<i_1>;i_1} Y{a_2<i_2>;i_2} Z{a_3<i_1>;a_3<i_1>}"
+                     " + 1/2 X{a_2<i_2>;i_2} Y{a_1<i_1>;i_1} "
+                     "Z{a_3<i_2>;a_3<i_2>}"));
+    REQUIRE_THAT(
+        expand_P_op(term(L"P̂{i_1,i_2;} X{a_1<i_1>;i_1} Y{a_2<i_2>;i_2}")),
+        EquivalentTo("X{a_1<i_2>;i_2} Y{a_2<i_1>;i_1}"));
+    REQUIRE_THAT(expand_P_op(term(L"P̂{i_1,i_2;a_1<i_1>,a_2<i_2>} "
+                                  L"X{a_1<i_1>;i_1} Y{a_2<i_2>;i_2}")),
+                 EquivalentTo("X{a_2<i_2>;i_2} Y{a_1<i_1>;i_1}"));
+  }
+
+  SECTION("indices of one pair can be antisymmetrized") {
+    const auto input = term(
+        L"Â{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>} "
+        L"t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_1,i_2}");
+    REQUIRE_THAT(expand_A_op(input),
+                 EquivalentTo("1/4 t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_1,i_2}"
+                              " - 1/4 t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_2,i_1}"
+                              " - 1/4 t{a_2<i_1,i_2>,a_1<i_1,i_2>;i_1,i_2}"
+                              " + 1/4 t{a_2<i_1,i_2>,a_1<i_1,i_2>;i_2,i_1}"));
+    REQUIRE_THAT(symmetrize_expr(input),
+                 EquivalentTo("1/2 Ŝ{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>} "
+                              "t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_1,i_2}"
+                              " - 1/2 Ŝ{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>} "
+                              "t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_2,i_1}"));
+  }
+
+  // SEQUANT_ENFORCE aborts when asserts abort
+  if (assert_behavior() != AssertBehavior::Abort) {
+    using Catch::Matchers::ContainsSubstring;
+
+    SECTION("indices of different ranges cannot be permuted") {
+      // a_1<i_1> and a_2<i_2> span different ranges, so neither can be
+      // permuted without i_1 and i_2, nor i_1 and i_2 without them
+      const auto input =
+          term(L"Â{i_1,i_2;a_1<i_1>,a_2<i_2>} t{a_1<i_1>,a_2<i_2>;i_1,i_2}");
+      REQUIRE_THROWS_WITH(expand_A_op(input),
+                          ContainsSubstring("not among its indices"));
+      REQUIRE_THROWS_WITH(symmetrize_expr(input),
+                          ContainsSubstring("not among its indices"));
+      // the protoindices are not indices of the antisymmetrizer; the
+      // permutations of the symmetrizer that stands for it are checked too
+      const auto input2 =
+          term(L"Â{i_1,i_2;a_1<i_3>,a_2<i_4>} t{a_1<i_3>,a_2<i_4>;i_1,i_2}");
+      REQUIRE_THROWS_WITH(expand_A_op(input2),
+                          ContainsSubstring("not among its indices"));
+      REQUIRE_THROWS_WITH(symmetrize_expr(input2),
+                          ContainsSubstring("not among its indices"));
+      REQUIRE_THROWS_WITH(
+          expand_P_op(term(L"P̂{;a_1<i_1>,a_2<i_2>} X{a_1<i_1>;i_1} "
+                           L"Y{a_2<i_2>;i_2}")),
+          ContainsSubstring("not among its indices"));
+      REQUIRE_THROWS_WITH(
+          S_maps(term(L"Ŝ{i_1,i_2;a_1<i_1>,a_2<i_1>} X{a_1<i_1>;i_1} "
+                      L"Y{a_2<i_1>;i_2}")),
+          ContainsSubstring("not among its indices"));
+    }
+
+    SECTION("a term with two indices of one label is rejected") {
+      REQUIRE_THROWS_WITH(
+          S_maps(term(L"Ŝ{i_1,i_2;a_1<i_1>,a_2<i_2>} X{a_1<i_1>;i_1} "
+                      L"Y{a_2<i_2>;i_2} Z{a_1<i_2>;a_1<i_2>}")),
+          ContainsSubstring("have one label and different protoindices"));
+    }
+  }
+}
