@@ -113,8 +113,8 @@ container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
     const ExprPtr &expr, const container::set<Index> &external_indices = {});
 
 /// @overload
-/// @param result a result, whose indices are the external indices of its
-/// expression
+/// @param result a result, whose indices and their protoindices are the
+/// external indices of its expression
 container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
     const ResultExpr &result);
 
