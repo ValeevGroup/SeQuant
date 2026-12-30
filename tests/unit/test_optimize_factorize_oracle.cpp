@@ -465,3 +465,42 @@ TEST_CASE("factorize where sharing and factoring compete", "[optimize]") {
     check_global(input, best);
   }
 }
+
+// Sums in which no single switch of a factorization pays although several
+// together do
+TEST_CASE("global optimization switches factorizations", "[optimize]") {
+  struct Case {
+    std::string spaces;
+    std::vector<std::string> terms;
+  };
+  const std::vector<Case> cases{
+      // two factors have to take the place of one
+      {"iiai", {"ACG", "ADE", "ADF", "ACF"}},
+      // a factor of all terms, once another one is taken
+      {"iiaa", {"ACE", "ADF", "ACF"}},
+      // the value to share exists only after the term that shares it is ordered
+      {"iiii", {"ADF", "BDF", "ACE"}}};
+
+  for (const auto &[spaces, names] : cases) {
+    CAPTURE(spaces, names);
+    const Shape shape{spaces};
+    std::vector<Chain> terms;
+    for (const std::string &n : names)
+      terms.push_back({n.substr(0, 1), n.substr(1, 1), n.substr(2, 1)});
+    const Ways ways = unfactored(shape, terms);
+    const std::vector<ResultExpr> input{result_of(shape, 0, ways.front())};
+    OptimizeOptions options = oracle_options();
+    options.reorder = ReorderSum::NoReorder;
+    options.global = opt::GlobalOptimizationOptions{};
+    options.global->fuse = true;
+    options.global->factorize_start = false;
+    const std::vector<ResultExpr> output =
+        optimize_result(input, options).results;
+    check_values(input, output);
+    const double reference = opt::detail::factorized_cost(
+        opt::factorize(input, oracle_options(), {.recombine = false}),
+        oracle_options());
+    CHECK(opt::detail::factorized_cost(output, oracle_options()) <=
+          reference * 1.001);
+  }
+}

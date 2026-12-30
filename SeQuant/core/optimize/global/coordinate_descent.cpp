@@ -209,12 +209,15 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
         changed += kept;
         report.n_release_moves += kept;
       }
-      // Contractions of sums with sums are put together out of what the other
-      // moves have arrived at, and can then only be given up as a whole. Hence
-      // the heuristic to try them once those have settled, which annealing
-      // gets past. The last sweep tries them in any case
-      if ((changed == 0 && all == staged) || it + 1 == n_sweeps ||
-          (state.may_move_tables() && acceptor.explore())) {
+      // Switches try very many combinations, and early ones lead the greedy
+      // moves elsewhere. Contractions of sums with sums are put together out of
+      // what the other moves have arrived at, and can then only be given up as
+      // a whole. Hence the heuristic to try both once those have settled, which
+      // annealing gets past. The last sweep tries them in any case
+      const bool settled =
+          (changed == 0 && all == staged) || it + 1 == n_sweeps;
+      if (settled || acceptor.explore()) changed += state.switch_moves();
+      if (settled || (state.may_move_tables() && acceptor.explore())) {
         const std::size_t tables = state.table_moves();
         changed += tables;
         report.n_fusion_moves += tables;

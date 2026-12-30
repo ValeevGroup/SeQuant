@@ -288,6 +288,9 @@ struct GlobalOptimizationProgress {
     TableMoves,
     /// taking a factor out of several sums at once
     JointFactorMoves,
+    /// selecting one alternative in place of others, and factoring anew what
+    /// that changes
+    SwitchMoves,
     BlockMoves,
     ReleaseMoves,
     /// fixing one term after the other (ProgressiveFreeze)

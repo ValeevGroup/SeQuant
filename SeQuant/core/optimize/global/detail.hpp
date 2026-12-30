@@ -562,6 +562,14 @@ class SearchState {
   /// result that recombined() writes as fewer contractions, one result after
   /// the other, and keeps that if the acceptor() does. \returns the number kept
   std::size_t table_moves();
+  /// Selects an alternative although others are in its way, factors anew what
+  /// those leave over and what it has inside, and judges only the outcome:
+  /// each step alone need not pay. \returns the number of moves kept
+  std::size_t switch_moves();
+  /// Whether a move that proposes for whole sums, with \p n_summands summands
+  /// in all, is to be tried: a heuristic restricts it to small ones, which
+  /// annealing gets past, the rarer the larger they are
+  bool affordable(std::size_t n_summands);
   /// whether table_moves() is to be had at all
   bool may_move_tables() const;
   /// factor_moves() for one sum

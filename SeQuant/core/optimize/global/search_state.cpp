@@ -959,17 +959,13 @@ std::size_t SearchState::joint_factor_moves() {
     }
     bool keep = as.size() > 1 && alternatives_move(as);
     if (!keep && as.size() > 1) {
-      // what the move leaves over may have to be factored anew before it pays.
-      // That proposes for whole sums, hence a heuristic restricts it to small
-      // ones, which annealing gets past, the rarer the larger they are
-      constexpr std::size_t small = 256;
+      // what the move leaves over may have to be factored anew before it pays
       std::set<std::size_t> sums;
       std::size_t n_summands = 0;
       for (const Candidate* c : chosen)
         if (sums.insert(c->found.sum).second)
           n_summands += s_.nodes[c->found.sum].children.size();
-      if (n_summands <= small ||
-          acceptor_.explore(double(small) / double(n_summands))) {
+      if (affordable(n_summands)) {
         const cost_t old_total = total();
         const Checkpoint repaired = checkpoint();
         keep = alternatives_move(as, /*judged=*/false);
@@ -993,6 +989,154 @@ std::size_t SearchState::joint_factor_moves() {
       if (acceptor_.annealing()) save_if_best();
     } else {
       rollback(start);
+    }
+  }
+  return kept;
+}
+
+bool SearchState::affordable(std::size_t n_summands) {
+  constexpr std::size_t small = 256;
+  return n_summands <= small ||
+         acceptor_.explore(double(small) / double(n_summands));
+}
+
+std::size_t SearchState::switch_moves() {
+  if (!allow_factor_moves_ || !allows_factor_moves(opts_)) return 0;
+  struct Candidate {
+    SumAlternative proposal;
+    std::vector<std::size_t> summands;
+    std::size_t id = Alternative::npos;
+    /// the nodes of the terms of the alternative among the summands of the sum
+    std::vector<std::size_t> nodes = {};
+  };
+  std::size_t kept = 0;
+  IndexSet added;
+  stage(Monitor::Stage::SwitchMoves);
+  for (const SumSite& site : sum_sites()) {
+    // a move for an earlier sum can have given up the term that has this one
+    if (site.owner != Alternative::npos && !s_.terms[site.owner].active)
+      continue;
+    if (!affordable(s_.nodes[site.sum].children.size())) continue;
+    std::vector<Candidate> candidates;
+    std::map<std::size_t, std::size_t> existing;  // alternative -> candidate
+    for (std::size_t n : s_.nodes[site.sum].children) {
+      if (s_.nodes[n].kind != Node::Kind::Term) continue;
+      const std::size_t a = s_.terms[s_.nodes[n].term].replaces;
+      if (a == Alternative::npos) continue;
+      const auto [it, is_new] = existing.try_emplace(a, candidates.size());
+      if (is_new)
+        candidates.push_back(
+            {.proposal = {}, .summands = s_.alternatives[a].summands, .id = a});
+      candidates[it->second].nodes.push_back(n);
+    }
+    for (SumAlternative& proposal :
+         factor_proposals(s_, opts_, site.sum, site.externals, site.symmetrizer,
+                          nullptr, site.reserved)) {
+      auto summands = proposal.summands;
+      candidates.push_back(
+          {.proposal = std::move(proposal), .summands = std::move(summands)});
+    }
+    if (candidates.size() < 2) continue;
+
+    std::map<std::size_t, std::vector<std::size_t>> by_summand;
+    for (std::size_t c = 0; c < candidates.size(); ++c)
+      for (std::size_t k : candidates[c].summands) by_summand[k].push_back(c);
+    const auto is_selected = [&](std::size_t c) {
+      return candidates[c].id != Alternative::npos &&
+             selected(candidates[c].id);
+    };
+    // the selected ones that replace a summand that c replaces
+    const auto in_the_way = [&](std::size_t c) {
+      std::set<std::size_t> result;
+      for (std::size_t k : candidates[c].summands)
+        for (std::size_t d : by_summand.at(k))
+          if (d != c && is_selected(d)) result.insert(d);
+      return result;
+    };
+
+    std::vector<std::size_t> order(candidates.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    if (acceptor_.explore()) acceptor_.shuffle(order);
+    for (std::size_t c : order) {
+      if (is_selected(c)) continue;
+      const std::set<std::size_t> blocking = in_the_way(c);
+      // without one in the way this is a plain factor move
+      if (blocking.empty()) continue;
+      progress(/*complete=*/true);
+
+      const Checkpoint start = checkpoint();
+      // those that have been added since start, to be forgotten on rollback
+      std::vector<std::size_t> fresh;
+      IndexSet in_move = added;
+      const auto id_of = [&](std::size_t d) {
+        Candidate& candidate = candidates[d];
+        if (candidate.id != Alternative::npos) return candidate.id;
+        IndexSet around = site.reserved;
+        around.insert(in_move.begin(), in_move.end());
+        SumAlternative alternative = candidate.proposal;
+        if (ExprPtr renamed = without_clashes(alternative.replacement,
+                                              site.externals, around))
+          alternative.replacement = std::move(renamed);
+        collect_tensor_indices(alternative.replacement, in_move);
+        const std::size_t before = s_.nodes[site.sum].children.size();
+        candidate.id = add_alternative(site.sum, std::move(alternative),
+                                       site.externals, site.owner);
+        const auto& children = s_.nodes[site.sum].children;
+        candidate.nodes.assign(children.begin() + before, children.end());
+        fresh.push_back(d);
+        return candidate.id;
+      };
+
+      const cost_t old_total = total();
+      const std::size_t a = id_of(c);
+      bool keep = alternatives_move({a}, /*judged=*/false);
+      if (keep) {
+        // factor anew what the blocking ones leave over, and what c has inside
+        std::set<std::size_t> freed;
+        for (std::size_t b : blocking)
+          for (std::size_t k : candidates[b].summands)
+            for (std::size_t d : by_summand.at(k)) freed.insert(d);
+        for (std::size_t d : freed) {
+          if (d == c || is_selected(d) || blocking.contains(d) ||
+              !in_the_way(d).empty())
+            continue;
+          const Checkpoint one = checkpoint();
+          const std::size_t n_fresh = fresh.size();
+          if (alternative_move(id_of(d))) {
+            commit(one);
+          } else {
+            rollback(one);
+            if (fresh.size() > n_fresh) {
+              candidates[fresh.back()].id = Alternative::npos;
+              fresh.pop_back();
+            }
+          }
+        }
+        IndexSet around = site.reserved;
+        around.insert(in_move.begin(), in_move.end());
+        // a copy, since repairing adds nodes
+        for (std::size_t n : std::vector(candidates[c].nodes)) {
+          const std::size_t owner = s_.nodes[n].term;
+          for (std::size_t i = 0; i < s_.nodes[n].children.size(); ++i) {
+            if (!s_.terms[owner].active) break;
+            repair_sum({.sum = s_.nodes[n].children[i],
+                        .owner = owner,
+                        .externals = sum_externals(s_.terms[owner], i),
+                        .reserved = around_sum(n, i, around)},
+                       in_move);
+          }
+        }
+        keep = acceptor_.keep(old_total, total());
+      }
+      if (keep) {
+        commit(start);
+        ++kept;
+        added = std::move(in_move);
+        if (acceptor_.annealing()) save_if_best();
+      } else {
+        rollback(start);
+        for (std::size_t d : fresh) candidates[d].id = Alternative::npos;
+      }
     }
   }
   return kept;

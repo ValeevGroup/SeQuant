@@ -25,6 +25,8 @@ std::string_view to_string(GlobalOptimizationProgress::Stage stage) {
       return "table moves";
     case Stage::JointFactorMoves:
       return "joint factor moves";
+    case Stage::SwitchMoves:
+      return "switch moves";
     case Stage::BlockMoves:
       return "block moves";
     case Stage::ReleaseMoves:

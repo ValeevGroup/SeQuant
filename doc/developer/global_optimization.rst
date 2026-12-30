@@ -263,6 +263,14 @@ group that is rejected is therefore applied once more, its sums are factored aga
 proposes for whole sums, it is restricted to groups whose sums have few summands, unless an annealing sweep gets past that, which it does the more rarely the larger they are (its time and memory would grow quadratically
 otherwise).
 
+*Switch moves*: going from one choice of factors to a better one can take several switches, none of which pays alone: two factors have to take the
+place of one, or the one taken first has to make way for a factor of more summands, which it then sits inside. ``SearchState::switch_moves``
+selects an alternative although others are in its way, offers the alternatives that replace what those leave over, repairs the sums inside the new
+one, and judges only the outcome (a ruin-and-recreate move, cf. G. Schrimpf et al., J. Comput. Phys. 159, 139 (2000),
+doi:10.1006/jcph.1999.6413). Coordinate descent tries switch moves only once its other moves have settled, and in its last sweep: there are
+very many of them to try, and early ones lead the greedy moves elsewhere. Annealing gets past that.
+Like the repair of joint moves, they are restricted to sums with few summands, which annealing gets past too.
+
 A move made of several steps orders the terms it brings back a second time before it is judged (``alternatives_move``), as a term that is ordered
 early knows nothing of what those after it compute.
 
