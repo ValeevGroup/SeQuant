@@ -9,8 +9,8 @@ Configuration
 ----------------
 
 :class:`sequant::WickTheorem` is built from a :class:`sequant::NormalOperatorSequence` or a general :class:`sequant::Expr`; either way
-an index that appears once in the input is external and a repeated one is a dummy, unless the ``Context`` names the external indices
-(see :ref:`context-canonicalization-options`). It is then tuned via a handful of fluent setters before calling ``compute()``:
+an index that appears in at most one slot of the input (once, or only as a protoindex) is external, as are its protoindices, and any
+other index is a dummy, unless the ``Context`` names the external indices (see :ref:`context-canonicalization-options`). It is then tuned via a handful of fluent setters before calling ``compute()``:
 
 - ``full_contractions(bool)`` (default ``true``): full contractions only, versus all contractions including partial ones.
 - ``use_topology(bool)`` (default ``true``): when the input is an ``Expr``, treats the ``Op``\ s within a bra or ket of a

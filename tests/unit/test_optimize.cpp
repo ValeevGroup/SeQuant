@@ -642,11 +642,17 @@ TEST_CASE("optimize", "[optimize]") {
       // the proto index of the result indices occurs in no slot; when the
       // recorded term is canonicalized neither the result indices may be
       // relabeled nor a summed index (i3, i4; i3 of a3<i3>) take its label
-      for (auto const* src :
-           {L"I{a1<i1>;a2<i1>} = f{a1<i1>;i3} t{i3;a4<i1>} g{a4<i1>;a2<i1>}",
-            L"I{a1<i2>;a2<i2>} = f{a1<i2>;i3} t{i3;i4} g{i4;a2<i2>}",
-            L"I{a1<i7>;a2<i7>} = f{a1<i7>;a3<i3>} t{a3<i3>;a4<i7>} "
-            L"g{a4<i7>;a2<i7>}"}) {
+      // the flag: an index (i3 of a3<i3>) occurs only as a protoindex of a
+      // summed index
+      for (auto const& [src, summed_pure_proto] :
+           {std::pair{L"I{a1<i1>;a2<i1>} = f{a1<i1>;i3} t{i3;a4<i1>} "
+                      L"g{a4<i1>;a2<i1>}",
+                      false},
+            std::pair{L"I{a1<i2>;a2<i2>} = f{a1<i2>;i3} t{i3;i4} g{i4;a2<i2>}",
+                      false},
+            std::pair{L"I{a1<i7>;a2<i7>} = f{a1<i7>;a3<i3>} t{a3<i3>;a4<i7>} "
+                      L"g{a4<i7>;a2<i7>}",
+                      true}}) {
         // optimizes under recording; returns the term key and the result
         auto record = [&](bool as_result) {
           auto I = deserialize<ResultExpr>(src, nonsymm);
@@ -679,11 +685,13 @@ TEST_CASE("optimize", "[optimize]") {
           for (auto const& proto : idx.proto_indices())
             REQUIRE(!leaf_idxs.contains(proto));
         }
-        // here the deduced external indices are the result indices and their
-        // proto indices, so declaring them changes neither key nor schedule
+        // the deduced external indices include the result indices and their
+        // proto indices, so declaring them changes neither key nor schedule,
+        // unless an index occurs only as a protoindex of a summed index: it
+        // is external when deduced, summed (and relabeled) when not declared
         auto const [deduced_key, deduced] = record(/*as_result=*/false);
-        REQUIRE(key == deduced_key);
-        REQUIRE(I.expression() == deduced.expression());
+        REQUIRE((key == deduced_key) == !summed_pure_proto);
+        REQUIRE((I.expression() == deduced.expression()) == !summed_pure_proto);
       }
     }
 

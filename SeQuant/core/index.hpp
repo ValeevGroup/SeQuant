@@ -1072,6 +1072,22 @@ class Index {
 };  // class Index
 
 using IndexSet = container::set<Index, Index::FullLabelCompare>;
+
+/// Checks a set of named (external) indices, i.e. indices that are not summed
+/// over: an index depends on its protoindices, so a named index is valid only
+/// if its protoindices are named as well.
+/// @param named_indices a set of Index objects
+/// @throw Exception (see SEQUANT_ENFORCE) if a protoindex of an index of
+/// @p named_indices is not in @p named_indices
+template <typename Indices>
+void enforce_protoindices_named(const Indices &named_indices) {
+  for (const Index &idx : named_indices)
+    for (const Index &proto : idx.proto_indices())
+      SEQUANT_ENFORCE(named_indices.contains(proto),
+                      "named index " + toUtf8(idx.full_label()) +
+                          " has the protoindex " + toUtf8(proto.full_label()) +
+                          ", which is not named");
+}
 using IndexVec = Index::index_vector;
 
 inline const IndexSpace::Attr Index::default_space_attr{

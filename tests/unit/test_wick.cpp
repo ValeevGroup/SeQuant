@@ -1409,8 +1409,8 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
     REQUIRE(f_indices.begin()->second.nonproto() == 2);
     REQUIRE(ibr->is_pure_unoccupied(f_indices.begin()->first.space()));
 
-    // a dummy bound only as a protoindex: the occupation is 1 for each i_1
-    // that t's indices depend on, with no delta left
+    // an index that the external indices of t depend on is external: the
+    // occupation is 1 for each i_1, with no delta left
     auto proto_bound = ex<Tensor>(L"t", bra{Index(L"a_1", {L"i_1"})},
                                   ket{Index(L"a_2", {L"i_1"})}) *
                        ex<FNOperator>(cre({L"i_1"}), ann({})) *

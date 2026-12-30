@@ -524,8 +524,12 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
   }
 
   container::map<Index, Index> idxrepl;
+  // Index::transform replaces an index that is not in the map by the image
+  // of what the replacement of its protoindices makes of it, so an index with
+  // protoindices is in the map even if it keeps its label
   auto idxrepl_emplace = [&idxrepl](auto &&from, auto &&to) {
-    if (from != to) idxrepl.emplace(std::move(from), std::move(to));
+    if (from != to || from.has_proto_indices())
+      idxrepl.emplace(std::move(from), std::move(to));
   };
 
   // Sort edges so that their order corresponds to the order of indices in the
@@ -551,6 +555,20 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
 
     idxrepl_emplace(idx, idxfac.make(idx));
   }
+
+  // a dummy that occurs only as a protoindex is not an edge; these are
+  // relabeled after the edges, also in the order of the canonical graph
+  container::svector<std::pair<unsigned int, const Index *>>
+      dummy_proto_indices;
+  for (const auto &[i, idx] : ranges::views::enumerate(pure_proto_indices_)) {
+    if (!is_anonymous_index(idx)) continue;
+    dummy_proto_indices.emplace_back(
+        canonize_perm[index_idx_to_vertex[edges_.size() + i]], &idx);
+  }
+  std::ranges::sort(dummy_proto_indices, {},
+                    &std::pair<unsigned int, const Index *>::first);
+  for (const auto &[rank, idx] : dummy_proto_indices)
+    idxrepl_emplace(*idx, idxfac.make(*idx));
 
   if (Logger::instance().canonicalize) {
     for (const auto &idxpair : idxrepl) {
@@ -717,6 +735,7 @@ ExprPtr TensorNetworkV3::canonicalize(
   using NamedIndexSet = tensor_network::NamedIndexSet;
   std::shared_ptr<NamedIndexSet> named_indices_sptr;
   if (options.named_indices) {
+    enforce_protoindices_named(*options.named_indices);
     named_indices_sptr = std::make_shared<NamedIndexSet>(
         options.named_indices->begin(), options.named_indices->end());
   }
@@ -811,7 +830,24 @@ ExprPtr TensorNetworkV3::canonicalize(
       const Index &index = edge.idx();
       if (is_named_index(index)) continue;
       Index replacement = idxfac.make(index);
-      if (index != replacement) idxrepl.emplace(index, std::move(replacement));
+      // an index with protoindices is in the map even if it keeps its label
+      // (see canonicalize_graph)
+      if (index != replacement || index.has_proto_indices())
+        idxrepl.emplace(index, std::move(replacement));
+    }
+
+    // a dummy that occurs only as a protoindex is not an edge; these are
+    // relabeled after the edges, in the order in which the edges refer to them
+    NamedIndexSet relabeled_proto_indices;
+    for (const auto &edge : edges_) {
+      for (const Index &proto : edge.idx().proto_indices()) {
+        if (is_named_index(proto) || !pure_proto_indices_.contains(proto) ||
+            !relabeled_proto_indices.emplace(proto).second)
+          continue;
+        Index replacement = idxfac.make(proto);
+        if (proto != replacement)
+          idxrepl.emplace(proto, std::move(replacement));
+      }
     }
 
     // Done computing canonical index replacement list
@@ -863,6 +899,8 @@ TensorNetworkV3::canonicalize_slots(
       const auto &[idxptr2, slottype2] = idxptr_slottype_2;
       return idxptr1->basis() < idxptr2->basis();
     };
+
+  if (named_indices_ptr) enforce_protoindices_named(*named_indices_ptr);
 
   TensorNetworkV3::SlotCanonicalizationMetadata metadata;
 
@@ -1096,6 +1134,8 @@ TensorNetworkV3::canonicalize_slots(
 TensorNetworkV3::Graph TensorNetworkV3::create_graph(
     const CreateGraphOptions &options) const {
   if (!have_edges_) const_cast<TensorNetworkV3 *>(this)->init_edges();
+
+  if (options.named_indices) enforce_protoindices_named(*options.named_indices);
 
   // initialize named_indices by default to all external indices
   const NamedIndexSet &named_indices = options.named_indices == nullptr

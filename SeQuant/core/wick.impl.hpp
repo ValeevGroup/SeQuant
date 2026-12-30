@@ -1015,10 +1015,18 @@ container::set<Index> WickTheorem<S>::external_indices() const {
   const auto &copts = get_default_context().canonicalization_options();
   if (copts && copts->named_indices) return *copts->named_indices;
   SEQUANT_ASSERT(input_index_counts_);
-  return *input_index_counts_ | ranges::views::filter([](const auto &v) {
+  auto result = *input_index_counts_ | ranges::views::filter([](const auto &v) {
     return v.second.nonproto() <= 1;
   }) | ranges::views::transform([](const auto &v) { return v.first; }) |
-         ranges::to<container::set<Index>>;
+                ranges::to<container::set<Index>>;
+  // an external index depends on its protoindices, which are then external
+  // too, also where one occurs in more than one slot
+  container::set<Index> proto_indices;
+  for (const Index &idx : result)
+    proto_indices.insert(idx.proto_indices().begin(),
+                         idx.proto_indices().end());
+  result.insert(proto_indices.begin(), proto_indices.end());
+  return result;
 }
 
 template <Statistics S>
