@@ -1344,8 +1344,19 @@ namespace tensor {
 
 namespace {
 
-/// @return the Index comparer that moves active indices to the front and
-/// otherwise defers to @p base ; one object per @p base , so that the
+/// @return the space that the RDMs of ref_av are restricted to, for the
+/// context in effect: the part of the reference-occupied space that the Wick
+/// vacuum does not occupy, i.e. all of it relative to Vacuum::Physical
+const IndexSpace& rdm_space() {
+  const auto& ctx = get_default_context();
+  const auto ibr = ctx.index_basis_registry();
+  return ctx.vacuum() == Vacuum::Physical
+             ? ibr->reference_occupied_space(Spin::any)
+             : ibr->active_space(Spin::any);
+}
+
+/// @return the Index comparer that moves the indices of rdm_space() to the
+/// front and otherwise defers to @p base ; one object per @p base , so that the
 /// scopes of successive calls have the same canonicalization configuration,
 /// hence the same Context::version()
 std::shared_ptr<const tensor_index_comparer_t> active_first_index_comparer(
@@ -1360,13 +1371,11 @@ std::shared_ptr<const tensor_index_comparer_t> active_first_index_comparer(
   if (!result)
     result = std::make_shared<const tensor_index_comparer_t>(
         [base](const Index& idx1, const Index& idx2) -> bool {
-          // the registry of the context in effect, i.e. of the scope that
-          // installs this comparer
-          const auto ibr = get_default_context().index_basis_registry();
-          auto active_space = ibr->intersection(ibr->particle_space(Spin::any),
-                                                ibr->hole_space(Spin::any));
-          const auto idx1_active = idx1.space().type() == active_space.type();
-          const auto idx2_active = idx2.space().type() == active_space.type();
+          // for the context in effect, i.e. of the scope that installs this
+          // comparer
+          const auto active_type = rdm_space().type();
+          const auto idx1_active = idx1.space().type() == active_type;
+          const auto idx2_active = idx2.space().type() == active_type;
           if (idx1_active) {
             if (idx2_active)
               return (*base)(idx1, idx2);
@@ -1458,11 +1467,7 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
     restore_scalars(result);
     return result;
   } else {
-    const auto target_rdm_space_type =
-        get_default_context().vacuum() == Vacuum::SingleProduct
-            ? ibr->intersection(ibr->particle_space(Spin::any),
-                                ibr->hole_space(Spin::any))
-            : ibr->reference_occupied_space(Spin::any);
+    const auto target_rdm_space_type = rdm_space();
 
     // STEP1. replace NOPs by RDM
     auto replace_nop_with_rdm = [&rdm_label](ExprPtr& exptr) {

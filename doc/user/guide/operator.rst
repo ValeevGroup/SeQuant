@@ -258,7 +258,8 @@ instead projected on the active space's own basis: dummy or not, it keeps its la
 active-space index ties the two; ``ref_av`` fails if such an index is in both the bra and the ket of the RDM, which would take two
 projections. An RDM index whose space does not overlap the active space, one lying entirely in the vacuum-occupied
 space or entirely outside the reference-occupied space, is left as is, although the normal-ordered expectation value
-it stands for vanishes there.
+it stands for vanishes there. Relative to ``Vacuum::Physical``, which occupies no states whether or not the
+registry declares a vacuum-occupied space, the reference-occupied space takes the place of the active space.
 ``vac_av`` always computes full contractions and honors these options, but it computes the Wick vacuum average, which
 may differ from the reference average. Under ``Vacuum::MultiProduct`` (see below) ``ref_av`` takes full contractions and
 honors the lists too.

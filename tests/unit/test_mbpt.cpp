@@ -451,6 +451,29 @@ TEST_CASE("mbpt multireference regressions", "[mbpt]") {
     CHECK(tensor::vac_av(deserialize(L"ã{p_1;p_2}")) == ex<Constant>(0));
   }
 
+  SECTION("the active space need not be a particle or a hole space") {
+    auto ibr = std::make_shared<IndexBasisRegistry>();
+    const auto spin_any = IndexSpace::QuantumNumbers{Spin::any};
+    ibr->add(L"i", 0b001,
+             {.qns = spin_any, .vacuum_occupied = true, .hole = true})
+        .add(L"u", 0b010, {.qns = spin_any})
+        .add(L"a", 0b100, {.qns = spin_any, .particle = true})
+        .add_union(L"I", {L"i", L"u"}, {.reference_occupied = true})
+        .add_union(L"A", {L"u", L"a"})
+        .add_union(L"p", {L"I", L"A"}, {.complete = true});
+    add_fermi_spin(*ibr);
+    ibr->physical_particle_attribute_mask(bitset_t(spin_any));
+    auto ctx = get_default_context();
+    ctx.set(ibr);
+    auto ctx_resetter = set_scoped_default_context(ctx);
+    CHECK_THAT(tensor::ref_av(deserialize(L"ã{u_1;u_2}")),
+               EquivalentTo(L"γ{u_1;u_2}"));
+    CHECK_THAT(tensor::ref_av(deserialize(L"f{p_1;p_2} * ã{p_2;p_1}")),
+               EquivalentTo(L"f{u_1;u_2} * γ{u_2;u_1}"));
+    CHECK_THAT(tensor::ref_av(deserialize(L"ã{u_1,u_3;u_2,u_4}")),
+               EquivalentTo(L"γ{u_1,u_3;u_2,u_4}:A-C-S"));
+  }
+
   SECTION("bare abstract operators retain their reference average") {
     const auto expected = tensor::ref_av(tensor::H(1));
     REQUIRE(expected != ex<Constant>(0));
@@ -539,6 +562,18 @@ TEST_CASE("mbpt reference average relative to the physical vacuum", "[mbpt]") {
     REQUIRE_NOTHROW(vac = op::tensor::vac_av(aa));
     CHECK(ref != zero);
     CHECK_THAT(ref, EquivalentTo(vac));
+  }
+
+  SECTION("a registry without particle and hole spaces") {
+    auto ctx_resetter = set_scoped_physical_context({.particle_hole = false});
+    CHECK_THAT(op::tensor::ref_av(deserialize(L"a{p_1;p_2}")),
+               EquivalentTo(L"γ{I_1;I_2} * δ{p_1;I_1} * δ{I_2;p_2}"));
+    CHECK_THAT(op::tensor::ref_av(deserialize(L"a{I_1,I_3;I_2,I_4}")),
+               EquivalentTo(L"γ{I_1,I_3;I_2,I_4}:A-C-S"));
+    CHECK_THAT(op::tensor::ref_av(deserialize(
+                   L"1/4 g{p_1,p_2;p_3,p_4}:A * a{p_3,p_4;p_1,p_2}")),
+               EquivalentTo(L"1/4 g{I_1,I_2;I_3,I_4}:A * "
+                            L"γ{I_3,I_4;I_1,I_2}:A-C-S"));
   }
 }
 
