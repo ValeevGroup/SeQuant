@@ -466,7 +466,14 @@ compute_index_replacement_rules(
         return kronecker_equivalent ? unpaired_indices.contains(idx)
                                     : noncovariant_indices.contains(idx);
       };
-      do_skip = do_skip || (keeps_overlap(bra) && keeps_overlap(ket));
+      // nor is a noncovariant index rotated to the basis of an external one
+      auto is_external = [&](const Index &idx) {
+        return !kronecker_equivalent && external_indices.contains(idx);
+      };
+      do_skip =
+          do_skip ||
+          (keeps_overlap(bra) && (keeps_overlap(ket) || is_external(ket))) ||
+          (is_external(bra) && keeps_overlap(ket));
     }
     // - overlap between 2 different basis instances: not an identity, the
     //   overlap stands. A Kronecker delta between them is an error: basis

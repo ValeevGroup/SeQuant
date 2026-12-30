@@ -1433,6 +1433,24 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
     REQUIRE(delta_counts == std::multiset<std::size_t>{4, 3, 3, 2});
   }
 
+  // an external index is in its own basis, and a dummy that has protoindices
+  // cannot be rotated to it: their overlap stands
+  SECTION("an overlap of an external and a noncovariant index stands") {
+    const Index x(L"a_2", {L"i_1"});
+    auto result = FWickTheorem{ex<Tensor>(L"T", bra{x}, ket{}) *
+                               ex<FNOperator>(cre({}), ann({L"a_1"})) *
+                               ex<FNOperator>(cre({x}), ann({}))}
+                      .compute();
+    REQUIRE_THAT(result,
+                 EquivalentTo(L"T{a_2<i_1>;}:N-N-N s{a_1;a_2<i_1>}:N-C-S"));
+    result = FWickTheorem{ex<Tensor>(L"T", bra{}, ket{x}) *
+                          ex<FNOperator>(cre({}), ann({x})) *
+                          ex<FNOperator>(cre({L"a_1"}), ann({}))}
+                 .compute();
+    REQUIRE_THAT(result,
+                 EquivalentTo(L"T{;a_2<i_1>}:N-N-N s{a_2<i_1>;a_1}:N-C-S"));
+  }
+
   // a standing self-delta is an ordinary tensor to what follows Wick's theorem
   SECTION("a standing self-delta survives the passes after Wick") {
     // n_v
