@@ -119,6 +119,13 @@ struct Data {
 std::complex<double> element_of(const ExprPtr& e, const Values& values,
                                 const Data& data = {});
 
+/// @return the function that gives element_of(@p e , values, @p data ) for
+/// values of the labels of @p labels , each of them and no other; it reads
+/// @p e once, so use it to read many elements of one expression
+std::function<std::complex<double>(const Values&)> elements_of(
+    const ExprPtr& e, const container::svector<std::wstring>& labels,
+    const Data& data = {});
+
 /// which elements a comparison reads: every one, or, where there are more than
 /// @c count , elements drawn at random from generators seeded by @c seed
 /// until @c count of them are nonzero (an element that vanishes by symmetry

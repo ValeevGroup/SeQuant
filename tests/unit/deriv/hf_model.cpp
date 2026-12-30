@@ -49,6 +49,12 @@ Orbitals orbitals_of(bool quantum_numbers, const Data& data) {
   return result;
 }
 
+container::svector<std::wstring> labels_of(const Values& values) {
+  container::svector<std::wstring> result;
+  for (const auto& [label, value] : values) result.push_back(label);
+  return result;
+}
+
 /// the matrix of the one-leaf expression @p text over the labels @p row and
 /// @p column at the positions @p rows and @p columns , zero elsewhere
 Matrix matrix(const Orbitals& o, const std::wstring& text,
@@ -59,11 +65,14 @@ Matrix matrix(const Orbitals& o, const std::wstring& text,
   const auto n = o.values.size();
   Matrix result = Matrix::Zero(n, n);
   auto values = fixed;
+  values[row] = 0;
+  values[column] = 0;
+  const auto element = elements_of(leaf, labels_of(values), data);
   for (const auto r : rows)
     for (const auto c : columns) {
       values[row] = o.values[r];
       values[column] = o.values[c];
-      result(r, c) = element_of(leaf, values, data);
+      result(r, c) = element(values);
     }
   return result;
 }
@@ -75,6 +84,8 @@ Array4 array4(const Orbitals& o, const std::wstring& text, const Values& fixed,
   const auto n = o.values.size();
   Array4 result(n * n * n * n);
   auto values = fixed;
+  for (const auto* label : {L"p_1", L"p_2", L"p_3", L"p_4"}) values[label] = 0;
+  const auto element = elements_of(leaf, labels_of(values), data);
   std::size_t at = 0;
   for (std::size_t a = 0; a != n; ++a)
     for (std::size_t b = 0; b != n; ++b)
@@ -84,7 +95,7 @@ Array4 array4(const Orbitals& o, const std::wstring& text, const Values& fixed,
           values[L"p_2"] = o.values[b];
           values[L"p_3"] = o.values[c];
           values[L"p_4"] = o.values[d];
-          result[at++] = element_of(leaf, values, data);
+          result[at++] = element(values);
         }
   return result;
 }

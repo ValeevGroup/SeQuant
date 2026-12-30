@@ -1375,21 +1375,40 @@ bool quantum_numbers_differ(std::initializer_list<ExprPtr> es,
 std::complex<double> element_of(const ExprPtr& e, const Values& values,
                                 const Data& data) {
   container::svector<std::wstring> labels;
-  container::svector<int> numbers;
-  for (const auto& [label, value] : values) {
-    labels.push_back(label);
-    numbers.push_back(value);
-  }
+  for (const auto& [label, value] : values) labels.push_back(label);
+  return elements_of(e, labels, data)(values);
+}
+
+std::function<std::complex<double>(const Values&)> elements_of(
+    const ExprPtr& e, const container::svector<std::wstring>& labels,
+    const Data& data) {
+  // in the order of a Values
+  Values placed;
+  for (const auto& label : labels) placed.emplace(label, 0);
+  container::svector<std::wstring> ordered;
+  for (const auto& [label, value] : placed) ordered.push_back(label);
   container::set<Index> free;
   e->visit(
       [&](const ExprPtr& leaf) {
         if (!leaf->is<AbstractTensor>()) return;
         for (const auto& i : leaf->as<AbstractTensor>()._braketaux())
-          if (values.contains(std::wstring(i.label()))) free.insert(i);
+          if (placed.contains(std::wstring(i.label()))) free.insert(i);
       },
       /*atoms_only=*/true);
   const auto qns = quantum_numbers_differ({e}, free);
-  return value_of(Reader(labels, data, qns).terms(e), numbers);
+  return [terms = Reader(ordered, data, qns).terms(e),
+          ordered](const Values& values) {
+    container::svector<int> numbers;
+    auto label = ordered.begin();
+    for (const auto& [l, value] : values) {
+      if (label == ordered.end() || l != *label++)
+        throw Exception("elements_of: values of other labels than given");
+      numbers.push_back(value);
+    }
+    if (label != ordered.end())
+      throw Exception("elements_of: a label without a value");
+    return value_of(terms, numbers);
+  };
 }
 
 namespace {
