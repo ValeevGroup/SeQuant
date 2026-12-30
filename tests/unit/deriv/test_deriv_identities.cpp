@@ -291,13 +291,19 @@ TEST_CASE("deriv/identities/reference-equations",
           "[deriv][identities][valgrind_skip]") {
   // I2: the equations SeQuant generates are the derivatives that give them,
   // element by element, with constant 1; a CC variant marked reduced too
+#ifdef SEQUANT_SKIP_LONG_TESTS
+  // of each equation, a sample of its elements
+  const t::Sampling sampling{.count = 2, .seed = 1};
+#else
+  const t::Sampling sampling{};
+#endif
   container::map<std::string, std::size_t> compared;
   for (const auto& m : t::cc_variants())
     t::with_variant_equations(m, [&](const t::VariantEquations& f) {
       for (const auto& c : t::reference_equations(f)) {
         INFO(t::name_of(m) << ", " << toUtf8(c.name));
         const auto same = t::compare_arrays(c.generated, c.expected, c.free,
-                                            {.projectors = true});
+                                            {.projectors = true}, sampling);
         INFO(same.difference);
         CHECK(same.difference.empty());
         CHECK(same.nonzero != 0);
