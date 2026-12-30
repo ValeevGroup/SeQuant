@@ -347,9 +347,11 @@ cost_t charge_sums(const Structure& s,
 /// Rebuilds the expression of node \p n from the (optimized) terms. Where sums
 /// are substituted for the placeholders that stand for them, their dummy
 /// indices are renamed away from \p externals and from what else is in the
-/// product, which the moves of the search need not take care of
+/// product, which the moves of the search need not take care of. With \p input
+/// the terms of the input are taken, at every depth, in place of those that are
+/// part of the result
 ExprPtr rebuild(const Structure& s, std::size_t n,
-                const IndexSet& externals = {});
+                const IndexSet& externals = {}, bool input = false);
 
 /// Decides which moves are kept, see opt::Acceptance. Moves are only annealed
 /// between heat() and cool()
@@ -570,6 +572,21 @@ class SearchState {
   /// in all, is to be tried: a heuristic restricts it to small ones, which
   /// annealing gets past, the rarer the larger they are
   bool affordable(std::size_t n_summands);
+  /// repair_sum() for the sum factors of the terms of \p nodes, around which
+  /// \p reserved is in use
+  void repair_within(const std::vector<std::size_t>& nodes,
+                     const IndexSet& reserved, IndexSet& added);
+  /// What table_move() recombines: the summands as they are now, those of the
+  /// input, or those with the first or the last tensor contracted last
+  enum class TableForm { Current, Input, FirstLast, LastLast };
+  /// Writes the summands of root \p r as fewer contractions, grouped in way
+  /// \p variant, and keeps that if the acceptor() does once the sums in them
+  /// are factored. \returns whether it was kept
+  bool table_move(std::size_t r, TableForm form, std::size_t variant);
+  /// \p expr, if a product of more than two tensors, with the first (\p first)
+  /// or else the last of them contracted last; otherwise \p expr
+  ExprPtr contracted_last(const ExprPtr& expr, bool first,
+                          const IndexSet& externals) const;
   /// whether table_moves() is to be had at all
   bool may_move_tables() const;
   /// factor_moves() for one sum

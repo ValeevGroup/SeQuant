@@ -4,8 +4,11 @@
 #include <SeQuant/core/optimize/single_term.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <numeric>
+#include <random>
 
 namespace sequant::opt::detail::global {
 
@@ -1000,6 +1003,23 @@ bool SearchState::affordable(std::size_t n_summands) {
          acceptor_.explore(double(small) / double(n_summands));
 }
 
+void SearchState::repair_within(const std::vector<std::size_t>& nodes,
+                                const IndexSet& reserved, IndexSet& added) {
+  for (std::size_t n : nodes) {
+    const std::size_t owner = s_.nodes[n].term;
+    for (std::size_t i = 0; i < s_.nodes[n].children.size(); ++i) {
+      if (!s_.terms[owner].active) break;
+      IndexSet around = reserved;
+      around.insert(added.begin(), added.end());
+      repair_sum({.sum = s_.nodes[n].children[i],
+                  .owner = owner,
+                  .externals = sum_externals(s_.terms[owner], i),
+                  .reserved = around_sum(n, i, around)},
+                 added);
+    }
+  }
+}
+
 std::size_t SearchState::switch_moves() {
   if (!allow_factor_moves_ || !allows_factor_moves(opts_)) return 0;
   struct Candidate {
@@ -1112,20 +1132,7 @@ std::size_t SearchState::switch_moves() {
             }
           }
         }
-        IndexSet around = site.reserved;
-        around.insert(in_move.begin(), in_move.end());
-        // a copy, since repairing adds nodes
-        for (std::size_t n : std::vector(candidates[c].nodes)) {
-          const std::size_t owner = s_.nodes[n].term;
-          for (std::size_t i = 0; i < s_.nodes[n].children.size(); ++i) {
-            if (!s_.terms[owner].active) break;
-            repair_sum({.sum = s_.nodes[n].children[i],
-                        .owner = owner,
-                        .externals = sum_externals(s_.terms[owner], i),
-                        .reserved = around_sum(n, i, around)},
-                       in_move);
-          }
-        }
+        repair_within(candidates[c].nodes, site.reserved, in_move);
         keep = acceptor_.keep(old_total, total());
       }
       if (keep) {
@@ -1229,127 +1236,213 @@ bool SearchState::may_move_tables() const {
   return allow_factor_moves_ && opts_.global->fuse && opts_.global->table_moves;
 }
 
+bool SearchState::table_move(std::size_t r, TableForm form,
+                             std::size_t variant) {
+  namespace fz = detail::factorization;
+  const std::size_t root = s_.roots[r];
+  const IndexSet& externals = s_.root_externals[r];
+  const bool input = form != TableForm::Current;
+  const auto prices = fz::Prices::of(opts_);
+
+  // the summands as they are now, or those of the input
+  std::vector<std::size_t> position;
+  std::vector<ExprPtr> now;
+  for (std::size_t k = 0; k < s_.nodes[root].children.size(); ++k) {
+    const std::size_t c = s_.nodes[root].children[k];
+    const Node& child = s_.nodes[c];
+    if (child.kind == Node::Kind::Term &&
+        (input ? s_.terms[child.term].replaces != Alternative::npos
+               : !s_.terms[child.term].active))
+      continue;
+    position.push_back(k);
+    now.push_back(rebuild(s_, c, externals, input));
+    if (form == TableForm::FirstLast || form == TableForm::LastLast)
+      now.back() =
+          contracted_last(now.back(), form == TableForm::FirstLast, externals);
+  }
+  if (now.size() < 2) return false;
+  // which entry of a table the others are expressed through depends on the
+  // order of the summands
+  if (variant > 0) {
+    std::vector<std::size_t> order(now.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::ranges::shuffle(order, std::mt19937_64(variant));
+    std::vector<std::size_t> other_position;
+    std::vector<ExprPtr> other_now;
+    for (std::size_t j : order) {
+      other_position.push_back(position[j]);
+      other_now.push_back(std::move(now[j]));
+    }
+    position = std::move(other_position);
+    now = std::move(other_now);
+  }
+
+  // the head takes the slot that the summands do not have an external in
+  fz::Surroundings around;
+  for (const ExprPtr& summand : now)
+    summand->visit(
+        [&](const ExprPtr& atom) {
+          if (!atom->is<Tensor>()) return;
+          const Tensor& t = atom->as<Tensor>();
+          if (t.braket_symmetry() == BraKetSymmetry::Symm) return;
+          for (const Index& i : t.bra())
+            if (externals.contains(i)) around[i] = {fz::Occupancy{.ket = 1}};
+          for (const Index& i : t.ket())
+            if (externals.contains(i)) around[i] = {fz::Occupancy{.bra = 1}};
+        },
+        /*atoms_only=*/true);
+
+  const std::vector<Image> images =
+      s_.root_symmetrizers[r] ? images_of(s_.root_symmetrizers[r]->as<Tensor>())
+                              : std::vector<Image>{};
+  const auto out =
+      fz::recombined(ex<Sum>(Sum::summands_type(now.begin(), now.end())),
+                     fz::Externals(externals.begin(), externals.end()), prices,
+                     images, around, {.variant = variant});
+  if (!out) return false;
+
+  // what the two have in common stays
+  std::vector<ExprPtr> added;
+  if ((*out)->is<Sum>())
+    for (const ExprPtr& summand : (*out)->as<Sum>().summands())
+      added.push_back(summand);
+  else
+    added.push_back(*out);
+  if (images.size() > 1) add_up_images(added, images);
+  std::unordered_multimap<std::size_t, std::size_t> by_hash;
+  for (std::size_t j = 0; j < now.size(); ++j)
+    by_hash.emplace(now[j]->hash_value(), j);
+  std::vector<char> stays(now.size(), 0);
+  std::erase_if(added, [&](const ExprPtr& summand) {
+    auto [it, end] = by_hash.equal_range(summand->hash_value());
+    for (; it != end; ++it)
+      if (*now[it->second] == *summand) {
+        stays[it->second] = 1;
+        by_hash.erase(it);
+        return true;
+      }
+    return false;
+  });
+  if (added.empty()) return false;
+
+  // the summands of the input that the consumed ones stand for, and the rest
+  // of a replacement of several of which one is consumed
+  bool ok = true;
+  std::vector<std::size_t> summands;
+  for (std::size_t j = 0; j < now.size(); ++j) {
+    if (stays[j]) continue;
+    const Node& child = s_.nodes[s_.nodes[root].children[position[j]]];
+    if (child.kind != Node::Kind::Term) {
+      ok = false;
+      break;
+    }
+    const std::size_t a = s_.terms[child.term].replaces;
+    if (a == Alternative::npos)
+      summands.push_back(position[j]);
+    else
+      summands.insert(summands.end(), s_.alternatives[a].summands.begin(),
+                      s_.alternatives[a].summands.end());
+  }
+  if (!ok || summands.empty()) return false;
+  sort_unique(summands);
+  for (std::size_t j = 0; j < now.size(); ++j) {
+    if (!stays[j]) continue;
+    const Node& child = s_.nodes[s_.nodes[root].children[position[j]]];
+    if (child.kind != Node::Kind::Term) continue;
+    const std::size_t a = s_.terms[child.term].replaces;
+    if (a != Alternative::npos &&
+        std::ranges::includes(summands, s_.alternatives[a].summands))
+      added.push_back(now[j]);
+  }
+  if (!std::ranges::all_of(added,
+                           [](const ExprPtr& e) { return e->is<Product>(); }))
+    return false;
+
+  SumAlternative alternative{
+      .summands = std::move(summands),
+      .replacement = added.size() == 1 ? added.front()
+                                       : ex<Sum>(Sum::summands_type(
+                                             added.begin(), added.end()))};
+  const std::size_t before = s_.nodes[root].children.size();
+  const cost_t old_total = total();
+  const Checkpoint start = checkpoint();
+  const std::size_t a = add_alternative(root, std::move(alternative), externals,
+                                        Alternative::npos);
+  const std::vector<std::size_t> nodes(s_.nodes[root].children.begin() + before,
+                                       s_.nodes[root].children.end());
+  // fewer contractions need not pay until the sums in them are factored
+  bool keep = alternatives_move({a}, /*judged=*/false);
+  if (keep) {
+    IndexSet added_within;
+    repair_within(nodes, {}, added_within);
+    keep = acceptor_.keep(old_total, total());
+  }
+  if (keep) {
+    commit(start);
+    if (acceptor_.annealing() && !logging()) save_if_best();
+  } else {
+    rollback(start);
+  }
+  return keep;
+}
+
+ExprPtr SearchState::contracted_last(const ExprPtr& expr, bool first,
+                                     const IndexSet& externals) const {
+  if (!expr->is<Product>()) return expr;
+  std::vector<ExprPtr> tensors;
+  Product::scalar_type scalar = 1;
+  const auto collect = [&](const auto& self, const Product& product) -> bool {
+    scalar *= product.scalar();
+    for (const ExprPtr& factor : product.factors()) {
+      if (factor->is<Product>()) {
+        if (!self(self, factor->as<Product>())) return false;
+      } else if (factor->is<Tensor>()) {
+        tensors.push_back(factor);
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!collect(collect, expr->as<Product>()) || tensors.size() < 3) return expr;
+  const ExprPtr last = first ? tensors.front() : tensors.back();
+  tensors.erase(first ? tensors.begin() : std::prev(tensors.end()));
+
+  // what the rest has to keep open
+  IndexSet keeps = externals;
+  collect_tensor_indices(last, keeps);
+  const Product rest(1, tensors.begin(), tensors.end(), Product::Flatten::No);
+  const ExprPtr ordered =
+      with_objective(opts_.objective_function, [&](auto metric) {
+        return opt::single_term_opt<decltype(metric)::value>(
+            rest, opts_.idx_to_extent, opts_.CSE.subnet, cost_, nullptr,
+            nullptr, &keeps);
+      });
+  const std::array factors{last, ordered};
+  return ex<Product>(scalar, factors.begin(), factors.end(),
+                     Product::Flatten::No);
+}
+
 std::size_t SearchState::table_moves() {
   if (!may_move_tables()) return 0;
-  namespace fz = detail::factorization;
-  const auto prices = fz::Prices::of(opts_);
+  // the ways tried to group a table, see detail::factorization::Grouping
+  constexpr std::size_t n_variants = 8;
   std::size_t kept = 0;
   stage(Monitor::Stage::TableMoves, s_.roots.size());
   for (std::size_t r = 0; r < s_.roots.size(); ++r) {
     progress();
     const std::size_t root = s_.roots[r];
     if (s_.nodes[root].kind != Node::Kind::Sum) continue;
-    const IndexSet& externals = s_.root_externals[r];
-
-    // the summands as they are now
-    std::vector<std::size_t> position;
-    std::vector<ExprPtr> now;
-    for (std::size_t k = 0; k < s_.nodes[root].children.size(); ++k) {
-      const std::size_t c = s_.nodes[root].children[k];
-      const Node& child = s_.nodes[c];
-      if (child.kind == Node::Kind::Term && !s_.terms[child.term].active)
-        continue;
-      position.push_back(k);
-      now.push_back(rebuild(s_, c, externals));
-    }
-    if (now.size() < 2) continue;
-
-    // the head takes the slot that the summands do not have an external in
-    fz::Surroundings around;
-    for (const ExprPtr& summand : now)
-      summand->visit(
-          [&](const ExprPtr& atom) {
-            if (!atom->is<Tensor>()) return;
-            const Tensor& t = atom->as<Tensor>();
-            if (t.braket_symmetry() == BraKetSymmetry::Symm) return;
-            for (const Index& i : t.bra())
-              if (externals.contains(i)) around[i] = {fz::Occupancy{.ket = 1}};
-            for (const Index& i : t.ket())
-              if (externals.contains(i)) around[i] = {fz::Occupancy{.bra = 1}};
-          },
-          /*atoms_only=*/true);
-
-    const std::vector<Image> images =
-        s_.root_symmetrizers[r]
-            ? images_of(s_.root_symmetrizers[r]->as<Tensor>())
-            : std::vector<Image>{};
-    const auto out =
-        fz::recombined(ex<Sum>(Sum::summands_type(now.begin(), now.end())),
-                       fz::Externals(externals.begin(), externals.end()),
-                       prices, images, around);
-    if (!out) continue;
-
-    // what the two have in common stays
-    std::vector<ExprPtr> added;
-    if ((*out)->is<Sum>())
-      for (const ExprPtr& summand : (*out)->as<Sum>().summands())
-        added.push_back(summand);
-    else
-      added.push_back(*out);
-    if (images.size() > 1) add_up_images(added, images);
-    std::unordered_multimap<std::size_t, std::size_t> by_hash;
-    for (std::size_t j = 0; j < now.size(); ++j)
-      by_hash.emplace(now[j]->hash_value(), j);
-    std::vector<char> stays(now.size(), 0);
-    std::erase_if(added, [&](const ExprPtr& summand) {
-      auto [it, end] = by_hash.equal_range(summand->hash_value());
-      for (; it != end; ++it)
-        if (*now[it->second] == *summand) {
-          stays[it->second] = 1;
-          by_hash.erase(it);
-          return true;
-        }
-      return false;
-    });
-    if (added.empty()) continue;
-
-    // the summands of the input that the consumed ones stand for, and the rest
-    // of a replacement of several of which one is consumed
-    bool ok = true;
-    std::vector<std::size_t> summands;
-    for (std::size_t j = 0; j < now.size(); ++j) {
-      if (stays[j]) continue;
-      const Node& child = s_.nodes[s_.nodes[root].children[position[j]]];
-      if (child.kind != Node::Kind::Term) {
-        ok = false;
-        break;
+    // a heuristic tries the summands as they are only, one way, where there
+    // are many, which annealing gets past
+    const bool thorough = affordable(s_.nodes[root].children.size());
+    for (const TableForm form : {TableForm::Current, TableForm::Input,
+                                 TableForm::FirstLast, TableForm::LastLast}) {
+      for (std::size_t variant = 0; variant < n_variants; ++variant) {
+        if (table_move(r, form, variant)) ++kept;
+        if (!thorough) break;
       }
-      const std::size_t a = s_.terms[child.term].replaces;
-      if (a == Alternative::npos)
-        summands.push_back(position[j]);
-      else
-        summands.insert(summands.end(), s_.alternatives[a].summands.begin(),
-                        s_.alternatives[a].summands.end());
-    }
-    if (!ok || summands.empty()) continue;
-    sort_unique(summands);
-    for (std::size_t j = 0; j < now.size(); ++j) {
-      if (!stays[j]) continue;
-      const Node& child = s_.nodes[s_.nodes[root].children[position[j]]];
-      if (child.kind != Node::Kind::Term) continue;
-      const std::size_t a = s_.terms[child.term].replaces;
-      if (a != Alternative::npos &&
-          std::ranges::includes(summands, s_.alternatives[a].summands))
-        added.push_back(now[j]);
-    }
-    if (!std::ranges::all_of(added,
-                             [](const ExprPtr& e) { return e->is<Product>(); }))
-      continue;
-
-    SumAlternative alternative{
-        .summands = std::move(summands),
-        .replacement = added.size() == 1 ? added.front()
-                                         : ex<Sum>(Sum::summands_type(
-                                               added.begin(), added.end()))};
-    const Checkpoint start = checkpoint();
-    const std::size_t a = add_alternative(root, std::move(alternative),
-                                          externals, Alternative::npos);
-    if (alternative_move(a)) {
-      commit(start);
-      ++kept;
-      if (acceptor_.annealing() && !logging()) save_if_best();
-    } else {
-      rollback(start);
+      if (!thorough) break;
     }
   }
   return kept;

@@ -504,3 +504,51 @@ TEST_CASE("global optimization switches factorizations", "[optimize]") {
           reference * 1.001);
   }
 }
+
+// Sums that take fewer operations only after a canceling pair of products is
+// put in, which recombination finds from the summands as they are given
+TEST_CASE("global optimization completes products", "[optimize]") {
+  struct Case {
+    std::string spaces;
+    std::vector<std::string> terms;
+  };
+  const std::vector<Case> cases{{"iiii", {"ADF", "BCE", "BDE", "ACE"}},
+                                {"iaii", {"BDG", "ACE", "ACG", "BCE"}}};
+
+  for (const auto &[spaces, names] : cases) {
+    CAPTURE(spaces, names);
+    const Shape shape{spaces};
+    std::vector<Chain> terms;
+    for (const std::string &n : names)
+      terms.push_back({n.substr(0, 1), n.substr(1, 1), n.substr(2, 1)});
+    const Ways ways = unfactored(shape, terms);
+    const std::vector<ResultExpr> input{result_of(shape, 0, ways.front())};
+    OptimizeOptions options = oracle_options();
+    options.reorder = ReorderSum::NoReorder;
+    options.global = opt::GlobalOptimizationOptions{};
+    options.global->fuse = true;
+    options.global->factorize_start = false;
+    const std::vector<ResultExpr> output =
+        optimize_result(input, options).results;
+    check_values(input, output);
+    const double reference = opt::detail::factorized_cost(
+        opt::factorize(input, oracle_options()), oracle_options());
+    CHECK(opt::detail::factorized_cost(output, oracle_options()) <=
+          reference * 1.001);
+  }
+}
+
+// Recombination of the summands as they are given, where an alternative has
+// replaced summands of a sum inside one of them
+TEST_CASE("global optimization recombines inputs with sums in them",
+          "[optimize]") {
+  const std::vector<ResultExpr> input{deserialize<ResultExpr>(
+      toUtf16(std::string("R{i1;i2} = P{i1;a1} (G{a1;i2} + 2 E{a1;i2}) "
+                          "+ P{i1;a1} G{a1;a2} G{a2;i2}")))};
+  OptimizeOptions options = oracle_options();
+  options.reorder = ReorderSum::NoReorder;
+  options.global = opt::GlobalOptimizationOptions{};
+  options.global->fuse = true;
+  options.global->factorize_start = false;
+  check_values(input, optimize_result(input, options).results);
+}

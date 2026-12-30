@@ -1266,7 +1266,8 @@ ExprPtr substituted(const ExprPtr& sum, const Tensor& placeholder,
 
 }  // namespace
 
-ExprPtr rebuild(const Structure& s, std::size_t n, const IndexSet& externals) {
+ExprPtr rebuild(const Structure& s, std::size_t n, const IndexSet& externals,
+                bool input) {
   const Node& node = s.nodes[n];
   switch (node.kind) {
     case Node::Kind::Other:
@@ -1275,9 +1276,11 @@ ExprPtr rebuild(const Structure& s, std::size_t n, const IndexSet& externals) {
       Sum::summands_type summands;
       for (std::size_t c : node.children) {
         const Node& child = s.nodes[c];
-        if (child.kind == Node::Kind::Term && !s.terms[child.term].active)
+        if (child.kind == Node::Kind::Term &&
+            (input ? s.terms[child.term].replaces != Alternative::npos
+                   : !s.terms[child.term].active))
           continue;
-        summands.push_back(rebuild(s, c, externals));
+        summands.push_back(rebuild(s, c, externals, input));
       }
       if (summands.size() == 1) return summands.front();
       return ex<Sum>(std::move(summands));
@@ -1291,7 +1294,7 @@ ExprPtr rebuild(const Structure& s, std::size_t n, const IndexSet& externals) {
       std::multimap<std::wstring, ExprPtr> subs;
       for (std::size_t i = 0; i < term.sub_labels.size(); ++i)
         subs.emplace(slot_key(term.sub_placeholders[i]->as<Tensor>()),
-                     divided(rebuild(s, node.children[i], externals),
+                     divided(rebuild(s, node.children[i], externals, input),
                              term.sub_scales[i]));
       IndexSet used;
       for (const Index& i : externals) {
