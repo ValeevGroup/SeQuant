@@ -1370,11 +1370,25 @@ bool lowers_rank_to_vacuum(const ExprPtr& op_or_op_product,
 }  // namespace op
 
 namespace detail {
+/// @return the space occupied in the Wick vacuum, for any quantum numbers:
+/// null for Vacuum::Physical, which has no occupied states whether or not the
+/// registry declares a vacuum-occupied space, else the vacuum-occupied space
+/// of the registry
+/// @throw Exception if the vacuum is not Vacuum::Physical and the registry
+///        does not declare a vacuum-occupied space
+inline IndexSpace::Type vacuum_occupied_type() {
+  const auto& ctx = get_default_context();
+  if (ctx.vacuum() == Vacuum::Physical) return IndexSpace::Type::null;
+  const auto ibr = ctx.index_basis_registry();
+  SEQUANT_ASSERT(ibr, "the default context has no IndexBasisRegistry");
+  return ibr->vacuum_occupied_space();
+}
+
 /// @return true if the reference occupied space is the Wick vacuum's
 inline bool reference_is_vacuum() {
   const auto ibr = get_default_context().index_basis_registry();
   SEQUANT_ASSERT(ibr, "the default context has no IndexBasisRegistry");
-  return ibr->reference_occupied_space() == ibr->vacuum_occupied_space();
+  return ibr->reference_occupied_space() == vacuum_occupied_type();
 }
 
 /// @brief Enforces that the reference is the Wick vacuum

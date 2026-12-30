@@ -453,6 +453,51 @@ TEST_CASE("mbpt multireference regressions", "[mbpt]") {
   }
 }
 
+TEST_CASE("mbpt reference average relative to the physical vacuum", "[mbpt]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+
+  // the reference occupies I = i + u; the physical vacuum occupies nothing,
+  // whether or not the registry declares a vacuum-occupied space
+  enum class VacuumOccupied { Undeclared, Subset, Reference };
+  for (const auto vacocc : {VacuumOccupied::Undeclared, VacuumOccupied::Subset,
+                            VacuumOccupied::Reference}) {
+    CAPTURE(vacocc);
+    auto ibr = std::make_shared<IndexBasisRegistry>();
+    const auto spin_any = IndexSpace::QuantumNumbers{Spin::any};
+    ibr->add(L"i", 0b001,
+             {.qns = spin_any,
+              .vacuum_occupied = vacocc == VacuumOccupied::Subset})
+        .add(L"u", 0b010, {.qns = spin_any})
+        .add(L"a", 0b100, {.qns = spin_any})
+        .add_union(L"I", {L"i", L"u"},
+                   {.vacuum_occupied = vacocc == VacuumOccupied::Reference,
+                    .reference_occupied = true,
+                    .hole = true})
+        .add_union(L"A", {L"u", L"a"}, {.particle = true})
+        .add_union(L"p", {L"I", L"A"}, {.complete = true});
+    add_fermi_spin(*ibr);
+    ibr->physical_particle_attribute_mask(bitset_t(spin_any));
+
+    auto ctx = get_default_context();
+    ctx.set(ibr);
+    ctx.set(Vacuum::Physical);
+    auto ctx_resetter = set_scoped_default_context(ctx);
+
+    CHECK_FALSE(mbpt::detail::reference_is_vacuum());
+    CHECK_FALSE(mbpt::detail::ref_av_full_contractions());
+    CHECK_THAT(op::tensor::ref_av(deserialize(L"a{I_1;I_2}")),
+               EquivalentTo(L"γ{I_1;I_2}"));
+    CHECK_THAT(op::tensor::ref_av(deserialize(L"f{p_1;p_2} * a{p_2;p_1}")),
+               EquivalentTo(L"f{I_1;I_2} * γ{I_2;I_1}"));
+    CHECK_THAT(op::tensor::ref_av(deserialize(L"a{I_1;I_2} * a{I_3;I_4}")),
+               EquivalentTo(L"γ{I_1,I_3;I_2,I_4}:A-C-S + "
+                            L"s{I_1;I_4} * γ{I_3;I_2}"));
+    CHECK_THAT(op::tensor::vac_av(deserialize(L"a{I_1;I_2} * a{I_3;I_4}")),
+               EquivalentTo(L"0"));
+  }
+}
+
 TEST_CASE("mbpt", "[mbpt][valgrind_skip]") {
   SECTION("cardinal tensor labels") {
     // every reference density label sorts as a cardinal label

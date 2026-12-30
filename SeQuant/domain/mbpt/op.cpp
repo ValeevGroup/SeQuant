@@ -1420,8 +1420,9 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
       spinor ? density::rdm_label() : density::spinfree_rdm_label();
 
   // N.B. reference < vacuum is not yet supported
-  if (ibr->reference_occupied_space().intersection(
-          ibr->vacuum_occupied_space()) != ibr->vacuum_occupied_space()) {
+  const auto vacuum_occupied = detail::vacuum_occupied_type();
+  if (ibr->reference_occupied_space().intersection(vacuum_occupied) !=
+      vacuum_occupied) {
     throw Exception(
         "mbpt::tensor::expectation_value_impl: vacuum occupied orbitals must "
         "be same as or "
@@ -1449,9 +1450,10 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
   // including a density occupied partition using a "single-reference" method
   // will replace FNOPs with RDMs. i.e. "multi-reference" RDM replacement rules
   // work in the limit of one reference.
+  const bool physical = get_default_context().vacuum() == Vacuum::Physical;
   if (multiproduct || ibr->reference_occupied_space() == IndexSpace::Type{} ||
-      ibr->reference_occupied_space(Spin::any) ==
-          ibr->vacuum_occupied_space(Spin::any)) {
+      (!physical && ibr->reference_occupied_space(Spin::any) ==
+                        ibr->vacuum_occupied_space(Spin::any))) {
     restore_scalars(result);
     return result;
   } else {
