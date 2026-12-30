@@ -58,6 +58,12 @@ namespace sequant {
 /// result is expressed in terms of the reference's densities γ, η and
 /// cumulants κ.
 ///
+/// The normal operators of the other statistics in an expression input
+/// commute with those of @p S , so they are kept as they are, in their order.
+/// Use
+/// WickTheorem<Statistics::Arbitrary> to contract the operators of every
+/// statistics.
+///
 /// @tparam S particle statistics
 template <Statistics S>
 class WickTheorem {

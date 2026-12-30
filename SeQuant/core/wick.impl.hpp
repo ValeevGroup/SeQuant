@@ -1670,15 +1670,26 @@ ExprPtr WickTheorem<S>::compute_contractions(
           [](const ExprPtr &expr) { return expr->is<NormalOperator<S>>(); });
       // if have ops, split into nop sequence and cnumber "prefactor"
       if (first_nop_it != ranges::end(*expr_input_)) {
-        // extract into prefactor and op sequence
-        ExprPtr prefactor =
-            ex<CProduct>(expr_input_->as<Product>().scalar(), ExprPtrList{});
+        // extract into prefactor and op sequence; the normal operators of
+        // the other statistics commute with the sequence but not with each
+        // other, so a prefactor that holds them is not commutative
+        using OtherNormalOperator =
+            NormalOperator<S == Statistics::FermiDirac
+                               ? Statistics::BoseEinstein
+                               : Statistics::FermiDirac>;
+        auto is_other_nop = [](const ExprPtr &factor) {
+          return factor->template is<OtherNormalOperator>();
+        };
+        const auto scalar = expr_input_->as<Product>().scalar();
+        ExprPtr prefactor = ranges::any_of(*expr_input_, is_other_nop)
+                                ? ex<Product>(scalar, ExprPtrList{})
+                                : ex<CProduct>(scalar, ExprPtrList{});
         auto nopseq = std::make_shared<NormalOperatorSequence<S>>();
         for (const auto &factor : *expr_input_) {
           if (factor->template is<NormalOperator<S>>()) {
             nopseq->push_back(factor->template as<NormalOperator<S>>());
           } else {
-            SEQUANT_ASSERT(factor->is_cnumber());
+            SEQUANT_ASSERT(factor->is_cnumber() || is_other_nop(factor));
             prefactor.as<Product>() *= *factor;
           }
         }
