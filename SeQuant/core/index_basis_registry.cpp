@@ -18,6 +18,13 @@ void IndexBasisRegistry::validate_label(std::wstring_view label,
                     "parsed");
 }
 
+IndexBasisRegistry& IndexBasisRegistry::field(Field f) {
+  for (auto& [label, basis] : bases_)
+    if (basis.space()) mutable_space(basis).field(f);
+  refresh_followers();
+  return clear_memoized_data_and_return_this();
+}
+
 void IndexBasisRegistry::physical_particle_attribute_mask(bitset_t m) {
   physical_particle_attribute_mask_ = m;
 }

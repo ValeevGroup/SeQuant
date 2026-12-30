@@ -259,6 +259,21 @@ TEST_CASE("index_space", "[elements]") {
     CHECK(ibr->retrieve(L"μ̃").field() == Field::Real);  // its own
     CHECK(ibr->retrieve(L"â").field() == a.field());    // its own
     ibr->field(L"a", a.field());
+    // every space at once: the same rules, and the null space is left alone
+    const Field null_field = ibr->retrieve_space(L"").field();
+    REQUIRE_FALSE(ibr->base_spaces().empty());  // memoizes the base spaces
+    ibr->field(other_field);
+    CHECK(ibr->retrieve_space(L"").field() == null_field);
+    for (const auto& space : *ibr)
+      if (space) CHECK(space.field() == other_field);
+    // the memoized base spaces see the new field
+    for (const auto& space : ibr->base_spaces())
+      CHECK(space.field() == other_field);
+    CHECK(ibr->retrieve(L"ã").field() == other_field);
+    CHECK(ibr->retrieve(L"μ̃").space().field() == other_field);
+    CHECK(ibr->retrieve(L"μ̃").field() == Field::Real);  // its own
+    CHECK(ibr->retrieve(L"â").field() == a.field());    // its own
+    ibr->field(a.field());
     ibr->extent(L"a", 34);
     CHECK(ibr->retrieve_space(L"a").dimension() == 34);
     CHECK(ibr->retrieve(L"ã").extent() == 34);
@@ -1003,6 +1018,10 @@ TEST_CASE("index_space", "[elements]") {
     CHECK(ibr->retrieve(L"ν̃").extent() == 700);
     const Field other = p.field() == Field::Real ? Field::Complex : Field::Real;
     ibr->field(L"p", other);
+    CHECK(ibr->retrieve(L"ν̃").field() == other);
+    ibr->field(p.field());  // as part of every space
+    CHECK(ibr->retrieve(L"ν̃").field() == p.field());
+    ibr->field(other);
     CHECK(ibr->retrieve(L"ν̃").field() == other);
     // a follower's metadata is set through the source
     CHECK_THROWS_WITH(ibr->extent(L"μ̃", 1),

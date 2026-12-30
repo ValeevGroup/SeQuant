@@ -7,9 +7,7 @@ namespace sequant::deriv::test {
 
 ContextScope real_spaces(std::vector<std::wstring> keys) {
   auto registry = mbpt::make_sr_spaces();
-  if (keys.empty())
-    for (const auto& s : *registry)
-      if (!s.base_key().empty()) keys.push_back(s.base_key());
+  if (keys.empty()) registry->field(Field::Real);
   for (const auto& k : keys) registry->field(k, Field::Real);
   auto context = get_default_context();
   context.set(registry);

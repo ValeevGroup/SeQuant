@@ -16,7 +16,6 @@
 
 #include <string>
 #include <utility>
-#include <vector>
 
 int main() {
   // start-snippet-0
@@ -135,12 +134,9 @@ int main() {
     require_equivalent(
         differentiate(scalar(deserialize(E)), {deserialize(t)}).expression(),
         deserialize(L"f{i_2;a_2}:N-N-N"));
-    // real index spaces: t⁺ holds the elements of t
+    // all index spaces real: t⁺ holds the elements of t
     auto registry = mbpt::make_min_sr_spaces();
-    std::vector<std::wstring> keys;
-    for (const auto& space : *registry) keys.push_back(space.base_key());
-    for (const auto& key : keys)
-      if (!key.empty()) registry->field(key, Field::Real);
+    registry->field(Field::Real);
     auto context = get_default_context();
     context.set(registry);
     const auto real = set_scoped_default_context(context);
