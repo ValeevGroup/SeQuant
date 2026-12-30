@@ -249,10 +249,7 @@ TEST_CASE("canonicalization", "[algorithms]") {
     // different symbolic forms and not merge under min_sr.
     {
       auto sr_reg = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
-      std::vector<std::wstring> keys;
-      for (auto const& s : *sr_reg) keys.push_back(s.base_key());
-      for (auto const& k : keys)
-        if (!k.empty()) sr_reg->field(k, Field::Real);
+      sr_reg->field(Field::Real);
       // Disable strict bra↔ket-symmetry policy: this expression has a_3 in
       // g.bra and t.bra under one term's orientation (a bra-bra contraction,
       // legitimate for Symm-braket g), which the default-context Conjugate
@@ -316,10 +313,7 @@ TEST_CASE("canonicalization", "[algorithms]") {
       auto sr_reg = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
       mbpt::add_pao_basis(sr_reg, mbpt::Spin::any);  // μ̃ (PAO)
       mbpt::add_df_spaces(sr_reg);                   // Κ  (DF aux)
-      std::vector<std::wstring> keys;
-      for (auto const& s : *sr_reg) keys.push_back(s.base_key());
-      for (auto const& k : keys)
-        if (!k.empty()) sr_reg->field(k, Field::Real);
+      sr_reg->field(Field::Real);
       Context ctx = get_default_context();
       ctx.set(sr_reg);
       ctx.set(AssertStrictBraKetSymmetry::No);
@@ -378,10 +372,7 @@ TEST_CASE("canonicalization", "[algorithms]") {
     // same-color bundle vertices.
     {
       auto sr_reg = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
-      std::vector<std::wstring> keys;
-      for (auto const& s : *sr_reg) keys.push_back(s.base_key());
-      for (auto const& k : keys)
-        if (!k.empty()) sr_reg->field(k, Field::Real);
+      sr_reg->field(Field::Real);
       auto srcc_resetter = set_scoped_default_context(
           Context({.index_basis_registry_shared_ptr = sr_reg,
                    .vacuum = Vacuum::SingleProduct,

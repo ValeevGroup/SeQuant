@@ -590,10 +590,7 @@ TEST_CASE("tensor_network_v3", "[elements][valgrind_skip]") {
       // over a real basis any two bra and ket slots can be paired ...
       {
         auto real_ibr = mbpt::make_min_sr_spaces();
-        std::vector<std::wstring> keys;
-        for (const auto& space : *real_ibr) keys.push_back(space.base_key());
-        for (const auto& key : keys)
-          if (!key.empty()) real_ibr->field(key, Field::Real);
+        real_ibr->field(Field::Real);
         Context real_ctx = get_default_context();
         real_ctx.set(std::move(real_ibr));
         auto scope = set_scoped_default_context(real_ctx);
