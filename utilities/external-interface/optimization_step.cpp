@@ -209,6 +209,21 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
       }
 
       options_.footprint_weight = value.get<double>();
+    } else if (key == "hamiltonian_tensors") {
+      if (!value.is_array() ||
+          !std::ranges::all_of(
+              value, [](const nlohmann::json &v) { return v.is_string(); })) {
+        throw Exception("Value for " + kind() + " option '" + key +
+                        "' must be an array of tensor labels");
+      }
+      std::set<std::wstring, std::less<>> labels;
+      for (const nlohmann::json &label : value)
+        labels.insert(toUtf16(label.get<std::string>()));
+      if (!labels.empty())
+        options_.is_hamiltonian_tensor =
+            [labels = std::move(labels)](const Tensor &tensor) {
+              return labels.contains(tensor.label());
+            };
     } else if (key == "replay") {
       set_replay_options(value);
     } else if (key == "batch") {

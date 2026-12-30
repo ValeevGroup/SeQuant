@@ -271,6 +271,15 @@ For a sum:
 - The residuals of a group form a sum of their own, which is factorized in the same way. Equal residuals are added up
   first, which is where permuted forms cancel or merge.
 
+*Preferring H̄-like intermediates.* D. A. Matthews and J. F. Stanton (*J. Chem. Phys.* **142**, 064108 (2015),
+`doi:10.1063/1.4907278 <https://doi.org/10.1063/1.4907278>`_) form intermediates that look as much like elements of the
+transformed Hamiltonian as possible, a philosophy they credit to the groups of R. J. Bartlett and H. F. Schaefer. Such an
+element is a sum in which every term has one tensor of the Hamiltonian, contracted with amplitudes, and arises when the
+factor taken out consists of amplitudes only. Given ``OptimizeOptions::is_hamiltonian_tensor``, the third greedy trial of
+the first round takes every group whose factor has no such tensor before any other one, half of the random trials weight these
+groups up, and the factor moves of the global optimization try them first. All groups remain available, and the cheapest
+result is kept as before.
+
 .. _fusion-recombination:
 
 Every factor taken out this way is one tensor network, contracted with a sum. The hand-factorized coupled-cluster

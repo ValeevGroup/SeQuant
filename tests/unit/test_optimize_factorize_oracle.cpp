@@ -563,3 +563,27 @@ TEST_CASE("global optimization recombines inputs with sums in them",
   options.global->factorize_start = false;
   check_values(input, optimize_result(input, options).results);
 }
+
+// Preferring factors without some of the tensors (see
+// OptimizeOptions::is_hamiltonian_tensor) changes the order of the search only
+TEST_CASE("factorization prefers factors without Hamiltonian tensors",
+          "[optimize]") {
+  const std::vector<std::string> names{"ADF", "BCE", "BDE",
+                                       "ACE", "ADE", "BCF"};
+  const Shape shape{"iaii"};
+  std::vector<Chain> terms;
+  for (const std::string &n : names)
+    terms.push_back({n.substr(0, 1), n.substr(1, 1), n.substr(2, 1)});
+  const Ways ways = unfactored(shape, terms);
+  const std::vector<ResultExpr> input{result_of(shape, 0, ways.front())};
+  OptimizeOptions options = oracle_options();
+  options.is_hamiltonian_tensor = [](const Tensor &t) {
+    return t.label() == L"A" || t.label() == L"B";
+  };
+  check_values(input, opt::factorize(input, options));
+
+  options.global = opt::GlobalOptimizationOptions{};
+  options.global->fuse = true;
+  options.global->factorize_start = false;
+  check_values(input, optimize_result(input, options).results);
+}

@@ -96,7 +96,7 @@ ExprPtr Order::expr(const Tensors &tensors, Subset m) const {
   return product;
 }
 
-Ranking Ranking::of(std::size_t trial, std::uint64_t seed) {
+Ranking Ranking::of(std::size_t trial, std::uint64_t seed, bool prefers) {
   Ranking r;
   r.seed = seed + trial;
   if (trial == 0) return r;
@@ -104,11 +104,17 @@ Ranking Ranking::of(std::size_t trial, std::uint64_t seed) {
     r.factor_weight = 0.5;
     return r;
   }
+  // every preferred factor before any other
+  if (trial == 2 && prefers) {
+    r.preference = 1e12;
+    return r;
+  }
   std::mt19937_64 rng(r.seed);
   std::uniform_real_distribution<double> uniform(0, 1);
   r.factor_weight = uniform(rng) < 0.3 ? 1 : uniform(rng);
   r.noise = uniform(rng) < 0.2 ? 0 : 2 * uniform(rng);
   r.size_power = uniform(rng) < 0.5 ? 0 : 2 * uniform(rng) - 1;
+  if (prefers && uniform(rng) < 0.5) r.preference = std::exp2(8 * uniform(rng));
   return r;
 }
 
@@ -157,6 +163,16 @@ Level::Level(std::vector<Term> terms, Externals externals, IndexSet forbidden,
     }
   }
   num_groups_ = groups.size();
+
+  if (!prices_.hamiltonian) return;
+  preferred_.assign(num_groups_, true);
+  for (const Candidate &c : candidates_) {
+    const Tensors &tensors = terms_[c.term][c.variant].tensors;
+    for (std::size_t i = 0; i < tensors.size(); ++i)
+      if ((c.factor >> i & 1) && tensors[i]->is<Tensor>() &&
+          prices_.hamiltonian(tensors[i]->as<Tensor>()))
+        preferred_[c.group] = false;
+  }
 }
 
 void Level::networks(fusion::ValueTable &values, std::vector<Part> &parts,
@@ -189,7 +205,7 @@ Level::Orders Level::orders(Available *available) const {
 std::vector<ExprPtr> Level::solve(const Orders &orders, std::size_t trial,
                                   std::uint64_t seed, Available *available,
                                   Plan &plan, Cache *cache) const {
-  const Ranking ranking = Ranking::of(trial, seed);
+  const Ranking ranking = Ranking::of(trial, seed, !preferred_.empty());
   const std::size_t n_terms = terms_.size();
   std::vector<double> alone(n_terms);
   std::vector<std::size_t> best(n_terms, 0);
@@ -252,6 +268,7 @@ std::vector<ExprPtr> Level::solve(const Orders &orders, std::size_t trial,
       weight[g] = std::exp(ranking.noise * uniform(rng)) *
                   std::pow(static_cast<double>(groups[g].members.size()),
                            ranking.size_power);
+    if (!preferred_.empty() && preferred_[g]) weight[g] *= ranking.preference;
     if (const double x = gain(groups[g]); x > 0) queue.push({x * weight[g], g});
   }
 

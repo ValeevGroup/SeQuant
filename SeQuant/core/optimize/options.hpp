@@ -424,6 +424,20 @@ struct OptimizeOptions {
   /// Ignored if global is set, which has GlobalOptimizationOptions::fuse.
   /// term_batch_axes, pinned and recording must be null.
   bool fuse = false;
+
+  /// Whether a tensor belongs to the operator whose matrix elements the
+  /// expressions are made of, such as the integrals and the Fock matrix of the
+  /// Hamiltonian, rather than to the unknowns, such as the amplitudes. If set,
+  /// factorize() and the factor moves of the global optimization prefer to take
+  /// out factors that have none of these tensors, such that the sums left over
+  /// collect them into intermediates that look like elements of the
+  /// transformed Hamiltonian. This follows the factorization of D. A. Matthews
+  /// and J. F. Stanton, J. Chem. Phys. 142, 064108 (2015),
+  /// doi:10.1063/1.4907278, which credit the philosophy to the groups of
+  /// R. J. Bartlett and H. F. Schaefer. It is a heuristic only: every factor
+  /// can still be taken out. Is called from several threads at once. Empty: no
+  /// preference
+  std::function<bool(const Tensor&)> is_hamiltonian_tensor = {};
 };
 
 /// The cost knobs (\ref CostParams) that \p opts implies for the single-term

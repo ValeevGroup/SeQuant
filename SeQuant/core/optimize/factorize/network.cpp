@@ -13,7 +13,9 @@ Prices Prices::of(const OptimizeOptions &opts) {
     extent = [](const Index &idx) -> std::size_t {
       return idx.basis().extent();
     };
-  return {.extent = std::move(extent), .roofline = opts.roofline};
+  return {.extent = std::move(extent),
+          .roofline = opts.roofline,
+          .hamiltonian = opts.is_hamiltonian_tensor};
 }
 
 double Prices::contraction(const IndexSet &all,

@@ -143,6 +143,7 @@ class Collector {
   Collector(Structure& s, const OptimizeOptions& opts)
       : s_(s),
         is_volatile_(opts.batch_policy.is_volatile_leaf),
+        is_hamiltonian_(opts.is_hamiltonian_tensor),
         fuse_(opts.global->fuse),
         // the search selects from them, hence none are dropped up front
         candidate_options_{.idx_to_extent = opts.idx_to_extent,
@@ -307,6 +308,26 @@ class Collector {
   }
 
  public:
+  /// @returns whether @p replacement, or its first summand, is a product with
+  /// a sum, with none of the Hamiltonian tensors outside of sums. Which of the
+  /// operands of a contraction of two sums is the factor makes no difference.
+  bool takes_out_no_hamiltonian(const ExprPtr& replacement) const {
+    // the terms that stay as they are follow the new product
+    const ExprPtr& product = replacement->is<Sum>()
+                                 ? replacement->as<Sum>().summand(0)
+                                 : replacement;
+    bool has_sum = false;
+    const auto none = [&](const auto& self, const ExprPtr& factor) -> bool {
+      if (factor->is<Sum>()) has_sum = true;
+      if (factor->is<Tensor>()) return !is_hamiltonian_(factor->as<Tensor>());
+      return !factor->is<Product>() ||
+             std::ranges::all_of(
+                 factor->as<Product>().factors(),
+                 [&self](const ExprPtr& f) { return self(self, f); });
+    };
+    return product->is<Product>() && none(none, product) && has_sum;
+  }
+
   /// See factor_proposals()
   std::vector<SumAlternative> proposals(std::size_t sum,
                                         const IndexSet& externals,
@@ -392,6 +413,14 @@ class Collector {
           .push_back({.summands = std::move(summands),
                       .replacement = std::move(replacement)});
     }
+    // which proposals come first is a heuristic, see
+    // OptimizeOptions::is_hamiltonian_tensor
+    if (is_hamiltonian_)
+      for (auto* proposals : {&result, &others})
+        std::ranges::stable_partition(
+            *proposals, [this](const SumAlternative& a) {
+              return takes_out_no_hamiltonian(a.replacement);
+            });
     if (n_factored) *n_factored = result.size();
     result.insert(result.end(), std::make_move_iterator(others.begin()),
                   std::make_move_iterator(others.end()));
@@ -923,6 +952,7 @@ class Collector {
 
   Structure& s_;
   const std::function<bool(const Tensor&)>& is_volatile_;
+  const std::function<bool(const Tensor&)>& is_hamiltonian_;
   bool fuse_;
   const FusionCandidateOptions candidate_options_;
   const SumRewriter& rewrite_;

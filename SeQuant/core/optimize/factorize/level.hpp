@@ -66,10 +66,14 @@ struct Ranking {
   double noise = 0;
   /// a factor's gain is weighted by this power of the number of its terms
   double size_power = 0;
+  /// a further weight of the factors without Hamiltonian tensors, see
+  /// OptimizeOptions::is_hamiltonian_tensor
+  double preference = 1;
   std::uint64_t seed = 0;
 
-  /// @returns the ranking of trial @p trial
-  static Ranking of(std::size_t trial, std::uint64_t seed);
+  /// @returns the ranking of trial @p trial; some rankings prefer factors if
+  /// @p prefers
+  static Ranking of(std::size_t trial, std::uint64_t seed, bool prefers);
 };
 
 /// A factor taken out of a sum
@@ -191,6 +195,10 @@ class Level {
                                      const Tensors &tensors, Subset rest,
                                      const Shape &shape,
                                      const fusion::IndexColors &colors) const;
+
+  /// per group, whether its factor has no Hamiltonian tensor; empty if
+  /// which tensors are such is not known
+  std::vector<char> preferred_;
 
   /// @returns the factor of @p members times the factorized sum of what is
   /// left of them, or null if that sum vanishes

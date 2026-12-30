@@ -44,6 +44,8 @@ using Mask = std::uint64_t;
 struct Prices {
   std::function<std::size_t(const Index &)> extent;
   RooflineParams roofline;
+  /// OptimizeOptions::is_hamiltonian_tensor, which the factors are ranked by
+  std::function<bool(const Tensor &)> hamiltonian = {};
 
   static Prices of(const OptimizeOptions &opts);
 

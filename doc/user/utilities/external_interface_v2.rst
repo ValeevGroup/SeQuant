@@ -841,6 +841,13 @@ tensor contractions, chosen so as to minimize the configured :code:`objective`.
        Not to be confused with the standalone :code:`cse` step, which operates across a whole processing tree rather than within a single term.
      - :code:`none`
      - No
+   * - :code:`hamiltonian_tensors`
+     - Labels of the tensors of the Hamiltonian, e.g. :code:`["g", "f", "B"]`. Factorization (:code:`factorize` and the factor moves of
+       :code:`global`) then prefers factors without them, which leads to intermediates that look like elements of the transformed Hamiltonian
+       (D. A. Matthews and J. F. Stanton, J. Chem. Phys. 142, 064108 (2015),
+       `doi:10.1063/1.4907278 <https://doi.org/10.1063/1.4907278>`_).
+     - :code:`[]`
+     - No
    * - :code:`intermediate_size_penalty`
      - Per-intermediate memory-footprint penalty added to the cost of a contraction (requires the :code:`DenseFLOPs` objective if non-zero).
      - 0.0

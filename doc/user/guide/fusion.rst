@@ -140,6 +140,13 @@ The latter need memory in the gigabytes.
   dependent. It is on by default, as it matters most for symmetrized and high-rank equations (about a tenth of the cost
   of the closed-shell CCSDT residuals), but it multiplies the run time several times.
 
+``OptimizeOptions::is_hamiltonian_tensor`` tells which tensors are those of the Hamiltonian, such as the integrals and
+the Fock matrix in coupled-cluster equations. The search then favors factors without them, which gives intermediates that
+resemble elements of the transformed Hamiltonian, as used in hand-derived factorizations (D. A. Matthews, J. F. Stanton,
+*J. Chem. Phys.* **142**, 064108 (2015), `doi:10.1063/1.4907278 <https://doi.org/10.1063/1.4907278>`_, following the
+groups of R. J. Bartlett and H. F. Schaefer). It biases the search without excluding any factor, and the factor moves of
+the :doc:`global optimization <optimize>` follow it too.
+
 The work is spread over :func:`sequant::num_threads` threads. Results only depend on ``seed``, not on the number of
 threads.
 
