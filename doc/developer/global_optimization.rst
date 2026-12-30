@@ -269,8 +269,8 @@ indices of those added before it.
 
 *Repair*: a group can only pay off once what it leaves over is factored anew, e.g. when it gives up a factorization that covered more summands. A
 group that is rejected is therefore applied once more, its sums are factored again (``repair_sum``) and the total is judged after that. As this
-proposes for whole sums, it is restricted to groups whose sums have few summands, unless an annealing sweep gets past that, which it does the more rarely the larger they are (its time and memory would grow quadratically
-otherwise).
+proposes for whole sums, its cost grows quadratically with their size (see `Scaling`_). It is restricted to groups whose sums have few summands,
+unless an annealing sweep gets past that, which it does the more rarely the larger they are.
 
 *Switch moves*: going from one choice of factors to a better one can take several switches, none of which pays alone: two factors have to take the
 place of one, or the one taken first has to make way for a factor of more summands, which it then sits inside. ``SearchState::switch_moves``
@@ -421,6 +421,10 @@ These are upper bounds derived from the algorithm, not measurements; actual runt
   members of or the fused term of every group: :math:`O(G\,3^n)` plus repairs.
 * In total at most ``max_iterations`` sweeps: :math:`O(\mathrm{iter}\,(T + B\,T + G)\,3^n)`, polynomial in :math:`T` and exponential only in the
   number of tensors of a single term, as for the single-term optimizer. A move needs memory proportional to the nodes it touches (journal).
+* **Quadratic in the size of a sum:** the repair of joint factor moves. A rejected group tries every unused alternative and every factor proposal of
+  its sums again, :math:`\Omega(s)` moves for a sum of :math:`s` summands, and the number of groups grows with :math:`s` as well. The bounds above do
+  not include this. It dominates the run time where it applies, hence ``max_summands_for_costly_moves``. Switch moves fall under the same limit, as
+  they too try a number of moves that grows with :math:`s`, each with repairs; no bound has been derived for them.
 * Progressive freezing: :math:`T` rounds, each re-optimizing the selected term for its optimum and up to ``max_candidates`` forced variants, and for each
   candidate the open terms that share its nets: :math:`O(T\,(1 + C)\,T\,3^n)` with :math:`C` the number of candidates.
 * Genetic algorithm: the enumeration of the candidates visits, per term and set of tensors, all pairs of kept subtrees of every split, and compares

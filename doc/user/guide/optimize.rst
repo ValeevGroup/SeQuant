@@ -166,7 +166,8 @@ The moves are changes of the factorization of one summand, of a block in several
 lets the search contract sums of operands with each other where the contractions of a result are linearly dependent, and ``factor_moves`` (true)
 also lets the search take factors out of the summands as they currently are, with what has been factored in place of the summands it replaces:
 ``t (a + b) + t c`` becomes ``t (a + b + c)``. The moves that try very many combinations for whole sums are restricted to sums with at most
-``max_summands_for_costly_moves`` (256) summands, which may be raised or left empty for no limit, at the price of a much longer search on large sums.
+``max_summands_for_costly_moves`` (256) summands, which may be raised or left empty for no limit. Note that the time these moves take grows **quadratically** with the number of summands of a sum, so
+raising the limit can lengthen the search on large sums many times over.
 Which moves are tried first is a heuristic that biases the search, it does not exclude any:
 with ``factored_first`` (true) the proposals that build on earlier factorizations come first and the others once the search has settled. A hot
 annealing sweep disregards this with probability ``exploration`` (0.2) per sum, trying everything in a random order. None of them guarantees a global optimum; a lower operation count does not
