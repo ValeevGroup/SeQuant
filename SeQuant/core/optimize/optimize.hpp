@@ -48,7 +48,16 @@ OptimizeResult optimize_result(ExprPtr const& expr, OptimizeOptions opts = {});
 /// optimize(ExprPtr const&, OptimizeOptions) or computes the keys of its terms
 /// with opt::schedule::canonical_term, so that every piece is canonicalized
 /// and optimized with the same named indices.
-/// \note the notes of set_scoped_default_context() apply
+///
+/// \warning Until the returned object is destroyed, every canonicalization and
+/// optimization on the calling thread, of any expression, has exactly these
+/// named indices: in an expression that is not a piece of \p expr every other
+/// index is taken to be summed over and is relabeled, its free indices
+/// included. Hold one per ResultExpr, around the handling of its pieces only.
+/// \warning Only the calling thread and the workers of the parallel
+/// primitives (sequant::for_each, etc.) it launches see the declaration; a
+/// piece handled on any other thread does not.
+/// \note the other notes of set_scoped_default_context() apply
 [[nodiscard]] detail::ImplicitContextResetter<
     container::map<Statistics, Context>>
 set_scoped_result_indices(ResultExpr const& expr);
