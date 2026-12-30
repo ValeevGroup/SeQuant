@@ -507,23 +507,28 @@ TEST_CASE("simulated annealing", "[optimize][global]") {
   const std::vector<opt::GlobalMethod> methods{
       opt::CoordinateDescent{}, opt::ProgressiveFreeze{},
       opt::Genetic{.generations = 2, .seed = 5}};
+  using Rule = opt::Annealing::Rule;
   const auto run = [](const opt::GlobalMethod& method,
-                      std::optional<std::uint64_t> seed) {
+                      std::optional<std::uint64_t> seed,
+                      Rule rule = Rule::Metropolis) {
     std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}"),
                                deserialize(L"A{a1;a2} B{a2;a3} D{a3;i1}"),
                                deserialize(L"E{a1;a2} B{a2;a3} D{a3;i1}")};
     OptimizeOptions opts = global_options();
     opts.global->method = method;
     opts.global->fuse = true;
-    opts.global->acceptance = opt::Annealing{.temperature = 50, .seed = seed};
+    opts.global->acceptance =
+        opt::Annealing{.rule = rule, .temperature = 50, .seed = seed};
     return optimize_jointly(roots, opts);
   };
 
   for (const opt::GlobalMethod& method : methods) {
-    const auto first = run(method, 7);
-    const auto second = run(method, 7);
-    REQUIRE(first.cost_global == second.cost_global);
-    REQUIRE(first.cost_global <= first.cost_standalone);
+    for (const Rule rule : {Rule::Metropolis, Rule::Threshold}) {
+      const auto first = run(method, 7, rule);
+      const auto second = run(method, 7, rule);
+      REQUIRE(first.cost_global == second.cost_global);
+      REQUIRE(first.cost_global <= first.cost_standalone);
+    }
   }
   REQUIRE(run(methods[0], 7).seed == 7);
   // the seed of the method is reported before that of the annealing
@@ -557,8 +562,11 @@ TEST_CASE("simulated annealing", "[optimize][global]") {
   };
   const auto strict = freeze(opt::StrictAcceptance{});
   for (std::uint64_t seed : {1, 2, 3}) {
-    REQUIRE(freeze(opt::Annealing{
-                .temperature = 1000, .sweeps = 2, .seed = seed}) <= strict);
+    for (const Rule rule : {Rule::Metropolis, Rule::Threshold})
+      REQUIRE(
+          freeze(opt::Annealing{
+              .rule = rule, .temperature = 1000, .sweeps = 2, .seed = seed}) <=
+          strict);
   }
 
   std::vector<ExprPtr> roots{deserialize(L"A{a1;a2} B{a2;a3} C{a3;i1}")};

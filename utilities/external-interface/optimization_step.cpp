@@ -355,6 +355,13 @@ opt::Acceptance parse_acceptance(const nlohmann::json &value,
         throw Exception(what + " must be a positive number");
       (key == "temperature" ? annealing.temperature : annealing.cooling) =
           v.get<double>();
+    } else if (key == "rule") {
+      if (v == "metropolis")
+        annealing.rule = opt::Annealing::Rule::Metropolis;
+      else if (v == "threshold")
+        annealing.rule = opt::Annealing::Rule::Threshold;
+      else
+        throw Exception(what + " must be \"metropolis\" or \"threshold\"");
     } else if (key == "exploration") {
       if (!v.is_number() || !(v.get<double>() >= 0 && v.get<double>() <= 1))
         throw Exception(what + " must be a number from 0 to 1");

@@ -964,7 +964,8 @@ labels given in :code:`index_spaces`:
      - No
    * - :code:`acceptance`
      - Which moves of the search are kept: :code:`"strict"` (only those that lower the total cost) or :code:`"annealing"` (simulated annealing), or an
-       object with :code:`name` :code:`annealing` and the options :code:`temperature` (10, in percent), :code:`cooling` (0.7, in (0, 1]),
+       object with :code:`name` :code:`annealing` and the options :code:`rule` (:code:`"metropolis"`, or :code:`"threshold"` for threshold
+       accepting), :code:`temperature` (10, in percent), :code:`cooling` (0.7, in (0, 1]),
        :code:`sweeps` (10), :code:`seed` and :code:`exploration` (0.2).
      - :code:`"strict"`
      - No

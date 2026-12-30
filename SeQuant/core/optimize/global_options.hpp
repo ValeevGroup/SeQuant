@@ -41,17 +41,27 @@ struct BlockMoveOptions {
 struct StrictAcceptance {};
 
 /// \brief Acceptance of the moves of the search: simulated annealing
-/// (Metropolis acceptance, doi:10.1063/1.1699114; Kirkpatrick et al.,
-/// doi:10.1126/science.220.4598.671).
+/// (geometric cooling, Kirkpatrick et al., doi:10.1126/science.220.4598.671),
+/// or threshold accepting.
 ///
-/// During the first \c sweeps sweeps a move that raises the total cost is
-/// still kept with probability exp(-p / temperature), where p is the increase
-/// of the total cost in percent (a temperature of 10 keeps a 10% increase with
-/// probability 1/e), and one that leaves it unchanged is always kept. After
-/// that only moves that lower the total cost are kept, until nothing changes.
-/// The best state seen is returned.
+/// During the first \c sweeps sweeps a move that raises the total cost may
+/// still be kept, see \c rule, and one that leaves it unchanged is always
+/// kept. After that only moves that lower the total cost are kept, until
+/// nothing changes. The best state seen is returned.
 struct Annealing {
   SEQUANT_DESIGNATED_INIT_ONLY;
+  /// Which moves that raise the total cost by p percent are kept
+  enum class Rule {
+    /// each with probability exp(-p / temperature) (Metropolis et al.,
+    /// doi:10.1063/1.1699114): a temperature of 10 keeps a 10% increase with
+    /// probability 1/e
+    Metropolis,
+    /// those with p < temperature, which is then a threshold (threshold
+    /// accepting, G. Dueck and T. Scheuer,
+    /// doi:10.1016/0021-9991(90)90201-B)
+    Threshold,
+  };
+  Rule rule = Rule::Metropolis;
   /// Useful values are 1 to 100; it must be positive. The temperature of sweep
   /// k is temperature * cooling^k
   double temperature = 10;

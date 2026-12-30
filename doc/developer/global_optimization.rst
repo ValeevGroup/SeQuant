@@ -177,7 +177,8 @@ factorization pay for it, so the total may rise. Whether the switch is kept is u
 
 One ``Acceptor`` decides for every switch, block move and alternative move of every method. It keeps what lowers the total; while it is hot
 (annealing, during the first ``sweeps`` sweeps of a stage) it also keeps what leaves the total unchanged and, with probability exp(-p/T), what raises it
-by p percent, T = ``temperature * cooling^k`` in sweep k. With annealing, at most ``sweeps + max_iterations`` sweeps are run per stage, and every
+by p percent, T = ``temperature * cooling^k`` in sweep k (with ``Annealing::Rule::Threshold`` it instead keeps what raises the total by less than T
+percent, threshold accepting, G. Dueck and T. Scheuer, J. Comput. Phys. 90, 161 (1990), doi:10.1016/0021-9991(90)90201-B). With annealing, at most ``sweeps + max_iterations`` sweeps are run per stage, and every
 kept move that reaches a new lowest total is remembered.
 
 Why annealing matters: with strict acceptance the search is path dependent. Factor moves are taken greedily, ties and
