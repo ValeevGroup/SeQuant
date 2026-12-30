@@ -451,6 +451,14 @@ TEST_CASE("mbpt multireference regressions", "[mbpt]") {
     CHECK(tensor::vac_av(deserialize(L"ã{p_1;p_2}")) == ex<Constant>(0));
   }
 
+  SECTION("an RDM vanishes outside the active space") {
+    CHECK(tensor::ref_av(deserialize(L"ã{a_1;a_2}")) == ex<Constant>(0));
+    CHECK(tensor::ref_av(deserialize(L"ã{i_1;i_2}")) == ex<Constant>(0));
+    CHECK(tensor::ref_av(deserialize(L"ã{u_1;a_2}")) == ex<Constant>(0));
+    CHECK(tensor::ref_av(deserialize(L"f{a_1;a_2} * ã{a_2;a_1}")) ==
+          ex<Constant>(0));
+  }
+
   SECTION("the active space need not be a particle or a hole space") {
     auto ibr = std::make_shared<IndexBasisRegistry>();
     const auto spin_any = IndexSpace::QuantumNumbers{Spin::any};
@@ -574,6 +582,16 @@ TEST_CASE("mbpt reference average relative to the physical vacuum", "[mbpt]") {
                    L"1/4 g{p_1,p_2;p_3,p_4}:A * a{p_3,p_4;p_1,p_2}")),
                EquivalentTo(L"1/4 g{I_1,I_2;I_3,I_4}:A * "
                             L"γ{I_3,I_4;I_1,I_2}:A-C-S"));
+  }
+
+  SECTION("an RDM with an index outside the reference-occupied space") {
+    auto ctx_resetter = set_scoped_physical_context();
+    CHECK(op::tensor::ref_av(deserialize(L"a{a_1;a_2}")) == zero);
+    CHECK(op::tensor::ref_av(deserialize(L"a{i_1;a_2}")) == zero);
+    CHECK(op::tensor::ref_av(deserialize(L"f{a_1;a_2} * a{a_2;a_1}")) == zero);
+    CHECK_THAT(op::tensor::ref_av(deserialize(
+                   L"f{a_1;a_2} * a{a_2;a_1} + f{i_1;i_2} * a{i_2;i_1}")),
+               EquivalentTo(L"f{i_1;i_2} * γ{i_2;i_1}"));
   }
 }
 

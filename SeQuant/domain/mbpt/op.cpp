@@ -1492,7 +1492,7 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
     auto project_rdm_indices_to_target = [&](ExprPtr& exptr) {
       const auto named_indices =
           CanonicalizeOptions::default_options().named_indices;
-      auto impl_for_single_tn = [&](const ExprPtr& term) {
+      auto impl_for_single_tn = [&](const ExprPtr& term) -> ExprPtr {
         auto product_ptr =
             term.is<Product>()
                 ? term.as<Product>().clone().as_shared_ptr<Product>()
@@ -1571,7 +1571,8 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
         for (const auto& [idx, rdm_slot] : rdm_slots) {
           const auto target_type =
               ibr->intersection(idx.space(), target_rdm_space_type);
-          if (!target_type) continue;
+          // the RDM vanishes outside the target space
+          if (!target_type) return ex<Constant>(0);
           const bool external = is_external(idx);
           if (external && target_type == idx.space()) continue;
           using sequant::detail::projection_relation;
