@@ -255,6 +255,12 @@ matrix that selects the elements of a subspace has its ones off that diagonal. T
 two forms apart, in every build, so an array that has only the ranges of a ``δ`` does not stand for one. Since a ``δ`` may be an
 operand of an ordinary product, the index that the product sums over must be tiled in the ``δ`` as it is in the tensor.
 
+.. note::
+
+   Evaluation holds the arrays that a leaf evaluator supplies by reference, without copying them, and the values of a ``δ`` are
+   read once for each array, however many times it is supplied. Do not change the elements of an array in place once it has been
+   supplied; supply a new array instead.
+
 Element coordinates identify the elements of two spaces only if the spaces have elements in common. Where they have none
 (``sequant::disjoint()``: their types share no base space, or their quantum numbers differ and share none), e.g. the orbitals of
 either spin, which are numbered alike, ``δ`` is zero: the leaf evaluator supplies the array of zeros. A product with it is evaluated

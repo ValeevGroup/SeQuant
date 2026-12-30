@@ -285,7 +285,9 @@ class Result {
   ///
   /// For the supplier of \p delta: a backend may give the product to prod(),
   /// so \p delta must be an operand that prod() takes, and its elements are
-  /// read in every build.
+  /// read in every build. The array is held by reference, and a backend may
+  /// keep what it read of it for as long as the array exists: its elements
+  /// must not be changed in place once it has been given.
   ///
   /// For a backend that overrides this: where \p delta is the matrix whose
   /// element (i, j), in the element coordinates of its two modes (which may

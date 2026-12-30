@@ -2532,6 +2532,61 @@ TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
     world.gop.fence();
     REQUIRE(equal_tarrays(contracted(rTs, rSpins), moved, "p,i"));
   }
+
+  SECTION("a write to a delta is seen") {
+    TA::TiledRange const tr{tr_u, TA::TiledRange1{0, 5, 12}};
+    auto const diagonal = [&]() {
+      return eval_result<ResultD>(
+          TA::diagonal_array<TArrayD, numeric_type>(world, tr));
+    };
+    ResultPtr delta = diagonal();
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 1);
+    delta->add_inplace(*diagonal());
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 1);
+
+    delta = diagonal();
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 2);
+    TArrayD block(world, TA::TiledRange{tr_u, TA::TiledRange1{5, 12}});
+    block.fill(numeric_type(1));
+    world.gop.fence();
+    delta->write_into_slice(*eval_result<ResultD>(block), 1, 5, 12);
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 2);
+  }
+
+  SECTION("what is found of a delta is kept while its array exists") {
+    using sequant::detail::is_kronecker_delta;
+    using sequant::detail::is_kronecker_delta_once;
+    TA::TiledRange const tr{tr_u, tr_u};
+    {
+      auto delta = TA::diagonal_array<TArrayD, numeric_type>(world, tr);
+      world.gop.fence();
+      REQUIRE(is_kronecker_delta_once(delta));
+      // changed in place, which a supplier must not do: it tells an answer
+      // that was kept from one that is read again
+      for (auto const ord : *delta.pmap()) {
+        if (delta.is_zero(ord)) continue;
+        typename TArrayD::value_type tile = delta.find(ord).get();
+        tile.data()[0] = numeric_type(7);
+      }
+      REQUIRE(!is_kronecker_delta(delta));
+      REQUIRE(is_kronecker_delta_once(delta));
+      // by any handle to the array
+      auto const handle = delta;
+      REQUIRE(is_kronecker_delta_once(handle));
+    }
+    // not for an array that takes the place of one that is no more
+    for (auto n = 0; n != 4; ++n) {
+      world.gop.fence();
+      TArrayD other(world, tr);
+      other.fill(numeric_type(1));
+      world.gop.fence();
+      REQUIRE(!is_kronecker_delta_once(other));
+    }
+  }
 }
 
 TEST_CASE("eval_kronecker_delta_ta", "[eval][ta]") {
