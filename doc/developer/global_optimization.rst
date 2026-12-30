@@ -217,7 +217,8 @@ on those of the input, as they are and with the first or the last tensor of each
 grouping and orders of the summands, as the order decides which entries the others are expressed through. This reaches forms such as
 ``(A + B) (C + D) E + A D (F - E)`` for ``A D F + B C E + B D E + A C E``, where a canceling pair of products completes a product. Such a form has as
 few contractions as others that are no cheaper, and pays only once the sums in it are factored, hence a table move is judged after that. As a
-heuristic only the current summands are tried, one way, for results with many summands, which annealing gets past.
+heuristic only the current summands are tried, one way, for results with more summands than ``max_summands_for_costly_moves``, which annealing gets
+past. The same limit holds for switch moves and for the repair of joint factor moves.
 
 A table move is tried once the other moves have settled (and in the last sweep, and at random while annealing). Tried in every sweep, it locks the
 terms into a table before their contraction orders have settled, which gave costlier results for coupled-cluster residuals. This is an order of

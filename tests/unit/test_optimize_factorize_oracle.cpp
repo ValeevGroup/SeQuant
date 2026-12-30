@@ -528,13 +528,24 @@ TEST_CASE("global optimization completes products", "[optimize]") {
     options.global = opt::GlobalOptimizationOptions{};
     options.global->fuse = true;
     options.global->factorize_start = false;
-    const std::vector<ResultExpr> output =
-        optimize_result(input, options).results;
-    check_values(input, output);
     const double reference = opt::detail::factorized_cost(
         opt::factorize(input, oracle_options()), oracle_options());
-    CHECK(opt::detail::factorized_cost(output, oracle_options()) <=
-          reference * 1.001);
+    // whether the summands are reordered depends on how many there may be
+    for (const std::optional<std::size_t> limit :
+         {std::optional<std::size_t>{}, std::optional<std::size_t>{4},
+          std::optional<std::size_t>{0}}) {
+      CAPTURE(limit.value_or(999));
+      options.global->max_summands_for_costly_moves = limit;
+      const std::vector<ResultExpr> output =
+          optimize_result(input, options).results;
+      check_values(input, output);
+      const double cost =
+          opt::detail::factorized_cost(output, oracle_options());
+      if (limit == std::size_t{0})
+        CHECK(cost > reference * 1.001);
+      else
+        CHECK(cost <= reference * 1.001);
+    }
   }
 }
 

@@ -428,6 +428,14 @@ struct GlobalOptimizationOptions {
   /// try this once their other moves have settled, and at random while
   /// annealing; Genetic in its polish only
   bool table_moves = true;
+  /// The moves that try very many combinations for whole sums are restricted
+  /// to sums with at most this many summands: table_moves other than of the
+  /// current summands in one grouping and order, switching from some
+  /// factorizations to others, and factoring anew after a rejected joint factor
+  /// move. Their time and memory grow faster than the sum does. A hot annealing
+  /// sweep tries them on larger sums too, the more rarely the larger these are.
+  /// Empty: no limit
+  std::optional<std::size_t> max_summands_for_costly_moves = 256;
   /// With fuse, whether the results are optimized a second time starting from
   /// what factorize() makes of them, keeping the cheapest of the two outputs
   /// and factorize()'s own by the cost of the exported code. The search does

@@ -69,6 +69,8 @@ class OptimizationStep
     bool factor_moves = true;
     bool factored_first = true;
     bool table_moves = true;
+    std::optional<std::size_t> max_summands_for_costly_moves =
+        opt::GlobalOptimizationOptions{}.max_summands_for_costly_moves;
     bool factorize_start = false;
     opt::Restarts restarts;
     double flops_per_element_access = RooflineParams{}.flops_per_element_access;

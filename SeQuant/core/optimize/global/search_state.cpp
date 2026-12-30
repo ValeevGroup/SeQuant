@@ -1011,9 +1011,11 @@ std::size_t SearchState::summand_count(std::size_t sum) const {
 }
 
 bool SearchState::affordable(std::size_t n_summands) {
-  constexpr std::size_t small = 256;
-  return n_summands <= small ||
-         acceptor_.explore(double(small) / double(n_summands));
+  const std::optional<std::size_t> limit =
+      opts_.global->max_summands_for_costly_moves;
+  return !limit || n_summands <= *limit ||
+         acceptor_.explore(double(std::max<std::size_t>(*limit, 1)) /
+                           double(n_summands));
 }
 
 void SearchState::repair_within(const std::vector<std::size_t>& nodes,
