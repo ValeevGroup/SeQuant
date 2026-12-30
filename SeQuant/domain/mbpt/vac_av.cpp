@@ -93,11 +93,12 @@ ExprPtr expectation_value_impl(ExprPtr expr,
             it->second.emplace_back(pos);
           }
           ++pos;
-        } else if (factor.is<FNOperator>() || factor.is<BNOperator>()) {
-          ++pos;  // skip FNOperator and BNOperator
+        } else if (factor.is<FNOperator>()) {
+          ++pos;  // skip FNOperator
           ops_only = false;
         } else {
-          // any other type
+          // any other type; a BNOperator is among them since the positions
+          // are those of the fermionic operators
           ops_only = false;
         }
       }

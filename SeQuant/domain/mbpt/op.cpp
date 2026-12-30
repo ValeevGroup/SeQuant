@@ -1439,10 +1439,15 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
         "subset of the reference orbital set.");
   }
 
-  FWickTheorem wick{expr};
-  wick.use_topology(use_top).set_nop_connections(connect);
-  if (!avoid.empty()) wick.set_nop_avoided_connections(avoid);
-  wick.full_contractions(full_contractions);
+  // the operators that connect and avoid name are fermionic
+  WickTheorem<Statistics::Arbitrary> wick{expr};
+  wick.use_topology(use_top).set_nop_connections(connect,
+                                                 Statistics::FermiDirac);
+  if (!avoid.empty())
+    wick.set_nop_avoided_connections(avoid, Statistics::FermiDirac);
+  // the bosonic reference is the bosonic vacuum, so the bosonic operators are
+  // fully contracted
+  wick.full_contractions(full_contractions, Statistics::FermiDirac);
   auto result = wick.compute(/* count_only = */ false,
                              /* skip_input_canonicalization? true since already
                                 did simplification above */
