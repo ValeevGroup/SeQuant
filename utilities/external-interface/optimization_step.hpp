@@ -72,6 +72,7 @@ class OptimizationStep
     std::optional<std::size_t> max_summands_for_costly_moves =
         opt::GlobalOptimizationOptions{}.max_summands_for_costly_moves;
     bool factorize_start = false;
+    std::size_t factorize_start_groupings = 1;
     opt::Restarts restarts;
     double flops_per_element_access = RooflineParams{}.flops_per_element_access;
   };

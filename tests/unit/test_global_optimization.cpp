@@ -2124,6 +2124,12 @@ TEST_CASE("global optimization can start from factorize() too",
   CHECK(both.global->n_terms == plain.global->n_terms);
   CHECK(both.global->cost_single_term == plain.global->cost_single_term);
 
+  // the groupings of factorize_start are those of that factorize() run
+  opts.global->factorize_start_groupings = 4;
+  const auto grouped = optimize_result(results, opts);
+  CHECK(cost(grouped.results) <=
+        cost(opt::factorize(results, opts, {.groupings = 4})));
+
   // factorize() does not support a symmetrizer on only some of the summands
   const std::vector<ResultExpr> mixed{deserialize<ResultExpr>(
       L"R{a1,a2;i1,i2} = Ŝ{i1,i2;a1,a2} f{a1;a3} t{a3,a2;i1,i2}"

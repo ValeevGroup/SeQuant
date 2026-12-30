@@ -833,7 +833,10 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
       opts.global->progress.report(progress);
     }
     try {
-      factorized = opt::factorize(result.results, opts, {.recombine = true});
+      factorized =
+          opt::factorize(result.results, opts,
+                         {.recombine = true,
+                          .groupings = opts.global->factorize_start_groupings});
     } catch (const opt::FactorizeUnsupported&) {
       // the direct search does without
     }

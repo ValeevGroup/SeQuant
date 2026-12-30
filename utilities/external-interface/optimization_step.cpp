@@ -444,6 +444,12 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
                         " must be a boolean");
       }
       settings.factorize_start = value.get<bool>();
+    } else if (key == "factorize_start_groupings") {
+      if (!value.is_number_unsigned()) {
+        throw Exception("Value for option '" + key + "' for " + name +
+                        " must be a non-negative integer");
+      }
+      settings.factorize_start_groupings = value.get<std::size_t>();
     } else if (key == "restarts" || key == "restart_seed" ||
                key == "restart_threads") {
       if (!value.is_number_unsigned()) {
@@ -1086,7 +1092,8 @@ void OptimizationStep::apply_global(
       .factored_first = settings.factored_first,
       .table_moves = settings.table_moves,
       .max_summands_for_costly_moves = settings.max_summands_for_costly_moves,
-      .factorize_start = settings.factorize_start};
+      .factorize_start = settings.factorize_start,
+      .factorize_start_groupings = settings.factorize_start_groupings};
   // the summands have been reordered by the optimization of each expression
   options.reorder = ReorderSum::NoReorder;
 
