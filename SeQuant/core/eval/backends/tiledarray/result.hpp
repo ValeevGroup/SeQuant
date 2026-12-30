@@ -29,6 +29,8 @@
 #include <cstdlib>
 #include <format>
 #include <iostream>
+#include <map>
+#include <memory>
 #include <numeric>
 #include <string>
 #include <typeinfo>
@@ -604,13 +606,40 @@ template <typename ArrayT>
         if (i == j) ++count[1];
       }
   }
-  arr.world().gop.sum(count.data(), 2);
+  // every rank holds all tiles of a replicated array
+  if (!arr.pmap()->is_replicated()) arr.world().gop.sum(count.data(), 2);
   auto const& rows = arr.trange().dim(0).elements_range();
   auto const& cols = arr.trange().dim(1).elements_range();
   auto const lo = std::max(rows.first, cols.first);
   auto const hi = std::min(rows.second, cols.second);
   return count[0] == 0 &&
          count[1] == static_cast<std::size_t>(hi > lo ? hi - lo : 0);
+}
+
+/// \return is_kronecker_delta(\p arr), whose elements are read once for each
+///         array: what was found is kept until the array is destroyed, for
+///         every handle to it, so the tiles of an array that has been asked
+///         about must not be written to in place. Collective where the
+///         elements are read, which is on every rank or on none; for the
+///         driver thread.
+template <typename ArrayT>
+[[nodiscard]] bool is_kronecker_delta_once(ArrayT const& arr) {
+  using impl_type = typename ArrayT::impl_type;
+  struct Found {
+    std::weak_ptr<const impl_type> array;
+    bool is_delta;
+  };
+  static std::map<const impl_type*, Found> found;
+  auto const key = arr.pimpl().get();
+  if (auto const it = found.find(key);
+      it != found.end() && !it->second.array.expired())
+    return it->second.is_delta;
+  // the arrays that are no more, one of which may have had this address
+  std::erase_if(found,
+                [](auto const& entry) { return entry.second.array.expired(); });
+  auto const is_delta = is_kronecker_delta(arr);
+  found.emplace(key, Found{arr.weak_pimpl(), is_delta});
+  return is_delta;
 }
 
 /// Hands \p f the factor of a product of two flat operands, \p l and \p r
@@ -1406,12 +1435,15 @@ class ResultTensorTA final : public Result {
   /// with that mode renamed and its elements moved to the range of the other
   /// mode: a pending view if that mode is tiled as the contracted one is,
   /// else this tensor retiled (TA::retile). The delta need not be tiled as
-  /// this tensor is. Everything else is prod():
+  /// this tensor is. Everything else is prod(), for which the contracted
+  /// mode of the delta must be tiled as that mode of this tensor is:
   /// - a delta that is not a flat array, or that carries a factor;
   /// - a contraction over both modes of the delta, or over none;
   /// - a product that keeps the contracted mode, or sums over another one;
   /// - a delta whose contracted mode does not cover the elements that the
-  ///   mode of this tensor does.
+  ///   mode of this tensor does;
+  /// - a delta that is not ones where the element coordinates of its modes
+  ///   are equal and zeros elsewhere (detail::is_kronecker_delta_once()).
   [[nodiscard]] ResultPtr prod_with_kronecker(
       Result const& delta, std::array<std::any, 3> const& annot,
       DeNest DeNestFlag) const override {
@@ -1436,7 +1468,7 @@ class ResultTensorTA final : public Result {
                                                ranges::begin(t_labels));
 
     // the delta must be the array of ones on the diagonal, over the elements
-    // of the contracted mode: of the delta only its ranges are read
+    // of the contracted mode
     auto const& d = delta.as<this_type>();
     auto const delta_trange = d.logical_trange();
     if (d.scale() != numeric_type(1) ||
@@ -1444,10 +1476,13 @@ class ResultTensorTA final : public Result {
             logical_trange().dim(mode).elements_range())
       return prod(delta, annot, DeNestFlag);
     // a matrix that selects the elements of a subspace numbered apart from
-    // its space has these ranges too
-    SEQUANT_ASSERT(detail::is_kronecker_delta(d.applied_value()) &&
-                   "the value of a Kronecker delta is not ones where the "
-                   "element coordinates of its modes are equal");
+    // its space has these ranges too, so the values are read as well
+    if (!detail::is_kronecker_delta_once(d.applied_value())) {
+      detail::log_ta("the Kronecker delta ", a.rannot,
+                     " is not ones where the element coordinates of its "
+                     "modes are equal: contracted as any matrix\n");
+      return prod(delta, annot, DeNestFlag);
+    }
 
     detail::log_ta(a.lannot, " * ", a.rannot, " = ", a.this_annot, "\n");
 
