@@ -572,6 +572,9 @@ class SearchState {
   /// in all, is to be tried: a heuristic restricts it to small ones, which
   /// annealing gets past, the rarer the larger they are
   bool affordable(std::size_t n_summands);
+  /// The number of summands of the sum of node \p sum, without the terms of
+  /// its alternatives
+  std::size_t summand_count(std::size_t sum) const;
   /// repair_sum() for the sum factors of the terms of \p nodes, around which
   /// \p reserved is in use
   void repair_within(const std::vector<std::size_t>& nodes,

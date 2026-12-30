@@ -967,7 +967,7 @@ std::size_t SearchState::joint_factor_moves() {
       std::size_t n_summands = 0;
       for (const Candidate* c : chosen)
         if (sums.insert(c->found.sum).second)
-          n_summands += s_.nodes[c->found.sum].children.size();
+          n_summands += summand_count(c->found.sum);
       if (affordable(n_summands)) {
         const cost_t old_total = total();
         const Checkpoint repaired = checkpoint();
@@ -995,6 +995,19 @@ std::size_t SearchState::joint_factor_moves() {
     }
   }
   return kept;
+}
+
+std::size_t SearchState::summand_count(std::size_t sum) const {
+  // the terms of the alternatives come after the summands
+  const std::vector<std::size_t>& children = s_.nodes[sum].children;
+  return std::ranges::partition_point(children,
+                                      [this](std::size_t n) {
+                                        const Node& node = s_.nodes[n];
+                                        return node.kind != Node::Kind::Term ||
+                                               s_.terms[node.term].replaces ==
+                                                   Alternative::npos;
+                                      }) -
+         children.begin();
 }
 
 bool SearchState::affordable(std::size_t n_summands) {
@@ -1036,7 +1049,7 @@ std::size_t SearchState::switch_moves() {
     // a move for an earlier sum can have given up the term that has this one
     if (site.owner != Alternative::npos && !s_.terms[site.owner].active)
       continue;
-    if (!affordable(s_.nodes[site.sum].children.size())) continue;
+    if (!affordable(summand_count(site.sum))) continue;
     std::vector<Candidate> candidates;
     std::map<std::size_t, std::size_t> existing;  // alternative -> candidate
     for (std::size_t n : s_.nodes[site.sum].children) {
@@ -1435,7 +1448,7 @@ std::size_t SearchState::table_moves() {
     if (s_.nodes[root].kind != Node::Kind::Sum) continue;
     // a heuristic tries the summands as they are only, one way, where there
     // are many, which annealing gets past
-    const bool thorough = affordable(s_.nodes[root].children.size());
+    const bool thorough = affordable(summand_count(root));
     for (const TableForm form : {TableForm::Current, TableForm::Input,
                                  TableForm::FirstLast, TableForm::LastLast}) {
       for (std::size_t variant = 0; variant < n_variants; ++variant) {
