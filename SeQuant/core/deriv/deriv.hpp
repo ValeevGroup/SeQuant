@@ -4,16 +4,12 @@
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expr_fwd.hpp>
 
-namespace sequant {
-class Index;
-}
-
 namespace sequant::deriv {
 
 /// @return the derivative of the explicit function @p E by each of the
 /// differentiation variables @p diff_vars in turn (any number, so any order):
-/// d^n E / dx_1 ... dx_n, taken left to right; one call per differentiation
-/// variable may give another result (see "Free indices" below)
+/// d^n E / dx_1 ... dx_n, taken left to right, with the chain rule taken
+/// through the leaves of the expression of @p E that @p definitions define
 ///
 /// Scalars. A scalar `Variable` x is complex: x and its adjoint x^* are
 /// independent.
@@ -105,7 +101,7 @@ namespace sequant::deriv {
 /// since one of the two depends on the metric; so is one written in another
 /// variance than a differentiation variable of that tensor, which holds the
 /// independent elements; the variables of another call are not known, so
-/// here too one call per differentiation variable may give another result.
+/// one call per differentiation variable may give another result.
 /// A leaf over the space of x without a basis instance is taken in the basis
 /// of x. An overlap within one basis instance with a variance over a basis
 /// with a general metric is a differentiation variable only as that metric
@@ -120,35 +116,29 @@ namespace sequant::deriv {
 /// element by element: its derivative is e times the leaf raised to e − 1, and
 /// the result is then a Hadamard product.
 ///
-/// Free indices and the form of the result. The free indices of a term of
-/// @p E are those in one slot (Â and Ŝ aside), those that are only
-/// protoindices, those of its Â and Ŝ, and the protoindices of all of these,
-/// however many slots hold them; every other index is summed, in two slots as
-/// in a contraction, in more as in a Hadamard product. The free indices of the
-/// result are those of @p E plus those of each of @p diff_vars , under the
-/// names it is written with; those of one stay free in the derivatives by the
-/// later ones, and so do their protoindices, wherever they stand. A
-/// separate call reads them from its function like any other index, so
-/// `differentiate(differentiate(E, {x}), {y})` is `differentiate(E, {x, y})`
-/// only where it reads each index of x as free; where a term of
-/// `differentiate(E, {x})` holds an index of x in two or more slots and the
-/// rule above does not make it free, as in the derivative of a Hadamard
-/// product, it reads the index as summed. The overloads that are told the
-/// free indices of @p E read no index of those as summed. The result is a flat
-/// sum of products
-/// with its scalars combined and its summands that are equal as written, up to
-/// their scalar, merged; it is not canonicalized. With @p diff_vars empty, the
-/// result is @p E as it is. Symmetrizers are never expanded: those of @p E stay
-/// factors, and that of x is put on the result as a factor.
-/// @throw Exception for a null argument and for an input that is rejected;
-/// the message starts with `deriv::differentiate:` and names the condition
-[[nodiscard]] ExprPtr differentiate(
-    const ExprPtr& E, const container::svector<ExprPtr>& diff_vars);
-
-/// @return differentiate(E, diff_vars), with the chain rule taken through the
-/// leaves of @p E that @p definitions define
+/// Free indices. The free indices of @p E are the indices of its result and
+/// their protoindices, in however many slots of a term they stand, and no
+/// other: every other index is summed, in two slots as in a contraction, in
+/// more as in a Hadamard product. An index of a term that stands in one slot
+/// (Â and Ŝ aside), or is only a protoindex, or is an index of its Â or Ŝ,
+/// cannot be summed, and is rejected unless the result of @p E has it.
 ///
-/// A leaf whose label and ranks are those of the head of one of
+/// The result. Its expression is a flat sum of products with its scalars
+/// combined and its summands that are equal as written, up to their scalar,
+/// merged; it is not canonicalized. Symmetrizers are never expanded: those of
+/// @p E stay factors, and that of x is put on the expression as a factor. Its
+/// slots are those of @p E followed by those of each tensor of @p diff_vars in
+/// turn, under the names it is written with: the ket slots of x in the bra,
+/// its bra slots in the ket and its aux slots in the aux, each with the
+/// variance opposite to that of the slot of x. So the free indices of the
+/// derivative are those of its result, and
+/// `differentiate(differentiate(E, {x}), {y})` is `differentiate(E, {x, y})`
+/// (but for the metric as a differentiation variable, see above).
+/// It has no label, and where slots were added, no symmetry: the symmetry of x
+/// is that of the Â or Ŝ factor. With @p diff_vars empty, the result is @p E
+/// as it is.
+///
+/// Definitions. A leaf whose label and ranks are those of the head of one of
 /// @p definitions , alone or as the base of a TensorPower, is the expression
 /// of that definition, with the head's slots renamed to the leaf's, slot by
 /// slot: its derivative is that of the expression, times e·leaf^(e−1) under a
@@ -157,74 +147,46 @@ namespace sequant::deriv {
 /// − ε{i_1;} − ε{i_2;}`, is a definition. A leaf of the differentiation
 /// variable's own block under a TensorPower is differentiated by the power
 /// rule, elementwise. Definitions may use others, but not themselves.
-/// @throw Exception for what differentiate(E, diff_vars) rejects, also in the
-/// expressions of @p definitions ; for a definition whose head is not a
-/// labeled tensor with indices, has protoindices, repeats an index or has
-/// the label of a
-/// differentiation variable; for an expression with a free index its head
-/// lacks; for two definitions of one head; for one that holds operators; for
-/// one that depends on itself; and for a leaf with a definition that has
-/// protoindices, a slot outside the basis of the slot of the definition's
-/// head (the definition gives no elements there), or a slot over a basis
-/// with a general metric of another variance than the slot of the
-/// definition's head
-[[nodiscard]] ExprPtr differentiate(
-    const ExprPtr& E, const container::svector<ExprPtr>& diff_vars,
-    const container::svector<ResultExpr>& definitions);
-
-/// @return differentiate(E, diff_vars, definitions), with each of
-/// @p free_indices a free index of @p E wherever it stands
-///
-/// An index of @p free_indices is free in every term of @p E that holds it,
-/// in however many slots, and so are its protoindices; it stays free in the
-/// derivatives. The other indices are read from each term as
-/// differentiate(E, diff_vars) reads them. This is how to differentiate a
-/// function whose free indices stand in two or more slots, such as a Hadamard
-/// product, an open hyperindex or an earlier derivative: with `F` the free
-/// indices of @p E and `Fx` those and the indices of x,
-/// `differentiate(differentiate(E, {x}, {}, F), {y}, {}, Fx)` is
-/// `differentiate(E, {x, y}, {}, F)`.
-/// @throw Exception for what differentiate(E, diff_vars, definitions) rejects
-[[nodiscard]] ExprPtr differentiate(
-    const ExprPtr& E, const container::svector<ExprPtr>& diff_vars,
-    const container::svector<ResultExpr>& definitions,
-    const container::set<Index>& free_indices);
-
-/// @return the derivative of the expression of @p E , whose free indices are
-/// those of the result of @p E and their protoindices, and no other: as
-/// `differentiate(E.expression(), diff_vars, definitions, free_indices)` with
-/// those for `free_indices`
-/// @throw Exception for what that call rejects; for a @p E without an
-/// expression; and for a term of the expression with a free index the result
-/// of @p E lacks
-[[nodiscard]] ExprPtr differentiate(
+/// @throw Exception for a null argument, for a @p E without an expression and
+/// for an input that is rejected; the message starts with
+/// `deriv::differentiate:` and names the condition. Rejected, besides the
+/// above, also in the expressions of @p definitions : a definition whose head
+/// is not a labeled tensor with indices, has protoindices, repeats an index or
+/// has the label of a differentiation variable; an expression with a free
+/// index its head lacks; two definitions of one head; one that holds
+/// operators; one that depends on itself; and a leaf with a definition that
+/// has protoindices, a slot outside the basis of the slot of the definition's
+/// head (the definition gives no elements there), or a slot over a basis with
+/// a general metric of another variance than the slot of the definition's head
+[[nodiscard]] ResultExpr differentiate(
     const ResultExpr& E, const container::svector<ExprPtr>& diff_vars,
     const container::svector<ResultExpr>& definitions);
 
 /// @return differentiate(E, diff_vars, {}): no definitions
-[[nodiscard]] ExprPtr differentiate(
+[[nodiscard]] ResultExpr differentiate(
     const ResultExpr& E, const container::svector<ExprPtr>& diff_vars);
 
-/// @return @p E where every one of @p zero_vars is zero: the terms that hold
-/// one of them, in one of its equivalent forms or those of its adjoint, are
-/// dropped. Each of @p zero_vars , usually a differentiation variable of an
-/// earlier differentiate(), is checked as differentiate() checks a
-/// differentiation variable on its own. A leaf matches an equivalent form (see
-/// differentiate()) if it has the equivalent form's label and ranks and each of
-/// its slots can hold the equivalent form's slot in that position, in some
-/// order of the form's interchangeable slots: an index space that overlaps
-/// that slot's and as many protoindices. A leaf with the
-/// label of a zeroed tensor vanishes if it lies inside that one tensor: if it
-/// matches an equivalent form of the tensor or of its adjoint and each of its
-/// slots lies within the index space of that equivalent form's slot (again in
-/// some order of its interchangeable slots), whatever
-/// the basis instances of the two: in another basis of the space the elements
-/// of the leaf are linear in those of the tensor. The result
-/// is a flat sum of products with its scalars combined and its summands that
-/// are equal as written, up to their scalar, merged, also with @p zero_vars
-/// empty (unlike differentiate(E, {}), which returns @p E as it is); it is not
-/// canonicalized.
-/// @throw Exception for a null argument; if one of @p zero_vars is not a
+/// @return @p E where every one of @p zero_vars is zero: the terms of its
+/// expression that hold one of them, in one of its equivalent forms or those
+/// of its adjoint, are dropped; the result is otherwise that of @p E . Each of
+/// @p zero_vars , usually a differentiation variable of an earlier
+/// differentiate(), is checked as differentiate() checks a differentiation
+/// variable on its own. A leaf matches an equivalent form (see differentiate())
+/// if it has the equivalent form's label and ranks and each of its slots can
+/// hold the equivalent form's slot in that position, in some order of the
+/// form's interchangeable slots: an index space that overlaps that slot's and
+/// as many protoindices. A leaf with the label of a zeroed tensor vanishes if
+/// it lies inside that one tensor: if it matches an equivalent form of the
+/// tensor or of its adjoint and each of its slots lies within the index space
+/// of that equivalent form's slot (again in some order of its interchangeable
+/// slots), whatever the basis instances of the two: in another basis of the
+/// space the elements of the leaf are linear in those of the tensor. The
+/// expression of the result is a flat sum of products with its scalars combined
+/// and its summands that are equal as written, up to their scalar, merged, also
+/// with @p zero_vars empty (unlike differentiate(E, {}), which returns @p E as
+/// it is); it is not canonicalized.
+/// @throw Exception for a null argument or a @p E without an expression; if
+/// one of @p zero_vars is not a
 /// Variable or a tensor leaf (such as a sum, a product, a symmetrizer or a
 /// Kronecker delta), repeats an index, has an index whose protoindices mix its
 /// slots with other labels, or declares Symmetry::Symm; if one of them stands
@@ -232,8 +194,8 @@ namespace sequant::deriv {
 /// and lies inside none of them (also where it lies inside their union), or
 /// declares other symmetries than the zeroed tensor whose elements it may
 /// hold, or its protoindices do not follow its slots as that tensor's do
-[[nodiscard]] ExprPtr at_zero(const ExprPtr& E,
-                              const container::svector<ExprPtr>& zero_vars);
+[[nodiscard]] ResultExpr at_zero(const ResultExpr& E,
+                                 const container::svector<ExprPtr>& zero_vars);
 
 }  // namespace sequant::deriv
 

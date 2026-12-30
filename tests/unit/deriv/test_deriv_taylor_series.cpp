@@ -41,8 +41,8 @@ container::svector<ExprPtr> leaves_of(const ExprPtr& e,
 
 TEST_CASE("deriv/taylor-series", "[deriv][taylor-series][mbpt]") {
   using Catch::Matchers::StartsWith;
-  using deriv::at_zero;
-  using deriv::differentiate;
+  using deriv::test::at_zero;
+  using deriv::test::differentiate;
   const auto T = [](std::wstring_view s) { return deserialize(s); };
   const auto eps = ex<Variable>(L"ε");
 

@@ -1411,67 +1411,88 @@ ExprPtr by_one(const ExprPtr& E, const ExprPtr& x, const Definitions& defs,
   return collected(result);
 }
 
-/// differentiate(E, diff_vars, definitions), with the indices @p known free in
-/// @p E wherever they stand
+/// the derivative of @p E by @p diff_vars through @p definitions ; the indices
+/// @p known are free in @p E wherever they stand
 ExprPtr differentiate_with(const ExprPtr& E,
                            const container::svector<ExprPtr>& diff_vars,
                            const Definitions& definitions,
                            container::set<Index> known) {
-  if (!E || std::ranges::any_of(diff_vars, [](const auto& x) { return !x; }))
-    throw Exception("deriv::differentiate: null argument");
-  if (diff_vars.empty()) return E->clone();
   // by_one() works on a clone of its input; the indices of each
   // differentiation variable are free in the derivatives by it, even where
   // they stand in two slots or more
   auto result = E;
-  // the free indices of E stay free in every derivative, also where a
-  // derivative holds one in two slots or more
-  if (diff_vars.size() > 1) {
-    auto e = E->clone();
-    expand(e);
-    if (e->is_cnumber())
-      for (const auto& [scalar, factors, externals] : split_terms(e, true))
-        known.insert(externals.begin(), externals.end());
-  }
   for (const auto& x : diff_vars) {
     result = by_one(result, x, definitions, known, diff_vars);
-    for (const auto& i : get_used_indices(x)) known.insert(i);
+    // by_one() finds a name of x among the free indices that a term holds;
+    // no term may hold one
+    for (const auto& i : get_used_indices(x)) {
+      if (std::ranges::any_of(known, [&i](const Index& free) {
+            return free.label() == i.label();
+          }))
+        throw Exception(
+            "deriv::differentiate: the differentiation variable names an "
+            "external index of the function");
+      known.insert(i);
+    }
   }
+  return result;
+}
+
+/// @p E with the expression @p expression and, for each tensor of
+/// @p diff_vars , its slots: those of its ket in the bra, those of its bra in
+/// the ket, those of its aux in the aux, each with the opposite variance
+ResultExpr derivative_of(const ResultExpr& E,
+                         const container::svector<ExprPtr>& diff_vars,
+                         ExprPtr expression) {
+  auto bras = E.bra(), kets = E.ket(), auxs = E.aux();
+  auto variances = E.slot_variances();
+  bool slots_added = false;
+  const auto append = [&](ResultExpr::IndexContainer& to,
+                          SlotVarianceList& to_variances, const auto& from,
+                          const SlotVarianceList& from_variances) {
+    std::size_t k = 0;
+    for (const auto& i : from) {
+      const auto variance = opposite(from_variances[k++]);
+      if (variance != SlotVariance::Unspecified)
+        to_variances.set(to.size(), variance);
+      to.push_back(i);
+      slots_added = true;
+    }
+  };
+  for (const auto& x : diff_vars) {
+    if (!x->is<Tensor>()) continue;
+    const auto& t = x->as<Tensor>();
+    const auto of_x = t.slot_variances();
+    append(bras, variances.bra, t.ket(), of_x.ket);
+    append(kets, variances.ket, t.bra(), of_x.bra);
+    append(auxs, variances.aux, t.aux(), of_x.aux);
+  }
+  // the symmetries of E do not reach the slots of the variables
+  ResultExpr result(bra(std::move(bras)), ket(std::move(kets)),
+                    aux(std::move(auxs)),
+                    slots_added ? Symmetry::Nonsymm : E.symmetry(),
+                    slots_added ? BraKetSymmetry::Nonsymm : E.braket_symmetry(),
+                    slots_added ? ColumnSymmetry::Nonsymm : E.column_symmetry(),
+                    std::nullopt, std::move(expression));
+  result.set_slot_variances(variances);
   return result;
 }
 
 }  // namespace
 
-ExprPtr differentiate(const ExprPtr& E,
-                      const container::svector<ExprPtr>& diff_vars) {
-  return differentiate_with(E, diff_vars, Definitions{}, {});
-}
-
-ExprPtr differentiate(const ExprPtr& E,
-                      const container::svector<ExprPtr>& diff_vars,
-                      const container::svector<ResultExpr>& definitions) {
-  return differentiate_with(E, diff_vars, definitions, {});
-}
-
-ExprPtr differentiate(const ExprPtr& E,
-                      const container::svector<ExprPtr>& diff_vars,
-                      const container::svector<ResultExpr>& definitions,
-                      const container::set<Index>& free_indices) {
-  return differentiate_with(E, diff_vars, definitions, free_indices);
-}
-
-ExprPtr differentiate(const ResultExpr& E,
-                      const container::svector<ExprPtr>& diff_vars,
-                      const container::svector<ResultExpr>& definitions) {
+ResultExpr differentiate(const ResultExpr& E,
+                         const container::svector<ExprPtr>& diff_vars,
+                         const container::svector<ResultExpr>& definitions) {
   const auto& expression = E.expression();
-  if (!expression) throw Exception("deriv::differentiate: null argument");
-  if (diff_vars.empty()) return expression->clone();
+  if (!expression ||
+      std::ranges::any_of(diff_vars, [](const auto& x) { return !x; }))
+    throw Exception("deriv::differentiate: null argument");
+  if (diff_vars.empty()) return E.clone();
   container::set<Index> free_indices;
-  for (const auto& side : {E.bra(), E.ket(), E.aux()})
-    for (const auto& i : side) {
-      free_indices.insert(i);
-      for (const auto& p : i.proto_indices()) free_indices.insert(p);
-    }
+  for (const auto& i : E.indices()) {
+    free_indices.insert(i);
+    for (const auto& p : i.proto_indices()) free_indices.insert(p);
+  }
   auto e = expression->clone();
   expand(e);
   if (e->is_cnumber())
@@ -1481,19 +1502,21 @@ ExprPtr differentiate(const ResultExpr& E,
           throw Exception(
               "deriv::differentiate: the function has a free index its result "
               "lacks");
-  return differentiate_with(expression, diff_vars, definitions,
-                            std::move(free_indices));
+  return derivative_of(E, diff_vars,
+                       differentiate_with(expression, diff_vars, definitions,
+                                          std::move(free_indices)));
 }
 
-ExprPtr differentiate(const ResultExpr& E,
-                      const container::svector<ExprPtr>& diff_vars) {
+ResultExpr differentiate(const ResultExpr& E,
+                         const container::svector<ExprPtr>& diff_vars) {
   return differentiate(E, diff_vars, Definitions{});
 }
 
-ExprPtr at_zero(const ExprPtr& E,
-                const container::svector<ExprPtr>& zero_vars) {
+ResultExpr at_zero(const ResultExpr& E,
+                   const container::svector<ExprPtr>& zero_vars) {
   const std::string where = "deriv::at_zero: ";
-  if (!E || std::ranges::any_of(zero_vars, [](const auto& x) { return !x; }))
+  if (!E.expression() ||
+      std::ranges::any_of(zero_vars, [](const auto& x) { return !x; }))
     throw Exception(where + "null argument");
   // the scalars, and the equivalent forms of each tensor and of its adjoint;
   // and each tensor and its adjoint
@@ -1553,7 +1576,7 @@ ExprPtr at_zero(const ExprPtr& E,
                       "power");
     return held;
   };
-  auto e = E->clone();
+  auto e = E.expression()->clone();
   expand(e);
   container::vector<ExprPtr> result;
   for (const auto& term : terms_of(e)) {
@@ -1565,7 +1588,9 @@ ExprPtr at_zero(const ExprPtr& E,
   auto r =
       result.empty() ? ex<Constant>(0) : ex<Sum>(result.begin(), result.end());
   rapid_simplify(r);
-  return collected(r);
+  auto zeroed = E;
+  zeroed = collected(r);
+  return zeroed;
 }
 
 }  // namespace sequant::deriv

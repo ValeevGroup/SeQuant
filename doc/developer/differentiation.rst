@@ -91,10 +91,11 @@ remaining sum in that image. A delta between two disjoint index spaces in every 
 the term is dropped; a delta that stays can be zero in some of the images, which is for whoever writes the symmetrizer
 out to find (:func:`sequant::drop_terms_with_disjoint_kronecker`).
 
-Whether an index is summed is read from the term: an index in two or more slots of the factors other than ``Â`` and
-``Ŝ`` is summed, unless the caller stated it to be free. The symmetrizers are left out of the count because their
-indices are the free indices of a residual. The indices of each differentiation variable are passed to the derivatives
-by the later ones as known free indices, since the derivative of a Hadamard product holds them in two slots.
+The free indices are those of the result of the function; an index in two or more slots of the factors other than
+``Â`` and ``Ŝ`` that is not one of them is summed. An index in a single slot, and one of a symmetrizer (the free indices
+of a residual), cannot be summed, so the function is rejected up front if its result lacks one. The indices of each
+differentiation variable join the free indices for the derivatives by the later ones, and are the slots added to the
+result, since the derivative of a Hadamard product holds them in two slots.
 
 A leaf of :math:`y` under a ``TensorPower`` is paired as a bare leaf and gains the factor of the power rule. A leaf that
 has a definition is replaced, for the derivative of its own factor only, by the definition's expression with the head's

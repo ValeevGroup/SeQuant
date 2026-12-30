@@ -9,6 +9,7 @@
 #include "contexts.hpp"
 #include "evaluator.hpp"
 #include "hf_model.hpp"
+#include "numerical_check.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -82,8 +83,8 @@ std::function<Number(double)> energy_of(
 }  // namespace
 
 TEST_CASE("deriv/hf/finite-differences", "[deriv][hf][mbpt][valgrind_skip]") {
-  using deriv::at_zero;
-  using deriv::differentiate;
+  using deriv::test::at_zero;
+  using deriv::test::differentiate;
   using deriv::test::element_of;
   const auto T = [](std::wstring_view s) { return deserialize(s); };
   // two occupied orbitals keep the finite differences of the model cheap

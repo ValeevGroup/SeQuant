@@ -1,5 +1,6 @@
 #include "numerical_check.hpp"
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/deriv/deriv.hpp>
 #include <SeQuant/core/expr.hpp>
@@ -14,7 +15,9 @@
 #include "catch2_sequant.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <exception>
+#include <optional>
 
 namespace sequant::deriv::test {
 
@@ -101,6 +104,56 @@ std::size_t block_order(const ExprPtr& x, const Data& data) {
       }));
 }
 
+ResultExpr function_of(const ExprPtr& f, const container::set<Index>& free) {
+  using Indices = container::svector<Index>;
+  return ResultExpr(bra(Indices{}), ket(Indices{}),
+                    aux(Indices(free.begin(), free.end())), Symmetry::Nonsymm,
+                    BraKetSymmetry::Nonsymm, ColumnSymmetry::Nonsymm,
+                    std::nullopt, f);
+}
+
+ResultExpr function_of(const ExprPtr& f) {
+  container::set<Index> free;
+  if (!f) return function_of(f, free);
+  for (const auto& summand : summands_of(f))
+    for (const auto& product : products_of(summand)) {
+      container::map<Index, std::size_t> slots;
+      Constant::scalar_type scalar = 1;
+      for (const auto& factor : factors_of(product, scalar)) {
+        if (is_projector(*factor)) {
+          for (const auto& i : get_used_indices(*factor)) free.insert(i);
+          continue;
+        }
+        for (const auto& [i, count] : get_used_indices_with_counts(*factor))
+          slots[i] += count.nonproto();
+      }
+      for (const auto& [i, n] : slots)
+        if (n < 2) free.insert(i);
+    }
+  return function_of(f, free);
+}
+
+ExprPtr differentiate(const ExprPtr& f,
+                      const container::svector<ExprPtr>& diff_vars,
+                      const container::svector<ResultExpr>& definitions) {
+  return sequant::deriv::differentiate(function_of(f), diff_vars, definitions)
+      .expression();
+}
+
+ExprPtr differentiate(const ExprPtr& f,
+                      const container::svector<ExprPtr>& diff_vars,
+                      const container::svector<ResultExpr>& definitions,
+                      const container::set<Index>& free) {
+  return sequant::deriv::differentiate(function_of(f, free), diff_vars,
+                                       definitions)
+      .expression();
+}
+
+ExprPtr at_zero(const ExprPtr& f,
+                const container::svector<ExprPtr>& zero_vars) {
+  return sequant::deriv::at_zero(function_of(f), zero_vars).expression();
+}
+
 std::string validity(const ExprPtr& f, const ExprPtr& x, const ExprPtr& r) {
   if (r->is_zero()) return {};
   auto [keep, projected] =
@@ -114,7 +167,7 @@ std::string validity(const ExprPtr& f, const ExprPtr& x, const ExprPtr& r) {
 void check_rule(const ExprPtr& f, const ExprPtr& x, const ExprPtr& expected,
                 const Data& data) {
   INFO(text_of(f) << " by " << text_of(x));
-  const auto r = sequant::deriv::differentiate(f, {x});
+  const auto r = differentiate(f, {x});
   INFO("= " << text_of(r));
   if (expected) REQUIRE_THAT(r, EquivalentTo(expected));
   const auto c = compare_tangents(f, r, x, data, {.count = 256, .seed = 1});

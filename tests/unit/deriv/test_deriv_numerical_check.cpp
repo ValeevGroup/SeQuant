@@ -272,7 +272,7 @@ TEST_CASE("deriv/numerical-check/wrong-results",
         T(L"W{i_3,i_4;i_1,i_2}:N-N-N g{i_1,i_2;a_1,a_2}:A-N-S "
           L"t{a_1,a_2;i_3,i_4}:A-N-S");
     const auto x = T(L"t{a_5,a_6;i_5,i_6}:A-N-S");
-    REQUIRE(accepts(f, sequant::deriv::differentiate(f, {x}), x));
+    REQUIRE(accepts(f, sequant::deriv::test::differentiate(f, {x}), x));
     REQUIRE_FALSE(
         accepts(f,
                 T(L"4 Â{a_5,a_6;i_5,i_6}:A-N-S W{i_1,i_2;i_5,i_6}:N-N-N "
@@ -363,7 +363,7 @@ TEST_CASE("deriv/numerical-check/wrong-results",
     const auto f = T(L"w{i_1;a_1<;1>}:N-N-N t{a_1<;1>;i_1}:N-N-N");
     const auto x = T(L"t{a_7<;2>;i_7}:N-N-N");
     REQUIRE_THROWS_WITH(
-        t::compare_tangents(f, sequant::deriv::differentiate(f, {x}), x),
+        t::compare_tangents(f, sequant::deriv::test::differentiate(f, {x}), x),
         Catch::Matchers::StartsWith(
             "the evaluator has no overlap of two basis instances"));
   }

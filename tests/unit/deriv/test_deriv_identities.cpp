@@ -91,7 +91,7 @@ TEST_CASE("deriv/identities/over-the-cc-variants",
   // differentiation variable, I3 and I4 by every amplitude; a CC variant
   // marked reduced, by its amplitudes on t::reduced_pairs() only
   const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::differentiate(E, {x});
+    return sequant::deriv::test::differentiate(E, {x});
   };
   container::map<std::string, Counts> counts;
   // the texts of the sampled differentiation variables other than amplitudes
@@ -329,7 +329,7 @@ TEST_CASE("deriv/taylor-series/cc-lagrangian",
       const auto L = t::equation_named(f, name);
       for (const std::size_t order : {1, 2}) {
         INFO(t::name_of(m) << ", order " << order);
-        const auto L0 = deriv::at_zero(
+        const auto L0 = deriv::test::at_zero(
             mbpt::taylor_series(mbpt::taylor_series(L, L"t", eps, order), L"λ",
                                 eps, order),
             {eps});
@@ -369,7 +369,7 @@ TEST_CASE("deriv/identities/each-identity-can-fail",
   // one deliberately wrong result per identity, each caught, on ℒ by t₂ of
   // the canonical spin-orbital CC variant
   const auto differentiate = [](const ExprPtr& E, const ExprPtr& x) {
-    return sequant::deriv::differentiate(E, {x});
+    return sequant::deriv::test::differentiate(E, {x});
   };
   t::with_variant_equations({}, [&](const t::VariantEquations& f) {
     const auto L = t::equation_named(f, L"ℒ");

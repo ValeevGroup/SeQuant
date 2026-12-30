@@ -15,6 +15,7 @@
 #include <SeQuant/domain/mbpt/taylor_series.hpp>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 int main() {
@@ -41,19 +42,28 @@ int main() {
     if (!(*result == *expected))
       throw Exception("unexpected result: " + toUtf8(serialize(result)));
   };
+  // a scalar function: its result has no slots, so that every index of its
+  // expression is summed
+  const auto scalar = [](ExprPtr expression) {
+    return ResultExpr(Variable(L"E"), std::move(expression));
+  };
   // end-snippet-0
 
   {
     // start-snippet-1
     const auto x = ex<Variable>(L"x");
     const auto E = deserialize(L"3 x^(2) y + x");
-    require_equivalent(differentiate(E, {x}), deserialize(L"6 x y + 1"));
+    require_equivalent(differentiate(scalar(E), {x}).expression(),
+                       deserialize(L"6 x y + 1"));
     // a second derivative: differentiation variables are taken left to right
-    require_equivalent(differentiate(E, {x, x}), deserialize(L"6 y"));
+    require_equivalent(differentiate(scalar(E), {x, x}).expression(),
+                       deserialize(L"6 y"));
     // x and its adjoint x^* are independent
     const auto x_star = adjoint(x);
-    require_equivalent(differentiate(x * x_star, {x}), x_star);
-    require_equivalent(differentiate(x * x_star, {x_star}), x);
+    require_equivalent(differentiate(scalar(x * x_star), {x}).expression(),
+                       x_star);
+    require_equivalent(differentiate(scalar(x * x_star), {x_star}).expression(),
+                       x);
     // end-snippet-1
   }
 
@@ -64,24 +74,29 @@ int main() {
     const auto t1 = deserialize(L"t{a_2;i_2}:N-N-N");
     const auto E1 = deserialize(L"f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N");
     const auto expected1 = deserialize(L"f{i_2;a_2}:N-N-N");
-    require_equivalent(differentiate(E1, {t1}), expected1);
-    // the external indices of the function stay: Kronecker deltas
-    const auto E2 = deserialize(L"t{a_1;i_1}:N-N-N");
+    require_equivalent(differentiate(scalar(E1), {t1}).expression(), expected1);
+    // the free indices of the function, those of its result, stay: Kronecker
+    // deltas
+    const ResultExpr E2(
+        Tensor(L"R", bra{L"a_1"}, ket{L"i_1"}, Symmetry::Nonsymm),
+        deserialize(L"t{a_1;i_1}:N-N-N"));
     const auto expected2 = deserialize(L"δ{a_1;a_2}:N-S-S δ{i_2;i_1}:N-S-S");
-    require_equivalent(differentiate(E2, {t1}), expected2);
+    require_equivalent(differentiate(E2, {t1}).expression(), expected2);
     // an antisymmetric differentiation variable: SeQuant's antisymmetrizer on
     // the result
     const auto t2 = deserialize(L"t{a_3,a_4;i_3,i_4}:A-N-S");
-    const auto E3 = deserialize(L"t{a_1,a_2;i_1,i_2}:A-N-S");
+    const ResultExpr E3(Tensor(L"R", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"},
+                               Symmetry::Antisymm),
+                        deserialize(L"t{a_1,a_2;i_1,i_2}:A-N-S"));
     const auto expected3 = deserialize(
         L"4 Â{a_3,a_4;i_3,i_4}:A-N-S δ{a_1;a_3}:N-S-S "
         L"δ{a_2;a_4}:N-S-S δ{i_3;i_1}:N-S-S δ{i_4;i_2}:N-S-S");
-    require_equivalent(differentiate(E3, {t2}), expected3);
+    require_equivalent(differentiate(E3, {t2}).expression(), expected3);
     const auto E4 =
         deserialize(L"1/4 g{i_1,i_2;a_1,a_2}:A-C-S t{a_1,a_2;i_1,i_2}:A-N-S");
     const auto expected4 =
         deserialize(L"Â{a_3,a_4;i_3,i_4}:A-N-S g{i_3,i_4;a_3,a_4}:A-C-S");
-    require_equivalent(differentiate(E4, {t2}), expected4);
+    require_equivalent(differentiate(scalar(E4), {t2}).expression(), expected4);
     // end-snippet-2
   }
 
@@ -92,7 +107,7 @@ int main() {
     const auto h = deserialize(L"h{i_3;a_4}:N-S-N");
     const auto E = deserialize(L"G{p_2;p_1}:N-N-N h{p_1;p_2}:N-S-N");
     const auto expected = deserialize(L"G{a_4;i_3}:N-N-N + G{i_3;a_4}:N-N-N");
-    require_equivalent(differentiate(E, {h}), expected);
+    require_equivalent(differentiate(scalar(E), {h}).expression(), expected);
     // end-snippet-3
   }
 
@@ -105,8 +120,8 @@ int main() {
     // the doubles multipliers and amplitudes
     const auto λ2 = deserialize(L"λ{i_1,i_2;a_1,a_2}:A-N-S");
     const auto t2 = deserialize(L"t{a_1,a_2;i_1,i_2}:A-N-S");
-    require_equivalent(differentiate(L, {λ2}), cc.t()[2]);
-    require_equivalent(differentiate(L, {t2}), cc.λ()[2]);
+    require_equivalent(differentiate(scalar(L), {λ2}).expression(), cc.t()[2]);
+    require_equivalent(differentiate(scalar(L), {t2}).expression(), cc.λ()[2]);
     // end-snippet-4
   }
 
@@ -117,8 +132,9 @@ int main() {
         L"f{i_1;a_1}:N-N-N t{a_1;i_1}:N-N-N + "
         L"w{a_1;i_1}:N-N-N t⁺{i_1;a_1}:N-N-N";
     const auto t = L"t{a_2;i_2}:N-N-N";
-    require_equivalent(differentiate(deserialize(E), {deserialize(t)}),
-                       deserialize(L"f{i_2;a_2}:N-N-N"));
+    require_equivalent(
+        differentiate(scalar(deserialize(E)), {deserialize(t)}).expression(),
+        deserialize(L"f{i_2;a_2}:N-N-N"));
     // real index spaces: t⁺ holds the elements of t
     auto registry = mbpt::make_min_sr_spaces();
     std::vector<std::wstring> keys;
@@ -128,13 +144,14 @@ int main() {
     auto context = get_default_context();
     context.set(registry);
     const auto real = set_scoped_default_context(context);
-    require_equivalent(differentiate(deserialize(E), {deserialize(t)}),
-                       deserialize(L"f{i_2;a_2}:N-N-N + w{a_2;i_2}:N-N-N"));
+    require_equivalent(
+        differentiate(scalar(deserialize(E)), {deserialize(t)}).expression(),
+        deserialize(L"f{i_2;a_2}:N-N-N + w{a_2;i_2}:N-N-N"));
     // a bra-ket symmetric tensor over one space, in any field: G + Gᵀ
     const auto h = deserialize(L"h{p_3;p_4}:N-S-N");
     const auto G_h = deserialize(L"G{p_2;p_1}:N-N-N h{p_1;p_2}:N-S-N");
     const auto G_plus_GT = deserialize(L"G{p_4;p_3}:N-N-N + G{p_3;p_4}:N-N-N");
-    require_equivalent(differentiate(G_h, {h}), G_plus_GT);
+    require_equivalent(differentiate(scalar(G_h), {h}).expression(), G_plus_GT);
     // end-snippet-5
   }
 
@@ -143,23 +160,31 @@ int main() {
     auto context = get_default_context();
     context.set(AssertStrictBraKetSymmetry::No);
     const auto lax = set_scoped_default_context(context);
-    // an amplitude t{a;i} = g{a;i} / D{a;i}: a_1 and i_1 are free, in two
-    // slots each
+    // an amplitude t{a;i} = g{a;i} / D{a;i}: a_1 and i_1 stand in two slots
+    // each
     const auto t = deserialize(L"g{a_1;i_1}:N-N-N") *
                    pow(deserialize(L"D{a_1;i_1}:N-N-N"), -1);
     const auto g = deserialize(L"g{a_2;i_2}:N-N-N");
-    // read from the term, they are summed
-    require_equivalent(differentiate(t, {g}),
+    // in a result without them, they are summed
+    require_equivalent(differentiate(scalar(t), {g}).expression(),
                        pow(deserialize(L"D{a_2;i_2}:N-N-N"), -1));
-    // a ResultExpr states them: dt{a_1;i_1}/dg{a_2;i_2}
-    const auto dt_dg = pow(deserialize(L"D{a_1;i_1}:N-N-N"), -1) *
-                       deserialize(L"δ{a_1;a_2}:N-S-S δ{i_2;i_1}:N-S-S");
+    // in a result with them, they are free: dt{a_1;i_1}/dg{a_2;i_2}
     const ResultExpr named(
         Tensor(L"t", bra{L"a_1"}, ket{L"i_1"}, Symmetry::Nonsymm), t);
-    require_equivalent(differentiate(named, {g}), dt_dg);
-    // and so does a list of indices
-    require_equivalent(
-        differentiate(t, {g}, {}, {Index(L"a_1"), Index(L"i_1")}), dt_dg);
+    const auto dt_dg = differentiate(named, {g});
+    require_equivalent(dt_dg.expression(),
+                       pow(deserialize(L"D{a_1;i_1}:N-N-N"), -1) *
+                           deserialize(L"δ{a_1;a_2}:N-S-S δ{i_2;i_1}:N-S-S"));
+    // the slots of the derivative: those of t, then those of g with bra and
+    // ket exchanged
+    using Indices = ResultExpr::IndexContainer;
+    if (dt_dg.bra() != Indices{Index(L"a_1"), Index(L"i_2")} ||
+        dt_dg.ket() != Indices{Index(L"i_1"), Index(L"a_2")})
+      throw Exception("unexpected slots");
+    // so a derivative can be differentiated again
+    const auto D = deserialize(L"D{a_3;i_3}:N-N-N");
+    require_equivalent(differentiate(dt_dg, {D}).expression(),
+                       differentiate(named, {g, D}).expression());
     // end-snippet-6
   }
 
@@ -173,18 +198,21 @@ int main() {
     // the power rule: d(D⁻¹ r)/dD = -D⁻² r, element by element
     const auto D = deserialize(L"D{i_1;a_1}:N-N-N");
     const auto r = deserialize(L"r{a_1;i_1}:N-N-N");
-    require_equivalent(
-        differentiate(pow(D, -1) * r, {deserialize(L"D{i_2;a_2}:N-N-N")}),
-        ex<Constant>(-1) * pow(deserialize(L"D{i_2;a_2}:N-N-N"), -2) *
-            deserialize(L"r{a_2;i_2}:N-N-N"));
+    require_equivalent(differentiate(scalar(pow(D, -1) * r),
+                                     {deserialize(L"D{i_2;a_2}:N-N-N")})
+                           .expression(),
+                       ex<Constant>(-1) *
+                           pow(deserialize(L"D{i_2;a_2}:N-N-N"), -2) *
+                           deserialize(L"r{a_2;i_2}:N-N-N"));
     // the chain rule through a definition: D{i;a} = ε{;a} - ε{i;}, a
     // broadcast sum, so that D⁻¹ r depends on the orbital energies ε
     const container::svector<ResultExpr> definitions{
         ResultExpr(Tensor(L"D", bra{L"i_9"}, ket{L"a_9"}, Symmetry::Nonsymm),
                    deserialize(L"ε{;a_9}:N-N-S - ε{i_9;}:N-N-S"))};
     require_equivalent(
-        differentiate(pow(D, -1) * r, {deserialize(L"ε{;a_2}:N-N-S")},
-                      definitions),
+        differentiate(scalar(pow(D, -1) * r), {deserialize(L"ε{;a_2}:N-N-S")},
+                      definitions)
+            .expression(),
         ex<Constant>(-1) * pow(deserialize(L"D{i_1;a_2}:N-N-N"), -2) *
             deserialize(L"r{a_2;i_1}:N-N-N"));
     // end-snippet-7
@@ -196,8 +224,8 @@ int main() {
     // sums them
     std::string message;
     try {
-      (void)differentiate(deserialize(L"r{a_1,a_2;i_1,i_2}:N-N-N "
-                                      L"D{i_1,i_2;a_1,a_2}:S-S-S"),
+      (void)differentiate(scalar(deserialize(L"r{a_1,a_2;i_1,i_2}:N-N-N "
+                                             L"D{i_1,i_2;a_1,a_2}:S-S-S")),
                           {deserialize(L"D{i_3,i_4;a_3,a_4}:S-S-S")});
     } catch (const Exception& error) {
       message = error.what();
@@ -210,7 +238,7 @@ int main() {
     // virtual ones, would be neither zero nor unchanged
     message.clear();
     try {
-      (void)at_zero(deserialize(L"W{i_1;p_1}:N-N-N k{p_1;i_1}:N-N-N"),
+      (void)at_zero(scalar(deserialize(L"W{i_1;p_1}:N-N-N k{p_1;i_1}:N-N-N")),
                     {deserialize(L"k{a_2;i_2}:N-N-N")});
     } catch (const Exception& error) {
       message = error.what();
@@ -232,7 +260,7 @@ int main() {
                                       L"ε t¹{a_1;i_1}:N-N-N + "
                                       L"1/2 ε^(2) t²{a_1;i_1}:N-N-N)"));
     // the first derivative at ε = 0 has the first-order coefficient t¹
-    require_equivalent(at_zero(differentiate(S, {ε}), {ε}),
+    require_equivalent(at_zero(differentiate(scalar(S), {ε}), {ε}).expression(),
                        deserialize(L"f{i_1;a_1}:N-C-S t¹{a_1;i_1}:N-N-N"));
     // end-snippet-9
   }
@@ -241,18 +269,18 @@ int main() {
     // start-snippet-10
     // the energy through second order in the rotation, and two elements of
     // the rotation, written with the symmetries of its leaves
-    const auto E = mbpt::hf::rotated_energy(2);
+    const auto E = scalar(mbpt::hf::rotated_energy(2));
     const auto x = deserialize(L"κ̂{a_1;i_1}:A-N-S");
     const auto y = deserialize(L"κ̂{a_2;i_2}:A-N-S");
     // the orbital gradient
-    require_equivalent(at_zero(differentiate(E, {x}), {x}),
+    require_equivalent(at_zero(differentiate(E, {x}), {x}).expression(),
                        deserialize(L"f{i_1;a_1}:A-C-S"));
     // the blocks A and B of the orbital Hessian
-    require_equivalent(differentiate(E, {x, adjoint(y)}),
+    require_equivalent(differentiate(E, {x, adjoint(y)}).expression(),
                        deserialize(L"f{a_2;a_1}:A-C-S δ{i_1;i_2}:N-S-S - "
                                    L"f{i_1;i_2}:A-C-S δ{a_2;a_1}:N-S-S + "
                                    L"g{i_1,a_2;a_1,i_2}:A-C-S"));
-    require_equivalent(differentiate(E, {x, y}),
+    require_equivalent(differentiate(E, {x, y}).expression(),
                        deserialize(L"g{i_1,i_2;a_1,a_2}:A-C-S"));
     // end-snippet-10
   }
@@ -265,7 +293,7 @@ int main() {
     const auto E = mbpt::hf::orthonormalized(mbpt::hf::energy(2), ε, 2);
     // the orbitals follow the displacement: κ̂(ε) = ε κ̂¹ + 1/2 ε² κ̂²
     const auto κ = deserialize(L"κ̂{a_9;i_9}:A-N-S");
-    const auto Et = at_zero(mbpt::taylor_series(E, L"κ̂", ε, 2), {κ});
+    const auto Et = at_zero(scalar(mbpt::taylor_series(E, L"κ̂", ε, 2)), {κ});
     // the Fock matrix in h and g, F{P;Q} = h{P;Q} + Σ_j g{P,j;Q,j}
     const auto F = [](const std::wstring& p, const std::wstring& q) {
       return L"(h{" + p + L";" + q + L"}:A-C-S + g{" + p + L",i_9;" + q +
@@ -275,7 +303,7 @@ int main() {
     // differentiated overlap with F, and the orbital gradient times κ̂¹ and
     // its adjoint, zero where F{i;a} = 0, kept
     require_equivalent(
-        at_zero(differentiate(Et, {ε}), {ε}),
+        at_zero(differentiate(Et, {ε}), {ε}).expression(),
         deserialize(L"h¹{i_1;i_1}:A-C-S + 1/2 g¹{i_1,i_2;i_1,i_2}:A-C-S - "
                     L"1/2 s¹{i_1;p_1}:N-C-S " +
                     F(L"p_1", L"i_1") + L" - 1/2 " + F(L"i_1", L"p_1") +

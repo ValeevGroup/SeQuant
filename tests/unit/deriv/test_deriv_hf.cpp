@@ -43,8 +43,8 @@ using deriv::test::require_same;
 /// the checks over complex spaces, the rotation running from the space
 /// labelled @p o to that labelled @p v
 void check_complex(std::wstring_view o, std::wstring_view v) {
-  using deriv::at_zero;
-  using deriv::differentiate;
+  using deriv::test::at_zero;
+  using deriv::test::differentiate;
   const auto T = [&](std::wstring_view s) {
     return with_labels(std::wstring(s), o, v);
   };
@@ -82,8 +82,8 @@ void check_complex(std::wstring_view o, std::wstring_view v) {
 
 TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf][mbpt][valgrind_skip]") {
   using Catch::Matchers::StartsWith;
-  using deriv::at_zero;
-  using deriv::differentiate;
+  using deriv::test::at_zero;
+  using deriv::test::differentiate;
   const auto T = [](std::wstring_view s) { return deserialize(s); };
   const Index m1(L"m_1"), m2(L"m_2"), e1(L"e_1"), e2(L"e_2");
 
@@ -276,8 +276,8 @@ ExprPtr nuclear_gradient(std::wstring_view z) {
 
 TEST_CASE("deriv/hf/nuclear", "[deriv][hf][mbpt][valgrind_skip]") {
   using Catch::Matchers::StartsWith;
-  using deriv::at_zero;
-  using deriv::differentiate;
+  using deriv::test::at_zero;
+  using deriv::test::differentiate;
   const auto T = [](std::wstring_view s) { return deserialize(s); };
   const auto eps = ex<Variable>(L"ε");
   const auto kappa = T(L"κ̂{e_9;m_9}:A-N-S");

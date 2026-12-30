@@ -21,13 +21,17 @@ Differentiation variables
 ---------------------------
 
 ``differentiate(E, {x_1, ..., x_n})`` returns :math:`\partial^n E / \partial x_1 \cdots \partial x_n`, taking the
-differentiation variables from left to right. ``E`` is a c-number expression: one without operators, such as the vacuum
-average of an operator product. A differentiation variable is a scalar :class:`sequant::Variable` or a single
-:class:`sequant::Tensor`; a product, a sum, a symmetrizer (``Â``, ``Ŝ``) or a Kronecker delta is not one.
+differentiation variables from left to right. The function ``E`` is a :class:`sequant::ResultExpr`: a result, whose
+slots name the free indices of the function, and its expression, a c-number expression: one without operators, such as
+the vacuum average of an operator product. The derivative is a ``ResultExpr`` too (see `The free indices and the slots
+of the derivative`_). The examples wrap an expression without free indices with ``scalar``, defined above. A
+differentiation variable is a scalar :class:`sequant::Variable` or a single :class:`sequant::Tensor`; a product, a sum,
+a symmetrizer (``Â``, ``Ŝ``) or a Kronecker delta is not one.
 
 Only the explicit dependence of ``E`` on a differentiation variable is differentiated: a tensor with another label is
 unaffected, unless ``differentiate`` is given its definition (see `Definitions`_). A quantity that depends on the
-variable implicitly has to be written out first, as `Taylor series substitution`_ does for a perturbation strength.
+differentiation variable implicitly has to be written out first, as `Taylor series substitution`_ does for a
+perturbation strength.
 
 A scalar differentiation variable is complex: ``x`` and its adjoint ``x^*`` (:func:`sequant::adjoint`) are independent,
 so the derivative by ``x`` holds ``x^*`` fixed (a Wirtinger derivative).
@@ -46,10 +50,9 @@ The tensors of ``E`` with the label and the numbers of bra, ket and auxiliary sl
 is differentiated. The index names of ``x`` are the caller's choice and name the element the derivative is taken by.
 
 The derivative of one tensor element by another is a product of Kronecker deltas, one per slot. What becomes of each
-delta depends on whether the index of ``E`` in that slot is summed or free. Unless it is told otherwise (see `Stating
-the free indices`_), ``differentiate`` reads this from each term of ``E``: not counting the symmetrizers ``Â`` and
-``Ŝ``, an index that stands in a single slot of the term is *free*, and so is every index of ``Â`` or ``Ŝ``; an index in
-two or more slots is *summed*, in two as in a contraction, in more as in a Hadamard product under a contraction.
+delta depends on whether the index of ``E`` in that slot is summed or free. The *free* indices are those of the result
+of ``E`` (see `The free indices and the slots of the derivative`_); every other index is *summed*, in two slots as in a
+contraction, in more as in a Hadamard product under a contraction.
 
 - A delta of a summed index is summed away: the index takes the name ``x`` gives it in the rest of the term.
   ``f{i_1;a_1} t{a_1;i_1}`` by ``t{a_2;i_2}`` is ``f{i_2;a_2}``.
@@ -148,32 +151,30 @@ indices stand in two slots, as in ``-D{i_2;a_2}^(-2) r{a_2;i_2}``; core's canoni
 ``AssertStrictBraKetSymmetry::No``. Where a differentiation variable enters through a matrix inverse or an eigenvalue
 condition instead, keep the condition as a residual with a multiplier.
 
-Stating the free indices
---------------------------
+The free indices and the slots of the derivative
+--------------------------------------------------
 
-The rule of `Differentiation by a tensor`_ reads a free index of ``E`` that stands in two or more slots, such as that of
-an elementwise product or an open hyperindex of a factorized integral, as summed. Two overloads take the free indices
-from the caller instead:
+The free indices of ``E`` are the indices of its result, with their protoindices, and no other. An index of the result
+is free in however many slots of a term it stands, and keeps its Kronecker deltas; an index the result lacks is summed.
+This is how a function whose free indices stand in two or more slots is told from a contraction: an elementwise
+product, or an open hyperindex of a factorized integral. An index that cannot be summed is rejected unless the result
+has it: one that stands in a single slot of a term, not counting the symmetrizers ``Â`` and ``Ŝ``, and one of ``Â`` or
+``Ŝ``.
 
-- ``differentiate(R, {x_1, ..., x_n})`` takes a :class:`sequant::ResultExpr` ``R``: the function is its expression, and
-  the free indices are those of its result and no other.
-- ``differentiate(E, {x_1, ..., x_n}, definitions, free_indices)`` takes a set of indices that are free wherever they
-  stand, and reads the others from each term as above.
-
-An index stated to be free keeps its Kronecker deltas, in however many slots it stands.
+The derivative has the slots of ``E`` followed by those of each tensor among the differentiation variables, in turn:
+the ket slots of ``x`` in the bra, its bra slots in the ket and its auxiliary slots with the auxiliary ones, each with
+the variance opposite to that of the slot of ``x`` (see :doc:`tensors`). It has no label, and where slots were added, no
+symmetry of its own: the symmetry of ``x`` is that of the ``Â`` or ``Ŝ`` factor of the expression. Its free indices
+are therefore stated like those of any function, so a derivative can be differentiated again:
+``differentiate(differentiate(E, {x}), {y})`` is ``differentiate(E, {x, y})``. The one exception is the metric of a
+basis as a differentiation variable: what it holds fixed depends on the other variables of the call (see the API
+reference).
 
 .. literalinclude:: /examples/user/differentiation.cpp
    :language: cpp
    :start-after: start-snippet-6
    :end-before: end-snippet-6
    :dedent: 4
-
-The same matters when a derivative is differentiated again. Within one call the indices of an earlier differentiation
-variable stay free in the derivatives by the later ones. A separate call reads them from its function like any other
-index, so ``differentiate(differentiate(E, {x}), {y})`` is ``differentiate(E, {x, y})`` only where each index of ``x``
-is read as free; the derivative of a Hadamard product holds them in two slots. Prefer the single call, or state the free
-indices: with ``F`` the free indices of ``E`` and ``Fx`` those and the indices of ``x``,
-``differentiate(differentiate(E, {x}, {}, F), {y}, {}, Fx)`` is ``differentiate(E, {x, y}, {}, F)``.
 
 Definitions
 -------------
@@ -197,9 +198,9 @@ use one another, but not themselves.
 Setting scalars and tensors to zero
 -------------------------------------
 
-``at_zero(E, {x_1, ..., x_n})`` expands ``E`` and drops each term that has a factor that is one of the listed scalars or
-tensors, its adjoint, or a positive power of either. The listed ones are usually the differentiation variables of an
-earlier ``differentiate``.
+``at_zero(E, {x_1, ..., x_n})`` expands the expression of ``E`` and drops each term that has a factor that is one of the
+listed scalars or tensors, its adjoint, or a positive power of either; the result of ``E`` stays as it is. The listed
+ones are usually the differentiation variables of an earlier ``differentiate``.
 
 A tensor of ``E`` need not be written as the listed tensor is: it vanishes if all of its elements are elements of the
 listed tensor or of its adjoint, in any of the slot orders its symmetry allows. For ``k{p_2;i_2}`` the terms with
@@ -217,11 +218,12 @@ ones most often met are:
   ``h{p_1;p_1}`` is the trace, not a diagonal element. For the derivative by a diagonal element, differentiate by
   ``h{p_3;p_4}`` and read the result at ``p_3 = p_4``, with the factor that `The symmetry of the differentiation
   variable`_ gives such an element;
+- an index of ``E`` that cannot be summed and that the result of ``E`` lacks;
 - a differentiation variable with ``Symmetry::Symm``, for which SeQuant has no symmetrizer;
 - a tensor of ``E`` with the label of the differentiation variable that could hold its elements but declares other
   symmetries: write the differentiation variable with the symmetries its tensors in ``E`` declare;
-- a differentiation variable written with the name of a free index of ``E``, as happens when a result is differentiated
-  again by the same tensor under the same index names;
+- a differentiation variable written with the name of a free index of ``E``, as happens when a derivative is
+  differentiated again by the same tensor under the same index names;
 - an ``E`` that holds operators.
 
 .. literalinclude:: /examples/user/differentiation.cpp
