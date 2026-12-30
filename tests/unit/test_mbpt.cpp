@@ -459,6 +459,11 @@ TEST_CASE("mbpt multireference regressions", "[mbpt]") {
           ex<Constant>(0));
   }
 
+  SECTION("an operator that does not conserve the particle number") {
+    CHECK(tensor::ref_av(deserialize(L"ã{;u_2}")) == ex<Constant>(0));
+    CHECK(tensor::ref_av(deserialize(L"ã{u_1,u_2;u_3}")) == ex<Constant>(0));
+  }
+
   SECTION("the active space need not be a particle or a hole space") {
     auto ibr = std::make_shared<IndexBasisRegistry>();
     const auto spin_any = IndexSpace::QuantumNumbers{Spin::any};
@@ -592,6 +597,14 @@ TEST_CASE("mbpt reference average relative to the physical vacuum", "[mbpt]") {
     CHECK_THAT(op::tensor::ref_av(deserialize(
                    L"f{a_1;a_2} * a{a_2;a_1} + f{i_1;i_2} * a{i_2;i_1}")),
                EquivalentTo(L"f{i_1;i_2} * γ{i_2;i_1}"));
+  }
+
+  SECTION("an operator that does not conserve the particle number") {
+    auto ctx_resetter = set_scoped_physical_context();
+    CHECK(op::tensor::ref_av(deserialize(L"a{;p_2}")) == zero);
+    CHECK(op::tensor::ref_av(deserialize(L"a{p_1;}")) == zero);
+    CHECK(op::tensor::ref_av(deserialize(L"a{p_1,p_2;p_3}")) == zero);
+    CHECK(op::tensor::ref_av(deserialize(L"a{;p_3} * a{p_1;p_2}")) == zero);
   }
 }
 

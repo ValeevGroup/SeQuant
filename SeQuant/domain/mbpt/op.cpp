@@ -1472,6 +1472,8 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
     // STEP1. replace NOPs by RDM
     auto replace_nop_with_rdm = [&rdm_label](ExprPtr& exptr) {
       auto replace = [&rdm_label](const auto& nop) -> ExprPtr {
+        // the reference has a definite number of particles
+        if (nop.ncreators() != nop.nannihilators()) return ex<Constant>(0);
         return density::rdm_from_nop(nop, rdm_label);
       };
 

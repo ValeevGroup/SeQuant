@@ -257,7 +257,8 @@ it replaces, and has its protoindices. An index in a named basis that has no reg
 instead projected on the active space's own basis: dummy or not, it keeps its label outside the RDM, and its overlap with the
 active-space index ties the two; ``ref_av`` fails if such an index is in both the bra and the ket of the RDM, which would take two
 projections. A term with an RDM index whose space does not overlap the active space, one lying entirely in the
-vacuum-occupied space or entirely outside the reference-occupied space, vanishes. Relative to ``Vacuum::Physical``, which occupies no states whether or not the
+vacuum-occupied space or entirely outside the reference-occupied space, vanishes, as does a term whose residual operator
+does not conserve the number of particles. Relative to ``Vacuum::Physical``, which occupies no states whether or not the
 registry declares a vacuum-occupied space, the reference-occupied space takes the place of the active space.
 ``vac_av`` always computes full contractions and honors these options, but it computes the Wick vacuum average, which
 may differ from the reference average. Under ``Vacuum::MultiProduct`` (see below) ``ref_av`` takes full contractions and
