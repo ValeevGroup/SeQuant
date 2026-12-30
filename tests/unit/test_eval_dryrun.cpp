@@ -4885,6 +4885,122 @@ TEST_CASE("meter: hold candidates add up to the meter's totals",
   CHECK(rep.flops_steady < rep.flops_persistent + rep.flops_volatile);
 }
 
+// HoldPolicy::amplitude_dependent: W = sum_K g y, y = h t, read by the root
+// R = sum_F W v. Not held, W and y are built in every pair of batches of F and
+// K; held, W is built once per evaluation in a loop over K of its own and is
+// in memory, whole, while the loop over F reads slices of it -- in the first
+// evaluation and in every later one, since it depends on the amplitudes and
+// is not kept.
+TEST_CASE("meter: a held amplitude-dependent value is built per evaluation",
+          "[meter][hold]") {
+  using namespace sequant;
+  auto ctx_copy = get_default_context_snapshot();
+  {
+    IndexBasisRegistry reg = *ctx_copy.index_basis_registry();
+    reg.add(L"F", IndexSpace::Type{0b10000}, {.dimension = 10});
+    reg.add(L"K", IndexSpace::Type{0b100000}, {.dimension = 1000});
+    reg.add(L"G", IndexSpace::Type{0b1000000}, {.dimension = 4});
+    reg.extent(L"a", 3ul);
+    reg.extent(L"i", 180ul);
+    for (auto const* s : {L"F", L"K", L"G", L"a", L"i"})
+      reg.field(s, Field::Real);
+    ctx_copy.set(std::move(reg));
+  }
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx_copy));
+  auto const batched = [](Index const& ix) {
+    auto const k = ix.basis().base_key();
+    return k == L"F" || k == L"K";
+  };
+  auto const expr =
+      deserialize(L"g{F1;K1,a8,G1} h{K1;a1,a2} t{a1,a2;a4} v{a4,a8,G1;F1,i1}",
+                  {.def_perm_symm = Symmetry::Nonsymm});
+
+  struct Run {
+    eval::dryrun::MeterReport report;
+    std::size_t root_scope = 0;
+    double w_bytes = 0;
+  };
+  auto const run = [&](bool hold) {
+    auto axes_map = std::make_shared<std::unordered_map<
+        Expr const*, container::vector<NodeBatchAnnotation>>>();
+    OptimizeOptions opts;
+    opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+    opts.idx_to_extent = [](Index const& ix) -> std::size_t {
+      return ix.nonnull() ? ix.basis().extent() : std::size_t{1};
+    };
+    opts.batch_policy.is_batchable_contracted_index = batched;
+    opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
+      return 1;
+    };
+    opts.batch_policy.peak_threshold = 64000.0;
+    opts.batch_policy.is_volatile_leaf = [](Tensor const& t) {
+      return t.label() == L"t";
+    };
+    opts.batch_policy.hold.amplitude_dependent = hold;
+    opts.volatile_weight = 1.25;
+    opts.term_batch_axes = axes_map;
+    auto const optimized = optimize(expr, opts);
+    auto const it = axes_map->find(optimized.get());
+    REQUIRE(it != axes_map->end());
+    BinarizationOptions bopts;
+    bopts.node_batch_axes = it->second;
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    std::vector<eval::dryrun::EvalNodeDryRun> const forest{
+        binarize<eval::dryrun::EvalExprDryRun>(optimized, {}, bopts)};
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    eval::dryrun::SizeRegime regime;
+    regime.space_extent = {
+        {L"F", 10}, {L"K", 1000}, {L"G", 4}, {L"a", 3}, {L"i", 180}};
+    eval::dryrun::CostModel const cm{regime};
+    Run out;
+    // W is the amplitude-dependent child of the root
+    forest.front().visit_internal([&](auto const& n) {
+      if (n->root_scope()) ++out.root_scope;
+    });
+    auto const& root = forest.front();
+    auto const& w = root.left().leaf() ? root.right() : root.left();
+    REQUIRE_FALSE(w.leaf());
+    out.w_bytes = static_cast<double>(cm.memsize(container::svector<Index>(
+        w->canon_indices().begin(), w->canon_indices().end())));
+    eval::dryrun::CacheConfig cfg;
+    cfg.is_volatile = [](eval::dryrun::EvalNodeDryRun const& n) {
+      return n.leaf() && n->is_tensor() && n->as_tensor().label() == L"t";
+    };
+    BatchPolicy policy = opts.batch_policy;
+    policy.scheduler = BatchScheduler::ordered;
+    eval::dryrun::MeterOptions mo;
+    mo.steady_iteration = true;
+    mo.hold_candidates = true;
+    out.report = eval::dryrun::meter(forest, policy, regime, cfg, nullptr, mo);
+    REQUIRE(out.report.hold_candidates.has_value());
+    REQUIRE(out.report.peak_bytes_steady.has_value());
+    return out;
+  };
+  auto const off = run(false);
+  auto const on = run(true);
+  REQUIRE(off.root_scope == 0u);
+  REQUIRE(on.root_scope == 1u);
+  REQUIRE(on.w_bytes == 8.0 * 10 * 36);
+  // every product depends on t: none is a candidate row, and the builds of a
+  // later evaluation are those of the first
+  auto const& off_hc = *off.report.hold_candidates;
+  auto const& on_hc = *on.report.hold_candidates;
+  CHECK(off_hc.rows.empty());
+  CHECK(on_hc.rows.empty());
+  // y and W per batch of F and K, R per batch of F
+  CHECK(off_hc.unowned_steady.builds == 2u * 10 * 1000 + 10);
+  // y and W per batch of K, R per batch of F
+  CHECK(on_hc.unowned_steady.builds == 2u * 1000 + 10);
+  CHECK(on_hc.unowned_first.builds == on_hc.unowned_steady.builds);
+  CHECK(on.report.flops_steady < off.report.flops_steady);
+  // the peaks are at the root's build, in the loop over F: held, W is in
+  // memory whole, and t, read by the builds of y alone, is not any more
+  double const t_bytes = 8.0 * 27;
+  CHECK(on.report.peak_bytes == off.report.peak_bytes + on.w_bytes - t_bytes);
+  CHECK(*on.report.peak_bytes_steady ==
+        *off.report.peak_bytes_steady + on.w_bytes - t_bytes);
+}
+
 // An amplitude-independent subtree of two contractions under the
 // amplitude-dependent root that contracts it with t: ((g h) w) t, the root
 // opening a loop over F. Its interior node g*h is read by the value above it
@@ -6537,4 +6653,190 @@ TEST_CASE("meter-roots-of-different-shapes", "[meter][batch]") {
       CHECK(*report.peak_bytes_steady >= (16 + 24) * 8 * 8);
     }
   }
+}
+
+// The ordered executor's half builds of values that are their own
+// time-reversal image (eval::SelfImageHalving) in the dry run, the forest of
+// the TiledArray test ordered_self_image_halving's "the loop's mode
+// carried": R{i_1;a_4} = U y{i_2;a_4}, U = g{i_1;i_3;Κ_1} g{i_3;i_2;Κ_1},
+// both their own images, batched over i_1 (the union occupied space a
+// doublet space, two blocks of two doublets). With the switch on the replay
+// halves the builds the wet run halves, at half their flops; the joined
+// blocks are the full builds', so the values, their sizes and the metered
+// peak are those of the run without the switch; switched off, the replay is
+// that of a run without it.
+TEST_CASE("dryrun: half builds of a value that is its own time-reversal image",
+          "[ordered-executor][doublet][time-reversal]") {
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  auto ctx0 = get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
+  mbpt::add_fermi_spin(*isr);
+  mbpt::add_df_spaces(isr);
+  ctx0.set(isr);
+  ctx0.set(
+      CanonicalizeOptions{.fold_kramers_eval_leaves =
+                              CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx0));
+  SizeRegime regime;
+  regime.space_extent = {{L"i\x2191", 4u}, {L"i\x2193", 4u}, {L"i", 8u},
+                         {L"a\x2191", 2u}, {L"a\x2193", 2u}, {L"a", 4u},
+                         {L"\x39a", 4u}};
+  regime.doublet_spaces = {L"i"};
+  auto const T = [](std::wstring_view s) {
+    auto const t = deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                   .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                   .def_col_symm = ColumnSymmetry::Nonsymm})
+                       ->as<Tensor>();
+    return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                      Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
+                      ColumnSymmetry::Nonsymm, KramersSymmetry::TimeReversal);
+  };
+  Index const i1(L"i_1");
+  auto const e = ex<Product>(ExprPtrList{
+      T(L"g{i_1;i_3;\x39a_1}"), T(L"g{i_3;i_2;\x39a_1}"), T(L"y{i_2;a_4}")});
+  IndexSet const open{Index(L"i_1"), Index(L"a_4")};
+  BinarizationOptions opts{.kramers_fold_intermediates = true};
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  auto const plain = binarize<EvalExprDryRun>(e, open, opts);
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  auto walk = [&](auto&& self, EvalNodeDryRun const& n) -> void {
+    if (n.leaf()) return;
+    self(self, n.left());
+    self(self, n.right());
+    NodeBatchAnnotation a;
+    if (index_position(n, i1)) a.axes.push_back({i1, BatchModeType::External});
+    opts.node_batch_axes.push_back(std::move(a));
+  };
+  walk(walk, plain);
+  REQUIRE(opts.node_batch_axes.size() == 2);
+  opts.node_batch_axes.back().opened_here = opts.node_batch_axes.back().axes;
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  std::vector<EvalNodeDryRun> const forest{
+      binarize<EvalExprDryRun>(e, open, opts)};
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  REQUIRE(forest[0]->self_image_identical());
+  REQUIRE(forest[0].left()->self_image_identical());
+  BatchPolicy policy;
+  policy.scheduler = sequant::BatchScheduler::ordered;
+  policy.is_batchable_external_index = [](Index const& ix) {
+    return ix.space().base_key() == L"i";
+  };
+  policy.is_batchable_contracted_index = [](Index const&) { return false; };
+  policy.batch_target_size = [](Index const&) -> std::size_t { return 4; };
+
+  SECTION("metered") {
+    auto const metered = [&](sequant::eval::SelfImageHalving* h) {
+      sequant::eval::dryrun::MeterOptions o;
+      o.self_image_halving = h;
+      return sequant::eval::dryrun::meter(forest, policy, regime,
+                                          sequant::eval::dryrun::CacheConfig{},
+                                          nullptr, o);
+    };
+    sequant::eval::SelfImageHalving h_on{.enabled = true}, h_off;
+    auto const none = metered(nullptr);
+    auto const off = metered(&h_off);
+    auto const on = metered(&h_on);
+    CHECK(h_off.carried + h_off.contracted + h_off.full == 0);
+    CHECK(off.peak_bytes == none.peak_bytes);
+    CHECK(off.flops_persistent + off.flops_volatile ==
+          none.flops_persistent + none.flops_volatile);
+    CHECK(off.copies_first.bytes == none.copies_first.bytes);
+    // U and R halved in each of the two doublet blocks
+    CHECK(h_on.carried == 4);
+    CHECK(h_on.contracted == 0);
+    CHECK(h_on.full == 0);
+    CHECK(on.builds_total == off.builds_total);
+    // the two products at half their flops (nothing else costs flops)
+    CHECK(2 * (on.flops_persistent + on.flops_volatile) ==
+          off.flops_persistent + off.flops_volatile);
+    // the joined block is the full build's, and the reads of the up halves
+    // are half the reads of the doublet blocks: the peak is not raised
+    CAPTURE(on.peak_bytes, off.peak_bytes, on.copies_first.count,
+            off.copies_first.count, on.copies_first.bytes,
+            off.copies_first.bytes);
+    CHECK(on.peak_bytes > 0);
+    CHECK(on.peak_bytes <= off.peak_bytes);
+    // the image of every up half is copied into its block: over the two
+    // blocks, half of U and half of R
+    auto const cm =
+        std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+    auto const bytes_of = [&cm](EvalNodeDryRun const& n) {
+      auto const& ix = n->canon_indices();
+      return sequant::eval::dryrun::make_dryrun_result(
+                 container::svector<Index>(ix.begin(), ix.end()), cm)
+          ->size_in_bytes();
+    };
+    CHECK(on.copies_first.count == off.copies_first.count + 4);
+    CHECK(on.copies_first.bytes ==
+          off.copies_first.bytes +
+              (bytes_of(forest[0].left()) + bytes_of(forest[0])) / 2);
+  }
+
+  SECTION("recorded") {
+    auto const recorded = [&](sequant::eval::SelfImageHalving* h) {
+      auto const cm =
+          std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+      auto const rich = sequant::eval::compute_dag_boulevard(
+          forest, *cm, policy.batch_target_size);
+      auto const legality =
+          sequant::eval::analyze_legality(rich, forest, policy);
+      auto const ordered = sequant::eval::build_ordered_schedule(
+          rich, legality, policy, std::initializer_list<std::wstring>{});
+      REQUIRE(sequant::eval::well_formed(ordered));
+      auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+      auto cache = sequant::CacheManager<EvalNodeDryRun>::empty();
+      cache.set_array_ops(&aops);
+      if (h) cache.set_self_image_halving(h);
+      sequant::eval::dryrun::DryRunLeafEvaluator const yield{cm};
+      sequant::eval::schedule::RunRecord run;
+      auto const r = sequant::eval::evaluate_ordered_schedule(
+          forest, ordered, rich, forest[0]->annot(), yield, cache,
+          policy.batch_target_size, {}, {}, &run, {});
+      return std::pair{run, r->size_in_bytes()};
+    };
+    sequant::eval::SelfImageHalving h_on{.enabled = true};
+    auto const [off, off_bytes] = recorded(nullptr);
+    auto const [on, on_bytes] = recorded(&h_on);
+    CHECK(h_on.carried == 4);
+    // the same builds, of values of the same extents
+    CHECK(on.builds == off.builds);
+    CHECK(on.footprint == off.footprint);
+    CHECK(on.size == off.size);
+    CHECK(on_bytes == off_bytes);
+    CHECK(on_bytes > 0);
+  }
+}
+
+// The halves of a doublet block of a value with a CSV composite
+// (proto-indexed) mode, and the block joined again (Result::doublet_half,
+// Result::join_doublet): a composite mode has no integer extent
+// (SizeRegime::extent refuses it), so the join compares the extents only of
+// the modes the halves override.
+TEST_CASE("dryrun: doublet halves of a value with a composite mode",
+          "[dryrun-nested][doublet]") {
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  Index const i1{L"i_1"}, i2{L"i_2"};
+  Index const a_pno{L"a_1", {i1, i2}};
+  // i: 10 elements, the union of two halves of 5; the block [1, 3) + [6, 8)
+  for (auto const& ix : {container::svector<Index>{i1, i2, a_pno},
+                         container::svector<Index>{i1, i2}}) {
+    INFO("modes " << ix.size());
+    auto const v = make_dryrun_result(ix, cm);
+    auto const block = v->slice_mode_doublet(0, 1, 3, 5);
+    auto const up = block->doublet_half(0, 0);
+    auto const down = block->doublet_half(0, 1);
+    CHECK(2 * up->size_in_bytes() == block->size_in_bytes());
+    ResultPtr joined;
+    REQUIRE_NOTHROW(joined = up->join_doublet(*down, 0));
+    CHECK(joined->size_in_bytes() == block->size_in_bytes());
+  }
+  // halves of different extents along another mode do not join
+  auto const flat = make_dryrun_result({i1, i2}, cm);
+  auto const up = flat->slice_mode_doublet(0, 1, 3, 5)->doublet_half(0, 0);
+  CHECK_THROWS_AS(up->join_doublet(*up->slice_mode(1, 0, 4), 0),
+                  sequant::Exception);
 }

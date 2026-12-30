@@ -476,6 +476,39 @@ class Result {
   }
 
   ///
+  /// \brief One half of mode \p mode of this result, a doublet block (see
+  ///        slice_mode_doublet()): the first half (\p half 0, the up block)
+  ///        or the second (\p half 1, the down block).
+  ///
+  /// The two halves of a doublet block are congruent. A half keeps the
+  /// element coordinates it has in this result (a backend that rebases a
+  /// slice to zero rebases this one too), so the down half follows the up
+  /// half as it does in the joined mode. Every other mode keeps all its
+  /// elements. Not a pure virtual: the default throws (not implemented by
+  /// this backend).
+  ///
+  [[nodiscard]] virtual ResultPtr doublet_half(std::size_t /*mode*/,
+                                               std::size_t /*half*/) const {
+    throw detail::unimplemented_method("doublet_half");
+  }
+
+  ///
+  /// \brief The doublet block of mode \p mode whose up half is this result
+  ///        and whose down half is \p down: the inverse of doublet_half().
+  ///
+  /// \p down is laid out as this result is along every mode, and along
+  /// \p mode it has as many elements, tiled congruently by a backend that
+  /// tiles; where its mode \p mode begins is not read. The joined mode
+  /// begins where this result's mode does and is laid out as
+  /// slice_mode_doublet() lays out a doublet block, the up half first. Not a
+  /// pure virtual: the default throws (not implemented by this backend).
+  ///
+  [[nodiscard]] virtual ResultPtr join_doublet(Result const& /*down*/,
+                                               std::size_t /*mode*/) const {
+    throw detail::unimplemented_method("join_doublet");
+  }
+
+  ///
   /// \brief Build a zero-filled result shaped like \c *this but with mode
   ///        \p mode carrying the FULL extent of an external (spectator) axis.
   ///

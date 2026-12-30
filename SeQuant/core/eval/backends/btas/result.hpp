@@ -667,6 +667,47 @@ class ResultTensorBTAS final : public Result {
         [src, dst](std::size_t whole, std::size_t s) { dst[whole] = src[s]; });
   }
 
+  /// \throw Exception if \p half is not 0 or 1, or if mode \p mode is not
+  ///        of even extent
+  [[nodiscard]] ResultPtr doublet_half(std::size_t mode,
+                                       std::size_t half) const override {
+    auto const ext = detail::btas_extents(get<T>());
+    if (mode >= ext.size() || half > 1 || ext[mode] % 2 != 0)
+      throw Exception("ResultTensorBTAS::doublet_half: no half " +
+                      std::to_string(half) + " of mode " +
+                      std::to_string(mode) + ", a doublet block");
+    auto const n = ext[mode] / 2;
+    return slice_mode(mode, half * n, (half + 1) * n);
+  }
+
+  /// \throw Exception if \p down is not a tensor of this tensor's extents
+  [[nodiscard]] ResultPtr join_doublet(Result const& down,
+                                       std::size_t mode) const override {
+    auto const& u = get<T>();
+    auto const ext = detail::btas_extents(u);
+    if (!down.is<ResultTensorBTAS<T>>() || mode >= ext.size() ||
+        detail::btas_extents(down.get<T>()) != ext)
+      throw Exception(
+          "ResultTensorBTAS::join_doublet: the down half is not a tensor of "
+          "the up half's extents, or there is no mode " +
+          std::to_string(mode));
+    auto const& d = down.get<T>();
+    auto jext = ext;
+    jext[mode] *= 2;
+    T out{btas::Range{std::vector<std::size_t>(jext.begin(), jext.end())}};
+    auto* dst = out.data();
+    std::size_t const n = ext[mode];
+    for (std::size_t h = 0; h != 2; ++h) {
+      auto const* src = (h == 0 ? u : d).data();
+      detail::for_each_in_mode_slice(
+          jext, mode, h * n, (h + 1) * n,
+          [src, dst](std::size_t whole, std::size_t s) {
+            dst[whole] = src[s];
+          });
+    }
+    return eval_result<ResultTensorBTAS<T>>(std::move(out));
+  }
+
   [[nodiscard]] ResultPtr symmetrize() const override {
     return eval_result<ResultTensorBTAS<T>>(
         detail::column_symmetrize_btas(get<T>()));

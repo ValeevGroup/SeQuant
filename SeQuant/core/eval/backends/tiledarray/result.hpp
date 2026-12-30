@@ -2780,6 +2780,123 @@ template <typename R, typename ArrayT, typename Scalar>
   return out;
 }
 
+/// \return the view \p v of an array tiled \p tr turned into the view of
+///         the half \p half (0: up, 1: down) of the value it stands for along
+///         its logical mode \p mode, a doublet block (Result::doublet_half):
+///         the first or the second half of the tiles the view holds along
+///         the mode, at their element coordinates; a half-sign of \p v on
+///         the mode, which negates the tiles at or past its bound (the down
+///         half of a doublet block's image), becomes the half's factor when
+///         it negates all of the half's tiles and is dropped when it
+///         negates none (it stays where it splits the half)
+/// \throw Exception naming \p who if \p half is not 0 or 1, if \p tr has
+///        no mode \p mode, or if the view's tiles along it are not two
+///        congruently tiled halves
+template <typename Scalar>
+[[nodiscard]] ArrayView<Scalar> half_view(TA::TiledRange const& tr,
+                                          ArrayView<Scalar> v, std::size_t mode,
+                                          std::size_t half,
+                                          std::string_view who) {
+  auto const rank = tr.rank();
+  if (half > 1)
+    throw Exception(std::string(who) + ": no half " + std::to_string(half) +
+                    " of a doublet block (0: up, 1: down)");
+  if (mode >= rank)
+    throw Exception(std::string(who) + ": no mode " + std::to_string(mode) +
+                    " in a value of rank " + std::to_string(rank));
+  if (v.blk_lo.empty()) {
+    v.blk_lo.assign(rank, 0);
+    v.blk_hi.resize(rank);
+    for (std::size_t m = 0; m != rank; ++m)
+      v.blk_hi[m] = tr.dim(m).tile_extent();
+  }
+  auto const s = v.stored_mode(mode);
+  auto const& dim = tr.dim(s);
+  auto const lo = v.blk_lo[s];
+  auto const n = v.blk_hi[s] - lo;
+  bool congruent = n != 0 && n % 2 == 0;
+  for (std::size_t k = 0; congruent && k != n / 2; ++k) {
+    auto const& u = dim.tile(lo + k);
+    auto const& d = dim.tile(lo + n / 2 + k);
+    congruent = u.second - u.first == d.second - d.first;
+  }
+  if (!congruent) {
+    std::ostringstream os;
+    os << who << ": mode " << mode << " (tiles [" << lo << ", " << lo + n
+       << ") of " << dim << ") is not a doublet block: not two congruently "
+       << "tiled halves";
+    throw Exception(os.str());
+  }
+  v.blk_lo[s] = lo + half * (n / 2);
+  v.blk_hi[s] = lo + (half + 1) * (n / 2);
+  auto const first = static_cast<std::int64_t>(dim.tile(v.blk_lo[s]).first);
+  auto const end = static_cast<std::int64_t>(dim.tile(v.blk_hi[s] - 1).second);
+  SEQUANT_ASSERT(v.signed_bounds.size() == v.signed_halves.size());
+  for (std::size_t k = 0; k != v.signed_halves.size();) {
+    if (v.signed_halves[k] == s &&
+        (first >= v.signed_bounds[k] || end <= v.signed_bounds[k])) {
+      if (first >= v.signed_bounds[k]) v.scale = -v.scale;
+      v.signed_halves.erase(v.signed_halves.begin() + k);
+      v.signed_bounds.erase(v.signed_bounds.begin() + k);
+    } else {
+      ++k;
+    }
+  }
+  return v;
+}
+
+/// \brief The doublet block of mode \p mode whose up half is \p up and
+///        whose down half is \p down (Result::join_doublet): an alias of
+///        their tiles (alias_tiles), the down half's tiles following the up
+///        half's along the mode from where the up half's begin (the layout
+///        doublet_trange gives a doublet block), every other mode as the up
+///        half's.
+/// \throw Exception naming \p who unless \p up and \p down have one rank,
+///        are tiled alike along every other mode (element coordinates
+///        included) and congruently along \p mode
+template <typename ArrayT>
+[[nodiscard]] ArrayT join_alias(ArrayT const& up, ArrayT const& down,
+                                std::size_t mode, std::string_view who) {
+  auto const& ut = up.trange();
+  auto const& dt = down.trange();
+  auto const fail = [&](std::string const& why) {
+    std::ostringstream os;
+    os << who << ": " << why << " (the up half laid out " << ut
+       << ", the down half " << dt << ")";
+    return Exception(os.str());
+  };
+  if (ut.rank() != dt.rank()) throw fail("the halves are of different ranks");
+  if (mode >= ut.rank()) throw fail("no mode " + std::to_string(mode));
+  for (std::size_t m = 0; m != ut.rank(); ++m)
+    if (m != mode && !(ut.dim(m) == dt.dim(m)))
+      throw fail("the halves are laid out differently along mode " +
+                 std::to_string(m));
+  auto const& u = ut.dim(mode);
+  auto const& d = dt.dim(mode);
+  bool congruent = u.tile_extent() == d.tile_extent();
+  for (std::size_t k = 0; congruent && k != u.tile_extent(); ++k)
+    congruent = u.tile(k).second - u.tile(k).first ==
+                d.tile(k).second - d.tile(k).first;
+  if (!congruent)
+    throw fail("the halves are not tiled congruently along mode " +
+               std::to_string(mode));
+  TileAlias map;
+  map.tiles.resize(ut.rank());
+  map.starts.resize(ut.rank());
+  map.join = mode;
+  for (std::size_t m = 0; m != ut.rank(); ++m) {
+    auto const& dm = ut.dim(m);
+    for (std::size_t t = 0; t != dm.tile_extent(); ++t)
+      map.tiles[m].push_back(t);
+    map.starts[m] = static_cast<std::int64_t>(dm.tile(0).first);
+  }
+  auto const k = u.tile_extent();
+  for (std::size_t t = 0; t != k; ++t) map.tiles[mode].push_back(t);
+  map.source.assign(2 * k, 0);
+  std::fill(map.source.begin() + k, map.source.end(), std::size_t{1});
+  return alias_tiles<ArrayT>({&up, &down}, std::move(map));
+}
+
 /// Hands \p f the factor of a product of two flat operands, \p l and \p r
 /// (results that may be scaled pending views), and their unscaled
 /// expressions for \p la and \p ra: `f(factor, le, re)`. The consumer
@@ -3283,6 +3400,41 @@ class ResultTensorTA final : public Result {
                               "ResultTensorTA::slice_mode_doublet");
     return eval_result<this_type>(std::move(joined), std::move(view),
                                   tile_owner());
+  }
+
+  /// A half of a doublet block (Result::doublet_half) is a pending view, as
+  /// a batch slice is: the first or the second half of the tiles of logical
+  /// \p mode in the block this result is along it, at their element
+  /// coordinates (detail::half_view). No tile is copied; the relabeling, the
+  /// conjugation and the factor stay pending, and a half-sign on the mode (a
+  /// doublet block's image carries one on its down half) becomes a factor.
+  /// \throw Exception if \p half is not 0 or 1, or if the mode is not two
+  ///        congruently tiled halves
+  [[nodiscard]] ResultPtr doublet_half(std::size_t mode,
+                                       std::size_t half) const override {
+    ::sequant::detail::note_slice();
+    auto v = detail::half_view(view_base().trange(), base_view(), mode, half,
+                               "ResultTensorTA::doublet_half");
+    return eval_result<this_type>(view_base(), std::move(v), view_origin());
+  }
+
+  /// The doublet block joined from this value, its up half, and \p down
+  /// (Result::join_doublet), held: an alias of the two values' tiles
+  /// (detail::join_alias), on the ranks that hold them. A held value's tiles
+  /// are shared; a pending view is applied first, into an array of its own
+  /// (a copy), so the block never shares a tile with a value it was read
+  /// from.
+  /// \throw Exception if \p down is not a result of this type or is not
+  ///        laid out as this value is, along \p mode congruently
+  [[nodiscard]] ResultPtr join_doublet(Result const& down,
+                                       std::size_t mode) const override {
+    constexpr std::string_view who = "ResultTensorTA::join_doublet";
+    if (!down.is<this_type>())
+      throw Exception(std::string(who) +
+                      ": the down half is not a result of this type");
+    ArrayT const up = applied_value();
+    ArrayT const dn = static_cast<this_type const&>(down).applied_value();
+    return eval_result<this_type>(detail::join_alias(up, dn, mode, who));
   }
 
   /// The norm of the pending view is its expression's, without the
@@ -4246,6 +4398,34 @@ class ResultTensorOfTensorTA final : public Result {
                  inner_rank_);
   }
 
+  /// A half of a doublet block of outer \p mode (Result::doublet_half) is a
+  /// pending view, as the flat result's is; the inner rank is the parent's.
+  [[nodiscard]] ResultPtr doublet_half(std::size_t mode,
+                                       std::size_t half) const override {
+    ::sequant::detail::note_slice();
+    auto v = detail::half_view(view_base().trange(), base_view(), mode, half,
+                               "ResultTensorOfTensorTA::doublet_half");
+    return noted(
+        eval_result<this_type>(view_base(), std::move(v), view_origin()),
+        inner_rank_);
+  }
+
+  /// The doublet block joined from this value and \p down along outer
+  /// \p mode (Result::join_doublet), as the flat result's join.
+  [[nodiscard]] ResultPtr join_doublet(Result const& down,
+                                       std::size_t mode) const override {
+    constexpr std::string_view who = "ResultTensorOfTensorTA::join_doublet";
+    if (!down.is<this_type>())
+      throw Exception(std::string(who) +
+                      ": the down half is not a result of this type");
+    auto const& d = static_cast<this_type const&>(down);
+    ArrayT const up = applied_value();
+    ArrayT const dn = d.applied_value();
+    auto rank = inner_rank_ ? inner_rank_ : d.inner_rank_;
+    return noted(eval_result<this_type>(detail::join_alias(up, dn, mode, who)),
+                 rank);
+  }
+
   /// A pending block is reduced in place, not materialized, and the view's
   /// factor scales the norm. The norm does not depend on inner-mode labels,
   /// so the parent is annotated over its outer modes only (TA's make_tsrexpr)
@@ -4893,6 +5073,13 @@ class ResultOnDiskTA final : public Result {
         detail::read_doublet<ArrayT>(d, annot_, mode, t));
   }
 
+  /// A half of a doublet block kept on disk (Result::doublet_half): the
+  /// block read whole, then halved.
+  [[nodiscard]] ResultPtr doublet_half(std::size_t mode,
+                                       std::size_t half) const override {
+    return in_memory()->doublet_half(mode, half);
+  }
+
   /// Writes \p block , an in-memory result, to the tile block of \p mode
   /// covering elements [\p block_lo, \p block_hi). The tiles of the block
   /// are replaced; the rest of the value is not touched.
@@ -5104,6 +5291,13 @@ class ResultLazyTA final : public Result {
                                       "ResultLazyTA::slice_mode_doublet");
     return finish(eval_result<InMemoryResult>(
         detail::read_doublet<InMemoryArrayT>(d, annot_, mode, t)));
+  }
+
+  /// A half of a lazy doublet block (Result::doublet_half): the block
+  /// evaluated whole, then halved.
+  [[nodiscard]] ResultPtr doublet_half(std::size_t mode,
+                                       std::size_t half) const override {
+    return in_memory()->doublet_half(mode, half);
   }
 
   /// A phase and a conjugation stay pending; a bra-ket swap or a relabeling

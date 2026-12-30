@@ -45,9 +45,12 @@
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/domain/mbpt/biorthogonalization.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
+#include <SeQuant/domain/mbpt/space_qns.hpp>
+#include <SeQuant/domain/mbpt/spin.hpp>
 #include <cstddef>
 #include <utility>
 
+#include <TiledArray/pmap/user_pmap.h>
 #include <TiledArray/tensor/arena_kernels.h>
 #include <TiledArray/tensor/arena_tensor.h>
 #include <tiledarray.h>
@@ -69,6 +72,9 @@
 #include <complex>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
+#include <map>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -783,6 +789,476 @@ bool equal_tarrays(Array const& arr1, Array const& arr2) {
                             TA::detail::dummy_annotation(rank(arr1)),
                             TA::detail::dummy_annotation(rank(arr2)));
 }
+
+/// The halves of the stored modes \p modes of \p arr exchanged, as a host's
+/// alias function does it for ResultTensorTA::time_reversed: the tile at a
+/// tile index is the partner tile across the middle of each such mode (its
+/// tile count / 2), shared, re-based onto this tile's range, on the rank
+/// that holds the partner. The tiling and the shape's norms carry over.
+template <typename ArrayT>
+ArrayT swap_alias(ArrayT const& arr,
+                  sequant::container::svector<std::size_t> const& modes) {
+  using value_type = typename ArrayT::value_type;
+  using shape_type = typename ArrayT::shape_type;
+  using index1_type = typename TA::Range::index1_type;
+  auto& world = arr.world();
+  auto const& tr = arr.trange();
+  TA::Range const tiles = tr.tiles_range();
+  sequant::container::svector<index1_type> half(tr.rank(), 0);
+  for (auto const m : modes) {
+    REQUIRE(tr.dim(m).tile_extent() % 2 == 0);
+    half[m] = static_cast<index1_type>(tr.dim(m).tile_extent() / 2);
+  }
+  auto const partner = [half, modes, tiles](std::size_t ord) {
+    auto idx = tiles.idx(ord);
+    for (auto const m : modes)
+      idx[m] = idx[m] < half[m] ? idx[m] + half[m] : idx[m] - half[m];
+    return static_cast<std::size_t>(tiles.ordinal(idx));
+  };
+  shape_type shape;
+  if constexpr (!shape_type::is_dense()) {
+    auto const& src_norms = arr.shape().data();
+    TA::Tensor<typename shape_type::value_type> norms(tiles, 0);
+    for (std::size_t ord = 0; ord != tiles.volume(); ++ord)
+      norms.data()[ord] = src_norms.data()[partner(ord)];
+    shape = shape_type(norms, tr, /*do_not_scale=*/true);
+  }
+  auto const src_pmap = arr.pmap();
+  auto const owner = [src_pmap, partner](std::size_t ord) {
+    return src_pmap->owner(partner(ord));
+  };
+  std::size_t n_local = 0;
+  for (std::size_t ord = 0; ord != tiles.volume(); ++ord)
+    if (owner(ord) == world.rank()) ++n_local;
+  auto pmap = std::make_shared<TA::detail::UserPmap>(world, tiles.volume(),
+                                                     n_local, owner);
+  ArrayT dst(world, tr, shape, pmap);
+  for (auto it = pmap->begin(); it != pmap->end(); ++it) {
+    auto const ord = *it;
+    if (dst.is_zero(ord)) continue;
+    auto const range = tr.make_tile_range(ord);
+    dst.set(ord, world.taskq.add(
+                     [range](value_type const& src) -> value_type {
+                       value_type out = src;
+                       typename TA::Range::index_type shift(range.rank());
+                       for (std::size_t d = 0; d < range.rank(); ++d)
+                         shift[d] =
+                             static_cast<index1_type>(range.lobound(d)) -
+                             static_cast<index1_type>(out.range().lobound(d));
+                       out.shift_to(shift);
+                       return out;
+                     },
+                     arr.find(partner(ord))));
+  }
+  return dst;
+}
+
+/// the alias function the time reversals of these tests take
+inline auto const swap_halves =
+    [](auto const& arr, sequant::container::svector<std::size_t> const& modes) {
+      return swap_alias(arr, modes);
+    };
+
+/// Time-reversal symmetric leaves for the TiledArray backend: the port of
+/// the BTAS tests' trs_numeric fixture (test_eval_btas.cpp). Every tensor
+/// label (with its shape) has a random complex master over the general
+/// space [o↑ o↓ v↑ v↓] (and the density-fitting space), time-reversal
+/// symmetric (the projection (M + conj(T M))/2, T on every Kramers mode that
+/// is not Kramers-blind), and a leaf is served as the block of its master
+/// its slots select, as a TiledArray array tiled by space (tilings()). The
+/// time reversal of a value is these tests' image rule: the halves of the
+/// exchanged modes swapped by an alias of their tiles (swap_alias), the
+/// conjugation and the signs pending on the view
+/// (ResultTensorTA::time_reversed).
+namespace trs {
+
+using Cplx = std::complex<double>;
+using ArrayZ = TA::TSpArrayZ;
+using ResultZ = sequant::ResultTensorTA<ArrayZ>;
+using Node = sequant::FullBinaryNode<sequant::EvalExprTA>;
+using Extents = std::vector<std::size_t>;
+
+inline constexpr std::size_t n_occ = 4, n_vir = 2, n_df = 4;
+/// the general space [o↑ o↓ v↑ v↓] every Kramers mode of a master is over
+inline constexpr std::size_t n_gen = 2 * (n_occ + n_vir);
+
+/// the occupied and the virtual space with their Kramers flavours registered
+/// as partners (i↑/i↓ and a↑/a↓, whose unions are i and a), the
+/// density-fitting space Κ, and the leaf fold on (@p leaf_fold) or off
+inline sequant::Context context(bool leaf_fold) {
+  using namespace sequant;
+  auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
+  mbpt::add_fermi_spin(*isr);
+  mbpt::add_df_spaces(isr);
+  Context ctx = get_default_context();
+  ctx.set(isr);
+  ctx.set(CanonicalizeOptions{
+      .fold_kramers_eval_leaves =
+          leaf_fold ? CanonicalizeOptions::FoldKramersEvalLeaves::Yes
+                    : CanonicalizeOptions::FoldKramersEvalLeaves::No});
+  return ctx;
+}
+
+/// the base key of the space labeled @p label
+inline std::wstring base_key(wchar_t const* label) {
+  return std::wstring(sequant::get_default_context()
+                          .index_basis_registry()
+                          ->retrieve_space(label)
+                          .base_key());
+}
+
+/// the tiling of each space, by base key: a union space in two congruent
+/// halves (a doublet space)
+inline std::map<std::wstring, TA::TiledRange1> tilings() {
+  return {{base_key(L"i"), TA::TiledRange1{0, 2, 4, 6, 8}},
+          {base_key(L"i↑"), TA::TiledRange1{0, 2, 4}},
+          {base_key(L"i↓"), TA::TiledRange1{0, 2, 4}},
+          {base_key(L"a"), TA::TiledRange1{0, 1, 2, 3, 4}},
+          {base_key(L"a↑"), TA::TiledRange1{0, 1, 2}},
+          {base_key(L"a↓"), TA::TiledRange1{0, 1, 2}},
+          {base_key(L"Κ"), TA::TiledRange1{0, 2, 4}}};
+}
+
+/// the extents of the spaces, by base key (the dry run's size regime)
+inline std::map<std::wstring, std::size_t> space_extents() {
+  std::map<std::wstring, std::size_t> out;
+  for (auto const& [k, tr1] : tilings())
+    out[k] = static_cast<std::size_t>(tr1.elements_range().second -
+                                      tr1.elements_range().first);
+  return out;
+}
+
+/// where the slot of an index reads a mode of a master tensor: the range
+/// [offset, offset + extent) of the general space (a union index reads its
+/// two halves, up then down), or of the density-fitting space
+struct Mode {
+  std::size_t offset, extent;
+  bool df;
+};
+
+inline Mode mode_of(sequant::Index const& ix) {
+  auto const isr = sequant::get_default_context().index_basis_registry();
+  auto const is = [&](wchar_t const* l) {
+    return ix.space() == isr->retrieve_space(l);
+  };
+  if (is(L"i")) return {0, 2 * n_occ, false};
+  if (is(L"i↑")) return {0, n_occ, false};
+  if (is(L"i↓")) return {n_occ, n_occ, false};
+  if (is(L"a")) return {2 * n_occ, 2 * n_vir, false};
+  if (is(L"a↑")) return {2 * n_occ, n_vir, false};
+  if (is(L"a↓")) return {2 * n_occ + n_vir, n_vir, false};
+  if (is(L"Κ")) return {0, n_df, true};
+  throw std::runtime_error("trs: the space of " +
+                           sequant::toUtf8(ix.full_label()));
+}
+
+/// the time-reversal partner of coordinate @p c of the general space, and
+/// whether @p c is in an up half
+inline std::pair<std::size_t, bool> partner(std::size_t c) {
+  if (c < n_occ) return {c + n_occ, true};
+  if (c < 2 * n_occ) return {c - n_occ, false};
+  auto const v = c - 2 * n_occ;
+  if (v < n_vir) return {c + n_vir, true};
+  return {c - n_vir, false};
+}
+
+/// a dense row-major array of extents ext
+struct Dense {
+  Extents ext;
+  std::vector<Cplx> data;
+  explicit Dense(Extents e) : ext(std::move(e)) {
+    std::size_t n = 1;
+    for (auto x : ext) n *= x;
+    data.assign(n, Cplx(0));
+  }
+};
+
+/// calls @p f(x, ordinal) for every (row-major) multi-index x of @p extents
+template <typename F>
+void for_each_index(Extents const& extents, F&& f) {
+  std::size_t total = 1;
+  for (auto e : extents) total *= e;
+  Extents x(extents.size(), 0);
+  for (std::size_t ord = 0; ord != total; ++ord) {
+    f(x, ord);
+    for (std::size_t m = extents.size(); m-- != 0;) {
+      if (++x[m] != extents[m]) break;
+      x[m] = 0;
+    }
+  }
+}
+
+inline std::size_t ordinal_of(Extents const& extents, Extents const& x) {
+  std::size_t o = 0;
+  for (std::size_t m = 0; m != extents.size(); ++m) o = o * extents[m] + x[m];
+  return o;
+}
+
+/// conj(T M), T acting on each mode flagged in @p on: (T v)[↓ k] = v[↑ k],
+/// (T v)[↑ k] = -v[↓ k]
+inline Dense time_reversal(Dense const& m, std::vector<bool> const& on) {
+  Dense out(m.ext);
+  for_each_index(m.ext, [&](Extents const& x, std::size_t ord) {
+    Extents y = x;
+    bool negate = false;
+    for (std::size_t k = 0; k != m.ext.size(); ++k) {
+      if (!on[k]) continue;
+      auto const [p, up] = partner(x[k]);
+      y[k] = p;
+      if (up) negate = !negate;
+    }
+    auto const v = std::conj(m.data[ordinal_of(m.ext, y)]);
+    out.data[ord] = negate ? -v : v;
+  });
+  return out;
+}
+
+/// @p m with its modes @p a and @p b exchanged
+inline Dense exchanged(Dense const& m, std::size_t a, std::size_t b) {
+  Dense out(m.ext);
+  for_each_index(m.ext, [&](Extents const& x, std::size_t ord) {
+    Extents y = x;
+    std::swap(y[a], y[b]);
+    out.data[ord] = m.data[ordinal_of(m.ext, y)];
+  });
+  return out;
+}
+
+inline Dense combined(Dense const& a, Dense const& b, Cplx fa, Cplx fb) {
+  Dense out(a.ext);
+  for (std::size_t k = 0; k != a.data.size(); ++k)
+    out.data[k] = fa * a.data[k] + fb * b.data[k];
+  return out;
+}
+
+/// The leaf provider (see the namespace): the masters with the declared
+/// slot symmetries -- antisymmetric bundles (of two slots), a Hermitian
+/// bra-ket exchange, and a Kramers-blind slot, whose down half repeats the
+/// up half.
+struct Leaves {
+  /// whether slot @p slot of the tensor labeled @p label is Kramers-blind
+  std::function<bool(std::wstring_view, std::size_t)> blind =
+      [](std::wstring_view, std::size_t) { return false; };
+  mutable std::map<std::wstring, Dense> masters;
+  mutable std::mt19937 rng{20261221};
+
+  Dense const& master(sequant::Tensor const& t) const {
+    using namespace sequant;
+    std::size_t const nb = t.bra_rank(), nk = t.ket_rank(), na = t.aux_rank();
+    std::wstring key = std::wstring(t.label()) + L"/" + std::to_wstring(nb) +
+                       L"," + std::to_wstring(nk) + L"," + std::to_wstring(na);
+    std::vector<bool> df;
+    for (Index const& ix : t.const_slots()) {
+      df.push_back(mode_of(ix).df);
+      key += df.back() ? L"K" : L"g";
+    }
+    if (auto const it = masters.find(key); it != masters.end())
+      return it->second;
+    Extents ext;
+    for (bool d : df) ext.push_back(d ? n_df : n_gen);
+    Dense m(ext);
+    std::uniform_real_distribution<double> u(-0.5, 0.5);
+    for (auto& x : m.data) x = Cplx(u(rng), u(rng));
+    std::vector<bool> on, blind_modes;
+    std::size_t n_on = 0;
+    for (std::size_t k = 0; k != df.size(); ++k) {
+      blind_modes.push_back(!df[k] && blind(t.label(), k));
+      on.push_back(!df[k] && !blind_modes.back());
+      n_on += on.back();
+    }
+    REQUIRE(n_on % 2 == 0);
+    m = combined(m, time_reversal(m, on), 0.5, 0.5);
+    if (t.symmetry() == Symmetry::Antisymm) {
+      REQUIRE(nb <= 2);
+      REQUIRE(nk <= 2);
+      if (nb == 2) m = combined(m, exchanged(m, 0, 1), 0.5, -0.5);
+      if (nk == 2) m = combined(m, exchanged(m, nb, nb + 1), 0.5, -0.5);
+    }
+    if (t.braket_symmetry() == BraKetSymmetry::Conjugate ||
+        t.braket_symmetry() == BraKetSymmetry::AntiConjugate) {
+      REQUIRE(nb == nk);
+      Dense swapped = m;
+      for (std::size_t k = 0; k != nb; ++k)
+        swapped = exchanged(swapped, k, nb + k);
+      for (auto& x : swapped.data) x = std::conj(x);
+      m = combined(
+          m, swapped, 0.5,
+          t.braket_symmetry() == BraKetSymmetry::Conjugate ? 0.5 : -0.5);
+    }
+    for (std::size_t k = 0; k != df.size(); ++k) {
+      if (!blind_modes[k]) continue;
+      Dense b = m;
+      for_each_index(ext, [&](Extents const& x, std::size_t ord) {
+        auto const [p, up] = partner(x[k]);
+        if (up) return;
+        Extents y = x;
+        y[k] = p;
+        b.data[ord] = m.data[ordinal_of(ext, y)];
+      });
+      m = std::move(b);
+    }
+    return masters.emplace(key, std::move(m)).first->second;
+  }
+
+  /// the block of the master of @p t its slots select, in its slot order
+  Dense slice(sequant::Tensor const& t) const {
+    auto const& m = master(t);
+    std::vector<Mode> modes;
+    Extents ext;
+    for (auto const& ix : t.const_slots()) {
+      modes.push_back(mode_of(ix));
+      ext.push_back(modes.back().extent);
+    }
+    Dense out(ext);
+    for_each_index(ext, [&](Extents const& x, std::size_t ord) {
+      Extents y = x;
+      for (std::size_t k = 0; k != x.size(); ++k) y[k] += modes[k].offset;
+      out.data[ord] = m.data[ordinal_of(m.ext, y)];
+    });
+    return out;
+  }
+
+  /// the leaf @p t as an array tiled by the spaces of its slots
+  ArrayZ array(sequant::Tensor const& t) const {
+    auto const d = slice(t);
+    auto const tiling = tilings();
+    std::vector<TA::TiledRange1> dims;
+    for (auto const& ix : t.const_slots())
+      dims.push_back(tiling.at(std::wstring(ix.space().base_key())));
+    TA::TiledRange const tr(dims.begin(), dims.end());
+    return TA::make_array<ArrayZ>(
+        TA::get_default_world(), tr,
+        [&d](TA::Tensor<Cplx>& tile, TA::Range const& r) -> double {
+          tile = TA::Tensor<Cplx>(r);
+          double n = 0;
+          for (auto const& idx : r) {
+            Extents x(idx.begin(), idx.end());
+            auto const v = d.data[ordinal_of(d.ext, x)];
+            tile(idx) = v;
+            n += std::norm(v);
+          }
+          return std::sqrt(n);
+        });
+  }
+
+  template <sequant::meta::can_evaluate NodeT>
+  sequant::ResultPtr operator()(NodeT const& node) const {
+    using namespace sequant;
+    if (node->is_tensor())
+      return eval_result<ResultZ>(array(node->expr()->template as<Tensor>()));
+    REQUIRE(node->is_constant());
+    return eval_result<ResultScalar<Cplx>>(
+        node->as_constant().template value<Cplx>());
+  }
+};
+
+/// the time reversal of a value by these tests' image rule (see the
+/// namespace), a value on disk or evaluated lazily read first
+inline sequant::ResultPtr time_reverse(
+    sequant::Result const& operand,
+    sequant::container::svector<sequant::HalfExchange> const& exchange) {
+  if (operand.is_lazy() || operand.is_on_disk())
+    return time_reverse(*operand.in_memory(), exchange);
+  return operand.as<ResultZ>().time_reversed(exchange, swap_halves);
+}
+
+/// the array ops of these tests: the spaces tiled by tilings(), those whose
+/// labels are @p doublets declared doublet axes, the time reversal by the
+/// image rule
+inline sequant::BackendArrayOps array_ops(
+    std::set<std::wstring> const& doublets = {}) {
+  std::set<std::wstring> keys;
+  for (auto const& l : doublets) keys.insert(base_key(l.c_str()));
+  auto aops = sequant::make_ta_array_ops<ArrayZ>(
+      tilings(), TA::get_default_world(), std::move(keys));
+  aops.time_reverse =
+      [](sequant::Result const& operand, sequant::Index::index_vector const&,
+         sequant::container::svector<sequant::HalfExchange> const& exchange,
+         sequant::container::svector<sequant::DoubletBlock> const&) {
+        return time_reverse(operand, exchange);
+      };
+  return aops;
+}
+
+/// the evaluation tree of @p e with the indices @p open kept open
+inline Node tree(sequant::ExprPtr const& e, sequant::IndexSet const& open,
+                 sequant::BinarizationOptions const& opts) {
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  return sequant::binarize<sequant::EvalExprTA>(e, open, opts);
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+}
+
+/// the tensor spelled @p s, time-reversal symmetric, with no other symmetry
+inline sequant::ExprPtr T(std::wstring_view s) {
+  using namespace sequant;
+  auto const t = deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                 .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                 .def_col_symm = ColumnSymmetry::Nonsymm})
+                     ->as<Tensor>();
+  return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                    Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
+                    ColumnSymmetry::Nonsymm, KramersSymmetry::TimeReversal);
+}
+
+/// the product of the tensors spelled @p factors, unflattened
+inline sequant::ExprPtr P(std::initializer_list<std::wstring_view> factors) {
+  sequant::container::svector<sequant::ExprPtr> fs;
+  for (auto f : factors) fs.push_back(T(f));
+  return sequant::ex<sequant::Product>(fs);
+}
+
+inline sequant::IndexSet indices(
+    std::initializer_list<std::wstring_view> labels) {
+  sequant::IndexSet result;
+  for (auto l : labels) result.insert(sequant::Index(l));
+  return result;
+}
+
+/// the Kramers-blind identity of the projector C: its first two slots blind
+inline sequant::eval::KramersBlindness c_blindness() {
+  using namespace sequant;
+  return {.blind_slot =
+              [](Tensor const& t, std::size_t slot) {
+                return t.label() == L"C" && slot < 2;
+              },
+          .erase_space =
+              [](IndexSpace const& s) {
+                if ((s.qns().to_int32() & mbpt::mask_v<mbpt::Spin>) == 0)
+                  return s;
+                if (mbpt::to_spin(s.qns()) == mbpt::Spin::any) return s;
+                return mbpt::make_spinalpha(Index(s, 1)).space();
+              }};
+}
+
+/// the value of @p node, evaluated on its own in its own layout
+inline sequant::ResultPtr own_value(Node const& node, Leaves const& leaves) {
+  auto const aops = array_ops();
+  auto cache = sequant::cache_manager(std::array{node},
+                                      [](auto const&) { return false; });
+  cache.set_array_ops(&aops);
+  return sequant::evaluate(node, node->annot(), leaves, cache);
+}
+
+/// the norm of the difference of the tile blocks of @p a and @p b along all
+/// their tiles, both re-based to zero (two arrays of one tile structure, the
+/// element coordinates aside); collective
+inline double rebased_diff(ArrayZ const& a, ArrayZ const& b) {
+  auto const rank = a.trange().rank();
+  REQUIRE(b.trange().rank() == rank);
+  std::vector<std::size_t> alo(rank, 0), ahi(rank), blo(rank, 0), bhi(rank);
+  for (std::size_t m = 0; m != rank; ++m) {
+    ahi[m] = a.trange().dim(m).tile_extent();
+    bhi[m] = b.trange().dim(m).tile_extent();
+    REQUIRE(ahi[m] == bhi[m]);
+  }
+  auto const ann = TA::detail::dummy_annotation(rank);
+  ArrayZ d;
+  d(ann) = a(ann).block(alo, ahi) - b(ann).block(blo, bhi);
+  a.world().gop.fence();
+  return TA::norm2(d);
+}
+
+}  // namespace trs
 
 }  // namespace sequant::tests::eval_ta
 

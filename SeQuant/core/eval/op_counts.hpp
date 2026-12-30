@@ -132,6 +132,50 @@ inline OrderedOpCounts& ordered_op_counts_slot() noexcept {
 
 }  // namespace detail
 
+/// \brief Switch and counts of the ordered executor's half builds of values
+///        that are their own time-reversal image.
+///
+/// Wired onto the root cache with \c CacheManager::set_self_image_halving.
+/// While \c enabled, a build inside a batch loop over a doublet axis (see
+/// BackendArrayOps::axis_doublet_shift) of a value whose image IS its own
+/// network (EvalExpr::self_image_identical: `V = s F(V)`, F the time
+/// reversal of its mode signature and s its time_reversal_sign) computes the
+/// up half of the loop's block only, and the rest from it through the time
+/// reversal (BackendArrayOps::time_reverse):
+///   - if the value carries the loop's mode, the build reads every operand
+///     sliced by the loop as the up half of its doublet block
+///     (Result::doublet_half), computes the up half U of the value, and
+///     joins U with `s F(U)` as the down half (Result::join_doublet), the
+///     half exchange of the loop's mode taken by the join and its sign
+///     folded into s;
+///   - if the value's production contracts the loop's mode, it computes the
+///     partial sum P over the up half and adds `s F(P)`, the partial sum
+///     over the down half.
+/// The joined block is laid out as the full build's is, so what reads it,
+/// assembles it or writes it back is unchanged. A build is halved along the
+/// innermost doublet loop that slices or reduces it, and only if every
+/// other loop that does is one over a doublet axis or slices a mode that
+/// the time reversal does not exchange (else its block is not mapped onto
+/// itself); anything else is built in full, as without the switch.
+struct SelfImageHalving {
+  /// the switch: off by default, and then every build is a full one
+  bool enabled = false;
+
+  /// \name counts, by the executor; cumulative until reset by the owner
+  /// @{
+  /// builds of a value that carries the loop's mode, its down half the
+  /// image of its up half
+  std::size_t carried = 0;
+  /// builds over the up half of a contracted loop's block, the down half's
+  /// partial sum the image of the up half's
+  std::size_t contracted = 0;
+  /// builds of a value that is its own time-reversal image, inside a batch
+  /// loop over a doublet axis, built in full (its image is a renaming of it,
+  /// or a loop's block is not mapped onto itself)
+  std::size_t full = 0;
+  /// @}
+};
+
 }  // namespace sequant::eval
 
 #endif  // SEQUANT_CORE_EVAL_OP_COUNTS_HPP

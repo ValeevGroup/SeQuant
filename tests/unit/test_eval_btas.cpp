@@ -3258,14 +3258,16 @@ std::map<std::wstring, std::size_t> space_extents() {
 /// batches of @p batch elements (one by default); @p assembles receives the
 /// number of assemble steps of the run; the spaces @p doublets (base keys)
 /// are declared doublet axes of the backend ops (none by default: a loop
-/// over a union space slices contiguous blocks of it)
+/// over a union space slices contiguous blocks of it); @p halving, if
+/// given, is installed on the cache (eval::SelfImageHalving)
 sequant::ResultPtr evaluate_ordered_batched_result(
     sequant::container::svector<Node> const& forest,
     sequant::EvalExprBTAS::annot_t const& layout, Leaves const& leaves,
     std::function<bool(sequant::Index const&)> batchable,
     std::size_t* assembles = nullptr,
     std::function<std::size_t(sequant::Index const&)> batch = {},
-    std::set<std::wstring> const& doublets = {}) {
+    std::set<std::wstring> const& doublets = {},
+    sequant::eval::SelfImageHalving* halving = nullptr) {
   using namespace sequant;
   BatchPolicy policy;
   policy.is_batchable_contracted_index = batchable;
@@ -3284,6 +3286,7 @@ sequant::ResultPtr evaluate_ordered_batched_result(
   auto aops = make_btas_array_ops<BT>(space_extents(), doublets);
   auto cache = CacheManager<Node>::empty();
   cache.set_array_ops(&aops);
+  if (halving) cache.set_self_image_halving(halving);
   auto got = eval::evaluate_ordered_schedule(forest, ordered, rich, layout,
                                              leaves, cache, target);
   if (assembles) *assembles = eval::detail::ordered_op_counts().assembles;
@@ -3297,10 +3300,11 @@ BT evaluate_ordered_batched(
     std::function<bool(sequant::Index const&)> batchable,
     std::size_t* assembles = nullptr,
     std::function<std::size_t(sequant::Index const&)> batch = {},
-    std::set<std::wstring> const& doublets = {}) {
+    std::set<std::wstring> const& doublets = {},
+    sequant::eval::SelfImageHalving* halving = nullptr) {
   return evaluate_ordered_batched_result(forest, layout, leaves,
                                          std::move(batchable), assembles,
-                                         std::move(batch), doublets)
+                                         std::move(batch), doublets, halving)
       ->get<BT>();
 }
 
@@ -4524,6 +4528,122 @@ TEST_CASE("eval_ordered_time_reversal_doublet_loops",
         CHECK(check_scalars(c, Loops::flavoured_outside_union) > 0);
       }
     }
+  }
+}
+
+TEST_CASE("eval_ordered_self_image_halving_btas",
+          "[eval_btas][ordered][time-reversal][doublet]") {
+  // The ordered executor's half builds of values that are their own
+  // time-reversal image (eval::SelfImageHalving) on the BTAS backend, whose
+  // time reversal is the eager reference half exchange: the forests of the
+  // TiledArray test ordered_self_image_halving, batched over the union
+  // spaces declared doublet axes in blocks of one doublet, against the
+  // unbatched evaluation without the identity.
+  using namespace sequant;
+  using namespace trs_numeric;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  Leaves leaves;
+  leaves.blind = [](std::wstring_view label, std::size_t slot) {
+    return label == L"C" && slot < 2;
+  };
+  BinarizationOptions on{.kramers_fold_intermediates = true};
+  on.kramers_blindness = {
+      .blind_slot =
+          [](Tensor const& t, std::size_t slot) {
+            return t.label() == L"C" && slot < 2;
+          },
+      .erase_space =
+          [](IndexSpace const& sp) {
+            if ((sp.qns().to_int32() & mbpt::mask_v<mbpt::Spin>) == 0)
+              return sp;
+            if (mbpt::to_spin(sp.qns()) == mbpt::Spin::any) return sp;
+            return mbpt::make_spinalpha(Index(sp, 1)).space();
+          }};
+  std::function<std::size_t(Index const&)> const one_doublet =
+      [](Index const&) -> std::size_t { return 2; };
+  auto const union_spaces = [](Index const& ix) {
+    auto const isr = get_default_context().index_basis_registry();
+    return ix.space() == isr->retrieve_space(L"i") ||
+           ix.space() == isr->retrieve_space(L"a");
+  };
+  /// runs @p e (open indices @p open) with the annotations @p anns, with
+  /// the switch on and off, against the unbatched evaluation without the
+  /// identity; @return the counts of the half builds
+  auto const check = [&](ExprPtr const& e, IndexSet const& open,
+                         container::vector<NodeBatchAnnotation> anns) {
+    BT ref;
+    EvalExprBTAS::annot_t layout;
+    {
+      auto scope = set_scoped_default_context(context(false));
+      auto const t = tree(e, open, BinarizationOptions{});
+      layout = t->annot();
+      ref = own_value(t, layout, leaves)->get<BT>();
+    }
+    REQUIRE(max_abs(ref) > 0.05);
+    auto scope = set_scoped_default_context(context(true));
+    auto opts = on;
+    opts.node_batch_axes = std::move(anns);
+    container::svector<Node> const forest{tree(e, open, opts)};
+    eval::SelfImageHalving h{.enabled = true};
+    auto const got =
+        evaluate_ordered_batched(forest, layout, leaves, union_spaces, nullptr,
+                                 one_doublet, doublet_spaces(), &h);
+    INFO("halved: carried " << h.carried << " contracted " << h.contracted
+                            << " full " << h.full);
+    CHECK(max_diff(got, ref) < 1e-12 * max_abs(ref));
+    eval::SelfImageHalving h_off;
+    auto const off =
+        evaluate_ordered_batched(forest, layout, leaves, union_spaces, nullptr,
+                                 one_doublet, doublet_spaces(), &h_off);
+    CHECK(h_off.carried + h_off.contracted + h_off.full == 0);
+    CHECK(max_diff(off, ref) < 1e-12 * max_abs(ref));
+    return h;
+  };
+  auto scope = set_scoped_default_context(context(true));
+  auto const gg_y = P({L"g{i_1;i_3;Κ_1}", L"g{i_3;i_2;Κ_1}", L"y{i_2;a_4}"});
+  auto const gg_y_open = indices({L"i_1", L"a_4"});
+
+  SECTION("the loop's mode carried") {
+    auto const h = check(gg_y, gg_y_open,
+                         external_axes(gg_y, gg_y_open, on, {Index(L"i_1")}));
+    CHECK(h.carried == 2 * 2);
+    CHECK(h.contracted == 0);
+    CHECK(h.full == 0);
+  }
+  SECTION("the loop's mode contracted") {
+    // a contracted loop over i_3 opened at g g
+    auto anns = external_axes(gg_y, gg_y_open, on, {});
+    REQUIRE(anns.size() == 2);
+    anns[0].axes = {{Index(L"i_3"), BatchModeType::Contracted}};
+    anns[0].opened_here = anns[0].axes;
+    anns[1] = {};
+    auto const h = check(gg_y, gg_y_open, anns);
+    CHECK(h.carried == 0);
+    CHECK(h.contracted == 2);
+    CHECK(h.full == 0);
+  }
+  SECTION("nested doublet loops") {
+    auto const gg = P({L"g{i_1;i_3;Κ_1}", L"g{i_3;i_2;Κ_1}"});
+    auto const open = indices({L"i_1", L"i_2"});
+    auto const h = check(
+        gg, open, external_axes(gg, open, on, {Index(L"i_1"), Index(L"i_2")}));
+    CHECK(h.carried == 2 * 2);
+  }
+  SECTION("Kramers-blind flavoured indices") {
+    auto const e = P({L"g{a_1;a_2}", L"C{i↑_1,i↓_2,a_1;a_3}", L"z{a_2;i↑_1}"});
+    auto const open = indices({L"i↓_2", L"a_3"});
+    auto const h = check(e, open, external_axes(e, open, on, {Index(L"a_3")}));
+    // W = g C in each of the three blocks of a_3
+    CHECK(h.carried == 3);
+    CHECK(h.full == 0);
+  }
+  SECTION("a value that is its own image by a renaming is built in full") {
+    auto const e = P({L"g{i_1;i↓_2;Κ_1}", L"g{i_2;i↑_1;Κ_1}", L"t{i↑_1;a_4}"});
+    auto const open = indices({L"i_1", L"i_2", L"i↓_2", L"a_4"});
+    auto const h = check(e, open, external_axes(e, open, on, {Index(L"i_1")}));
+    CHECK(h.carried == 0);
+    CHECK(h.contracted == 0);
+    CHECK(h.full == 2);
   }
 }
 
