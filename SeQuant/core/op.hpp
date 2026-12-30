@@ -1059,9 +1059,11 @@ class NormalOperator : public Operator<S>,
       const auto &op_that = that.as<NormalOperator<S>>();
       if (vacuum() ==
           op_that.vacuum()) {  // can only check commutativity for same vacua
+        // the two products differ by the contractions of either order
         for (auto &&op_l : *this) {
           for (auto &&op_r : op_that) {
-            if (sequant::can_contract(op_l, op_r, vacuum_, ibr)) {
+            if (sequant::can_contract(op_l, op_r, vacuum_, ibr) ||
+                sequant::can_contract(op_r, op_l, vacuum_, ibr)) {
               return false;
             }
           }

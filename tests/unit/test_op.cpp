@@ -12,7 +12,11 @@
 #include <type_traits>
 #include <utility>
 
+#include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/op.hpp>
+
+#include <range/v3/range/conversion.hpp>
+#include <range/v3/view/filter.hpp>
 
 TEST_CASE("op", "[elements]") {
   using namespace sequant;
@@ -717,5 +721,37 @@ TEST_CASE("op", "[elements]") {
     REQUIRE(!ip.commutes_with(ip));
     REQUIRE(adjoint(FNOperator(nop1)).commutes_with(ip));
     REQUIRE(ip.commutes_with(adjoint(FNOperator(nop1))));
+
+    // two operators commute or not whichever is on the left
+    {
+      // quasiparticle creators only, and their adjoints
+      const auto excitation = FNOperator(cre({L"a_1"}), ann({L"i_1"}));
+      const auto deexcitation = FNOperator(cre({L"i_2"}), ann({L"a_2"}));
+      REQUIRE(!deexcitation.commutes_with(excitation));
+      REQUIRE(!excitation.commutes_with(deexcitation));
+
+      const auto number = ex<FNOperator>(cre({L"a_1"}), ann({L"a_2"}));
+      const auto creators = ex<FNOperator>(cre({L"a_3", L"a_4"}), ann());
+      REQUIRE(!number->commutes_with(*creators));
+      REQUIRE(!creators->commutes_with(*number));
+      // so canonicalization keeps their order; the Sum makes the Product
+      // sort its factors rather than canonicalize a tensor network
+      auto sum = ex<Tensor>(L"x", bra{L"a_5"}, ket{L"a_6"}) +
+                 ex<Tensor>(L"y", bra{L"a_5"}, ket{L"a_6"});
+      for (const bool number_first : {true, false}) {
+        const auto &left = number_first ? number : creators;
+        const auto &right = number_first ? creators : number;
+        ExprPtr product = left->clone() * right->clone() * sum->clone();
+        canonicalize(product);
+        auto nops = product->as<Product>().factors() |
+                    ranges::views::filter([](const ExprPtr &factor) {
+                      return factor->is<FNOperator>();
+                    }) |
+                    ranges::to_vector;
+        REQUIRE(nops.size() == 2);
+        REQUIRE(*nops[0] == *left);
+        REQUIRE(*nops[1] == *right);
+      }
+    }
   }
 }
