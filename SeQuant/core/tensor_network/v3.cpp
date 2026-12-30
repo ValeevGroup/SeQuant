@@ -535,8 +535,12 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
   }
 
   container::map<Index, Index> idxrepl;
+  // Index::transform replaces an index that is not in the map by the image
+  // of what the replacement of its protoindices makes of it, so an index with
+  // protoindices is in the map even if it keeps its label
   auto idxrepl_emplace = [&idxrepl](auto &&from, auto &&to) {
-    if (from != to) idxrepl.emplace(std::move(from), std::move(to));
+    if (from != to || from.has_proto_indices())
+      idxrepl.emplace(std::move(from), std::move(to));
   };
 
   // Sort edges so that their order corresponds to the order of indices in the
@@ -824,7 +828,10 @@ ExprPtr TensorNetworkV3::canonicalize(
       const Index &index = edge.idx();
       if (is_named_index(index)) continue;
       Index replacement = idxfac.make(index);
-      if (index != replacement) idxrepl.emplace(index, std::move(replacement));
+      // an index with protoindices is in the map even if it keeps its label
+      // (see canonicalize_graph)
+      if (index != replacement || index.has_proto_indices())
+        idxrepl.emplace(index, std::move(replacement));
     }
 
     // Done computing canonical index replacement list

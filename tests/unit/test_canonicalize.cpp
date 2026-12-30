@@ -1075,6 +1075,38 @@ TEST_CASE("canonicalize_named_index_absent", "[algorithms]") {
   REQUIRE(canonicalized(with_absent) == expected);
 }
 
+// a dummy that keeps its label while its protoindex is relabeled must not be
+// taken for another dummy: here a_1<i_5> stays a_1 where i_5 becomes i_1,
+// and a_1<i_1> is relabeled itself
+TEST_CASE("canonicalize_dummy_keeps_label", "[algorithms]") {
+  using namespace sequant;
+  const auto x =
+      deserialize(L"f{a_1<i_5>;a_1<i_5>} g{a_1<i_1>;a_1<i_1>} t{i_5;i_1}");
+  const auto y =
+      deserialize(L"f{a_1<i_1>;a_1<i_1>} g{a_1<i_5>;a_1<i_5>} t{i_1;i_5}");
+  for (const auto method :
+       {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
+        CanonicalizationMethod::Lexicographic}) {
+    auto scope = scoped_canonicalize_options(
+        {.method = method, .named_indices = container::set<Index>{}});
+    auto cx = x->clone();
+    canonicalize(cx);
+    auto cy = y->clone();
+    canonicalize(cy);
+    CAPTURE(to_wstring(method), serialize(cx));
+    REQUIRE(cx == cy);
+    container::set<Index> slots;
+    for (const auto& factor : cx->as<Product>()) {
+      const auto& t = factor->as<Tensor>();
+      slots.insert(t.const_indices().begin(), t.const_indices().end());
+    }
+    const Index i1{L"i_1"}, i2{L"i_2"};
+    const auto uocc = Index{L"a_1"}.space();
+    REQUIRE(slots == container::set<Index>{i1, i2, Index(uocc, 1, {i1}),
+                                           Index(uocc, 2, {i2})});
+  }
+}
+
 // an index that occurs only as a protoindex is never relabeled, so no
 // anonymous index may be relabeled to it, whether or not it is named
 TEST_CASE("canonicalize_pure_protoindex_label", "[algorithms]") {
