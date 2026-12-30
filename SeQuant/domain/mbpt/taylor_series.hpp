@@ -26,6 +26,7 @@ namespace sequant::mbpt {
 /// of p, p being bra-ket Nonsymm as adjoint() labels no other tensor with ⁺.
 /// Nothing is expanded or truncated. A strength that already occurs in
 /// @p expr is accepted: it is the same quantity.
+/// @param expr the expression; it is not modified
 /// @param label a nonempty label that is not an adjoint label, nor that of
 /// a Kronecker delta or a symmetrizer
 /// @param strength an unconjugated Variable, or a tensor with one auxiliary
@@ -33,6 +34,7 @@ namespace sequant::mbpt {
 /// index is the caller's choice. It is labelled neither @p label nor like a
 /// coefficient. The strength is real: the series of an adjoint leaf is in the
 /// strength, not in its conjugate
+/// @param order the highest order of the series, at most 9
 /// @throw Exception for a null argument, another @p label or @p strength ,
 /// @p order above 9, an mbpt::Operator or a Variable labelled @p label in
 /// @p expr , a leaf of @p label under a TensorPower, or a tensor in @p expr
