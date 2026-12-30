@@ -734,6 +734,10 @@ ExprPtr TensorNetworkV3::canonicalize(
   if (options.named_indices) {
     named_indices_sptr = std::make_shared<NamedIndexSet>(
         options.named_indices->begin(), options.named_indices->end());
+    // a named index names its protoindices
+    for (const Index &named : *options.named_indices)
+      named_indices_sptr->insert(named.proto_indices().begin(),
+                                 named.proto_indices().end());
   }
   const auto &named_indices =
       !options.named_indices ? this->ext_indices() : *named_indices_sptr;

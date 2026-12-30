@@ -1107,6 +1107,29 @@ TEST_CASE("canonicalize_dummy_keeps_label", "[algorithms]") {
   }
 }
 
+// a named index names its protoindices: it depends on them, so they are not
+// summed over either
+TEST_CASE("canonicalize_named_index_names_protoindices", "[algorithms]") {
+  using namespace sequant;
+  const Index i1{L"i_1"}, i5{L"i_5"};
+  const Index a1(Index{L"a_1"}.space(), 1, {i5});
+  for (const auto method :
+       {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
+        CanonicalizationMethod::Lexicographic}) {
+    auto scope = scoped_canonicalize_options(
+        {.method = method, .named_indices = container::set<Index>{a1}});
+    auto e = deserialize(L"f{a_1<i_5>;i_5} g{i_7;i_7}");
+    canonicalize(e);
+    CAPTURE(to_wstring(method), serialize(e));
+    container::set<Index> slots;
+    for (const auto& factor : e->as<Product>()) {
+      const auto& t = factor->as<Tensor>();
+      slots.insert(t.const_indices().begin(), t.const_indices().end());
+    }
+    REQUIRE(slots == container::set<Index>{a1, i5, i1});
+  }
+}
+
 // an index that occurs only as a protoindex is never relabeled, so no
 // anonymous index may be relabeled to it, whether or not it is named
 TEST_CASE("canonicalize_pure_protoindex_label", "[algorithms]") {
