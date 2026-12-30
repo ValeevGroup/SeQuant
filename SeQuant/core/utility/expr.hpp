@@ -102,7 +102,8 @@ bool is_valid(const ResultExpr &expr, std::string *msg = nullptr);
 /// that Wick's theorem has not been applied to yet, is not accounted for
 /// @param external_indices the indices that @p expr does not sum over even
 /// where one occurs in more than one slot of the tensors of a product; any
-/// other index that does is taken to be summed over
+/// other index that does is taken to be summed over; must include the
+/// protoindices of its members (see enforce_protoindices_named())
 /// @return the bases of the indices of such sums; for an index without a
 /// basis instance (IndexBasis::has_basis_instance()) this is the unnamed
 /// basis of its space, and for one with protoindices the basis does not tell

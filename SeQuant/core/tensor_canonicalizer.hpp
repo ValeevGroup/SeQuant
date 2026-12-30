@@ -80,7 +80,9 @@ class DefaultTensorCanonicalizer : public TensorCanonicalizer {
   /// @tparam IndexContainer a Container of Index objects such that @c
   /// IndexContainer::value_type is convertible to Index (e.g. this can be
   /// std::vector or std::set , but not std::map)
-  /// @param external_indices container of external Index objects
+  /// @param external_indices container of external Index objects; must
+  /// include the protoindices of its members (see
+  /// enforce_protoindices_named())
   /// @warning @c external_indices is assumed to be immutable during the
   /// lifetime of this object
   template <typename IndexContainer>
@@ -88,6 +90,7 @@ class DefaultTensorCanonicalizer : public TensorCanonicalizer {
     ranges::for_each(external_indices, [this](const Index& idx) {
       this->external_indices_.emplace(idx);
     });
+    enforce_protoindices_named(external_indices_);
   }
   virtual ~DefaultTensorCanonicalizer() = default;
 

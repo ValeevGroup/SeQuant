@@ -735,12 +735,9 @@ ExprPtr TensorNetworkV3::canonicalize(
   using NamedIndexSet = tensor_network::NamedIndexSet;
   std::shared_ptr<NamedIndexSet> named_indices_sptr;
   if (options.named_indices) {
+    enforce_protoindices_named(*options.named_indices);
     named_indices_sptr = std::make_shared<NamedIndexSet>(
         options.named_indices->begin(), options.named_indices->end());
-    // a named index names its protoindices
-    for (const Index &named : *options.named_indices)
-      named_indices_sptr->insert(named.proto_indices().begin(),
-                                 named.proto_indices().end());
   }
   const auto &named_indices =
       !options.named_indices ? this->ext_indices() : *named_indices_sptr;
@@ -902,6 +899,8 @@ TensorNetworkV3::canonicalize_slots(
       const auto &[idxptr2, slottype2] = idxptr_slottype_2;
       return idxptr1->basis() < idxptr2->basis();
     };
+
+  if (named_indices_ptr) enforce_protoindices_named(*named_indices_ptr);
 
   TensorNetworkV3::SlotCanonicalizationMetadata metadata;
 
@@ -1135,6 +1134,8 @@ TensorNetworkV3::canonicalize_slots(
 TensorNetworkV3::Graph TensorNetworkV3::create_graph(
     const CreateGraphOptions &options) const {
   if (!have_edges_) const_cast<TensorNetworkV3 *>(this)->init_edges();
+
+  if (options.named_indices) enforce_protoindices_named(*options.named_indices);
 
   // initialize named_indices by default to all external indices
   const NamedIndexSet &named_indices = options.named_indices == nullptr

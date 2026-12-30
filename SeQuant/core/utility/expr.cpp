@@ -1192,6 +1192,7 @@ OpenSlots collect_bases_orthonormal_for_covariance(
 
 container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
     const ExprPtr &expr, const container::set<Index> &external_indices) {
+  enforce_protoindices_named(external_indices);
   container::set<IndexBasis> bases;
   collect_bases_orthonormal_for_covariance(expr, external_indices, bases);
   return bases;

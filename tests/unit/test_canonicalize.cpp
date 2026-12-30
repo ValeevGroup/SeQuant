@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "catch2_sequant.hpp"
+#include "csv_test_utils.hpp"
 
 #include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/context.hpp>
@@ -19,6 +20,8 @@
 #include <SeQuant/core/eval/eval_node_compare.hpp>
 #include <SeQuant/core/tensor_network.hpp>
 #include <SeQuant/core/tensor_network/v3.hpp>
+#include <SeQuant/core/utility/expr.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/tensor.hpp>
 #include <SeQuant/external/bliss/graph.hh>
 
@@ -1107,32 +1110,52 @@ TEST_CASE("canonicalize_dummy_keeps_label", "[algorithms]") {
   }
 }
 
-// a named index names its protoindices: it depends on them, so they are not
-// summed over either
-TEST_CASE("canonicalize_named_index_names_protoindices", "[algorithms]") {
+// a named index is not summed over; it depends on its protoindices, so a set
+// of named indices is valid only if it names them too
+TEST_CASE("named_indices_name_protoindices", "[algorithms]") {
   using namespace sequant;
-  const Index i1{L"i_1"}, i5{L"i_5"};
+  const Index i5{L"i_5"};
   const Index a1(Index{L"a_1"}.space(), 1, {i5});
-  for (const auto method :
-       {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
-        CanonicalizationMethod::Lexicographic}) {
-    auto scope = scoped_canonicalize_options(
-        {.method = method, .named_indices = container::set<Index>{a1}});
+  const container::set<Index> valid{a1, i5}, invalid{a1};
+  REQUIRE_NOTHROW(enforce_protoindices_named(valid));
+  REQUIRE_NOTHROW(enforce_protoindices_named(container::set<Index>{i5}));
+  {
+    auto scope = scoped_canonicalize_options({.named_indices = valid});
     auto e = deserialize(L"f{a_1<i_5>;i_5} g{i_7;i_7}");
     canonicalize(e);
-    CAPTURE(to_wstring(method), serialize(e));
-    container::set<Index> slots;
-    for (const auto& factor : e->as<Product>()) {
-      const auto& t = factor->as<Tensor>();
-      slots.insert(t.const_indices().begin(), t.const_indices().end());
-    }
-    REQUIRE(slots == container::set<Index>{a1, i5, i1});
+    REQUIRE(e == deserialize(L"f{a_1<i_5>;i_5} g{i_1;i_1}"));
+  }
+  // the indices of a result are external together with their protoindices
+  REQUIRE_NOTHROW(extract_bases_orthonormal_for_covariance(deserialize<
+                                                           ResultExpr>(
+      L"R{a_1<i_1>;a_2<i_1>} = f{a_1<i_1>;a_3<i_1>} t{a_3<i_1>;a_2<i_1>}")));
+  if (assert_behavior() != AssertBehavior::Abort) {
+    using sequant::tests::csv::message_contains;
+    REQUIRE_THROWS_MATCHES(
+        enforce_protoindices_named(invalid), Exception,
+        message_contains("a_1<i_5>") && message_contains("which is not named"));
+    // the takers of a set of named (external) indices reject such a set
+    const CanonicalizeOptions opts{.named_indices = invalid};
+    REQUIRE_THROWS_AS(scoped_canonicalize_options(opts), Exception);
+    REQUIRE_THROWS_AS(Context({.canonicalization_options = opts}), Exception);
+    const auto e = deserialize(L"f{a_1<i_5>;i_5} g{i_7;i_7}");
+    REQUIRE_THROWS_AS(e->clone()->canonicalize(opts), Exception);
+    const TensorNetworkV3::NamedIndexSet invalid_named(invalid.begin(),
+                                                       invalid.end());
+    REQUIRE_THROWS_AS(
+        TensorNetworkV3(*e).canonicalize_slots({}, &invalid_named), Exception);
+    REQUIRE_THROWS_AS(
+        TensorNetworkV3(*e).create_graph({.named_indices = &invalid_named}),
+        Exception);
+    REQUIRE_THROWS_AS(DefaultTensorCanonicalizer(invalid), Exception);
+    REQUIRE_THROWS_AS(extract_bases_orthonormal_for_covariance(e, invalid),
+                      Exception);
   }
 }
 
-// an index that occurs only as a protoindex is a dummy unless it is named or
-// is a protoindex of a named index; a dummy one is relabeled like any other
-// dummy, and no dummy takes the label of one that is not
+// an index that occurs only as a protoindex is a dummy unless it is named; a
+// dummy one is relabeled like any other dummy, and no dummy takes the label
+// of a named one
 TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
   using namespace sequant;
   const auto methods = {CanonicalizationMethod::Topological,
@@ -1169,9 +1192,8 @@ TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
         deserialize(L"f{a_1<i_1>;a_5<i_9>} t{a_5<i_9>;i_4} g{i_4;a_2<i_1>}");
     const Index a1(uocc, 1, {i1}), a2(uocc, 2, {i1});
     for (const auto method : methods) {
-      // i_2 is a dummy whether or not i_1 is named
-      for (const auto& named :
-           {container::set<Index>{a1, a2}, container::set<Index>{a1, a2, i1}}) {
+      {
+        const container::set<Index> named{a1, a2, i1};
         const auto cx = canonicalized(x, method, named);
         CAPTURE(to_wstring(method), serialize(cx));
         REQUIRE(cx == canonicalized(y, method, named));
@@ -1245,7 +1267,7 @@ TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
       // also of one that is not an index of the network
       const auto absent =
           canonicalized(deserialize(L"f{a_3<i_9>;a_3<i_9>} g{i_7;i_7}"), method,
-                        {Index(uocc, 1, {i1})});
+                        {Index(uocc, 1, {i1}), i1});
       CAPTURE(to_wstring(method), serialize(absent));
       REQUIRE(slot_indices(absent) ==
               container::set<Index>{Index(uocc, 1, {i3}), i2});
@@ -1253,8 +1275,8 @@ TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
   }
 
   SECTION("basis instances") {
-    // a dummy does not take the label of a protoindex of a named index, also
-    // if the two differ by basis instance
+    // a dummy does not take the label of a named protoindex, also if the two
+    // differ by basis instance
     for (const auto& [proto, dummy] :
          {std::pair{i1.replace_basis_instance(1), i7},
           std::pair{i1, i7.replace_basis_instance(1)}}) {
@@ -1262,7 +1284,7 @@ TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
       const ExprPtr x = ex<Tensor>(L"f", bra{a1}, ket{dummy}) *
                         ex<Tensor>(L"g", bra{dummy}, ket{a2});
       for (const auto method : methods) {
-        const auto cx = canonicalized(x, method, {a1, a2});
+        const auto cx = canonicalized(x, method, {a1, a2, proto});
         CAPTURE(to_wstring(method), serialize(cx));
         const auto slots = slot_indices(cx);
         REQUIRE(slots.size() == 3);
