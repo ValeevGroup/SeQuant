@@ -548,21 +548,26 @@ OptimizeResult optimize_result(ExprPtr const& expr, OptimizeOptions opts) {
   return res;
 }
 
-ResultExpr& optimize(ResultExpr& expr, OptimizeOptions opts) {
-  // The result indices are the named indices of every term: canonicalization
-  // must not relabel them and the contraction search must keep them open, even
-  // where one occurs on several factors (grid or Laplace indices shared by the
-  // factors of a THC-like product) and so looks summed by multiplicity. Their
-  // protoindices are named with them, else a summed index could be relabeled
-  // to one that occurs in no slot.
+detail::ImplicitContextResetter<container::map<Statistics, Context>>
+set_scoped_result_indices(ResultExpr const& expr) {
+  // The protoindices of the result indices are named with them, else a summed
+  // index could be relabeled to one that occurs in no slot.
   container::set<Index> named;
   carried_atoms(named, expr.indices());
   // applied to the context of every statistics, so do not move from `named`
-  auto resetter = set_scoped_modified_default_context([&named](Context& ctx) {
+  return set_scoped_modified_default_context([&named](Context& ctx) {
     ctx.set(ctx.canonicalization_options()
                 .value_or(CanonicalizeOptions{})
                 .copy_and_set(std::optional{named}));
   });
+}
+
+ResultExpr& optimize(ResultExpr& expr, OptimizeOptions opts) {
+  // The result indices are the named indices of every term: canonicalization
+  // must not relabel them and the contraction search must keep them open, even
+  // where one occurs on several factors (grid or Laplace indices shared by the
+  // factors of a THC-like product) and so looks summed by multiplicity.
+  auto resetter = set_scoped_result_indices(expr);
   expr.expression() = optimize(expr.expression(), std::move(opts));
   return expr;
 }

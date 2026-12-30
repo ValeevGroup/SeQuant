@@ -31,14 +31,20 @@
 namespace sequant::opt::schedule {
 
 /// canonicalize(flatten(term->clone())); the object every other function here
-/// works on. \p term itself is not modified.
+/// works on. \p term itself is not modified. An index is external if it is
+/// among the named indices of the default context, else if it is deduced to
+/// be (see \ref sequant::optimize): to canonicalize a piece of a ResultExpr as
+/// sequant::optimize(ResultExpr&, OptimizeOptions) does, call this within the
+/// scope of sequant::set_scoped_result_indices.
 ExprPtr canonical_term(ExprPtr const& term);
 
 /// toUtf8(v1::to_string(canonical)) -- the identity of a term in the document.
 /// Canonicalization renames the dummy (contracted) indices only: the external
 /// indices keep the caller's labels and are part of the key, so a root must be
 /// spelled with the same external labels on every run that pins it. The key
-/// also depends on the active Context's canonicalization settings.
+/// also depends on the active Context's canonicalization settings, its named
+/// indices among them: a result index that occurs on several factors of a
+/// term is external only if it is named (see \ref canonical_term).
 std::string term_key(ExprPtr const& canonical);
 
 /// factors of a canonical Product in order (a lone Tensor or TensorPower is one
@@ -182,7 +188,9 @@ struct RecordedRoot {
 /// labeled \p label set as \p opts.recording, and returns the record (terms in
 /// the order of the optimized Sum's summands) with the optimized expression.
 /// A root that is not a Sum is recorded as a single term. The Sum must be
-/// simplified: no two summands may have the same canonical key.
+/// simplified: no two summands may have the same canonical key. If \p
+/// root_sum is the expression of a ResultExpr, or a part of it, call this
+/// within the scope of sequant::set_scoped_result_indices.
 /// \throws sequant::Exception listing the duplicate keys otherwise
 RecordedRoot record_root(std::string label, ExprPtr const& root_sum,
                          OptimizeOptions opts);
