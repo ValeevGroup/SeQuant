@@ -1407,12 +1407,15 @@ class ResultTensorTA final : public Result {
   /// with that mode renamed and its elements moved to the range of the other
   /// mode: a pending view if that mode is tiled as the contracted one is,
   /// else this tensor retiled (TA::retile). The delta need not be tiled as
-  /// this tensor is. Everything else is prod():
+  /// this tensor is. Everything else is prod(), for which the contracted
+  /// mode of the delta must be tiled as that mode of this tensor is:
   /// - a delta that is not a flat array, or that carries a factor;
   /// - a contraction over both modes of the delta, or over none;
   /// - a product that keeps the contracted mode, or sums over another one;
   /// - a delta whose contracted mode does not cover the elements that the
-  ///   mode of this tensor does.
+  ///   mode of this tensor does;
+  /// - a delta that is not ones where the element coordinates of its modes
+  ///   are equal and zeros elsewhere (detail::is_kronecker_delta()).
   [[nodiscard]] ResultPtr prod_with_kronecker(
       Result const& delta, std::array<std::any, 3> const& annot,
       DeNest DeNestFlag) const override {
@@ -1437,7 +1440,7 @@ class ResultTensorTA final : public Result {
                                                ranges::begin(t_labels));
 
     // the delta must be the array of ones on the diagonal, over the elements
-    // of the contracted mode: of the delta only its ranges are read
+    // of the contracted mode
     auto const& d = delta.as<this_type>();
     auto const delta_trange = d.logical_trange();
     if (d.scale() != numeric_type(1) ||
@@ -1445,10 +1448,13 @@ class ResultTensorTA final : public Result {
             logical_trange().dim(mode).elements_range())
       return prod(delta, annot, DeNestFlag);
     // a matrix that selects the elements of a subspace numbered apart from
-    // its space has these ranges too
-    SEQUANT_ASSERT(detail::is_kronecker_delta(d.applied_value()) &&
-                   "the value of a Kronecker delta is not ones where the "
-                   "element coordinates of its modes are equal");
+    // its space has these ranges too, so the values are read as well
+    if (!detail::is_kronecker_delta(d.applied_value())) {
+      detail::log_ta("the Kronecker delta ", a.rannot,
+                     " is not ones where the element coordinates of its "
+                     "modes are equal: contracted as any matrix\n");
+      return prod(delta, annot, DeNestFlag);
+    }
 
     detail::log_ta(a.lannot, " * ", a.rannot, " = ", a.this_annot, "\n");
 
