@@ -68,6 +68,16 @@ struct HoldPolicy {
   /// size. Independent of \c enabled, which is about the operands that do not
   /// depend on the amplitudes. Off (default): such a child is never held.
   bool amplitude_dependent = false;
+  /// Produce every nested Product factor of a term that does not depend on the
+  /// amplitudes at the root scope, whatever its size and wherever its consumer
+  /// is read: the term's loops never enclose it, and its consumer reads slices
+  /// of the whole value. Such a factor is optimized on its own, so the loops it
+  /// needs are its own. Unlike the operands the search holds, it is not weighed
+  /// against being rebuilt, and the size of the whole value is not counted
+  /// against the budget of the term that reads it. Independent of \c enabled.
+  /// Off (default): a nested product is produced inside the loops of its
+  /// consumer that slice it.
+  bool nested_products = false;
 };
 
 /// One batchability policy shared by the single-term optimizer and the runtime

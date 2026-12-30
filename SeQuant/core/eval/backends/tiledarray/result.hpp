@@ -319,18 +319,20 @@ template <typename ArrayT>
 /// all zero, so it holds no tiles; under a dense policy every tile is set,
 /// zero-filled for a regular array and holding empty inner tensors (so
 /// tot_inner_rank() == 0) for a tensor of tensors.
+/// \param pmap the array's process map; null: TiledArray's default map
 /// \note TiledArray keeps the SparseShape threshold at or above the smallest
 /// normal value, so a tile of zero norm is always a zero tile.
 template <typename ArrayT>
-[[nodiscard]] ArrayT make_zero_array(TA::World& world,
-                                     TA::TiledRange const& trange) {
+[[nodiscard]] ArrayT make_zero_array(
+    TA::World& world, TA::TiledRange const& trange,
+    std::shared_ptr<TA::Pmap const> const& pmap = {}) {
   using shape_type = typename ArrayT::shape_type;
   if constexpr (!shape_type::is_dense()) {
     return ArrayT(world, trange,
-                  shape_type(typename shape_type::value_type(0), trange));
+                  shape_type(typename shape_type::value_type(0), trange), pmap);
   } else {
     using value_type = typename ArrayT::value_type;
-    ArrayT result(world, trange);
+    ArrayT result(world, trange, pmap);
     if constexpr (TA::detail::is_tensor_of_tensor_v<value_type>) {
       for (auto it = result.begin(); it != result.end(); ++it)
         if (result.is_local(it.index())) *it = value_type{it.make_range()};
@@ -5045,14 +5047,17 @@ class ResultOnDiskTA final : public Result {
   /// The zero value over \p trange , on disk: an array that holds no tiles,
   /// to be assembled by \c write_into_slice . Sparse policy only (a dense
   /// array cannot be without tiles): null otherwise.
-  [[nodiscard]] static ResultPtr zero(TA::World& world,
-                                      TA::TiledRange const& trange) {
+  /// \param pmap the array's process map, which says on whose disk a tile is
+  ///        kept; null: TiledArray's default map
+  [[nodiscard]] static ResultPtr zero(
+      TA::World& world, TA::TiledRange const& trange,
+      std::shared_ptr<TA::Pmap const> const& pmap = {}) {
     if constexpr (std::is_same_v<typename ArrayT::policy_type,
                                  TA::SparsePolicy>) {
       TA::Tensor<float> norms(trange.tiles_range(), 0.0f);
       TA::SparseShape<float> shape(norms, trange, /* do_not_scale = */ true);
-      return eval_result<ResultOnDiskTA>(disk_array_type(world, trange, shape),
-                                         std::string{});
+      return eval_result<ResultOnDiskTA>(
+          disk_array_type(world, trange, shape, pmap), std::string{});
     } else {
       return nullptr;
     }
