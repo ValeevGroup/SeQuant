@@ -2498,3 +2498,33 @@ TEST_CASE("wick_input_canonicalization", "[algorithms][wick][valgrind_skip]") {
     REQUIRE(result->is_zero());
   }
 }
+
+TEST_CASE("wick_lone_operator", "[algorithms][wick]") {
+  using namespace sequant;
+
+  auto ctx = get_default_context();
+  ctx.set(sequant::mbpt::make_sr_spaces());
+  ctx.set(Vacuum::Physical);
+  auto ctx_resetter = set_scoped_default_context(ctx);
+
+  // an expression that is one operator is contracted like a product of one
+  auto check = [](const ExprPtr& nop) {
+    auto in_product = [&nop] { return ex<Product>(ExprPtrList{nop->clone()}); };
+    if (nop->is<FNOperator>()) {
+      REQUIRE(FWickTheorem{nop->clone()}.compute()->is_zero());
+      REQUIRE(FWickTheorem{nop->clone()}.full_contractions(false).compute() ==
+              FWickTheorem{in_product()}.full_contractions(false).compute());
+    } else {
+      REQUIRE(BWickTheorem{nop->clone()}.compute()->is_zero());
+      REQUIRE(BWickTheorem{nop->clone()}.full_contractions(false).compute() ==
+              BWickTheorem{in_product()}.full_contractions(false).compute());
+    }
+  };
+  check(ex<FNOperator>(cre({L"p_1"}), ann({L"p_2"})));
+  check(ex<FNOperator>(cre(), ann({L"p_2"})));
+  check(ex<BNOperator>(cre({L"p_1"}), ann({L"p_2"})));
+  check(ex<BNOperator>(cre({L"p_1"}), ann()));
+
+  // one without operators is kept as it is
+  REQUIRE(FWickTheorem{ex<FNOperator>()}.compute() == ex<FNOperator>());
+}
