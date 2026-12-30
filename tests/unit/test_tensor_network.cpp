@@ -96,15 +96,15 @@ TEST_CASE("tensor_network_shared", "[elements]") {
                Eq, Plus},
               // last pair of ternary nets involved in MO->PNO integral
               // transform
-              {L"g{i3,i4;a3,a4} * C{a3;a3<i1,i4>} * C{a4;a4<i2>}",
-               L"g{i3,i4;a3,a4} * C{a3;a3<i1,i3>} * C{a4;a4<i2>}", NEq, Plus},
+              {L"g{i3,i4;a5,a6} * C{a5;a3<i1,i4>} * C{a6;a4<i2>}",
+               L"g{i3,i4;a5,a6} * C{a5;a3<i1,i3>} * C{a6;a4<i2>}", NEq, Plus},
               // representation of the above as single tensor
               {L"g{i3,i4;a3<i1,i4>,a4<i2>}", L"g{i3,i4;a3<i1,i3>,a4<i2>}", NEq,
                Plus},
               // 3-index MO->PNO integral transform, but extra aux index just
               // for fun
-              {L"g{a3;a4;x1,x2} * C{a3<i1,i4>;a3} * C{a4;a4<i1>}",
-               L"g{a3;a4;x2,x1} * C{a3<i1,i2>;a3} * C{a4;a4<i2>}", Eq, Plus},
+              {L"g{a5;a6;x1,x2} * C{a3<i1,i4>;a5} * C{a6;a4<i1>}",
+               L"g{a5;a6;x2,x1} * C{a3<i1,i2>;a5} * C{a6;a4<i2>}", Eq, Plus},
               // TNs discovered during CSV evaluation that did not deduce
               // external indices correctly
               {L"f{i2;a2<i1,i2>} * t{a2<i1,i2>,a3<i1,i2>;i2,i1}",

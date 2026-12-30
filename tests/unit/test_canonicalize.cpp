@@ -1078,15 +1078,27 @@ TEST_CASE("canonicalize_named_index_absent", "[algorithms]") {
   REQUIRE(canonicalized(with_absent) == expected);
 }
 
-// a dummy that keeps its label while its protoindex is relabeled must not be
-// taken for another dummy: here a_1<i_5> stays a_1 where i_5 becomes i_1,
-// and a_1<i_1> is relabeled itself
-TEST_CASE("canonicalize_dummy_keeps_label", "[algorithms]") {
+// a label names one index of a term: indices of one label that differ by
+// their protoindices would become one index where the protoindices are
+// replaced by one index
+TEST_CASE("one_index_per_label", "[algorithms]") {
   using namespace sequant;
+  const Index i1{L"i_1"}, i2{L"i_2"}, i5{L"i_5"};
+  const auto uocc = Index{L"a_1"}.space();
+  const Index a1(uocc, 1), a1_i1(uocc, 1, {i1}), a1_i5(uocc, 1, {i5}),
+      a2_i5(uocc, 2, {i5});
+
+  REQUIRE_NOTHROW(enforce_one_index_per_label(
+      container::svector<Index>{a1_i1, a1_i1, a2_i5, i1, i5}));
+  REQUIRE_NOTHROW(
+      enforce_one_index_per_label(container::svector<Index>{a1, a1, i1}));
+
+  // a dummy that keeps its label while its protoindex is relabeled is not
+  // taken for another dummy: a_2<i_5> stays a_2 where i_5 becomes i_2
   const auto x =
-      deserialize(L"f{a_1<i_5>;a_1<i_5>} g{a_1<i_1>;a_1<i_1>} t{i_5;i_1}");
+      deserialize(L"f{a_2<i_5>;a_2<i_5>} g{a_1<i_1>;a_1<i_1>} t{i_5;i_1}");
   const auto y =
-      deserialize(L"f{a_1<i_1>;a_1<i_1>} g{a_1<i_5>;a_1<i_5>} t{i_1;i_5}");
+      deserialize(L"f{a_1<i_1>;a_1<i_1>} g{a_2<i_5>;a_2<i_5>} t{i_1;i_5}");
   for (const auto method :
        {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
         CanonicalizationMethod::Lexicographic}) {
@@ -1103,10 +1115,36 @@ TEST_CASE("canonicalize_dummy_keeps_label", "[algorithms]") {
       const auto& t = factor->as<Tensor>();
       slots.insert(t.const_indices().begin(), t.const_indices().end());
     }
-    const Index i1{L"i_1"}, i2{L"i_2"};
-    const auto uocc = Index{L"a_1"}.space();
     REQUIRE(slots == container::set<Index>{i1, i2, Index(uocc, 1, {i1}),
                                            Index(uocc, 2, {i2})});
+  }
+
+  // SEQUANT_ENFORCE aborts if asserts do
+  if (assert_behavior() == AssertBehavior::Abort) return;
+  using sequant::tests::csv::message_contains;
+  REQUIRE_THROWS_MATCHES(
+      enforce_one_index_per_label(container::svector<Index>{a1_i1, i1, a1_i5}),
+      Exception,
+      message_contains("a_1<i_1>") && message_contains("a_1<i_5>") &&
+          message_contains("have one label and different protoindices"));
+  // also an index without protoindices and one with
+  REQUIRE_THROWS_AS(
+      enforce_one_index_per_label(container::svector<Index>{a1, a1_i1}),
+      Exception);
+  // the indices of a tensor network are checked
+  for (const auto method :
+       {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
+        CanonicalizationMethod::Lexicographic}) {
+    auto scope = scoped_canonicalize_options(
+        {.method = method, .named_indices = container::set<Index>{}});
+    auto e =
+        deserialize(L"f{a_1<i_5>;a_1<i_5>} g{a_1<i_1>;a_1<i_1>} t{i_5;i_1}");
+    REQUIRE_THROWS_MATCHES(
+        canonicalize(e), Exception,
+        message_contains("a_1<i_1>") && message_contains("a_1<i_5>") &&
+            message_contains("have one label and different protoindices"));
+    e = deserialize(L"C{a_1;a_1<i_1>} t{a_1<i_1>;i_1}");
+    REQUIRE_THROWS_AS(canonicalize(e), Exception);
   }
 }
 
@@ -1197,8 +1235,9 @@ TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
         const auto cx = canonicalized(x, method, named);
         CAPTURE(to_wstring(method), serialize(cx));
         REQUIRE(cx == canonicalized(y, method, named));
+        // the summed index does not take the label of a named one
         REQUIRE(slot_indices(cx) ==
-                container::set<Index>{a1, a2, i2, Index(uocc, 1, {i3})});
+                container::set<Index>{a1, a2, i2, Index(uocc, 3, {i3})});
       }
       // a named i_2 is not
       const container::set<Index> named{a1, a2, i1, i2};
@@ -1206,7 +1245,7 @@ TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
       CAPTURE(to_wstring(method), serialize(cx));
       REQUIRE(cx != canonicalized(y, method, named));
       REQUIRE(slot_indices(cx) ==
-              container::set<Index>{a1, a2, i3, Index(uocc, 1, {i2})});
+              container::set<Index>{a1, a2, i3, Index(uocc, 3, {i2})});
     }
   }
 
@@ -1247,10 +1286,9 @@ TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
     }
   }
 
-  SECTION("same label, different protoindices") {
-    // as in canonicalize_dummy_keeps_label, with pure protoindices
-    const auto x = deserialize(L"f{a_1<i_5>;a_1<i_5>} g{a_1<i_1>;a_1<i_1>}");
-    const auto y = deserialize(L"f{a_1<i_1>;a_1<i_1>} g{a_1<i_5>;a_1<i_5>}");
+  SECTION("several summed protoindices") {
+    const auto x = deserialize(L"f{a_2<i_5>;a_2<i_5>} g{a_1<i_1>;a_1<i_1>}");
+    const auto y = deserialize(L"f{a_1<i_1>;a_1<i_1>} g{a_2<i_5>;a_2<i_5>}");
     const auto z = deserialize(L"f{a_3<i_2>;a_3<i_2>} g{a_4<i_3>;a_4<i_3>}");
     for (const auto method : methods) {
       const auto cx = canonicalized(x, method, {});
@@ -1270,7 +1308,7 @@ TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
                         {Index(uocc, 1, {i1}), i1});
       CAPTURE(to_wstring(method), serialize(absent));
       REQUIRE(slot_indices(absent) ==
-              container::set<Index>{Index(uocc, 1, {i3}), i2});
+              container::set<Index>{Index(uocc, 2, {i3}), i2});
     }
   }
 

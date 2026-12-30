@@ -569,10 +569,10 @@ TEST_CASE("eval_expr", "[EvalExpr]") {
   }
 
   SECTION("Debug") {
-    auto t1 = EvalExpr{deserialize(L"O{a_1<i_1,i_2>;a_1<i_3,i_2>}",
+    auto t1 = EvalExpr{deserialize(L"O{a_1<i_1,i_2>;a_3<i_3,i_2>}",
                                    {.def_perm_symm = Symmetry::Nonsymm})
                            ->as<Tensor>()};
-    auto t2 = EvalExpr{deserialize(L"O{a_2<i_1,i_2>;a_2<i_3,i_2>}",
+    auto t2 = EvalExpr{deserialize(L"O{a_2<i_1,i_2>;a_4<i_3,i_2>}",
                                    {.def_perm_symm = Symmetry::Nonsymm})
                            ->as<Tensor>()};
 

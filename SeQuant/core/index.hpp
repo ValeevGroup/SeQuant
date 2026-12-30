@@ -1088,6 +1088,41 @@ void enforce_protoindices_named(const Indices &named_indices) {
                           " has the protoindex " + toUtf8(proto.full_label()) +
                           ", which is not named");
 }
+
+/// Checks the indices of a term: a label names one index, i.e. indices that
+/// have one label must have the same protoindices (and so `a_1` and
+/// `a_1<i_1>` do not occur together either). Indices are replaced by renaming
+/// their protoindices too (see Index::transform), so `a_1<i_1>` and `a_1<i_2>`
+/// would become one index where `i_2` is replaced by `i_1`.
+/// @param indices a range of Index objects
+/// @throw Exception (see SEQUANT_ENFORCE) if two indices of @p indices have
+/// the same label and different protoindices
+template <typename Indices>
+void enforce_one_index_per_label(const Indices &indices) {
+  bool have_proto_indices = false;
+  for (const Index &idx : indices)
+    if ((have_proto_indices = idx.has_proto_indices())) break;
+  if (!have_proto_indices) return;
+  container::svector<const Index *> sorted;
+  for (const Index &idx : indices) sorted.push_back(&idx);
+  // the label is made of the key of the basis and the ordinal, see
+  // Index::label()
+  std::ranges::sort(sorted, [](const Index *first, const Index *second) {
+    if (first->ordinal() != second->ordinal())
+      return first->ordinal() < second->ordinal();
+    return first->basis().base_key() < second->basis().base_key();
+  });
+  for (std::size_t i = 1; i < sorted.size(); ++i) {
+    const Index &first = *sorted[i - 1];
+    const Index &second = *sorted[i];
+    SEQUANT_ENFORCE(first.ordinal() != second.ordinal() ||
+                        first.basis().base_key() != second.basis().base_key() ||
+                        first.proto_indices() == second.proto_indices(),
+                    "indices " + toUtf8(first.full_label()) + " and " +
+                        toUtf8(second.full_label()) +
+                        " have one label and different protoindices");
+  }
+}
 using IndexVec = Index::index_vector;
 
 inline const IndexSpace::Attr Index::default_space_attr{

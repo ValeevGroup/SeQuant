@@ -3825,8 +3825,8 @@ TEST_CASE("canon_indices preserves distinct composite proto pairs",
 
   Index const i1{L"i_1"}, i2{L"i_2"}, i3{L"i_3"};
   auto const a_space = Index{L"a_1"}.space();
-  Index const a1{a_space, container::vector<Index>{i1, i2}};  // pair (i_1,i_2)
-  Index const a2{a_space, container::vector<Index>{i2, i3}};  // pair (i_2,i_3)
+  Index const a1{a_space, 1, {i1, i2}};  // pair (i_1,i_2)
+  Index const a2{a_space, 2, {i2, i3}};  // pair (i_2,i_3)
   Tensor const t(L"I", bra{a1}, ket{a2}, Symmetry::Nonsymm);
   REQUIRE(a1.has_proto_indices());
   REQUIRE(a2.has_proto_indices());
