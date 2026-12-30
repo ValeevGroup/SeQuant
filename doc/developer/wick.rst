@@ -9,8 +9,8 @@ Configuration
 ----------------
 
 :class:`sequant::WickTheorem` is built from a :class:`sequant::NormalOperatorSequence` or a general :class:`sequant::Expr`; either way
-an index that appears once in the input is external and a repeated one is a dummy, unless the ``Context`` names the external indices
-(see :ref:`context-canonicalization-options`). It is then tuned via a handful of fluent setters before calling ``compute()``:
+an index that appears in at most one slot of the input (once, or only as a protoindex) is external, as are its protoindices, and any
+other index is a dummy, unless the ``Context`` names the external indices (see :ref:`context-canonicalization-options`). It is then tuned via a handful of fluent setters before calling ``compute()``:
 
 - ``full_contractions(bool)`` (default ``true``): full contractions only, versus all contractions including partial ones.
 - ``use_topology(bool)`` (default ``true``): when the input is an ``Expr``, treats the ``Op``\ s within a bra or ket of a
@@ -199,13 +199,16 @@ Reducing the result
 
 Raw contraction output can contain chains of Kronecker deltas and overlaps introduced by the space-projection cases above.
 ``WickTheorem::reduce()`` turns these into an index-replacement map and substitutes it through the expression, collapsing delta chains
-and eliminating deltas wherever the internal/external status of the indices they bind allows it. Before the deltas of a pass are
+and eliminating deltas wherever the internal/external status of the indices they bind allows it. The substitution renames the
+protoindices of the other indices too, so every pass first checks that a label names one index
+(:func:`sequant::enforce_one_index_per_label`). Before the deltas of a pass are
 applied, a slot without a variance whose index is summed with a slot of a Kronecker delta or an overlap that has one is given the
 opposite variance, the only one for which the sum does not depend on the basis; this is how a slot of an operator over a whole space
 gets its variance once a contraction ties it to a basis. A Kronecker delta without variances that is summed so takes one slot of each
 variance and passes the variance on; the slots of overlaps and of the (anti)symmetrizers are left as they are. An overlap is applied
 only if one of its indices is *covariant*, a dummy that appears exactly twice and neither has nor is a protoindex, since such an
-index can be rotated into the basis of the other; between two noncovariant indices it stands (this sense of the word, which
+index can be rotated into the basis of the other; between two noncovariant indices, or a noncovariant and an external one, it
+stands (the latter is zero if their spaces are disjoint; this sense of the word, which
 ``WickTheorem::noncovariant_indices`` uses, is not that of the variance of a slot). The exception is an overlap that is itself a Kronecker delta
 (:func:`sequant::is_kronecker_equivalent`: both indices in one orthonormal basis, i.e. with the same protoindices, not in two
 different basis instances, neither in the own basis of a subspace in which the other, a named basis instance, has no registered

@@ -2449,7 +2449,22 @@ TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
     REQUIRE(n_retiles == 1);
   }
 
-  SECTION("a matrix that is not a delta is refused") {
+  SECTION("a replicated delta is counted once") {
+    auto delta = TA::diagonal_array<TArrayD, numeric_type>(
+        world, TA::TiledRange{tr_u, TA::TiledRange1{0, 5, 12}});
+    delta.make_replicated();
+    world.gop.fence();
+    REQUIRE(sequant::detail::is_kronecker_delta(delta));
+  }
+
+  SECTION("a delta of another form is contracted as any matrix") {
+    using tile_type = typename TArrayD::value_type;
+    auto const contracted = [&](ResultPtr const& t, ResultPtr const& delta) {
+      return t
+          ->prod_with_kronecker(*delta, annot3("u,i", "p,u", "p,i"),
+                                DeNest::False)
+          ->template get<TArrayD>();
+    };
     // u numbered from zero, and the matrix that selects its elements [2, 5)
     // of p: the ranges of a delta, not its values
     TA::TiledRange1 const tr_u0{0, 3}, tr_p{0, 5};
@@ -2464,11 +2479,113 @@ TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
     }
     world.gop.fence();
     auto const rT0 = eval_result<ResultD>(T0);
-    auto const rS = eval_result<ResultD>(selection);
-    if (assert_enabled() && assert_behavior() == AssertBehavior::Throw)
-      REQUIRE_THROWS_AS(rT0->prod_with_kronecker(
-                            *rS, annot3("u,i", "p,u", "p,i"), DeNest::False),
-                        Exception);
+    ResultPtr const rS = eval_result<ResultD>(selection);
+    REQUIRE(same(rT0, rS, "u,i", "p,u", "p,i"));
+    REQUIRE(n_retiles == 0);
+    // element k of u is element 2 + k of p
+    TArrayD moved0(world, TA::TiledRange{tr_p, TA::TiledRange1{0, 2}});
+    if (moved0.is_local(0)) {
+      tile_type const from = T0.find(0).get();
+      tile_type tile(moved0.trange().make_tile_range(0), numeric_type(0));
+      for (long k = 0; k != 3; ++k)
+        for (long i = 0; i != 2; ++i) tile(2 + k, i) = from(k, i);
+      moved0.set(0, tile);
+    }
+    world.gop.fence();
+    REQUIRE(equal_tarrays(contracted(rT0, rS), moved0, "p,i"));
+
+    // the orbitals of spin up, then those of spin down, in u (2 + 2) and in
+    // p (3 + 3): an orbital of spin down has another coordinate in each
+    TA::TiledRange1 const tr_us{0, 2, 4}, tr_ps{0, 3, 6};
+    TArrayD Ts(world, TA::TiledRange{tr_us, TA::TiledRange1{0, 2}});
+    Ts.fill_random();
+    TArrayD spins(world, TA::TiledRange{tr_ps, tr_us});
+    for (std::size_t s = 0; s != 2; ++s) {
+      auto const ord = 3 * s;  // the tile of either spin with itself
+      if (!spins.is_local(ord)) continue;
+      typename TArrayD::value_type tile(spins.trange().make_tile_range(ord),
+                                        numeric_type(0));
+      for (long k = 0; k != 2; ++k)
+        tile(3 * s + k, 2 * s + k) = numeric_type(1);
+      spins.set(ord, tile);
+    }
+    for (std::size_t ord : {1, 2})
+      if (spins.is_local(ord))
+        spins.set(ord,
+                  typename TArrayD::value_type(
+                      spins.trange().make_tile_range(ord), numeric_type(0)));
+    world.gop.fence();
+    ResultPtr const rSpins = eval_result<ResultD>(spins);
+    ResultPtr const rTs = eval_result<ResultD>(Ts);
+    REQUIRE(same(rTs, rSpins, "u,i", "p,u", "p,i"));
+    REQUIRE(n_retiles == 0);
+    // orbital k of spin s is element 2 s + k of u and element 3 s + k of p
+    TArrayD moved(world, TA::TiledRange{tr_ps, TA::TiledRange1{0, 2}});
+    for (std::size_t s = 0; s != 2; ++s) {
+      if (!moved.is_local(s)) continue;
+      tile_type const from = Ts.find(s).get();
+      tile_type tile(moved.trange().make_tile_range(s), numeric_type(0));
+      for (long k = 0; k != 2; ++k)
+        for (long i = 0; i != 2; ++i) tile(3 * s + k, i) = from(2 * s + k, i);
+      moved.set(s, tile);
+    }
+    world.gop.fence();
+    REQUIRE(equal_tarrays(contracted(rTs, rSpins), moved, "p,i"));
+  }
+
+  SECTION("a write to a delta is seen") {
+    TA::TiledRange const tr{tr_u, TA::TiledRange1{0, 5, 12}};
+    auto const diagonal = [&]() {
+      return eval_result<ResultD>(
+          TA::diagonal_array<TArrayD, numeric_type>(world, tr));
+    };
+    ResultPtr delta = diagonal();
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 1);
+    delta->add_inplace(*diagonal());
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 1);
+
+    delta = diagonal();
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 2);
+    TArrayD block(world, TA::TiledRange{tr_u, TA::TiledRange1{5, 12}});
+    block.fill(numeric_type(1));
+    world.gop.fence();
+    delta->write_into_slice(*eval_result<ResultD>(block), 1, 5, 12);
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 2);
+  }
+
+  SECTION("what is found of a delta is kept while its array exists") {
+    using sequant::detail::is_kronecker_delta;
+    using sequant::detail::is_kronecker_delta_once;
+    TA::TiledRange const tr{tr_u, tr_u};
+    {
+      auto delta = TA::diagonal_array<TArrayD, numeric_type>(world, tr);
+      world.gop.fence();
+      REQUIRE(is_kronecker_delta_once(delta));
+      // changed in place, which a supplier must not do: it tells an answer
+      // that was kept from one that is read again
+      for (auto const ord : *delta.pmap()) {
+        if (delta.is_zero(ord)) continue;
+        typename TArrayD::value_type tile = delta.find(ord).get();
+        tile.data()[0] = numeric_type(7);
+      }
+      REQUIRE(!is_kronecker_delta(delta));
+      REQUIRE(is_kronecker_delta_once(delta));
+      // by any handle to the array
+      auto const handle = delta;
+      REQUIRE(is_kronecker_delta_once(handle));
+    }
+    // not for an array that takes the place of one that is no more
+    for (auto n = 0; n != 4; ++n) {
+      world.gop.fence();
+      TArrayD other(world, tr);
+      other.fill(numeric_type(1));
+      world.gop.fence();
+      REQUIRE(!is_kronecker_delta_once(other));
+    }
   }
 }
 

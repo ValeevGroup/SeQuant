@@ -440,6 +440,10 @@ Context::Context(Options options)
     config->cardinal_labels = {reserved::antisymm_label(),
                                reserved::symm_label(),
                                reserved::transposition_label()};
+  if (options.canonicalization_options &&
+      options.canonicalization_options->named_indices)
+    enforce_protoindices_named(
+        *options.canonicalization_options->named_indices);
   config->options = std::move(options.canonicalization_options);
   canonicalization_config_ = std::move(config);
 }
@@ -622,6 +626,7 @@ Context& Context::set_first_dummy_index_ordinal(
 }
 
 Context& Context::set(CanonicalizeOptions copt) {
+  if (copt.named_indices) enforce_protoindices_named(*copt.named_indices);
   mutable_canonicalization_config().options = copt;
   invalidate_version();
   return *this;

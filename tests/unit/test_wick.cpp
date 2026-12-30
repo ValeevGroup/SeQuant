@@ -229,6 +229,22 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
       return set_scoped_default_context(context_sf);
     });
 
+    // a normal operator: no full contractions, itself otherwise
+    {
+      const auto nop = ex<FNOperator>(cre({L"i_1"}), ann({L"i_2"}), V);
+      for (const auto& input :
+           {nop, ex<Product>(ExprPtrList{nop}), nop + nop}) {
+        const auto full_contractions = FWickTheorem{input->clone()}.compute();
+        REQUIRE(full_contractions == ex<Constant>(0));
+      }
+      REQUIRE_THAT(
+          FWickTheorem{nop->clone()}.full_contractions(false).compute(),
+          EquivalentTo(L"a{i_2;i_1}"));
+      // the unit operator is left alone
+      const auto unit = ex<FNOperator>(cre(), ann(), V);
+      REQUIRE(FWickTheorem{unit->clone()}.compute() == unit);
+    }
+
     // number operator
     {
       {
@@ -1409,8 +1425,8 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
     REQUIRE(f_indices.begin()->second.nonproto() == 2);
     REQUIRE(ibr->is_pure_unoccupied(f_indices.begin()->first.space()));
 
-    // a dummy bound only as a protoindex: the occupation is 1 for each i_1
-    // that t's indices depend on, with no delta left
+    // an index that the external indices of t depend on is external: the
+    // occupation is 1 for each i_1, with no delta left
     auto proto_bound = ex<Tensor>(L"t", bra{Index(L"a_1", {L"i_1"})},
                                   ket{Index(L"a_2", {L"i_1"})}) *
                        ex<FNOperator>(cre({L"i_1"}), ann({})) *
@@ -1431,6 +1447,59 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
     for (const auto& term : *result)
       delta_counts.insert(self_deltas(term).size());
     REQUIRE(delta_counts == std::multiset<std::size_t>{4, 3, 3, 2});
+  }
+
+  // an external index is in its own basis, and a dummy that has protoindices
+  // cannot be rotated to it: their overlap stands
+  SECTION("an overlap of an external and a noncovariant index stands") {
+    const Index x(L"a_2", {L"i_1"});
+    auto result = FWickTheorem{ex<Tensor>(L"T", bra{x}, ket{}) *
+                               ex<FNOperator>(cre({}), ann({L"a_1"})) *
+                               ex<FNOperator>(cre({x}), ann({}))}
+                      .compute();
+    REQUIRE_THAT(result,
+                 EquivalentTo(L"T{a_2<i_1>;}:N-N-N s{a_1;a_2<i_1>}:N-C-S"));
+    result = FWickTheorem{ex<Tensor>(L"T", bra{}, ket{x}) *
+                          ex<FNOperator>(cre({}), ann({x})) *
+                          ex<FNOperator>(cre({L"a_1"}), ann({}))}
+                 .compute();
+    REQUIRE_THAT(result,
+                 EquivalentTo(L"T{;a_2<i_1>}:N-N-N s{a_2<i_1>;a_1}:N-C-S"));
+  }
+
+  // such an overlap is zero if the spaces are disjoint
+  SECTION(
+      "an overlap of an external and a noncovariant index is zero if "
+      "their spaces are disjoint") {
+    const Index x(L"a_2", {L"i_3"});
+    FWickTheorem wick{ex<Tensor>(L"T", bra{x}, ket{}) *
+                      ex<FNOperator>(cre({}), ann({L"i_1"})) *
+                      ex<FNOperator>(cre({x}), ann({}))};
+    auto term =
+        make_overlap(Index{L"i_1"}, x) * ex<Tensor>(L"T", bra{x}, ket{});
+    wick.reduce(term);
+    REQUIRE(term == ex<Constant>(0));
+
+    // also if the external index is the one that has protoindices
+    const Index i2{L"i_2"}, e(L"a_1", {L"i_1"}), y(L"a_3", {i2});
+    term = make_overlap(i2, e) * ex<Tensor>(L"U", bra{}, ket{i2}) *
+           ex<Tensor>(L"T", bra{y}, ket{}) * ex<Tensor>(L"V", bra{}, ket{y});
+    FWickTheorem{term->clone()}.reduce(term);
+    REQUIRE(term == ex<Constant>(0));
+  }
+
+  // the reduction renames protoindices, so it checks that a label names one
+  // index (see enforce_one_index_per_label())
+  SECTION("reduce rejects indices of one label and different protoindices") {
+    // SEQUANT_ENFORCE aborts if asserts do
+    if (assert_behavior() != AssertBehavior::Abort) {
+      const Index i1{L"i_1"}, i2{L"i_2"};
+      const Index y1(L"a_1", {i1}), y2(L"a_1", {i2});
+      auto term = make_kronecker(i1, i2) * ex<Tensor>(L"f", bra{y1}, ket{y2});
+      REQUIRE_THROWS_WITH(FWickTheorem{term->clone()}.reduce(term),
+                          Catch::Matchers::ContainsSubstring(
+                              "have one label and different protoindices"));
+    }
   }
 
   // a standing self-delta is an ordinary tensor to what follows Wick's theorem

@@ -1,6 +1,7 @@
 #ifndef SEQUANT_OPTIMIZE_OPTIMIZE_HPP
 #define SEQUANT_OPTIMIZE_OPTIMIZE_HPP
 
+#include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr_fwd.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/optimize/options.hpp>
@@ -36,6 +37,30 @@ ExprPtr optimize(ExprPtr const& expr, OptimizeOptions opts = {});
 ///
 /// \return The optimized expression, wrapped in \ref OptimizeResult.
 OptimizeResult optimize_result(ExprPtr const& expr, OptimizeOptions opts = {});
+
+/// Declares the result indices of \p expr and their protoindices as the named
+/// indices of the default contexts (see CanonicalizeOptions::named_indices),
+/// replacing any they have, until the returned object is destroyed.
+///
+/// optimize(ResultExpr&, OptimizeOptions) holds one for the duration of the
+/// call. Hold one around code that handles the expression of \p expr in
+/// pieces, e.g. optimizes its summands one at a time with
+/// optimize(ExprPtr const&, OptimizeOptions) or computes the keys of its terms
+/// with opt::schedule::canonical_term, so that every piece is canonicalized
+/// and optimized with the same named indices.
+///
+/// \warning Until the returned object is destroyed, every canonicalization and
+/// optimization on the calling thread, of any expression, has exactly these
+/// named indices: in an expression that is not a piece of \p expr every other
+/// index is taken to be summed over and is relabeled, its free indices
+/// included. Hold one per ResultExpr, around the handling of its pieces only.
+/// \warning Only the calling thread and the workers of the parallel
+/// primitives (sequant::for_each, etc.) it launches see the declaration; a
+/// piece handled on any other thread does not.
+/// \note the other notes of set_scoped_default_context() apply
+[[nodiscard]] detail::ImplicitContextResetter<
+    container::map<Statistics, Context>>
+set_scoped_result_indices(ResultExpr const& expr);
 
 /// Optimize the expression of \p expr for lower evaluation cost.
 ///

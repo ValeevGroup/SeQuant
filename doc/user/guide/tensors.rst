@@ -244,20 +244,28 @@ with a covariant slot removes, so ``δ`` can still take its place in a product w
 one, and the value of such a product does not depend on the choice of :math:`\mathbf{G}`; only the contravariant components that a
 result is left with do.
 
-In evaluation a leaf evaluator supplies ``δ`` as that array: element :math:`(i, j)` is one if :math:`i = j` in the element coordinates
-of its two indices and zero otherwise. The two indices may cover different ranges of elements, e.g. those of a space and of a subspace
-of it at its place in the space. The product of a tensor with a ``δ`` that sums over one index of the tensor then only renames that
-index and moves the elements of the tensor to the range of the other index of ``δ``; the TiledArray backend does this by retiling the
-tensor, without arithmetic. A sum over both indices of a ``δ`` is evaluated as any other product. An array of another form is not a
-``δ`` even where it stands for the same map: if every space numbers its elements from zero, the matrix that selects the elements of a
-subspace has its ones off that diagonal, and a product with it as a ``δ`` places the elements of the tensor wrongly. The values of a
-``δ`` are checked only where assertions are enabled.
+In evaluation a leaf evaluator supplies ``δ`` as an array: element :math:`(i, j)` is one if :math:`i` and :math:`j` are the same
+element of the two spaces and zero otherwise. Where the two indices number their elements alike (element coordinates; the indices
+may cover different ranges of them, e.g. those of a space and of a subspace of it at its place in the space), that array is ones
+where :math:`i = j`. The product of a tensor with such a ``δ`` that sums over one index of the tensor then only renames that index
+and moves the elements of the tensor to the range of the other index of ``δ``; the TiledArray backend does this by retiling the
+tensor, without arithmetic. A sum over both indices of a ``δ`` is evaluated as any other product. So is a product with a ``δ`` of
+any other form: if every space numbers its elements from zero, or holds the orbitals of one spin after those of the other, the
+matrix that selects the elements of a subspace has its ones off that diagonal. The backend reads the values of a ``δ`` to tell the
+two forms apart, in every build, so an array that has only the ranges of a ``δ`` does not stand for one. Since a ``δ`` may be an
+operand of an ordinary product, the index that the product sums over must be tiled in the ``δ`` as it is in the tensor.
+
+.. note::
+
+   Evaluation holds the arrays that a leaf evaluator supplies by reference, without copying them, and the values of a ``δ`` are
+   read once for each array, however many times it is supplied. Do not change the elements of an array in place once it has been
+   supplied; supply a new array instead.
 
 Element coordinates identify the elements of two spaces only if the spaces have elements in common. Where they have none
 (``sequant::disjoint()``: their types share no base space, or their quantum numbers differ and share none), e.g. the orbitals of
 either spin, which are numbered alike, ``δ`` is zero: the leaf evaluator supplies the array of zeros. A product with it is evaluated
 as any other product, with that array, so the index of ``δ`` that the product sums over must be tiled as that index of the tensor is.
-The values of this array are never checked, with assertions enabled or not. A term with such a ``δ`` vanishes, so there is no need
+The values of this array are not read to tell its form. A term with such a ``δ`` vanishes, so there is no need
 to evaluate it: :func:`sequant::drop_terms_with_disjoint_kronecker` removes these terms from an expression. It leaves alone a ``δ``
 that shares an index with an (anti)symmetrizer or a transposition operator, whose permutations can put an index of another space
 into the ``δ``, so apply it once these operators have been expanded.

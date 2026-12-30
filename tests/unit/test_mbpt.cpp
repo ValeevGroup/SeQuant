@@ -446,10 +446,165 @@ TEST_CASE("mbpt multireference regressions", "[mbpt]") {
                EquivalentTo(L"γ{u_1,u_3;u_2,u_4}:A-C-S"));
   }
 
+  SECTION("the vacuum average of a normal operator vanishes") {
+    CHECK(tensor::vac_av(deserialize(L"ã{u_1;u_2}")) == ex<Constant>(0));
+    CHECK(tensor::vac_av(deserialize(L"ã{p_1;p_2}")) == ex<Constant>(0));
+  }
+
+  SECTION("an RDM vanishes outside the active space") {
+    CHECK(tensor::ref_av(deserialize(L"ã{a_1;a_2}")) == ex<Constant>(0));
+    CHECK(tensor::ref_av(deserialize(L"ã{i_1;i_2}")) == ex<Constant>(0));
+    CHECK(tensor::ref_av(deserialize(L"ã{u_1;a_2}")) == ex<Constant>(0));
+    CHECK(tensor::ref_av(deserialize(L"f{a_1;a_2} * ã{a_2;a_1}")) ==
+          ex<Constant>(0));
+  }
+
+  SECTION("an operator that does not conserve the particle number") {
+    CHECK(tensor::ref_av(deserialize(L"ã{;u_2}")) == ex<Constant>(0));
+    CHECK(tensor::ref_av(deserialize(L"ã{u_1,u_2;u_3}")) == ex<Constant>(0));
+  }
+
+  SECTION("the active space need not be a particle or a hole space") {
+    auto ibr = std::make_shared<IndexBasisRegistry>();
+    const auto spin_any = IndexSpace::QuantumNumbers{Spin::any};
+    ibr->add(L"i", 0b001,
+             {.qns = spin_any, .vacuum_occupied = true, .hole = true})
+        .add(L"u", 0b010, {.qns = spin_any})
+        .add(L"a", 0b100, {.qns = spin_any, .particle = true})
+        .add_union(L"I", {L"i", L"u"}, {.reference_occupied = true})
+        .add_union(L"A", {L"u", L"a"})
+        .add_union(L"p", {L"I", L"A"}, {.complete = true});
+    add_fermi_spin(*ibr);
+    ibr->physical_particle_attribute_mask(bitset_t(spin_any));
+    auto ctx = get_default_context();
+    ctx.set(ibr);
+    auto ctx_resetter = set_scoped_default_context(ctx);
+    CHECK_THAT(tensor::ref_av(deserialize(L"ã{u_1;u_2}")),
+               EquivalentTo(L"γ{u_1;u_2}"));
+    CHECK_THAT(tensor::ref_av(deserialize(L"f{p_1;p_2} * ã{p_2;p_1}")),
+               EquivalentTo(L"f{u_1;u_2} * γ{u_2;u_1}"));
+    CHECK_THAT(tensor::ref_av(deserialize(L"ã{u_1,u_3;u_2,u_4}")),
+               EquivalentTo(L"γ{u_1,u_3;u_2,u_4}:A-C-S"));
+  }
+
   SECTION("bare abstract operators retain their reference average") {
     const auto expected = tensor::ref_av(tensor::H(1));
     REQUIRE(expected != ex<Constant>(0));
     CHECK_THAT(op::ref_av(op::H(1)), EquivalentTo(expected));
+  }
+}
+
+TEST_CASE("mbpt reference average relative to the physical vacuum", "[mbpt]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+
+  // spaces i, u and a; unless told otherwise the reference occupies
+  // I = i + u, and the registry declares no vacuum-occupied space
+  enum class VacuumOccupied { Undeclared, Subset, Reference };
+  struct RegistrySpec {
+    VacuumOccupied vacuum_occupied = VacuumOccupied::Undeclared;
+    bool reference_occupied = true;
+    bool particle_hole = true;
+  };
+  auto set_scoped_physical_context = [](RegistrySpec spec = {}) {
+    auto ibr = std::make_shared<IndexBasisRegistry>();
+    const auto spin_any = IndexSpace::QuantumNumbers{Spin::any};
+    ibr->add(
+           L"i", 0b001,
+           {.qns = spin_any,
+            .vacuum_occupied = spec.vacuum_occupied == VacuumOccupied::Subset})
+        .add(L"u", 0b010, {.qns = spin_any})
+        .add(L"a", 0b100, {.qns = spin_any})
+        .add_union(L"I", {L"i", L"u"},
+                   {.vacuum_occupied =
+                        spec.vacuum_occupied == VacuumOccupied::Reference,
+                    .reference_occupied = spec.reference_occupied,
+                    .hole = spec.particle_hole})
+        .add_union(L"A", {L"u", L"a"}, {.particle = spec.particle_hole})
+        .add_union(L"p", {L"I", L"A"}, {.complete = true});
+    add_fermi_spin(*ibr);
+    ibr->physical_particle_attribute_mask(bitset_t(spin_any));
+
+    auto ctx = get_default_context();
+    ctx.set(ibr);
+    ctx.set(Vacuum::Physical);
+    return set_scoped_default_context(ctx);
+  };
+  const auto zero = ex<Constant>(0);
+
+  SECTION("the vacuum occupies nothing, whatever the registry declares") {
+    for (const auto vacocc :
+         {VacuumOccupied::Undeclared, VacuumOccupied::Subset,
+          VacuumOccupied::Reference}) {
+      CAPTURE(vacocc);
+      auto ctx_resetter =
+          set_scoped_physical_context({.vacuum_occupied = vacocc});
+
+      CHECK_FALSE(mbpt::detail::reference_is_vacuum());
+      CHECK_FALSE(mbpt::detail::ref_av_full_contractions());
+      CHECK_THAT(op::tensor::ref_av(deserialize(L"a{I_1;I_2}")),
+                 EquivalentTo(L"γ{I_1;I_2}"));
+      CHECK_THAT(op::tensor::ref_av(deserialize(L"f{p_1;p_2} * a{p_2;p_1}")),
+                 EquivalentTo(L"f{I_1;I_2} * γ{I_2;I_1}"));
+      CHECK_THAT(op::tensor::ref_av(deserialize(L"a{I_1;I_2} * a{I_3;I_4}")),
+                 EquivalentTo(L"γ{I_1,I_3;I_2,I_4}:A-C-S + "
+                              L"s{I_1;I_4} * γ{I_3;I_2}"));
+      CHECK_THAT(op::tensor::vac_av(deserialize(L"a{I_1;I_2} * a{I_3;I_4}")),
+                 EquivalentTo(L"0"));
+    }
+  }
+
+  SECTION("the vacuum average of a normal operator vanishes") {
+    auto ctx_resetter = set_scoped_physical_context();
+    CHECK(op::tensor::vac_av(deserialize(L"a{I_1;I_2}")) == zero);
+    CHECK(op::tensor::vac_av(deserialize(L"a{p_1;p_2}")) == zero);
+    CHECK(op::tensor::vac_av(deserialize(L"a{p_1;p_2} + a{p_1,p_3;p_2,p_4}")) ==
+          zero);
+  }
+
+  SECTION("a registry without a reference-occupied space") {
+    // the reference is then the vacuum
+    auto ctx_resetter =
+        set_scoped_physical_context({.reference_occupied = false});
+    CHECK(mbpt::detail::reference_is_vacuum());
+    CHECK(mbpt::detail::ref_av_full_contractions());
+    CHECK(op::tensor::ref_av(deserialize(L"a{p_1;p_2}")) == zero);
+    const auto aa = deserialize(L"a{p_1;} * a{;p_2}");
+    ExprPtr ref, vac;
+    REQUIRE_NOTHROW(ref = op::tensor::ref_av(aa));
+    REQUIRE_NOTHROW(vac = op::tensor::vac_av(aa));
+    CHECK(ref != zero);
+    CHECK_THAT(ref, EquivalentTo(vac));
+  }
+
+  SECTION("a registry without particle and hole spaces") {
+    auto ctx_resetter = set_scoped_physical_context({.particle_hole = false});
+    CHECK_THAT(op::tensor::ref_av(deserialize(L"a{p_1;p_2}")),
+               EquivalentTo(L"γ{I_1;I_2} * δ{p_1;I_1} * δ{I_2;p_2}"));
+    CHECK_THAT(op::tensor::ref_av(deserialize(L"a{I_1,I_3;I_2,I_4}")),
+               EquivalentTo(L"γ{I_1,I_3;I_2,I_4}:A-C-S"));
+    CHECK_THAT(op::tensor::ref_av(deserialize(
+                   L"1/4 g{p_1,p_2;p_3,p_4}:A * a{p_3,p_4;p_1,p_2}")),
+               EquivalentTo(L"1/4 g{I_1,I_2;I_3,I_4}:A * "
+                            L"γ{I_3,I_4;I_1,I_2}:A-C-S"));
+  }
+
+  SECTION("an RDM with an index outside the reference-occupied space") {
+    auto ctx_resetter = set_scoped_physical_context();
+    CHECK(op::tensor::ref_av(deserialize(L"a{a_1;a_2}")) == zero);
+    CHECK(op::tensor::ref_av(deserialize(L"a{i_1;a_2}")) == zero);
+    CHECK(op::tensor::ref_av(deserialize(L"f{a_1;a_2} * a{a_2;a_1}")) == zero);
+    CHECK_THAT(op::tensor::ref_av(deserialize(
+                   L"f{a_1;a_2} * a{a_2;a_1} + f{i_1;i_2} * a{i_2;i_1}")),
+               EquivalentTo(L"f{i_1;i_2} * γ{i_2;i_1}"));
+  }
+
+  SECTION("an operator that does not conserve the particle number") {
+    auto ctx_resetter = set_scoped_physical_context();
+    CHECK(op::tensor::ref_av(deserialize(L"a{;p_2}")) == zero);
+    CHECK(op::tensor::ref_av(deserialize(L"a{p_1;}")) == zero);
+    CHECK(op::tensor::ref_av(deserialize(L"a{p_1,p_2;p_3}")) == zero);
+    CHECK(op::tensor::ref_av(deserialize(L"a{;p_3} * a{p_1;p_2}")) == zero);
   }
 }
 

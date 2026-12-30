@@ -100,7 +100,12 @@ expression are deduced as those that occur once in it; naming them explicitly ma
 which is what the theorem machinery relies on as well: the named indices of the context are the external indices of a
 :class:`sequant::WickTheorem`, the ones it does not sum over (an operator sequence given to it directly follows the same rule: an
 index that appears in it twice is summed over unless the context names it). When the context names indices it names *every*
-external index of the expressions canonicalized under it, since any other index is then a dummy. There are no per-call options;
+external index of the expressions canonicalized under it, since any other index is then a dummy. That includes the protoindices
+of the named indices: a named index depends on them, so they cannot be summed over, and a set that names an index without its
+protoindices is rejected (:func:`sequant::enforce_protoindices_named`). Any other index that occurs only as a protoindex is a dummy
+too, and is renamed like one. In a term a label names one index: indices of one label that differ by their protoindices
+(``a_1<i_1>`` and ``a_1<i_2>``, or ``a_1`` and ``a_1<i_1>``) are rejected (:func:`sequant::enforce_one_index_per_label`), and a
+renamed dummy never takes the label of a named index. There are no per-call options;
 to canonicalize under other options, scope a context that carries them (see :ref:`below <context-scoped>`).
 
 The MBPT ``Context``

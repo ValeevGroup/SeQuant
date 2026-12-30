@@ -1192,6 +1192,7 @@ OpenSlots collect_bases_orthonormal_for_covariance(
 
 container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
     const ExprPtr &expr, const container::set<Index> &external_indices) {
+  enforce_protoindices_named(external_indices);
   container::set<IndexBasis> bases;
   collect_bases_orthonormal_for_covariance(expr, external_indices, bases);
   return bases;
@@ -1199,9 +1200,14 @@ container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
 
 container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
     const ResultExpr &result) {
-  return extract_bases_orthonormal_for_covariance(
-      result.expression(),
-      result.indices() | ranges::to<container::set<Index>>());
+  auto external_indices =
+      result.indices() | ranges::to<container::set<Index>>();
+  // the result depends on the protoindices of its indices as well
+  for (const Index &idx : result.indices())
+    external_indices.insert(idx.proto_indices().begin(),
+                            idx.proto_indices().end());
+  return extract_bases_orthonormal_for_covariance(result.expression(),
+                                                  external_indices);
 }
 
 }  // namespace sequant

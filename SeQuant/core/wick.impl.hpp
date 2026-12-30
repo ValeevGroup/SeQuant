@@ -29,6 +29,7 @@
 #include <range/v3/algorithm/none_of.hpp>
 #include <range/v3/algorithm/sort.hpp>
 #include <range/v3/view/filter.hpp>
+#include <range/v3/view/map.hpp>
 #include <range/v3/view/transform.hpp>
 
 #include <cstdint>
@@ -466,7 +467,18 @@ compute_index_replacement_rules(
         return kronecker_equivalent ? unpaired_indices.contains(idx)
                                     : noncovariant_indices.contains(idx);
       };
-      do_skip = do_skip || (keeps_overlap(bra) && keeps_overlap(ket));
+      // nor is a noncovariant index rotated to the basis of an external one
+      auto is_external = [&](const Index &idx) {
+        return !kronecker_equivalent && external_indices.contains(idx);
+      };
+      const bool both_keep = keeps_overlap(bra) && keeps_overlap(ket);
+      const bool one_external = (keeps_overlap(bra) && is_external(ket)) ||
+                                (is_external(bra) && keeps_overlap(ket));
+      // which is zero if their spaces are disjoint
+      if (!do_skip && one_external &&
+          !ibr->intersection(resolved_space(bra), resolved_space(ket)))
+        return Outcome::Zero;
+      do_skip = do_skip || both_keep || one_external;
     }
     // - overlap between 2 different basis instances: not an identity, the
     //   overlap stands. A Kronecker delta between them is an error: basis
@@ -853,6 +865,8 @@ bool reduce_wick_impl(std::shared_ptr<Product> &expr,
 
     // extract current indices
     auto idx_counter = get_used_indices_with_counts(expr);
+    // a rule renames the protoindices of the other indices too
+    enforce_one_index_per_label(idx_counter | ranges::views::keys);
 
     auto all_indices =
         idx_counter |
@@ -1015,10 +1029,18 @@ container::set<Index> WickTheorem<S>::external_indices() const {
   const auto &copts = get_default_context().canonicalization_options();
   if (copts && copts->named_indices) return *copts->named_indices;
   SEQUANT_ASSERT(input_index_counts_);
-  return *input_index_counts_ | ranges::views::filter([](const auto &v) {
+  auto result = *input_index_counts_ | ranges::views::filter([](const auto &v) {
     return v.second.nonproto() <= 1;
   }) | ranges::views::transform([](const auto &v) { return v.first; }) |
-         ranges::to<container::set<Index>>;
+                ranges::to<container::set<Index>>;
+  // an external index depends on its protoindices, which are then external
+  // too, also where one occurs in more than one slot
+  container::set<Index> proto_indices;
+  for (const Index &idx : result)
+    proto_indices.insert(idx.proto_indices().begin(),
+                         idx.proto_indices().end());
+  result.insert(proto_indices.begin(), proto_indices.end());
+  return result;
 }
 
 template <Statistics S>
@@ -1573,6 +1595,10 @@ ExprPtr WickTheorem<S>::compute_contractions(
     if (Logger::instance().wick_harness)
       std::wcout << "WickTheorem<S>::compute: input (after expand) = "
                  << to_latex_align(expr_input_) << std::endl;
+    // a normal operator is a product of one factor
+    if (expr_input_->template is<NormalOperator<S>>() &&
+        !expr_input_->template as<NormalOperator<S>>().empty())
+      expr_input_ = ex<Product>(1, ExprPtrList{expr_input_});
     // if sum, canonicalize and apply to each summand ...
     if (expr_input_->is<Sum>()) {
       if (!skip_input_canonicalization) {

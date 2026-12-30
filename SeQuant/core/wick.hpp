@@ -703,7 +703,8 @@ class WickTheorem {
 
   /// @return the external indices: the named indices of the context's
   /// CanonicalizeOptions if it has them, else the indices of the input that
-  /// appear once in a nonproto slot or are pure protoindices
+  /// appear once in a nonproto slot or are pure protoindices, and the
+  /// protoindices of these
   /// @pre the context names indices or extract_indices() has been called
   container::set<Index> external_indices() const;
 

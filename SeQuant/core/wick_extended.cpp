@@ -750,8 +750,14 @@ ExprPtr extended_wick(ExprPtr input, const ExtendedWickOptions &opts,
     // an input op index; apply_dummy_deltas applies the δs over true dummies
     auto nopseq = std::make_shared<NormalOperatorSequence<S>>();
     ExprPtr prefactor = ex<Constant>(1);
+    // a fixed index depends on its protoindices, which are fixed too
     container::set<Index> fixed_indices;
-    for (const auto &[idx, ord] : provenance) fixed_indices.insert(idx);
+    auto fix = [&fixed_indices](const Index &idx) {
+      fixed_indices.insert(idx);
+      fixed_indices.insert(idx.proto_indices().begin(),
+                           idx.proto_indices().end());
+    };
+    for (const auto &[idx, ord] : provenance) fix(idx);
     if (term->is<NormalOperatorSequence<S>>()) {
       *nopseq = term->as<NormalOperatorSequence<S>>();
     } else if (term->is<Product>()) {
@@ -763,8 +769,7 @@ ExprPtr extended_wick(ExprPtr input, const ExtendedWickOptions &opts,
         }
         prefactor = prefactor * f;
         if (f->is<Tensor>())
-          for (const auto &idx : f->as<Tensor>().const_braket())
-            fixed_indices.insert(idx);
+          for (const auto &idx : f->as<Tensor>().const_braket()) fix(idx);
       }
     }
     if (nopseq->empty()) return term;
