@@ -1451,6 +1451,27 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
                  EquivalentTo(L"T{;a_2<i_1>}:N-N-N s{a_2<i_1>;a_1}:N-C-S"));
   }
 
+  // such an overlap is zero if the spaces are disjoint
+  SECTION(
+      "an overlap of an external and a noncovariant index is zero if "
+      "their spaces are disjoint") {
+    const Index x(L"a_2", {L"i_3"});
+    FWickTheorem wick{ex<Tensor>(L"T", bra{x}, ket{}) *
+                      ex<FNOperator>(cre({}), ann({L"i_1"})) *
+                      ex<FNOperator>(cre({x}), ann({}))};
+    auto term =
+        make_overlap(Index{L"i_1"}, x) * ex<Tensor>(L"T", bra{x}, ket{});
+    wick.reduce(term);
+    REQUIRE(term == ex<Constant>(0));
+
+    // also if the external index is the one that has protoindices
+    const Index i2{L"i_2"}, e(L"a_1", {L"i_1"}), y(L"a_3", {i2});
+    term = make_overlap(i2, e) * ex<Tensor>(L"U", bra{}, ket{i2}) *
+           ex<Tensor>(L"T", bra{y}, ket{}) * ex<Tensor>(L"V", bra{}, ket{y});
+    FWickTheorem{term->clone()}.reduce(term);
+    REQUIRE(term == ex<Constant>(0));
+  }
+
   // a standing self-delta is an ordinary tensor to what follows Wick's theorem
   SECTION("a standing self-delta survives the passes after Wick") {
     // n_v

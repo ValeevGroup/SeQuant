@@ -206,7 +206,7 @@ gets its variance once a contraction ties it to a basis. A Kronecker delta witho
 variance and passes the variance on; the slots of overlaps and of the (anti)symmetrizers are left as they are. An overlap is applied
 only if one of its indices is *covariant*, a dummy that appears exactly twice and neither has nor is a protoindex, since such an
 index can be rotated into the basis of the other; between two noncovariant indices, or a noncovariant and an external one, it
-stands (this sense of the word, which
+stands (the latter is zero if their spaces are disjoint; this sense of the word, which
 ``WickTheorem::noncovariant_indices`` uses, is not that of the variance of a slot). The exception is an overlap that is itself a Kronecker delta
 (:func:`sequant::is_kronecker_equivalent`: both indices in one orthonormal basis, i.e. with the same protoindices, not in two
 different basis instances, neither in the own basis of a subspace in which the other, a named basis instance, has no registered

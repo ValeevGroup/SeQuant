@@ -470,10 +470,14 @@ compute_index_replacement_rules(
       auto is_external = [&](const Index &idx) {
         return !kronecker_equivalent && external_indices.contains(idx);
       };
-      do_skip =
-          do_skip ||
-          (keeps_overlap(bra) && (keeps_overlap(ket) || is_external(ket))) ||
-          (is_external(bra) && keeps_overlap(ket));
+      const bool both_keep = keeps_overlap(bra) && keeps_overlap(ket);
+      const bool one_external = (keeps_overlap(bra) && is_external(ket)) ||
+                                (is_external(bra) && keeps_overlap(ket));
+      // which is zero if their spaces are disjoint
+      if (!do_skip && one_external &&
+          !ibr->intersection(resolved_space(bra), resolved_space(ket)))
+        return Outcome::Zero;
+      do_skip = do_skip || both_keep || one_external;
     }
     // - overlap between 2 different basis instances: not an identity, the
     //   overlap stands. A Kronecker delta between them is an error: basis
