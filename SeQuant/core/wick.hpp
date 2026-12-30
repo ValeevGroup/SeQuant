@@ -776,6 +776,12 @@ class WickTheorem {
       throw Exception(
           "WickTheorem<S>::init_input(): input vacuum "
           "must match the default context vacuum");
+    if constexpr (S == Statistics::BoseEinstein) {
+      if (!input_->empty() && input_->vacuum() != Vacuum::Physical)
+        throw Exception(
+            "WickTheorem<S>::init_input(): bosonic operators must be "
+            "normal-ordered relative to the physical vacuum");
+    }
 
     // need to be able to look up ordinals of ops in the input expression to
     // make index partitions usable

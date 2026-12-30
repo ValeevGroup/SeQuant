@@ -2897,6 +2897,21 @@ TEST_CASE("wick_arbitrary_statistics", "[algorithms][wick]") {
                       Exception);
   }
 
+  SECTION("bosons are relative to the physical vacuum only") {
+    // the bosonic context is the fermionic one
+    auto f_resetter = set_scoped_default_context(fctx);
+    // a pair that the engine would not try to contract, and one it would
+    for (const auto* space : {L"i", L"a"}) {
+      const Index idx1(std::wstring(space) + L"_1");
+      const Index idx2(std::wstring(space) + L"_2");
+      REQUIRE_THROWS_AS(BWickTheorem{b_ann(idx1) * b_cre(idx2)}.compute(),
+                        Exception);
+      REQUIRE_THROWS_AS(WickTheorem{b_ann(idx1) * b_cre(idx2)}.compute(),
+                        Exception);
+    }
+    REQUIRE_THROWS_AS(WickTheorem{b_ann(L"i_1")}.compute(), Exception);
+  }
+
   SECTION("under a MultiProduct fermionic vacuum") {
     auto mpctx = fctx;
     mpctx.set(Vacuum::MultiProduct);

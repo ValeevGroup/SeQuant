@@ -697,6 +697,16 @@ TEST_CASE("mbpt bosonic expectation values: contexts", "[mbpt]") {
     return ex<BNOperator>(cre{bcre(i)}, ann<std::vector<BOp>>{});
   };
 
+  SECTION("the bosonic vacuum must be the physical one") {
+    auto ctx = get_default_context();
+    ctx.set(mbpt::make_min_sr_spaces());
+    ctx.set(Vacuum::SingleProduct);
+    auto ctx_resetter = set_scoped_default_context(ctx);
+    CHECK_THROWS_AS(t::vac_av(b_ann(L"i_1") * b_cre(L"i_2")), Exception);
+    CHECK_THROWS_AS(t::vac_av(b_ann(L"a_1") * b_cre(L"a_2")), Exception);
+    CHECK_THROWS_AS(t::vac_av(b_ann(L"i_1")), Exception);
+  }
+
   SECTION("the bosonic reference is the bosonic vacuum") {
     // the fermionic reference differs from the fermionic vacuum
     auto fctx = get_default_context();
