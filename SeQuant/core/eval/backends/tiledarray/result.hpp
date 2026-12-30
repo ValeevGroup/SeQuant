@@ -604,7 +604,8 @@ template <typename ArrayT>
         if (i == j) ++count[1];
       }
   }
-  arr.world().gop.sum(count.data(), 2);
+  // every rank holds all tiles of a replicated array
+  if (!arr.pmap()->is_replicated()) arr.world().gop.sum(count.data(), 2);
   auto const& rows = arr.trange().dim(0).elements_range();
   auto const& cols = arr.trange().dim(1).elements_range();
   auto const lo = std::max(rows.first, cols.first);

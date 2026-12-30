@@ -2449,6 +2449,14 @@ TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
     REQUIRE(n_retiles == 1);
   }
 
+  SECTION("a replicated delta is counted once") {
+    auto delta = TA::diagonal_array<TArrayD, numeric_type>(
+        world, TA::TiledRange{tr_u, TA::TiledRange1{0, 5, 12}});
+    delta.make_replicated();
+    world.gop.fence();
+    REQUIRE(sequant::detail::is_kronecker_delta(delta));
+  }
+
   SECTION("a matrix that is not a delta is refused") {
     // u numbered from zero, and the matrix that selects its elements [2, 5)
     // of p: the ranges of a delta, not its values
