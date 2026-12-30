@@ -959,7 +959,7 @@ labels given in :code:`index_spaces`:
      - No
    * - :code:`factorize_start_groupings`
      - The :code:`groupings` of the factorization of :code:`factorize_start`, the number of ways in which dependent contractions are grouped.
-     - :code:`1`
+     - :code:`4`
      - No
    * - :code:`factor_moves`
      - With :code:`fuse_terms`, also factor what has been factored already, while searching.

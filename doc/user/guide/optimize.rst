@@ -177,7 +177,8 @@ The global search and :func:`sequant::opt::factorize` find different factorizati
 a second time starting from what ``factorize`` makes of them, and the cheapest of the two outputs and that of ``factorize`` itself is kept, as priced on the exported
 code (with another objective than FLOPs, without sharing, or with volatile leaves, the two searches as priced by them). Input that ``factorize`` does not support is optimized without
 it, and limits of the method such as a time limit apply to each of the two runs. ``factorize_start_groupings`` sets the ``groupings`` of that
-``factorize`` (see :doc:`fusion`), which can lower the cost considerably where many contractions are linearly dependent. It is off by default: on large expressions ``factorize`` takes far
+``factorize`` (see :doc:`fusion`), 4 by default: more than one can lower the cost considerably where many contractions are linearly dependent, and takes
+several times longer. ``factorize_start`` is off by default: on large expressions ``factorize`` takes far
 longer and far more memory than the search.
 
 ``CoordinateDescent`` (default)

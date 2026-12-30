@@ -451,7 +451,7 @@ struct GlobalOptimizationOptions {
   /// FactorizationOptions::groupings of the factorize() run of
   /// factorize_start. More can pay a lot for results with many dependent
   /// contractions, at a run time of factorize() that grows with it
-  std::size_t factorize_start_groupings = 1;
+  std::size_t factorize_start_groupings = 4;
   /// A source of further alternatives for the summands of every sum, which the
   /// method decides about as it does about fusion (see SumRewriter, and fuse,
   /// which is one built-in source). The result is expressed with the
