@@ -1595,6 +1595,10 @@ ExprPtr WickTheorem<S>::compute_contractions(
     if (Logger::instance().wick_harness)
       std::wcout << "WickTheorem<S>::compute: input (after expand) = "
                  << to_latex_align(expr_input_) << std::endl;
+    // a normal operator is a product of one factor
+    if (expr_input_->template is<NormalOperator<S>>() &&
+        !expr_input_->template as<NormalOperator<S>>().empty())
+      expr_input_ = ex<Product>(1, ExprPtrList{expr_input_});
     // if sum, canonicalize and apply to each summand ...
     if (expr_input_->is<Sum>()) {
       if (!skip_input_canonicalization) {

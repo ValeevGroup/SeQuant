@@ -1841,9 +1841,13 @@ class IndexBasisRegistry {
     return this->retrieve_space(vacuocc_type, qn);
   }
 
-  /// @return the space that is reference-occupied but vacuum-unoccupied: the
-  /// partially occupied space of a Vacuum::MultiProduct reference (null if
-  /// there is none)
+  /// @return the space that is reference-occupied but vacuum-unoccupied (null
+  /// if there is none): the states that the reference occupies beyond the
+  /// Wick vacuum, e.g. the partially occupied space of a multiconfigurational
+  /// reference relative to Vacuum::SingleProduct or Vacuum::MultiProduct
+  /// @throw Exception if the registry does not declare the reference-occupied,
+  ///        vacuum-occupied and complete spaces, or does not contain the
+  ///        vacuum-unoccupied space
   const IndexSpace& active_space(IndexSpace::QuantumNumbers qn) const {
     return this->intersection(this->reference_occupied_space(qn),
                               this->vacuum_unoccupied_space(qn));
