@@ -27,7 +27,9 @@ slot of the term, one that occurs only as a protoindex or as a protoindex of an 
 in the canonicalization options of the :doc:`Context <context>`. Passing a ``ResultExpr`` declares its result indices
 and their protoindices as named for the duration of the call, which matters when a result index occurs on several
 factors (a grid or Laplace index shared by the factors of a tensor-hypercontraction product, say) and would otherwise
-be deduced to be summed over; prefer it to passing the bare expression.
+be deduced to be summed over; prefer it to passing the bare expression. Code that handles the expression of a
+``ResultExpr`` in pieces (optimizes its summands one at a time, say) makes the same declaration for all of them with
+:func:`sequant::set_scoped_result_indices`.
 
 .. literalinclude:: /examples/user/optimize.cpp
    :language: cpp

@@ -687,6 +687,43 @@ TEST_CASE("optimize", "[optimize]") {
       }
     }
 
+    SECTION("set_scoped_result_indices covers piecewise handling") {
+      auto resetter = set_scoped_default_context(
+          get_default_context_snapshot().set(thc_extents()));
+      // as in the recording section: a3 is summed, a1 and a2 are not
+      auto const src =
+          L"E2{;;a1,a2,i1} = t{;;x1,i1} X{;;a2,x1} X{;;a1,x1} t{;;x2,i1} "
+          L"X{;;a2,x2} X{;;a1,x2} Y{;;a3,x1} Y{;;a3,x2}";
+      auto const E2 = deserialize<ResultExpr>(src, nonsymm);
+      auto whole = E2;
+      opt::schedule::RecordSession whole_recording("E2");
+      OptimizeOptions whole_opts;
+      whole_opts.recording = &whole_recording;
+      optimize(whole, whole_opts);
+      auto const whole_record = whole_recording.finish();
+      REQUIRE(whole_record.terms.size() == 1);
+      auto key = [&] {
+        return opt::schedule::term_key(
+            opt::schedule::canonical_term(E2.expression()));
+      };
+      // without the declaration a1/a2 are deduced to be summed and relabeled
+      REQUIRE(key() != whole_record.terms[0].key);
+      {
+        auto scope = set_scoped_result_indices(E2);
+        REQUIRE(key() == whole_record.terms[0].key);
+        opt::schedule::RecordSession recording("E2");
+        OptimizeOptions opts;
+        opts.recording = &recording;
+        auto const optimized = optimize(E2.expression(), opts);
+        REQUIRE(optimized == whole.expression());
+        auto const record = recording.finish();
+        REQUIRE(record.terms.size() == 1);
+        REQUIRE(record.terms[0].key == whole_record.terms[0].key);
+        REQUIRE(record.terms[0].factors == whole_record.terms[0].factors);
+      }
+      REQUIRE(key() != whole_record.terms[0].key);
+    }
+
     SECTION("plain expression keeps the context's named indices open") {
       auto resetter = set_scoped_default_context(
           get_default_context_snapshot().set(thc_extents()));
