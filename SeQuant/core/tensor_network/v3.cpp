@@ -286,18 +286,18 @@ std::optional<std::size_t> TensorNetworkV3::Graph::vertex_to_tensor_idx(
 
 namespace {
 
-/// @return @p is_anonymous, false also for an Index that has the label of a
-/// named one: a fresh index must not take a named label, whatever its basis
-/// instance and its protoindices (see enforce_one_index_per_label())
-template <typename IsAnonymous>
+/// @return whether an Index can be a fresh anonymous one: false for an Index
+/// that has the space and the ordinal of a named one (see Index::LabelCompare),
+/// whatever its basis (instance or name) and its protoindices, so that a
+/// fresh index never takes a named label (see enforce_one_index_per_label())
 auto fresh_anonymous_index_validator(
-    const tensor_network::NamedIndexSet &named_indices,
-    IsAnonymous is_anonymous) {
-  return [&named_indices, is_anonymous](const Index &idx) {
-    if (!is_anonymous(idx)) return false;
-    return ranges::none_of(named_indices, [&idx](const Index &named) {
-      return named.ordinal() == idx.ordinal() && named.space() == idx.space();
-    });
+    const tensor_network::NamedIndexSet &named_indices) {
+  return [&named_indices](const Index &idx) {
+    // named_indices is ordered by space, then by ordinal
+    // (Index::FullLabelCompare)
+    const auto it =
+        std::ranges::lower_bound(named_indices, idx, Index::LabelCompare{});
+    return it == named_indices.end() || Index::LabelCompare{}(idx, *it);
   };
 }
 
@@ -327,8 +327,7 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
   };
 
   // index factory to generate anonymous indices
-  IndexFactory idxfac(
-      fresh_anonymous_index_validator(named_indices, is_anonymous_index), 1);
+  IndexFactory idxfac(fresh_anonymous_index_validator(named_indices), 1);
 
   // make the graph
   Graph graph = create_graph(
@@ -786,13 +785,10 @@ ExprPtr TensorNetworkV3::canonicalize(
       sequant::wprintf(oss.str());
     }
 
-    // helpers to filter named ("external" in traditional use case) / anonymous
+    // tells named ("external" in traditional use case) from anonymous
     // ("internal" in traditional use case)
     auto is_named_index = [&](const Index &idx) {
       return named_indices.find(idx) != named_indices.end();
-    };
-    auto is_anonymous_index = [&](const Index &idx) {
-      return named_indices.find(idx) == named_indices.end();
     };
 
     // Sort edges based on the order of the tensors they connect
@@ -813,8 +809,7 @@ ExprPtr TensorNetworkV3::canonicalize(
 
     // index factory to generate anonymous indices
     // -> start reindexing anonymous indices from 1
-    IndexFactory idxfac(
-        fresh_anonymous_index_validator(named_indices, is_anonymous_index), 1);
+    IndexFactory idxfac(fresh_anonymous_index_validator(named_indices), 1);
 
     container::map<Index, Index> idxrepl;
 
