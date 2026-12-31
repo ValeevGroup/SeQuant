@@ -203,7 +203,7 @@ class OpRegistry {
   /// @brief Validates that the operator label is not reserved and not already
   /// registered
   /// @param op the operator label to validate
-  /// @throws std::runtime_error if the label is reserved or already exists
+  /// @throws Exception if the label is reserved or already exists
   void validate_op(const std::wstring& op) const;
 
   /// @brief Equality operator for OpRegistry
