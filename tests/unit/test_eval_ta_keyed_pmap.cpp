@@ -969,3 +969,102 @@ TEST_CASE("ta_keyed_block_reads", "[eval][ta][keyed_pmap]") {
   }
   world.gop.fence();
 }
+
+TEST_CASE("ta_keyed_views_and_sums", "[eval][ta][keyed_pmap]") {
+  using sequant::eval_result;
+  using sequant::ResultPtr;
+  using sequant::detail::is_keyed;
+  auto& world = TA::get_default_world();
+  TA::TiledRange const tr{t_i, t_j, t_k};
+  labels_t const labels{"i_1", "j_1", "k_1"}, jik{"j_1", "i_1", "k_1"};
+  bools const ij{true, true, false};
+  bools const i_only{true, false, false}, i_second{false, true, false};
+  auto const map_of = [&](bools const& key) {
+    return std::make_shared<KeyedPmap const>(world, dims_of(tr), key, labels);
+  };
+  auto const annot3 = [](std::string l, std::string r, std::string c) {
+    return std::array<std::any, 3>{std::move(l), std::move(r), std::move(c)};
+  };
+
+  auto const check = [&]<typename ResultT, typename ArrayT>(
+                         ResultT const*, ArrayT const& K, ArrayT const& N,
+                         ArrayT const& S, std::string const& in) {
+    // K keyed on (i, j), S keyed on i alone, N not kept by key
+    ResultPtr const k = eval_result<ResultT>(K), n = eval_result<ResultT>(N),
+                    s = eval_result<ResultT>(S);
+    bool const on = switch_on();
+    // materialized blocks: of a key mode, of the other mode; a clone; a
+    // relabeled value, whose key modes move
+    CHECK(is_keyed(k->slice_mode(0, 2, 7)->template get<ArrayT>()) == on);
+    CHECK(is_keyed(k->slice_mode(2, 4, 8)->template get<ArrayT>()) == on);
+    CHECK(is_keyed(k->slice_mode(0, 2, 7)->clone()->template get<ArrayT>()) ==
+          on);
+    CHECK_FALSE(is_keyed(n->slice_mode(0, 2, 7)->template get<ArrayT>()));
+    if (on) {
+      CHECK(owned_as_source(k->slice_mode(0, 2, 7)->template get<ArrayT>(), K,
+                            {1, 0, 0}));
+      CHECK(owned_as_source(k->slice_mode(2, 4, 8)->template get<ArrayT>(), K,
+                            {0, 0, 1}));
+      auto const r = s->permute(annot2("i,j,k" + in, "j,i,k" + in));
+      CHECK(owned_by_key(r->template get<ArrayT>(), i_second, jik));
+      auto const rb =
+          s->permute(annot2("i,j,k" + in, "j,i,k" + in))->slice_mode(1, 2, 7);
+      CHECK(owned_by_key(rb->template get<ArrayT>(), i_second, jik));
+    }
+    // on disk
+    CHECK(k->slice_mode(0, 2, 7)
+              ->on_disk()
+              ->in_memory()
+              ->template as<ResultT>()
+              .on_keyed_pmap() == on);
+    // sums whose left operand is a block view
+    auto const ann = "i,j,k" + in;
+    auto const kb = k->slice_mode(0, 2, 7), nb = n->slice_mode(0, 2, 7);
+    auto const kn = kb->sum(*nb, annot3(ann, ann, ann));
+    auto const nk = nb->sum(*kb, annot3(ann, ann, ann));
+    auto const nn = nb->sum(*nb, annot3(ann, ann, ann));
+    CHECK(kn->template as<ResultT>().on_keyed_pmap() == on);
+    CHECK(nk->template as<ResultT>().on_keyed_pmap() == on);
+    CHECK_FALSE(nn->template as<ResultT>().on_keyed_pmap());
+    CHECK(diff_norm(kn->template get<ArrayT>(), nn->template get<ArrayT>(),
+                    ann) == 0.0);
+    CHECK(diff_norm(nk->template get<ArrayT>(), nn->template get<ArrayT>(),
+                    ann) == 0.0);
+    // the sum laid out in another mode order
+    auto const sb = s->slice_mode(0, 2, 7);
+    auto const p = sb->sum(*nb, annot3(ann, ann, "j,i,k" + in));
+    if (on) CHECK(owned_by_key(p->template get<ArrayT>(), i_second, jik));
+    CHECK(diff_norm(
+              p->template get<ArrayT>(),
+              nn->permute(annot2(ann, "j,i,k" + in))->template get<ArrayT>(),
+              ann) == 0.0);
+  };
+
+  SECTION("flat") {
+    check(static_cast<FlatResult const*>(nullptr),
+          make_valued<FlatArray>(world, tr, map_of(ij)),
+          make_valued<FlatArray>(world, tr, nullptr),
+          make_valued<FlatArray>(world, tr, map_of(i_only)), std::string{});
+  }
+  SECTION("nested") {
+    TA::Range const inner{2, 3};
+    check(static_cast<NestedResult const*>(nullptr),
+          make_nested(world, tr, inner, map_of(ij)),
+          make_nested(world, tr, inner, nullptr),
+          make_nested(world, tr, inner, map_of(i_only)), std::string{";a,b"});
+  }
+  SECTION("slice_array_over_mode") {
+    auto const K = make_valued<FlatArray>(world, tr, map_of(ij));
+    auto const s = sequant::slice_array_over_mode(K, 0, 1, 3);
+    CHECK(is_keyed(s) == switch_on());
+    if (switch_on()) CHECK(owned_as_source(s, K, {1, 0, 0}));
+  }
+  SECTION("a destination sized after a value kept by key") {
+    ResultPtr const k = eval_result<NestedResult>(
+        make_nested(world, tr, TA::Range{2, 3}, map_of(ij)));
+    auto const z = k->slice_mode(0, 2, 7)->pre_sized_zeros_over_mode(0, *k, 0);
+    CHECK(z->as<NestedResult>().on_keyed_pmap() == switch_on());
+    CHECK(z->as<NestedResult>().logical_trange() == tr);
+  }
+  world.gop.fence();
+}

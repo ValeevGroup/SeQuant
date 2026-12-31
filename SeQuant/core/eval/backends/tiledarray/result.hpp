@@ -978,6 +978,42 @@ template <typename Source>
   return false;
 }
 
+/// \return a KeyedPmap for an array laid out \p tr whose mode `to[m]` is
+///         (a block of) mode m of \p src, an array kept on a KeyedPmap: keyed
+///         on the same modes, labeled and with the owners as \p src's map;
+///         null if \p src is not kept on one, placement by key is disabled, or
+///         \p src belongs to another World than the one a new array is made in
+/// \param to empty: the identity
+template <typename ArrayT>
+[[nodiscard]] std::shared_ptr<KeyedPmap const> keyed_pmap_like(
+    ArrayT const& src, TA::TiledRange const& tr,
+    container::svector<std::size_t> const& to = {}) {
+  if (!keyed_product_placement_enabled() || !is_keyed(src) ||
+      &src.world() != &TA::get_default_world())
+    return nullptr;
+  auto const& k = static_cast<KeyedPmap const&>(*src.pmap());
+  auto const rank = tr.rank();
+  SEQUANT_ASSERT(k.is_key().size() == rank &&
+                 (to.empty() || to.size() == rank));
+  container::svector<bool> is_key(rank);
+  container::svector<std::string> labels(rank);
+  for (std::size_t m = 0; m != rank; ++m) {
+    auto const t = to.empty() ? m : to[m];
+    is_key[t] = k.is_key()[m];
+    labels[t] = k.labels()[m];
+  }
+  return std::make_shared<KeyedPmap const>(src.world(), trange_dims(tr), is_key,
+                                           std::move(labels), k.owners());
+}
+
+/// `out(annot) = expr`, \p out a new array, left on \p pmap if it is not null
+template <typename ArrayT, typename E>
+void assign_on(ArrayT& out, std::string const& annot, E&& expr,
+               std::shared_ptr<TA::Pmap const> const& pmap) {
+  if (pmap) expr.set_pmap(pmap);
+  out(annot) = expr;
+}
+
 /// What keyed_product_decision() decides for a binary product
 struct KeyedProductDecision {
   /// per outer mode of the result, in its order: whether it is a key mode of
@@ -3046,6 +3082,19 @@ template <typename ArrayT>
   return alias_tiles<ArrayT>({&up, &down}, std::move(map));
 }
 
+/// \return the process map to leave the sum of \p x and \p y on (their and the
+///         sum's annotations \p xa, \p ya and \p target) so that it stays kept
+///         by key; null: TiledArray's choice, the left operand's map, or its
+///         default one if \p x is a block. The map is a KeyedPmap keyed as
+///         \p x is, else, if \p x is a block, as \p y is (keyed_pmap_in()).
+template <typename R>
+[[nodiscard]] std::shared_ptr<TA::Pmap const> keyed_sum_pmap(
+    R const& x, std::string const& xa, R const& y, std::string const& ya,
+    std::string const& target) {
+  if (auto pmap = x.keyed_pmap_in(xa, target)) return pmap;
+  return x.is_block_view() ? y.keyed_pmap_in(ya, target) : nullptr;
+}
+
 /// Hands \p f the factor of a product of two flat operands, \p l and \p r
 /// (results that may be scaled pending views), and their unscaled
 /// expressions for \p la and \p ra: `f(factor, le, re)`. The consumer
@@ -3169,6 +3218,35 @@ class ResultTensorTA final : public Result {
   /// detail::keyed_alias_pmap())
   [[nodiscard]] bool on_keyed_pmap() const {
     return detail::is_keyed(view_base());
+  }
+
+  /// \return whether this result is a pending view of a tile block
+  [[nodiscard]] bool is_block_view() const noexcept {
+    return !has_value() && !view_.blk_lo.empty();
+  }
+
+  /// \return the KeyedPmap of this result's value (logical annotation
+  ///         \p annot) laid out as the annotation \p target orders its outer
+  ///         modes, keyed as the array it reads (detail::keyed_pmap_like());
+  ///         null if that array is not kept by key or placement by key is
+  ///         disabled
+  [[nodiscard]] std::shared_ptr<TA::Pmap const> keyed_pmap_in(
+      std::string const& annot, std::string const& target) const {
+    if (!detail::keyed_product_placement_enabled() || !on_keyed_pmap())
+      return nullptr;
+    auto const from = detail::outer_annot_labels(annot);
+    auto const tr = logical_trange();
+    auto const v = base_view();
+    container::svector<std::size_t> to(from.size());
+    for (std::size_t s = 0; s != to.size(); ++s) {
+      auto const pos = find_position(detail::outer_annot_labels(target),
+                                     from[v.perm.empty() ? s : v.perm[s]]);
+      SEQUANT_ASSERT(pos);
+      to[s] = *pos;
+    }
+    return detail::keyed_pmap_like(
+        view_base(), detail::result_outer_trange(tr, annot, tr, annot, target),
+        to);
   }
 
   /// Hands \p f the TiledArray expression of this result's value for the
@@ -3386,11 +3464,14 @@ class ResultTensorTA final : public Result {
     auto const t0 = std::chrono::steady_clock::now();
     ArrayT out;
     auto const factor = view_.scale;
+    // a view of a value kept by key is applied into an array kept by key
+    auto const pmap =
+        detail::keyed_pmap_like(parent_, logical_trange(), view_.perm);
     view_expr(ann, [&](auto&& e) {
       if (factor == numeric_type(1))
-        out(ann) = e;
+        detail::assign_on(out, ann, e, pmap);
       else
-        out(ann) = factor * e;
+        detail::assign_on(out, ann, factor * e, pmap);
     });
     if (!view_.signed_halves.empty()) {
       // the signed STORED modes, as the logical modes of the copy
@@ -3473,8 +3554,11 @@ class ResultTensorTA final : public Result {
     // raw TA message carries no annotation
     try {
       with_expr(a.lannot, [&](auto&& le) {
-        o.with_expr(a.rannot,
-                    [&](auto&& re) { result(a.this_annot) = le + re; });
+        o.with_expr(a.rannot, [&](auto&& re) {
+          detail::assign_on(result, a.this_annot, le + re,
+                            detail::keyed_sum_pmap(*this, a.lannot, o, a.rannot,
+                                                   a.this_annot));
+        });
       });
     } catch (std::exception const& ex) {
       throw std::runtime_error(std::string("TA sum failed: ") + ex.what() +
@@ -3493,7 +3577,11 @@ class ResultTensorTA final : public Result {
                                           typename ArrayT::policy_type>;
     auto const ann = dummy_annot();
     disk_array_type d;
-    with_expr(ann, [&](auto&& e) { d(ann) = e; });
+    with_expr(ann, [&](auto&& e) {
+      detail::assign_on(d, ann, e,
+                        detail::keyed_pmap_like(view_base(), logical_trange(),
+                                                base_view().perm));
+    });
     return eval_result<ResultOnDiskTA<this_type, ArrayT>>(std::move(d), ann);
   }
 
@@ -4058,6 +4146,35 @@ class ResultTensorOfTensorTA final : public Result {
     return detail::is_keyed(view_base());
   }
 
+  /// \return whether this result is a pending view of a tile block
+  [[nodiscard]] bool is_block_view() const noexcept {
+    return !has_value() && !view_.blk_lo.empty();
+  }
+
+  /// \return the KeyedPmap of this result's value (logical annotation
+  ///         \p annot) laid out as the annotation \p target orders its outer
+  ///         modes, keyed as the array it reads (detail::keyed_pmap_like());
+  ///         null if that array is not kept by key or placement by key is
+  ///         disabled
+  [[nodiscard]] std::shared_ptr<TA::Pmap const> keyed_pmap_in(
+      std::string const& annot, std::string const& target) const {
+    if (!detail::keyed_product_placement_enabled() || !on_keyed_pmap())
+      return nullptr;
+    auto const from = detail::outer_annot_labels(annot);
+    auto const tr = logical_trange();
+    auto const v = base_view();
+    container::svector<std::size_t> to(from.size());
+    for (std::size_t s = 0; s != to.size(); ++s) {
+      auto const pos = find_position(detail::outer_annot_labels(target),
+                                     from[v.perm.empty() ? s : v.perm[s]]);
+      SEQUANT_ASSERT(pos);
+      to[s] = *pos;
+    }
+    return detail::keyed_pmap_like(
+        view_base(), detail::result_outer_trange(tr, annot, tr, annot, target),
+        to);
+  }
+
   /// the STORED annotation for the logical nested annotation \p logical
   [[nodiscard]] std::string translate(std::string const& logical) const {
     if (has_value()) return logical;
@@ -4342,17 +4459,21 @@ class ResultTensorOfTensorTA final : public Result {
     }
     auto const inner = inner_rank();
     if (inner == 0)
-      return detail::make_zero_array<ArrayT>(view_base().world(),
-                                             logical_trange());
+      return detail::make_zero_array<ArrayT>(
+          view_base().world(), logical_trange(),
+          detail::keyed_pmap_like(parent_, logical_trange(), view_.perm));
     auto const ann = dummy_annot(inner);
     auto const t0 = std::chrono::steady_clock::now();
     ArrayT out;
     auto const factor = view_.scale;
+    // a view of a value kept by key is applied into an array kept by key
+    auto const pmap =
+        detail::keyed_pmap_like(parent_, logical_trange(), view_.perm);
     view_expr(ann, [&](auto&& e) {
       if (factor == numeric_type(1))
-        out(ann) = e;
+        detail::assign_on(out, ann, e, pmap);
       else
-        out(ann) = factor * e;
+        detail::assign_on(out, ann, factor * e, pmap);
     });
     if (view_.needs_copy()) {
       // the signed STORED outer modes and the maps of the STORED inner
@@ -4474,8 +4595,11 @@ class ResultTensorOfTensorTA final : public Result {
     ArrayT result;
     try {
       with_expr(a.lannot, [&](auto&& le) {
-        o.with_expr(a.rannot,
-                    [&](auto&& re) { result(a.this_annot) = le + re; });
+        o.with_expr(a.rannot, [&](auto&& re) {
+          detail::assign_on(result, a.this_annot, le + re,
+                            detail::keyed_sum_pmap(*this, a.lannot, o, a.rannot,
+                                                   a.this_annot));
+        });
       });
     } catch (std::exception const& ex) {
       throw std::runtime_error(std::string("TA sum failed: ") + ex.what() +
@@ -4498,7 +4622,11 @@ class ResultTensorOfTensorTA final : public Result {
     if (inner == 0) return nullptr;
     auto const ann = dummy_annot(inner);
     disk_array_type d;
-    with_expr(ann, [&](auto&& e) { d(ann) = e; });
+    with_expr(ann, [&](auto&& e) {
+      detail::assign_on(d, ann, e,
+                        detail::keyed_pmap_like(view_base(), logical_trange(),
+                                                base_view().perm));
+    });
     return eval_result<ResultOnDiskTA<this_type, ArrayT>>(std::move(d), ann);
   }
 
@@ -4724,8 +4852,10 @@ class ResultTensorOfTensorTA final : public Result {
     dims.reserve(rank);
     for (std::size_t d = 0; d < rank; ++d) dims.push_back(self_tr.dim(d));
     dims[mode] = axis_dim;
+    TA::TiledRange const tr(dims.begin(), dims.end());
     auto dest = detail::make_zero_array<ArrayT>(
-        view_base().world(), TA::TiledRange(dims.begin(), dims.end()));
+        view_base().world(), tr,
+        detail::keyed_pmap_like(view_base(), tr, base_view().perm));
     log_ta_tensor_host_memory_use();
     return noted(eval_result<this_type>(std::move(dest)), std::size_t{0});
   }
@@ -5178,8 +5308,8 @@ class ResultOnDiskTA final : public Result {
   [[nodiscard]] ResultPtr in_memory() const override {
     auto const& d = get<disk_array_type>();
     if (annot_.empty())  // nothing was ever written: the value is zero
-      return eval_result<InMemoryResult>(
-          detail::make_zero_array<ArrayT>(d.world(), d.trange()));
+      return eval_result<InMemoryResult>(detail::make_zero_array<ArrayT>(
+          d.world(), d.trange(), detail::keyed_pmap_like(d, d.trange())));
     ArrayT out;
     out(annot_) = d(annot_);
     ::sequant::detail::release_earlier_reads(out);
@@ -5195,7 +5325,9 @@ class ResultOnDiskTA final : public Result {
     auto const [lo, hi] = block_of(d, mode, elem_lo, elem_hi);
     if (annot_.empty())  // nothing was ever written: slice the zero value
       return eval_result<InMemoryResult>(
-                 detail::make_zero_array<ArrayT>(d.world(), d.trange()))
+                 detail::make_zero_array<ArrayT>(
+                     d.world(), d.trange(),
+                     detail::keyed_pmap_like(d, d.trange())))
           ->slice_mode(mode, elem_lo, elem_hi);
     ArrayT out;
     auto block = d(annot_).block(lo, hi, TA::preserve_lobound);
@@ -5223,7 +5355,9 @@ class ResultOnDiskTA final : public Result {
                                       "ResultOnDiskTA::slice_mode_doublet");
     if (annot_.empty())  // nothing was ever written: slice the zero value
       return eval_result<InMemoryResult>(
-                 detail::make_zero_array<ArrayT>(d.world(), d.trange()))
+                 detail::make_zero_array<ArrayT>(
+                     d.world(), d.trange(),
+                     detail::keyed_pmap_like(d, d.trange())))
           ->slice_mode_doublet(mode, elem_lo, elem_hi, shift);
     return eval_result<InMemoryResult>(
         detail::read_doublet<ArrayT>(d, annot_, mode, t));
@@ -5569,6 +5703,9 @@ template <typename... Args>
     hi[d] = arr.trange().dim(d).tile_extent();
   lo[mode] = tile_lo;
   hi[mode] = tile_hi;
+  // the slice of an array kept by key is kept by key
+  auto const pmap = detail::keyed_pmap_like(
+      arr, detail::logical_trange(arr.trange(), {}, lo, hi));
   // For a tensor-of-tensor array the annotation must label an inner block
   // ("outer;inner"); a flat annotation trips DistArray's is_tot_index() check.
   // The block() is over outer modes only, so both sides share one annotation.
@@ -5594,7 +5731,7 @@ template <typename... Args>
         tr1s.emplace_back(bounds.begin(), bounds.end());
       }
       return detail::make_zero_array<TA::DistArray<Args...>>(
-          arr.world(), TA::TiledRange(tr1s.begin(), tr1s.end()));
+          arr.world(), TA::TiledRange(tr1s.begin(), tr1s.end()), pmap);
     }
     annot = TA::detail::dummy_annotation(static_cast<unsigned int>(rank),
                                          static_cast<unsigned int>(inner_rank));
@@ -5612,7 +5749,8 @@ template <typename... Args>
   // a shared index has the same TiledRange1 in both operands). The batch mode
   // keeps its real element offset too, consistently across all sliced operands.
   auto const t0 = std::chrono::steady_clock::now();
-  out(annot) = arr(annot).block(lo, hi, TA::preserve_lobound);
+  detail::assign_on(out, annot, arr(annot).block(lo, hi, TA::preserve_lobound),
+                    pmap);
   ::sequant::detail::drain_lazy_cleanup(arr);
   detail::log_batch_op("Slice", std::chrono::steady_clock::now() - t0, out,
                        annot + " mode=" + std::to_string(mode) + " tiles=[" +
