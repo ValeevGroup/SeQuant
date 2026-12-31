@@ -34,18 +34,20 @@ T flat_value(Idx const& idx) {
 }
 
 /// an array over \p tr whose tiles are \p tile_of(range); the tiles whose
-/// ordinals are in \p zeros are zero (not stored) under a sparse policy
+/// ordinals are in \p zeros are zero (not stored) under a sparse policy; on
+/// the process map \p pmap (null: the default map)
 template <typename ArrayT, typename TileOf>
 ArrayT build_array(TA::World& world, TA::TiledRange const& tr, TileOf tile_of,
-                   std::vector<std::size_t> const& zeros = {}) {
+                   std::vector<std::size_t> const& zeros = {},
+                   std::shared_ptr<TA::Pmap const> const& pmap = {}) {
   using shape_type = typename ArrayT::shape_type;
   ArrayT a;
   if constexpr (shape_type::is_dense()) {
-    a = ArrayT(world, tr);
+    a = ArrayT(world, tr, pmap);
   } else {
     TA::Tensor<float> norms(tr.tiles_range(), 1.0f);
     for (auto const o : zeros) norms.data()[o] = 0.0f;
-    a = ArrayT(world, tr, shape_type(norms, tr));
+    a = ArrayT(world, tr, shape_type(norms, tr), pmap);
   }
   for (auto it = a.begin(); it != a.end(); ++it)
     if (a.is_local(it.index())) *it = world.taskq.add(tile_of, it.make_range());
@@ -56,7 +58,8 @@ ArrayT build_array(TA::World& world, TA::TiledRange const& tr, TileOf tile_of,
 /// a flat array over \p tr of the values flat_value()
 template <typename ArrayT>
 ArrayT make_flat(TA::World& world, TA::TiledRange const& tr,
-                 std::vector<std::size_t> const& zeros = {}) {
+                 std::vector<std::size_t> const& zeros = {},
+                 std::shared_ptr<TA::Pmap const> const& pmap = {}) {
   using T = typename ArrayT::numeric_type;
   return build_array<ArrayT>(
       world, tr,
@@ -65,14 +68,15 @@ ArrayT make_flat(TA::World& world, TA::TiledRange const& tr,
         for (auto const& idx : r) t(idx) = flat_value<T>(idx);
         return t;
       },
-      zeros);
+      zeros, pmap);
 }
 
 /// a nested array over \p tr whose cells all span \p inner
 template <typename ArrayT>
 ArrayT make_nested(TA::World& world, TA::TiledRange const& tr,
                    TA::Range const& inner,
-                   std::vector<std::size_t> const& zeros = {}) {
+                   std::vector<std::size_t> const& zeros = {},
+                   std::shared_ptr<TA::Pmap const> const& pmap = {}) {
   using T = typename ArrayT::numeric_type;
   return build_array<ArrayT>(
       world, tr,
@@ -83,7 +87,7 @@ ArrayT make_nested(TA::World& world, TA::TiledRange const& tr,
               return flat_value<T>(r.idx(o)) * 100.0 + static_cast<double>(k);
             });
       },
-      zeros);
+      zeros, pmap);
 }
 
 /// the sum of the squared moduli of the elements of \p a (of its inner
@@ -1389,4 +1393,141 @@ TEST_CASE("ta_doublet_join_placement", "[eval][ta][doublet]") {
   CHECK(block_diff(dn->get<ArrayT>(), dlo, dhi, d->get<ArrayT>(), dlo, dhi,
                    ann) == 0.0);
   CHECK(sq_norm(d->get<ArrayT>()) > 0);
+}
+
+// Where the tiles of a block read from a value on disk, or from a lazy value,
+// live: each on the rank that holds its source tile, so that no tile is read
+// on one rank and sent to another. The source is dealt to the ranks unlike
+// TiledArray's default map would deal it or the block. Meaningful on two
+// ranks or more.
+TEST_CASE("ta_block_read_placement", "[eval][ta][doublet][disk]") {
+  using sequant::eval_result;
+  using sequant::ResultPtr;
+  auto& world = TA::get_default_world();
+  std::size_t const nproc = world.size();
+  std::size_t const n_tiles = tr_pqr.tiles_range().volume();
+  auto const owner = [nproc, n_tiles](std::size_t ord) {
+    return (n_tiles - 1 - ord) % nproc;
+  };
+  std::size_t n_local = 0;
+  for (std::size_t ord = 0; ord != n_tiles; ++ord)
+    if (owner(ord) == static_cast<std::size_t>(world.rank())) ++n_local;
+  auto const pmap = std::make_shared<TA::detail::UserPmap const>(
+      world, n_tiles, n_local, owner);
+
+  // Checks the blocks that the value v, whose tiles the array src holds,
+  // reads, against those of the same value held in memory.
+  auto const check_reads = [&]<typename ArrayT>(
+                               std::type_identity<ArrayT>, ResultPtr const& v,
+                               auto const& src, std::string const& ann) {
+    for (std::size_t ord = 0; ord != n_tiles; ++ord)
+      REQUIRE(src.pmap()->owner(ord) == pmap->owner(ord));
+    ResultPtr const whole = v->in_memory();
+    // the block got, the source tile of its tile idx being at source(idx)
+    auto const check = [&](ArrayT const& got, ArrayT const& ref, auto source) {
+      REQUIRE(got.trange() == ref.trange());
+      auto const& tiles = got.trange().tiles_range();
+      std::size_t misplaced = 0, mis_shaped = 0;
+      for (std::size_t ord = 0; ord != tiles.volume(); ++ord) {
+        auto const so = tr_pqr.tiles_range().ordinal(source(tiles.idx(ord)));
+        if (got.pmap()->owner(ord) != src.pmap()->owner(so)) ++misplaced;
+        if (got.is_zero(ord) != src.is_zero(so)) ++mis_shaped;
+      }
+      CHECK(misplaced == 0);
+      CHECK(mis_shaped == 0);
+      CHECK(diff_norm(got, ref, ann) == 0.0);
+      CHECK(sq_norm(got) > 0.0);
+    };
+    // {mode, first element, end element, first tile}
+    for (auto const& [mode, lo, hi, t_lo] :
+         {std::array<std::size_t, 4>{0, 2, 7, 1},
+          std::array<std::size_t, 4>{1, 3, 6, 1},
+          std::array<std::size_t, 4>{2, 2, 6, 1}}) {
+      INFO("slice of mode " << mode);
+      auto const got = v->slice_mode(mode, lo, hi);
+      auto const ref = whole->slice_mode(mode, lo, hi);
+      check(got->get<ArrayT>(), ref->get<ArrayT>(),
+            [m = mode, t = t_lo](auto idx) {
+              idx[m] += t;
+              return idx;
+            });
+    }
+    // {mode, first element, end element, shift, first up tile, first down
+    // tile}, blocks of one tile per half
+    for (auto const& [mode, lo, hi, shift, up, dn] :
+         {std::array<std::size_t, 6>{0, 2, 5, 5, 1, 3},
+          std::array<std::size_t, 6>{2, 2, 4, 4, 1, 3}}) {
+      INFO("doublet slice of mode " << mode);
+      auto const got = v->slice_mode_doublet(mode, lo, hi, shift);
+      auto const ref = whole->slice_mode_doublet(mode, lo, hi, shift);
+      check(got->get<ArrayT>(), ref->get<ArrayT>(),
+            [m = mode, u = up, d = dn](auto idx) {
+              idx[m] = idx[m] == 0 ? u : d;
+              return idx;
+            });
+    }
+  };
+
+  auto const check_on_disk = [&]<typename ResultT, typename ArrayT>(
+                                 std::type_identity<ResultT>, ArrayT const& A,
+                                 std::string const& ann) {
+    using OnDisk = sequant::ResultOnDiskTA<ResultT, ArrayT>;
+    ResultPtr const d = eval_result<ResultT>(A)->on_disk();
+    REQUIRE(d);
+    REQUIRE(d->is_on_disk());
+    check_reads(std::type_identity<ArrayT>{}, d,
+                d->get<typename OnDisk::disk_array_type>(), ann);
+  };
+
+  SECTION("flat, block-sparse, on disk") {
+    using ArrayT = TA::TSpArrayD;
+    check_on_disk(std::type_identity<sequant::ResultTensorTA<ArrayT>>{},
+                  make_flat<ArrayT>(world, tr_pqr, zero_tiles, pmap), "p,q,r");
+  }
+
+  SECTION("flat, dense, on disk") {
+    using ArrayT = TA::TArrayD;
+    check_on_disk(std::type_identity<sequant::ResultTensorTA<ArrayT>>{},
+                  make_flat<ArrayT>(world, tr_pqr, {}, pmap), "p,q,r");
+  }
+
+  SECTION("nested, on disk") {
+    using ArrayT = TA::DistArray<tot_tile_t<double>, TA::SparsePolicy>;
+    TA::Range const inner(std::array<std::size_t, 2>{2, 3});
+    check_on_disk(std::type_identity<sequant::ResultTensorOfTensorTA<ArrayT>>{},
+                  make_nested<ArrayT>(world, tr_pqr, inner, zero_tiles, pmap),
+                  "p,q,r;x,y");
+  }
+
+  SECTION("lazy") {
+    // a lazy array: TiledArray's disk tiles evaluate when read
+    using ArrayT = TA::TSpArrayZ;
+    using ResultT = sequant::ResultTensorTA<ArrayT>;
+    using LazyArrayT = TA::DiskArray<TA::Tensor<Z>, TA::SparsePolicy>;
+    using Lazy = sequant::ResultLazyTA<ResultT, ArrayT, LazyArrayT>;
+    std::string const ann = "p,q,r";
+    ArrayT const A = make_flat<ArrayT>(world, tr_pqr, zero_tiles, pmap);
+    LazyArrayT L;
+    L(ann) = A(ann);
+    world.gop.fence();
+    for (auto const& pending :
+         {sequant::CanonTransform{},
+          sequant::CanonTransform{.phase = -1, .conj = true}})
+      check_reads(std::type_identity<ArrayT>{},
+                  eval_result<Lazy>(L, ann, pending), L, ann);
+  }
+
+  SECTION("a replicated source gives the block no map") {
+    using ArrayT = TA::TSpArrayD;
+    using Tiles = svector<std::size_t>;
+    auto A = make_flat<ArrayT>(world, tr_pqr, zero_tiles, pmap);
+    Tiles const lo{1, 0, 0}, hi{3, 2, 4};
+    CHECK(sequant::detail::block_source_pmap(A, lo, hi));
+    A.make_replicated();
+    world.gop.fence();
+    if (A.pmap()->is_replicated())
+      CHECK_FALSE(sequant::detail::block_source_pmap(A, lo, hi));
+    else
+      CHECK(nproc == 1);
+  }
 }
