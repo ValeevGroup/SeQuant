@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -968,6 +969,99 @@ TEST_CASE("ta_keyed_block_reads", "[eval][ta][keyed_pmap]") {
     CHECK(owned_as_source(s->get<FlatArray>(), D, {1, 0, 0}));
   }
   world.gop.fence();
+}
+
+TEST_CASE("ta_keyed_zero_destinations", "[eval][ta][keyed_pmap]") {
+  using sequant::Index;
+  using sequant::ResultPtr;
+  using sequant::detail::is_keyed;
+  using NestedDisk = TA::DiskArray<tot_tile_t<double>, TA::SparsePolicy>;
+  using FlatDisk = TA::DiskArray<TA::Tensor<double>, TA::SparsePolicy>;
+  auto& world = TA::get_default_world();
+  auto const ibr = sequant::get_default_context().index_basis_registry();
+  auto const bk = [&](wchar_t const* l) {
+    return std::wstring(ibr->retrieve_space(l).base_key());
+  };
+  std::map<std::wstring, TA::TiledRange1> const m{
+      {bk(L"i"), t_i}, {bk(L"a"), t_a}, {bk(L"x"), t_k}};
+  Index const i1(L"i_1"), i2(L"i_2"), x1(L"x_1");
+  // i_1, i_2 are the key modes of (i_1, x_1, i_2; a_1<i_1, i_2>)
+  sequant::container::vector<Index> const nested{i1, x1, i2,
+                                                 Index(L"a_1", {i1, i2})};
+  sequant::container::vector<Index> const flat{i1, x1, i2};
+  std::vector<TA::TiledRange1> const dims{t_i, t_k, t_i};
+  bools const key{true, false, true};
+  labels_t const labels{"i_1", "x_1", "i_2"};
+  auto const default_map =
+      TA::SparsePolicy::default_pmap(world, ext(t_i) * ext(t_k) * ext(t_i));
+  auto const same_owners = [](TA::Pmap const& p, TA::Pmap const& q) {
+    if (p.size() != q.size()) return false;
+    for (std::size_t o = 0; o != p.size(); ++o)
+      if (p.owner(o) != q.owner(o)) return false;
+    return true;
+  };
+
+  SECTION("no map given: by key if there are key modes") {
+    // also when the application's factory leaves the choice
+    for (bool const with_factory : {false, true}) {
+      auto const aops = sequant::make_ta_array_ops<FlatArray, NestedArray>(
+          m, world, {},
+          with_factory
+              ? sequant::ZeroPmapFactory(
+                    [](TA::World&, TA::TiledRange const&,
+                       sequant::container::vector<Index> const&)
+                        -> std::shared_ptr<TA::Pmap const> { return nullptr; })
+              : sequant::ZeroPmapFactory{});
+      ResultPtr const z = aops.make_zeros(nested);
+      ResultPtr const zd = aops.make_zeros_on_disk(nested);
+      auto const& a = z->get<NestedArray>();
+      auto const& d = zd->get<NestedDisk>();
+      CHECK(is_keyed(a) == switch_on());
+      CHECK(is_keyed(d) == switch_on());
+      if (switch_on()) {
+        CHECK(owned_by_key(a, key, labels));
+        CHECK(owned_by_key(d, key, labels));
+      } else {
+        CHECK(same_owners(*a.pmap(), *default_map));
+        CHECK(same_owners(*d.pmap(), *default_map));
+      }
+      // a value never written to is read as a zero kept as it is
+      CHECK(zd->in_memory()->as<NestedResult>().on_keyed_pmap() == switch_on());
+      CHECK(is_keyed(zd->slice_mode(0, 2, 7)->get<NestedArray>()) ==
+            switch_on());
+      // without key modes: the default map
+      ResultPtr const f = aops.make_zeros(flat);
+      ResultPtr const fd = aops.make_zeros_on_disk(flat);
+      CHECK_FALSE(is_keyed(f->get<FlatArray>()));
+      CHECK_FALSE(is_keyed(fd->get<FlatDisk>()));
+      CHECK(same_owners(*f->get<FlatArray>().pmap(), *default_map));
+      CHECK(same_owners(*fd->get<FlatDisk>().pmap(), *default_map));
+    }
+  }
+
+  SECTION("the application's map") {
+    auto const P = nranks(world);
+    auto const owner = [P](std::size_t o) { return (o / 3 + 1) % P; };
+    auto const aops = sequant::make_ta_array_ops<FlatArray, NestedArray>(
+        m, world, {},
+        [&](TA::World& w, TA::TiledRange const& tr,
+            sequant::container::vector<Index> const&) {
+          auto const n = tr.tiles_range().volume();
+          std::size_t n_local = 0;
+          for (std::size_t o = 0; o != n; ++o)
+            if (owner(o) == static_cast<std::size_t>(w.rank())) ++n_local;
+          return std::shared_ptr<TA::Pmap const>(
+              std::make_shared<TA::detail::UserPmap>(w, n, n_local, owner));
+        });
+    ResultPtr const z = aops.make_zeros(nested);
+    ResultPtr const zd = aops.make_zeros_on_disk(nested);
+    CHECK_FALSE(is_keyed(z->get<NestedArray>()));
+    CHECK_FALSE(is_keyed(zd->get<NestedDisk>()));
+    for (std::size_t o = 0; o != default_map->size(); ++o) {
+      CHECK(z->get<NestedArray>().pmap()->owner(o) == owner(o));
+      CHECK(zd->get<NestedDisk>().pmap()->owner(o) == owner(o));
+    }
+  }
 }
 
 TEST_CASE("ta_keyed_views_and_sums", "[eval][ta][keyed_pmap]") {

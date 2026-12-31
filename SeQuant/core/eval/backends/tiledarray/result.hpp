@@ -978,6 +978,37 @@ template <typename Source>
   return false;
 }
 
+/// \return per outer label of \p outer, whether it is a key mode of an array
+///         whose inner modes are labeled \p inner: whether one of them depends
+///         on it (is_proto_of())
+[[nodiscard]] inline container::svector<bool> key_modes(
+    container::svector<std::string> const& outer,
+    container::svector<std::string> const& inner) {
+  container::svector<bool> is_key;
+  is_key.reserve(outer.size());
+  for (auto const& lbl : outer)
+    is_key.push_back(
+        std::any_of(inner.begin(), inner.end(),
+                    [&](auto const& in) { return is_proto_of(lbl, in); }));
+  return is_key;
+}
+
+/// \return a KeyedPmap of the key modes that the annotation \p annot
+///         (`outer,...[;inner,...]`) gives an array laid out \p tr, labeled
+///         with its outer labels; null if placement by key is disabled
+///         (keyed_product_placement_enabled()) or the array has no key modes
+[[nodiscard]] inline std::shared_ptr<KeyedPmap const> keyed_pmap_of(
+    TA::World& world, TA::TiledRange const& tr, std::string const& annot) {
+  if (!keyed_product_placement_enabled()) return nullptr;
+  auto outer = outer_annot_labels(annot);
+  auto const is_key = key_modes(outer, inner_annot_labels(annot));
+  if (std::find(is_key.begin(), is_key.end(), true) == is_key.end())
+    return nullptr;
+  SEQUANT_ASSERT(outer.size() == tr.rank());
+  return std::make_shared<KeyedPmap const>(world, trange_dims(tr), is_key,
+                                           std::move(outer));
+}
+
 /// \return a KeyedPmap for an array laid out \p tr whose mode `to[m]` is
 ///         (a block of) mode m of \p src, an array kept on a KeyedPmap: keyed
 ///         on the same modes, labeled and with the owners as \p src's map;

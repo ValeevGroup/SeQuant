@@ -6,6 +6,7 @@
 #include <SeQuant/core/eval/backends/tiledarray/result.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
 #include <cstddef>
@@ -23,10 +24,41 @@ namespace sequant {
 
 /// The process map of a zero destination of a batched assembly over the outer
 /// tiling \c outer, whose modes (the composite, i.e. inner, ones included) are
-/// \c descriptor; null: TiledArray's default map.
+/// \c descriptor; null: the backend's choice (see make_ta_array_ops()).
 using ZeroPmapFactory = std::function<std::shared_ptr<TA::Pmap const>(
     TA::World&, TA::TiledRange const& outer,
     container::vector<Index> const& descriptor)>;
+
+namespace detail {
+
+/// \return the annotation of a value whose modes are \p descriptor, as an
+///         evaluation node spells it (EvalExpr::indices_annot()):
+///         `outer,...[;inner,...]`, the inner modes those with proto-indices
+[[nodiscard]] inline std::string descriptor_annot(
+    container::vector<Index> const& descriptor) {
+  container::svector<Index> outer, inner;
+  for (auto const& ix : descriptor)
+    (ix.has_proto_indices() ? inner : outer).push_back(ix);
+  auto const in = csv_labels(inner);
+  return csv_labels(outer) + (in.empty() ? "" : ";" + in);
+}
+
+/// \return the process map of a zero destination laid out \p outer whose modes
+///         are \p descriptor: that of \p zero_pmap if it gives one; else, with
+///         placement by key enabled (keyed_product_placement_enabled()), a
+///         KeyedPmap of the destination's key modes if it has any; else null,
+///         TiledArray's default map
+[[nodiscard]] inline std::shared_ptr<TA::Pmap const> zero_destination_pmap(
+    TA::World& world, TA::TiledRange const& outer,
+    container::vector<Index> const& descriptor,
+    ZeroPmapFactory const& zero_pmap) {
+  if (zero_pmap)
+    if (auto pmap = zero_pmap(world, outer, descriptor)) return pmap;
+  if (!keyed_product_placement_enabled()) return nullptr;
+  return keyed_pmap_of(world, outer, descriptor_annot(descriptor));
+}
+
+}  // namespace detail
 
 /// \brief Build a \c BackendArrayOps for the TiledArray backend from a
 /// per-basis-key tiling map.
@@ -45,8 +77,11 @@ using ZeroPmapFactory = std::function<std::shared_ptr<TA::Pmap const>(
 ///        its extent, its batches blocks of its up half
 ///        (doublet_batches_of_trange1). Default: none.
 /// \param zero_pmap chooses the process map of the zero destinations, in memory
-///        and on disk; the assembled value keeps it. Default (empty): every
-///        destination is on TiledArray's default map.
+///        and on disk; the assembled value keeps it. Where it gives none (or
+///        is empty, the default), a destination that has key modes is kept by
+///        key if placement by key is enabled
+///        (detail::keyed_product_placement_enabled()), and every other one is
+///        on TiledArray's default map.
 /// \throw Exception if a space of \p doublet_bases has no tiling in
 ///        \p tr1_of_base or is not tiled in two congruent halves
 ///
@@ -111,7 +146,8 @@ template <typename FlatArray, typename ToTArray = FlatArray>
       outer.push_back(map->at(std::wstring(ix.basis().base_key())));
     }
     TA::TiledRange otr(outer.begin(), outer.end());
-    auto const pmap = zero_pmap ? zero_pmap(world, otr, descriptor) : nullptr;
+    auto const pmap =
+        detail::zero_destination_pmap(world, otr, descriptor, zero_pmap);
     // Under a sparse policy the destination holds no tiles, so neither it nor
     // a slice of it allocates; the scatter's block assignment adds the tiles
     // it writes to the shape.
@@ -152,7 +188,8 @@ template <typename FlatArray, typename ToTArray = FlatArray>
         outer.push_back(map->at(std::wstring(ix.basis().base_key())));
       }
       TA::TiledRange otr(outer.begin(), outer.end());
-      auto const pmap = zero_pmap ? zero_pmap(world, otr, descriptor) : nullptr;
+      auto const pmap =
+          detail::zero_destination_pmap(world, otr, descriptor, zero_pmap);
       if constexpr (std::is_same_v<FlatArray, ToTArray>) {
         SEQUANT_ASSERT(!nested &&
                        "flat-only TA array-ops asked for a nested zero result");
