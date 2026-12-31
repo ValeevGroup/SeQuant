@@ -38,6 +38,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -706,6 +707,24 @@ inline KeyedTileCoordinates set_keyed_tile_coordinates(
   return std::exchange(installed_keyed_tile_coordinates(), std::move(rule));
 }
 
+/// Keeps \p rule installed as the rule for the coordinates of the tiles of key
+/// modes (set_keyed_tile_coordinates()) while it lives, and the rule installed
+/// before it after. Scopes nest.
+class ScopedKeyedTileCoordinates {
+ public:
+  explicit ScopedKeyedTileCoordinates(KeyedTileCoordinates rule)
+      : saved_(set_keyed_tile_coordinates(std::move(rule))) {}
+  ScopedKeyedTileCoordinates(ScopedKeyedTileCoordinates const&) = delete;
+  ScopedKeyedTileCoordinates& operator=(ScopedKeyedTileCoordinates const&) =
+      delete;
+  ~ScopedKeyedTileCoordinates() {
+    set_keyed_tile_coordinates(std::move(saved_));
+  }
+
+ private:
+  KeyedTileCoordinates saved_;
+};
+
 /// \return the coordinates of the tiles of the mode labeled \p label and tiled
 ///         \p dim, one per tile: the installed rule's
 ///         (set_keyed_tile_coordinates()), else the element lower bounds
@@ -777,6 +796,45 @@ inline std::shared_ptr<KeyedOwnerTable const> set_keyed_owner_table(
     std::shared_ptr<KeyedOwnerTable const> table) {
   return std::exchange(installed_keyed_owner_table(), std::move(table));
 }
+
+/// The key labels: the labels, as the annotations spell them, of the outer
+/// modes whose tiles say where a value is kept (see annot_key_modes()).
+using KeyLabels = std::set<std::string, std::less<>>;
+
+/// the key labels set_key_labels() installed (null if none)
+[[nodiscard]] inline std::shared_ptr<KeyLabels const>& installed_key_labels() {
+  static std::shared_ptr<KeyLabels const> labels;
+  return labels;
+}
+
+/// \brief Installs \p labels as the key labels; null: none.
+///
+/// With key labels installed the key modes of a value, nested or flat, are its
+/// outer modes with one of these labels; with none, the outer modes its inner
+/// modes depend on (annot_key_modes()). They also change which products are
+/// computed by key (keyed_product_decision()). Install them before the first
+/// array of an evaluation is kept by key, from one thread, and the same on
+/// every rank.
+/// \return the key labels installed before
+inline std::shared_ptr<KeyLabels const> set_key_labels(
+    std::shared_ptr<KeyLabels const> labels) {
+  return std::exchange(installed_key_labels(), std::move(labels));
+}
+
+/// Keeps \p labels installed as the key labels (set_key_labels()) while it
+/// lives, and those installed before it after. Scopes nest.
+class ScopedKeyLabels {
+ public:
+  explicit ScopedKeyLabels(KeyLabels labels)
+      : saved_(set_key_labels(
+            std::make_shared<KeyLabels const>(std::move(labels)))) {}
+  ScopedKeyLabels(ScopedKeyLabels const&) = delete;
+  ScopedKeyLabels& operator=(ScopedKeyLabels const&) = delete;
+  ~ScopedKeyLabels() { set_key_labels(std::move(saved_)); }
+
+ private:
+  std::shared_ptr<KeyLabels const> saved_;
+};
 
 /// \brief A process map that owns a tile by its position along chosen ("key")
 ///        modes only, through the coordinates of its tiles along them
@@ -1001,6 +1059,23 @@ template <typename Source>
   return is_key;
 }
 
+/// \return per outer mode of a value annotated \p annot
+///         (`outer,...[;inner,...]`), whether it is a key mode: with key labels
+///         installed (set_key_labels()), whether its label is one of them (the
+///         inner modes and the proto-indices play no part, so a flat value has
+///         key modes too); with none, whether an inner mode depends on it
+///         (key_modes())
+[[nodiscard]] inline container::svector<bool> annot_key_modes(
+    std::string const& annot) {
+  auto const outer = outer_annot_labels(annot);
+  auto const& labels = installed_key_labels();
+  if (!labels) return key_modes(outer, inner_annot_labels(annot));
+  container::svector<bool> is_key;
+  is_key.reserve(outer.size());
+  for (auto const& lbl : outer) is_key.push_back(labels->contains(lbl));
+  return is_key;
+}
+
 /// \return a KeyedPmap of the key modes that the annotation \p annot
 ///         (`outer,...[;inner,...]`) gives an array laid out \p tr, labeled
 ///         with its outer labels; null if placement by key is disabled
@@ -1009,7 +1084,7 @@ template <typename Source>
     TA::World& world, TA::TiledRange const& tr, std::string const& annot) {
   if (!keyed_product_placement_enabled()) return nullptr;
   auto outer = outer_annot_labels(annot);
-  auto const is_key = key_modes(outer, inner_annot_labels(annot));
+  auto const is_key = annot_key_modes(annot);
   if (std::find(is_key.begin(), is_key.end(), true) == is_key.end())
     return nullptr;
   SEQUANT_ASSERT(outer.size() == tr.rank());

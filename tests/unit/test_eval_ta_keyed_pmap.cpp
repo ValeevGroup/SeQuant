@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -29,9 +30,13 @@ using namespace sequant::tests::eval_ta;
 // (detail::keyed_alias_pmap()); the owners the application names
 // (detail::set_keyed_owner_table()); and the arrays the backend makes from
 // arrays kept by key, or for values that have key modes: slices of stored and
-// lazy values, materialized views, sums, zero destinations, products. Every
-// test passes on any number of ranks, with placement by key enabled (set
-// SEQUANT_TA_KEYED_PMAP=1 in the environment: it is read once) or not.
+// lazy values, materialized views, sums, zero destinations, products; and the
+// key labels the application installs (detail::set_key_labels()), under which
+// the outer modes with these labels are the key modes of any value, a product
+// is computed by key where its operands and its result have the same ones, and
+// an operand is moved to its owners once. Every test passes on any number of
+// ranks, with placement by key enabled (set SEQUANT_TA_KEYED_PMAP=1 in the
+// environment: it is read once) or not.
 
 namespace {
 
@@ -1403,6 +1408,175 @@ TEST_CASE("ta_keyed_products", "[eval][ta][keyed_pmap]") {
     CHECK(counts.no_key_modes == (placed ? 2 : 0));
     CHECK(counts.equal_key == 0);
     CHECK(counts.equal_key_operand_not_keyed == 0);
+  }
+  world.gop.fence();
+}
+
+namespace {
+
+using sequant::detail::ScopedKeyLabels;
+
+/// Installs the owners of the pairs and of the single tiles of the modes i_1
+/// and i_2 of the products below, tiled \p o: the unordered pair of tiles
+/// (s, t) is dealt to the ranks in turn, a single tile owned as its diagonal
+/// pair, so that no owner is the one the hash of the key gives by design
+OwnerTableGuard::table_t pair_table(TA::TiledRange1 const& o, std::size_t P) {
+  OwnerTableGuard::table_t table;
+  auto const c = lower_bounds(o);
+  std::size_t r = 0;
+  for (std::size_t s = 0; s != ext(o); ++s)
+    for (std::size_t t = s; t != ext(o); ++t, ++r) {
+      table.emplace(key_of({c[s], c[t]}), r % P);
+      if (s == t) table.emplace(key_of({c[t]}), r % P);
+    }
+  return table;
+}
+
+/// whether every tile of \p arr is owned by the rank \p table names for the
+/// tiles of its modes \p key_modes, whose coordinates are their element lower
+/// bounds
+template <typename ArrayT>
+bool owned_by_table(ArrayT const& arr, std::vector<std::size_t> const& modes,
+                    OwnerTableGuard::table_t const& table) {
+  auto const& tiles = arr.trange().tiles_range();
+  for (std::size_t o = 0; o != tiles.volume(); ++o) {
+    auto const idx = tiles.idx(o);
+    std::vector<std::uint64_t> c;
+    for (auto const m : modes)
+      c.push_back(
+          static_cast<std::uint64_t>(arr.trange().dim(m).tile(idx[m]).first));
+    if (arr.pmap()->owner(o) != table.at(key_of(c))) return false;
+  }
+  return true;
+}
+
+/// the type of the process map of \p arr
+template <typename ArrayT>
+std::string pmap_type(ArrayT const& arr) {
+  auto const& p = *arr.pmap();
+  return typeid(p).name();
+}
+
+}  // namespace
+
+TEST_CASE("ta_key_labels", "[eval][ta][keyed_pmap]") {
+  using sequant::detail::annot_key_modes;
+  using sequant::detail::installed_key_labels;
+  using sequant::detail::installed_keyed_tile_coordinates;
+  using sequant::detail::is_keyed;
+  using sequant::detail::keyed_pmap_of;
+  using sequant::detail::KeyLabels;
+  using sequant::detail::to_keyed_pmap;
+  auto& world = TA::get_default_world();
+  // an external pair and a further one (the summed pair of a residual's term)
+  std::string const further = "i_7,i_8,i_1,i_2;a_1i_1i_2,b_1i_7i_8";
+
+  SECTION("a scope installs them and restores the ones before") {
+    REQUIRE(installed_key_labels() == nullptr);
+    {
+      ScopedKeyLabels const outer({"i_1", "i_2"});
+      REQUIRE(installed_key_labels() != nullptr);
+      CHECK(*installed_key_labels() == KeyLabels{"i_1", "i_2"});
+      {
+        ScopedKeyLabels const inner(KeyLabels{});
+        REQUIRE(installed_key_labels() != nullptr);
+        CHECK(installed_key_labels()->empty());
+      }
+      CHECK(*installed_key_labels() == KeyLabels{"i_1", "i_2"});
+    }
+    CHECK(installed_key_labels() == nullptr);
+    // so is the rule for the coordinates of the tiles
+    REQUIRE_FALSE(installed_keyed_tile_coordinates());
+    {
+      sequant::detail::ScopedKeyedTileCoordinates const outer(fold_i);
+      CHECK(sequant::detail::keyed_tile_coordinates("i_1", t_i) ==
+            std::vector<std::uint64_t>{0, 2, 0, 2});
+      {
+        sequant::detail::ScopedKeyedTileCoordinates const inner({});
+        CHECK(sequant::detail::keyed_tile_coordinates("i_1", t_i) ==
+              lower_bounds(t_i));
+      }
+      CHECK(sequant::detail::keyed_tile_coordinates("i_1", t_i) ==
+            std::vector<std::uint64_t>{0, 2, 0, 2});
+    }
+    CHECK_FALSE(installed_keyed_tile_coordinates());
+  }
+
+  SECTION("the key modes are the outer modes with a key label") {
+    // with none installed: those an inner mode depends on
+    CHECK((annot_key_modes(further) == bools{true, true, true, true}));
+    CHECK((annot_key_modes("i_1,x_1,i_2") == bools{false, false, false}));
+    ScopedKeyLabels const g({"i_1", "i_2", utf8(L"i↑_1")});
+    CHECK((annot_key_modes(further) == bools{false, false, true, true}));
+    // a flat value, one key label, none; a label that only begins as one does
+    CHECK((annot_key_modes("i_1,x_1,i_2") == bools{true, false, true}));
+    CHECK((annot_key_modes("i_7,i_1;a_1i_1i_7") == bools{false, true}));
+    CHECK((annot_key_modes("i_7,i_8;a_1i_7i_8") == bools{false, false}));
+    CHECK((annot_key_modes("i_12,i_2") == bools{false, true}));
+    CHECK((annot_key_modes("") == bools{}));
+    // the arrow is part of the label
+    CHECK((annot_key_modes(utf8(L"i↑_1,i↓_1,i_1;a↑_1i↓_1")) ==
+           bools{true, false, true}));
+    // an inner mode is none, whatever it depends on
+    CHECK((annot_key_modes("x_1;i_1i_2") == bools{false}));
+  }
+
+  SECTION("a value is kept where the table puts its key labels") {
+    auto const P = nranks(world);
+    auto const table = pair_table(t_i, P);
+    OwnerTableGuard const owners(table);
+    ScopedKeyLabels const g({"i_1", "i_2"});
+    // (i_7, i_8, i_1, i_2): four modes, a key of two coordinates
+    TA::TiledRange const tr4{t_j, t_k, t_i, t_i};
+    TA::TiledRange const tr3{t_i, t_k, t_i}, tr2{t_k, t_i};
+    CHECK((keyed_pmap_of(world, tr4, further) != nullptr) == switch_on());
+    auto const nested = to_keyed_pmap(
+        make_nested(world, tr4, TA::Range{2, 3}, nullptr), further);
+    auto const flat = to_keyed_pmap(make_valued<FlatArray>(world, tr3, nullptr),
+                                    "i_2,x_1,i_1");
+    auto const single =
+        to_keyed_pmap(make_nested(world, tr2, TA::Range{2, 3}, nullptr),
+                      "i_7,i_1;a_1i_1i_7,b_1i_1i_7");
+    auto const none =
+        to_keyed_pmap(make_nested(world, tr2, TA::Range{2, 3}, nullptr),
+                      "i_7,i_8;a_1i_7i_8,b_1i_7i_8");
+    CHECK(is_keyed(nested) == switch_on());
+    CHECK(is_keyed(flat) == switch_on());
+    CHECK(is_keyed(single) == switch_on());
+    CHECK_FALSE(is_keyed(none));
+    if (switch_on()) {
+      CHECK(owned_by_table(nested, {2, 3}, table));
+      CHECK(owned_by_table(flat, {0, 2}, table));
+      CHECK(owned_by_table(single, {1}, table));
+    }
+    CHECK(keyed_pmap_of(world, tr2, "i_7,i_8;a_1i_7i_8") == nullptr);
+  }
+
+  SECTION("zero destinations") {
+    using sequant::Index;
+    auto const ibr = sequant::get_default_context().index_basis_registry();
+    auto const bk = [&](wchar_t const* l) {
+      return std::wstring(ibr->retrieve_space(l).base_key());
+    };
+    auto const aops = sequant::make_ta_array_ops<FlatArray, NestedArray>(
+        {{bk(L"i"), t_i}, {bk(L"a"), t_a}, {bk(L"x"), t_k}}, world);
+    Index const i1(L"i_1"), i2(L"i_2"), i3(L"i_3"), x1(L"x_1");
+    ScopedKeyLabels const g({"i_1", "i_2"});
+    // an array of the pair (i_1, i_2), one of the pair (i_3, i_2), a flat one
+    auto const a = aops.make_zeros({i1, x1, i2, Index(L"a_1", {i1, i2})});
+    auto const b = aops.make_zeros({i3, x1, i2, Index(L"a_1", {i3, i2})});
+    auto const f = aops.make_zeros({i1, x1, i2});
+    auto const n = aops.make_zeros({i3, x1, Index(L"a_1", {i3})});
+    labels_t const l{"i_1", "x_1", "i_2"};
+    CHECK(is_keyed(a->get<NestedArray>()) == switch_on());
+    CHECK(is_keyed(b->get<NestedArray>()) == switch_on());
+    CHECK(is_keyed(f->get<FlatArray>()) == switch_on());
+    CHECK_FALSE(is_keyed(n->get<NestedArray>()));
+    if (switch_on()) {
+      CHECK(owned_by_key(a->get<NestedArray>(), bools{true, false, true}, l));
+      CHECK(owned_by_key(b->get<NestedArray>(), bools{false, false, true}, l));
+      CHECK(owned_by_key(f->get<FlatArray>(), bools{true, false, true}, l));
+    }
   }
   world.gop.fence();
 }
