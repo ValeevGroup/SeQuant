@@ -97,10 +97,27 @@ Index make_index_with_spincase(const Index& idx, mbpt::Spin s) {
         "; register it (e.g. as " +
         toUtf8(mbpt::spinannotation_replacе(idx.basis().name(), s)) +
         ") before spin-casing");
-  auto protoindices = idx.proto_indices();
-  for (auto& pidx : protoindices) pidx = make_index_with_spincase(pidx, s);
-  return Index{std::move(basis), idx.ordinal(), protoindices,
+  return Index{std::move(basis), idx.ordinal(), idx.proto_indices(),
                idx.symmetric_proto_indices()};
+}
+
+/// @return @p idx with @p spincase applied to it and to each of its
+///         protoindices
+template <typename SpinCase>
+Index spincase_with_proto_indices(const Index& idx, SpinCase&& spincase) {
+  auto proto_indices = idx.proto_indices();
+  for (auto& pidx : proto_indices) pidx = spincase(pidx);
+  const Index image = spincase(idx);
+  return Index(image, std::move(proto_indices), idx.symmetric_proto_indices());
+}
+
+/// @return true if every protoindex of the keys of @p spincases is a key
+bool spincases_proto_indices(const container::map<Index, Index>& spincases) {
+  return ranges::all_of(spincases, [&](const auto& spincase) {
+    return ranges::all_of(
+        spincase.first.proto_indices(),
+        [&](const Index& pidx) { return spincases.contains(pidx); });
+  });
 }
 
 template <typename Container, typename TraceFunction, typename... Args>
@@ -295,7 +312,7 @@ ExprPtr remove_spin(const ExprPtr& expr) {
     container::svector<Index> k(tensor.ket().begin(), tensor.ket().end());
     {
       for (auto&& idx : ranges::views::concat(b, k)) {
-        idx = make_spinfree(idx);
+        idx = detail::spincase_with_proto_indices(idx, make_spinfree);
       }
     }
     return ex<Tensor>(tensor.label(), bra(std::move(b)), ket(std::move(k)),
@@ -1294,12 +1311,15 @@ Tensor swap_spin(const Tensor& t) {
     return t;
   }
 
-  // Return new index where the spin-label is flipped
+  // Return new index where the spin-label is flipped, and so are those of its
+  // protoindices
   auto spin_flipped_idx = [](const Index& idx) {
-    SEQUANT_ASSERT(mbpt::to_spin(idx.space().qns()) != mbpt::Spin::any);
-    return mbpt::to_spin(idx.space().qns()) == mbpt::Spin::alpha
-               ? make_spinbeta(idx)
-               : make_spinalpha(idx);
+    return detail::spincase_with_proto_indices(idx, [](const Index& i) {
+      SEQUANT_ASSERT(mbpt::to_spin(i.space().qns()) != mbpt::Spin::any);
+      return mbpt::to_spin(i.space().qns()) == mbpt::Spin::alpha
+                 ? make_spinbeta(i)
+                 : make_spinalpha(i);
+    });
   };
 
   container::svector<Index> b(t.rank()), k(t.rank());
@@ -1387,16 +1407,18 @@ std::vector<ExprPtr> open_shell_A_op(const Tensor& A) {
   result.at(rank) = ex<Constant>(1);
 
   for (std::size_t i = 1; i < rank; ++i) {
+    // the first rank - i particles are alpha, the rest are beta
+    container::map<Index, Index> spincases;
+    for (std::size_t p = 0; p != rank; ++p) {
+      for (const Index& idx : {A.bra().at(p), A.ket().at(p)})
+        spincases.emplace(
+            idx, p < rank - i ? make_spinalpha(idx) : make_spinbeta(idx));
+    }
+    spincases = replace_proto_indices_of_images(spincases);
     auto spin_bra = A.bra();
     auto spin_ket = A.ket();
-    std::transform(spin_bra.begin(), spin_bra.end() - i, spin_bra.begin(),
-                   make_spinalpha);
-    std::transform(spin_ket.begin(), spin_ket.end() - i, spin_ket.begin(),
-                   make_spinalpha);
-    std::transform(spin_bra.end() - i, spin_bra.end(), spin_bra.end() - i,
-                   make_spinbeta);
-    std::transform(spin_ket.end() - i, spin_ket.end(), spin_ket.end() - i,
-                   make_spinbeta);
+    for (auto& idx : ranges::views::concat(spin_bra, spin_ket))
+      idx = spincases.at(idx);
     result.at(i) = ex<Tensor>(Tensor(reserved::antisymm_label(), spin_bra,
                                      spin_ket, A.aux(), Symmetry::Antisymm));
     // std::wcout << to_latex(result.at(i)) << " ";
@@ -1652,7 +1674,11 @@ std::vector<ExprPtr> open_shell_spintrace_impl(
       // replacements of these would then not match
       auto replacements = e;
       replacements.insert(i.begin(), i.end());
-      ExprPtr spin_expr_i = append_spin(expanded_expr, replacements);
+      SEQUANT_ENFORCE(detail::spincases_proto_indices(replacements),
+                      "open_shell_spintrace: an external index has a "
+                      "protoindex that is not external");
+      ExprPtr spin_expr_i = append_spin(
+          expanded_expr, replace_proto_indices_of_images(replacements));
       spin_expr_i = expand_antisymm(spin_expr_i, true);
       expand(spin_expr_i);
       Sum i_result{};
@@ -1938,9 +1964,13 @@ ExprPtr spintrace_impl(const ExprPtr& expression, IdxGroups&& ext_index_groups,
         }
         ++index_group_count;
       }
+      SEQUANT_ENFORCE(
+          detail::spincases_proto_indices(index_replacements),
+          "spintrace: an external index has a protoindex that is not external");
 
       // Append spin labels to indices in the expression
-      auto spin_expr = append_spin(expr, index_replacements);
+      auto spin_expr = append_spin(
+          expr, replace_proto_indices_of_images(index_replacements));
       rapid_simplify(spin_expr);  // This call is required for Tensor case
 
       // NB: There are temporaries in the following code to enable

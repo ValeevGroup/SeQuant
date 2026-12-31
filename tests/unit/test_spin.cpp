@@ -136,23 +136,28 @@ TEST_CASE("spin", "[spin]") {
       REQUIRE_NOTHROW(make_spinalpha(p2_b));
       REQUIRE(make_spinalpha(p2_b) == make_spinalpha(p2));
 
-      // proto
+      // proto: only the index itself is spin-cased
       REQUIRE_NOTHROW(make_spinalpha(p_i));
       REQUIRE(make_spinalpha(p_i).label() == L"p↑");
-      REQUIRE(make_spinalpha(p_i).full_label() == L"p↑<i↑>");
-      REQUIRE(make_spinalpha(p_i).to_latex() == L"{p↑^{{i↑}}}");
+      REQUIRE(make_spinalpha(p_i).full_label() == L"p↑<i>");
+      REQUIRE(make_spinalpha(p_i).to_latex() == L"{p↑^{{i}}}");
       REQUIRE_NOTHROW(make_spinalpha(p1_i));
       REQUIRE(make_spinalpha(p1_i).label() == L"p↑_1");
-      REQUIRE(make_spinalpha(p1_i).full_label() == L"p↑_1<i↑>");
-      REQUIRE(make_spinalpha(p1_i).to_latex() == L"{p↑_1^{{i↑}}}");
+      REQUIRE(make_spinalpha(p1_i).full_label() == L"p↑_1<i>");
+      REQUIRE(make_spinalpha(p1_i).to_latex() == L"{p↑_1^{{i}}}");
       REQUIRE_NOTHROW(make_spinalpha(p_i1));
       REQUIRE(make_spinalpha(p_i1).label() == L"p↑");
-      REQUIRE(make_spinalpha(p_i1).full_label() == L"p↑<i↑_1>");
-      REQUIRE(make_spinalpha(p_i1).to_latex() == L"{p↑^{{i↑_1}}}");
+      REQUIRE(make_spinalpha(p_i1).full_label() == L"p↑<i_1>");
+      REQUIRE(make_spinalpha(p_i1).to_latex() == L"{p↑^{{i_1}}}");
       REQUIRE_NOTHROW(make_spinalpha(p1_i1));
       REQUIRE(make_spinalpha(p1_i1).label() == L"p↑_1");
-      REQUIRE(make_spinalpha(p1_i1).full_label() == L"p↑_1<i↑_1>");
-      REQUIRE(make_spinalpha(p1_i1).to_latex() == L"{p↑_1^{{i↑_1}}}");
+      REQUIRE(make_spinalpha(p1_i1).full_label() == L"p↑_1<i_1>");
+      REQUIRE(make_spinalpha(p1_i1).to_latex() == L"{p↑_1^{{i_1}}}");
+      // a protoindex keeps its spin
+      REQUIRE(make_spinalpha(Index(P, 1, {make_spinbeta(i1)})).full_label() ==
+              L"p↑_1<i↓_1>");
+      REQUIRE(make_spinfree(Index(P, 1, {make_spinbeta(i1)})).full_label() ==
+              L"p_1<i↓_1>");
     }
 
     // make_spinbeta
@@ -213,6 +218,10 @@ TEST_CASE("spin", "[spin]") {
 
     input = ex<Tensor>(L"t", bra{p1, p3}, ket{p2, p4}, particle_symmetric);
     REQUIRE_THAT(swap_spin(input), EquivalentTo("t{p↓1,p↓3;p↑2,p↑4}"));
+
+    // each protoindex has a spin of its own
+    REQUIRE_THAT(swap_spin(deserialize<ExprPtr>(L"t{a↑_1<i↑_1,i↓_2>;i↑_1}")),
+                 EquivalentTo("t{a↓_1<i↓_1,i↑_2>;i↓_1}"));
     REQUIRE(can_expand(input->as<Tensor>()) == false);
     REQUIRE(ms_conserving_columns(input->as<Tensor>()) == false);
   }
@@ -1491,6 +1500,21 @@ SECTION("Permutation operators") {
   REQUIRE(P5[3]->size() == 100);
   REQUIRE(P5[4]->size() == 25);
   REQUIRE(P5[5]->size() == 0);
+
+  // each protoindex has a spin of its own
+  const container::vector<Index> occs{L"i_1", L"i_2", L"i_3"};
+  const auto A_pno = ex<Tensor>(
+      antisymm_label(), bra{occs[0], occs[1], occs[2]},
+      ket{Index(L"a_1", occs), Index(L"a_2", occs), Index(L"a_3", occs)},
+      Symmetry::Antisymm);
+  const auto Avec_pno = open_shell_A_op(A_pno->as<Tensor>());
+  REQUIRE(Avec_pno.size() == 4);
+  const auto& aab = Avec_pno[1]->as<Tensor>();
+  REQUIRE(aab.bra().at(2).full_label() == std::wstring(L"i↓_3"));
+  REQUIRE(aab.ket().at(0).full_label() ==
+          std::wstring(L"a↑_1<i↑_1, i↑_2, i↓_3>"));
+  REQUIRE(aab.ket().at(2).full_label() ==
+          std::wstring(L"a↓_3<i↑_1, i↑_2, i↓_3>"));
 }
 
 SECTION("Relation in spin P operators") {
@@ -2631,4 +2655,97 @@ TEST_CASE("open-shell spintrace with protoindices", "[spin]") {
                EquivalentTo("f{a↑_1<i↑_1>;a↑_2<i↑_1>} t{a↑_2<i↑_1>;i↑_1}"));
   REQUIRE_THAT(result[1],
                EquivalentTo("f{a↓_1<i↓_1>;a↓_2<i↓_1>} t{a↓_2<i↓_1>;i↓_1}"));
+}
+
+TEST_CASE("protoindices take their own spins", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+
+  // the virtuals depend on both occupieds, which have opposite spins in some
+  // terms
+  const auto input = deserialize<ExprPtr>(
+      L"g{i_1,i_2;a_3<i_1,i_2>,a_4<i_1,i_2>} "
+      L"t{a_3<i_1,i_2>,a_4<i_1,i_2>;i_1,i_2}",
+      {.def_perm_symm = Symmetry::Antisymm});
+
+  SECTION("spintrace") {
+    REQUIRE_THAT(
+        spintrace(input, {}, /* spinfree_index_spaces = */ false),
+        EquivalentTo("2 g{i↑_1,i↑_2;a↑_1<i↑_1,i↑_2>,a↑_2<i↑_1,i↑_2>}:N-N-S "
+                     "t{a↑_1<i↑_1,i↑_2>,a↑_2<i↑_1,i↑_2>;i↑_1,i↑_2}:N-N-S - "
+                     "2 g{i↑_1,i↑_2;a↑_1<i↑_1,i↑_2>,a↑_2<i↑_1,i↑_2>}:N-N-S "
+                     "t{a↑_1<i↑_1,i↑_2>,a↑_2<i↑_1,i↑_2>;i↑_2,i↑_1}:N-N-S + "
+                     "2 g{i↓_1,i↓_2;a↓_1<i↓_1,i↓_2>,a↓_2<i↓_1,i↓_2>}:N-N-S "
+                     "t{a↓_1<i↓_1,i↓_2>,a↓_2<i↓_1,i↓_2>;i↓_1,i↓_2}:N-N-S - "
+                     "2 g{i↓_1,i↓_2;a↓_1<i↓_1,i↓_2>,a↓_2<i↓_1,i↓_2>}:N-N-S "
+                     "t{a↓_1<i↓_1,i↓_2>,a↓_2<i↓_1,i↓_2>;i↓_2,i↓_1}:N-N-S + "
+                     "4 g{i↓_1,i↑_1;a↓_1<i↑_1,i↓_1>,a↑_1<i↑_1,i↓_1>}:N-N-S "
+                     "t{a↓_1<i↑_1,i↓_1>,a↑_1<i↑_1,i↓_1>;i↓_1,i↑_1}:N-N-S"));
+    // the spin-free result has no trace of the spins
+    REQUIRE_THAT(spintrace(input, {}),
+                 EquivalentTo("8 g{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>}:N-N-S "
+                              "t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_1,i_2}:N-N-S - "
+                              "4 g{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>}:N-N-S "
+                              "t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_2,i_1}:N-N-S"));
+  }
+
+  SECTION("open_shell_spintrace") {
+    const auto result = open_shell_spintrace(input, {});
+    REQUIRE(result.size() == 1);
+    REQUIRE_THAT(
+        result[0],
+        EquivalentTo("g{i↑_1,i↑_2;a↑_1<i↑_1,i↑_2>,a↑_2<i↑_1,i↑_2>}:A-N-S "
+                     "t{a↑_1<i↑_1,i↑_2>,a↑_2<i↑_1,i↑_2>;i↑_1,i↑_2}:A-N-S + "
+                     "g{i↓_1,i↓_2;a↓_1<i↓_1,i↓_2>,a↓_2<i↓_1,i↓_2>}:A-N-S "
+                     "t{a↓_1<i↓_1,i↓_2>,a↓_2<i↓_1,i↓_2>;i↓_1,i↓_2}:A-N-S + "
+                     "4 g{i↓_1,i↑_1;a↓_1<i↑_1,i↓_1>,a↑_1<i↑_1,i↓_1>}:N-N-S "
+                     "t{a↓_1<i↑_1,i↓_1>,a↑_1<i↑_1,i↓_1>;i↓_1,i↑_1}:N-N-S"));
+  }
+
+  // an index that is external in a term takes its protoindices with it
+  SECTION("external indices name their protoindices") {
+    if (assert_behavior() != AssertBehavior::Abort) {
+      const auto f = deserialize<ExprPtr>(L"f{i_1;i_2} f{i_2;i_1}");
+      const container::svector<container::svector<Index>> externals{
+          {Index(L"a_1", {Index(L"i_3")})}};
+      using Catch::Matchers::ContainsSubstring;
+      REQUIRE_THROWS_WITH(
+          open_shell_spintrace(f, externals),
+          ContainsSubstring("a protoindex that is not external"));
+    }
+  }
+
+  // the external virtuals depend on external occupieds of either spin
+  SECTION("open_shell_CC_spintrace") {
+    const Index i1(L"i_1"), i2(L"i_2"), i3(L"i_3");
+    {
+      const container::vector<Index> occs{i1, i2};
+      const Index a1(L"a_1", occs), a2(L"a_2", occs);
+      const auto result = open_shell_CC_spintrace(
+          ex<Constant>(rational(1, 4)) *
+          ex<Tensor>(reserved::antisymm_label(), bra{i1, i2}, ket{a1, a2},
+                     Symmetry::Antisymm) *
+          ex<Tensor>(L"g", bra{a1, a2}, ket{i1, i2}, Symmetry::Antisymm));
+      REQUIRE(result.size() == 3);
+      REQUIRE_THAT(result[1],
+                   EquivalentTo("1/4 g{a↑_1<i↑_1,i↓_2>,a↓_2<i↑_1,i↓_2>;"
+                                "i↑_1,i↓_2}:N-N-S"));
+    }
+    // rank 3: the spin-traced terms are antisymmetrized
+    {
+      const container::vector<Index> occs{i1, i2, i3};
+      const Index a1(L"a_1", occs), a2(L"a_2", occs), a3(L"a_3", occs);
+      const auto result = open_shell_CC_spintrace(
+          ex<Constant>(rational(1, 36)) *
+          ex<Tensor>(reserved::antisymm_label(), bra{i1, i2, i3},
+                     ket{a1, a2, a3}, Symmetry::Antisymm) *
+          ex<Tensor>(L"W", bra{a1, a2, a3}, ket{i1, i2, i3},
+                     Symmetry::Antisymm));
+      REQUIRE(result.size() == 4);
+      REQUIRE_THAT(
+          result[1],
+          EquivalentTo("1/18 W{a↑_1<i↑_1,i↑_2,i↓_1>,a↑_2<i↑_1,i↑_2,i↓_1>,"
+                       "a↓_1<i↑_1,i↑_2,i↓_1>;i↑_1,i↑_2,i↓_1}:N-N-S"));
+    }
+  }
 }
