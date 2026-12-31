@@ -2258,6 +2258,173 @@ TEST_CASE("ordered-held-amplitude-dependent-value",
   CHECK(distance(refs[1], refs[0]) > 1e-3);
 }
 
+// HoldPolicy::nested_products, executed: the term R = sum N t q reads the
+// nested product N = c g d, which does not depend on the amplitudes t and q,
+// inside a loop over x_1, a mode N carries and the term contracts. N is built
+// outside that loop, whole, once for all evaluations, and read in slices. With
+// a budget its own optimization cannot meet at once N opens a loop over x_1 of
+// its own, an external one there, and is assembled by scatter; with the disk
+// spill on it lives on disk.
+TEST_CASE("ordered-nested-product-at-root-scope",
+          "[eval][ordered-executor][hold][disk]") {
+  using namespace sequant;
+  using sequant::eval::analyze_legality;
+  using sequant::eval::build_ordered_schedule;
+  using sequant::eval::compute_dag_boulevard;
+  using sequant::eval::evaluate_ordered_schedule;
+  using TArrayD = TA::TSpArrayD;
+  using node_t = FullBinaryNode<EvalExprTA>;
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto& world = TA::get_default_world();
+  // x_1: 12 in tiles of 4, three batches
+  rand_tensor_yield<double, TA::SparsePolicy> yield_{world, 8, 4, 12};
+  yield_.set_max_tile(4);
+  auto const ibr = get_default_context().index_basis_registry();
+  auto const aux = ibr->retrieve_space(L"x");
+  auto const is_aux = [aux](Index const& ix) { return ix.space() == aux; };
+  auto const is_t = [](Tensor const& t) {
+    return t.label() == L"t" || t.label() == L"q";
+  };
+  std::function<bool(node_t const&)> const is_vol = [is_t](node_t const& n) {
+    return n.leaf() && n->is_tensor() && is_t(n->as_tensor());
+  };
+
+  bool const own_loop = GENERATE(false, true);
+  bool const disk = GENERATE(false, true);
+  CAPTURE(own_loop, disk);
+
+  auto const nested =
+      deserialize<ExprPtr>(L"c{i_1;a_1} * g{a_1;a_2;x_1} * d{a_2;i_2}");
+  auto const expr = ex<Product>(
+      Product{1,
+              ExprPtrList{nested, deserialize<ExprPtr>(L"t{i_2;i_3}"),
+                          deserialize<ExprPtr>(L"q{i_4,a_3;i_1,a_4;x_1}")},
+              Product::Flatten::No});
+  auto axes_map = std::make_shared<std::unordered_map<
+      Expr const*, container::vector<NodeBatchAnnotation>>>();
+  OptimizeOptions opts;
+  opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+  opts.reorder = ReorderSum::NoReorder;
+  opts.idx_to_extent = [=](Index const& ix) -> std::size_t {
+    if (!ix.nonnull()) return 1;
+    return ix.space() == aux ? 1000 : 4;
+  };
+  opts.inner_pow = [](Index const&, std::size_t) -> double { return 1.0; };
+  opts.batch_policy.is_batchable_contracted_index = is_aux;
+  opts.batch_policy.is_batchable_external_index = is_aux;
+  opts.batch_policy.batch_spectator_indices = true;
+  opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
+    return 1;
+  };
+  // q has 256000 elements, N, g and their intermediate 16000 each
+  opts.batch_policy.peak_threshold =
+      (own_loop ? 20000.0 : 100000.0) * sizeof(double) *
+      opt::detail::field_cost_factors(
+          opt::detail::tensors_field(nested->as<Product>().factors()))
+          .elem_mult;
+  opts.batch_policy.infeasible_is_error = false;
+  opts.batch_policy.is_volatile_leaf = is_t;
+  opts.batch_policy.hold.nested_products = true;
+  opts.volatile_weight = 10.0;
+  opts.term_batch_axes = axes_map;
+  auto const optimized = optimize(expr, opts);
+  auto const it = axes_map->find(optimized.get());
+  REQUIRE(it != axes_map->end());
+  auto const tree = [&](bool stamped) {
+    BinarizationOptions bopts;
+    if (stamped) bopts.node_batch_axes = it->second;
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return std::vector<node_t>{binarize<EvalExprTA>(optimized, {}, bopts)};
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  auto const forest = tree(true), unbatched = tree(false);
+  auto const& root = forest.front();
+
+  // N is the one node produced at the root scope; the term contracts x_1 in a
+  // loop of its own
+  node_t const* n_node = nullptr;
+  std::size_t n_contracted_loops = 0;
+  root.visit_internal([&](node_t const& n) {
+    if (n->root_scope()) {
+      REQUIRE(n_node == nullptr);
+      n_node = &n;
+    }
+    for (auto const& [ix, kind] : n->batch_loops_opened_here())
+      if (kind == BatchModeType::Contracted) ++n_contracted_loops;
+  });
+  REQUIRE(n_node != nullptr);
+  REQUIRE(n_contracted_loops == 1);
+  auto const& N = *n_node;
+  REQUIRE_FALSE(subtree_any(N, is_vol));
+  REQUIRE(N->batch_loops_opened_here().size() == (own_loop ? 1 : 0));
+  if (own_loop)
+    REQUIRE(N->batch_loops_opened_here().front().second ==
+            BatchModeType::External);
+
+  std::function<std::size_t(Index const&)> const target_batch =
+      [](Index const&) -> std::size_t { return 4; };
+  sequant::eval::dryrun::SizeRegime const regime;
+  sequant::eval::dryrun::CostModel const cm{regime};
+  auto const rich = compute_dag_boulevard(forest, cm, target_batch);
+  auto const legality = analyze_legality(rich, forest, opts.batch_policy);
+  auto const ordered =
+      build_ordered_schedule(rich, legality, opts.batch_policy, {});
+  REQUIRE(sequant::eval::well_formed(ordered));
+  std::vector<std::string> n_ids;  // the values N's node is
+  for (auto const& c : rich.cells)
+    if (c.hash == N->hash_value()) n_ids.push_back(std::to_string(c.value_id));
+  REQUIRE(n_ids.size() == 1);
+
+  auto cache = sequant::cache_manager(forest, is_vol, std::size_t{1});
+  auto aops = yield_.array_ops();
+  cache.set_array_ops(&aops);
+  sequant::eval::DiskSpill spill;
+  spill.min_bytes = 8 * 8 * 12 * sizeof(double);  // N is just large enough
+  if (disk) cache.set_disk_spill(&spill);
+
+  std::string const layout = root->annot();
+  std::size_t n_builds = 0;
+  std::vector<TArrayD> refs;
+  for (int evaluation = 0; evaluation != 2; ++evaluation) {
+    INFO("evaluation " << evaluation);
+    if (evaluation != 0) {
+      cache.reset();
+      // the next amplitudes
+      root.visit([&](node_t const& n) {
+        if (is_vol(n)) yield_.reset_label(tensor_to_key(n->as_tensor()));
+      });
+    }
+    refs.push_back(
+        TA::clone(evaluate(unbatched, layout, yield_)->get<TArrayD>()));
+    sequant::eval::schedule::RunRecord run;
+    auto const got =
+        evaluate_ordered_schedule(forest, ordered, rich, layout, yield_, cache,
+                                  target_batch, {}, is_vol, &run)
+            ->get<TArrayD>();
+    TArrayD d;
+    d(layout) = got(layout) - refs.back()(layout);
+    CHECK(TA::norm2(d) < 1e-12 * TA::norm2(refs.back()));
+    if (auto const b = run.builds.find(n_ids.front()); b != run.builds.end())
+      n_builds += b->second;
+    // N is kept for the next evaluation, whole
+    auto const& kept = cache.persistent_values();
+    CHECK(kept.holds(N->hash_value()));
+  }
+  // once per batch of its own loop, in the first evaluation only
+  CHECK(n_builds == (own_loop ? 3 : 1));
+  {
+    TArrayD d;
+    d(layout) = refs[1](layout) - refs[0](layout);
+    CHECK(TA::norm2(d) > 1e-3 * TA::norm2(refs[0]));
+  }
+  if (disk) {
+    // N is written once and read in slices by each evaluation's loop
+    CHECK(spill.n_writes > 0);
+    CHECK(spill.n_reads >= 6);
+    CHECK(spill.measured_bytes.contains(N->hash_value()));
+  }
+}
+
 // ===========================================================================
 // The half relation of a value whose time-reversal image IS its own network
 // (EvalExpr::self_image_identical): V = s F(V), F the time reversal of its

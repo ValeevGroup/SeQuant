@@ -9,6 +9,7 @@
 #include <SeQuant/core/utility/string.hpp>
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -19,6 +20,13 @@
 #include <vector>
 
 namespace sequant {
+
+/// The process map of a zero destination of a batched assembly over the outer
+/// tiling \c outer, whose modes (the composite, i.e. inner, ones included) are
+/// \c descriptor; null: TiledArray's default map.
+using ZeroPmapFactory = std::function<std::shared_ptr<TA::Pmap const>(
+    TA::World&, TA::TiledRange const& outer,
+    container::vector<Index> const& descriptor)>;
 
 /// \brief Build a \c BackendArrayOps for the TiledArray backend from a
 /// per-basis-key tiling map.
@@ -36,6 +44,9 @@ namespace sequant {
 ///        in two congruent halves (doublet_shift_of_trange1), its shift half
 ///        its extent, its batches blocks of its up half
 ///        (doublet_batches_of_trange1). Default: none.
+/// \param zero_pmap chooses the process map of the zero destinations, in memory
+///        and on disk; the assembled value keeps it. Default (empty): every
+///        destination is on TiledArray's default map.
 /// \throw Exception if a space of \p doublet_bases has no tiling in
 ///        \p tr1_of_base or is not tiled in two congruent halves
 ///
@@ -53,7 +64,7 @@ namespace sequant {
 template <typename FlatArray, typename ToTArray = FlatArray>
 [[nodiscard]] BackendArrayOps make_ta_array_ops(
     std::map<std::wstring, TA::TiledRange1> tr1_of_base, TA::World& world,
-    std::set<std::wstring> doublet_bases = {}) {
+    std::set<std::wstring> doublet_bases = {}, ZeroPmapFactory zero_pmap = {}) {
   auto map = std::make_shared<std::map<std::wstring, TA::TiledRange1>>(
       std::move(tr1_of_base));
   // the doublet shift of every declared doublet space
@@ -88,7 +99,8 @@ template <typename FlatArray, typename ToTArray = FlatArray>
       return it == shifts->end() ? 0 : it->second;
     };
   aops.make_zeros =
-      [map, &world](container::vector<Index> const& descriptor) -> ResultPtr {
+      [map, &world,
+       zero_pmap](container::vector<Index> const& descriptor) -> ResultPtr {
     std::vector<TA::TiledRange1> outer;
     bool nested = false;
     for (auto const& ix : descriptor) {
@@ -99,12 +111,13 @@ template <typename FlatArray, typename ToTArray = FlatArray>
       outer.push_back(map->at(std::wstring(ix.basis().base_key())));
     }
     TA::TiledRange otr(outer.begin(), outer.end());
+    auto const pmap = zero_pmap ? zero_pmap(world, otr, descriptor) : nullptr;
     // Under a sparse policy the destination holds no tiles, so neither it nor
     // a slice of it allocates; the scatter's block assignment adds the tiles
     // it writes to the shape.
     auto make_flat = [&]() -> ResultPtr {
       return eval_result<ResultTensorTA<FlatArray>>(
-          detail::make_zero_array<FlatArray>(world, otr));
+          detail::make_zero_array<FlatArray>(world, otr, pmap));
     };
     if constexpr (std::is_same_v<FlatArray, ToTArray>) {
       // Flat-only backend (default ToTArray == FlatArray): descriptors are
@@ -117,7 +130,7 @@ template <typename FlatArray, typename ToTArray = FlatArray>
       // Nested: the outer trange from the non-proto indices; the scatter's
       // write_into_slice fills in the real inner tensors per batch.
       auto r = eval_result<ResultTensorOfTensorTA<ToTArray>>(
-          detail::make_zero_array<ToTArray>(world, otr));
+          detail::make_zero_array<ToTArray>(world, otr, pmap));
       static_cast<ResultTensorOfTensorTA<ToTArray>&>(*r).note_inner_rank(0);
       return r;
     }
@@ -127,7 +140,8 @@ template <typename FlatArray, typename ToTArray = FlatArray>
   if constexpr (std::is_same_v<typename FlatArray::policy_type,
                                TA::SparsePolicy>) {
     aops.make_zeros_on_disk =
-        [map, &world](container::vector<Index> const& descriptor) -> ResultPtr {
+        [map, &world,
+         zero_pmap](container::vector<Index> const& descriptor) -> ResultPtr {
       std::vector<TA::TiledRange1> outer;
       bool nested = false;
       for (auto const& ix : descriptor) {
@@ -138,17 +152,18 @@ template <typename FlatArray, typename ToTArray = FlatArray>
         outer.push_back(map->at(std::wstring(ix.basis().base_key())));
       }
       TA::TiledRange otr(outer.begin(), outer.end());
+      auto const pmap = zero_pmap ? zero_pmap(world, otr, descriptor) : nullptr;
       if constexpr (std::is_same_v<FlatArray, ToTArray>) {
         SEQUANT_ASSERT(!nested &&
                        "flat-only TA array-ops asked for a nested zero result");
-        return ResultOnDiskTA<ResultTensorTA<FlatArray>, FlatArray>::zero(world,
-                                                                          otr);
+        return ResultOnDiskTA<ResultTensorTA<FlatArray>, FlatArray>::zero(
+            world, otr, pmap);
       } else {
         if (!nested)
           return ResultOnDiskTA<ResultTensorTA<FlatArray>, FlatArray>::zero(
-              world, otr);
+              world, otr, pmap);
         return ResultOnDiskTA<ResultTensorOfTensorTA<ToTArray>, ToTArray>::zero(
-            world, otr);
+            world, otr, pmap);
       }
     };
   }

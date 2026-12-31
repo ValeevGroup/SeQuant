@@ -297,6 +297,29 @@ std::size_t binarize_dp_node_count(ExprPtr const& e) {
   return n + (n_tensor > 1 ? n_tensor - 1 : 0);
 }
 
+/// Whether \p factor, a factor opt_mixed_product optimized on its own, is a
+/// product to be produced at the root scope (HoldPolicy::nested_products): it
+/// has a contraction node and does not depend on the amplitudes.
+bool produced_at_root_scope(ExprPtr const& factor,
+                            OptimizeOptions const& opts) {
+  if (!opts.batch_policy.hold.nested_products || !factor->is<Product>() ||
+      binarize_dp_node_count(factor) == 0)
+    return false;
+  auto const& is_volatile = opts.batch_policy.is_volatile_leaf;
+  if (!is_volatile) return true;
+  bool volatile_leaf = false;
+  factor->visit(
+      [&](ExprPtr const& x) {
+        if (x->is<Tensor>() && is_volatile(x->as<Tensor>()))
+          volatile_leaf = true;
+        else if (x->is<TensorPower>() &&
+                 is_volatile(x->as<TensorPower>().base()->as<Tensor>()))
+          volatile_leaf = true;
+      },
+      /* atoms_only = */ false);
+  return !volatile_leaf;
+}
+
 /// Optimize a Product that contains some non-Tensor, non-scalar factors by
 /// substituting placeholder tensors with target indices, optimizing the
 /// resulting tensor-only product, then swapping the originals back in.
@@ -397,6 +420,10 @@ ExprPtr opt_mixed_product(Product const& prod, OptimizeOptions const& opts) {
         merged.insert(merged.end(), it->second.begin(), it->second.end());
       else
         merged.insert(merged.end(), need, NodeBatchAnnotation{});
+      // the nested product was optimized as a plan whose loop nest starts
+      // empty, which is what a node produced at the root scope has: its top
+      // node is the last of the entries just inserted
+      if (produced_at_root_scope(inner, opts)) merged.back().root_scope = true;
     };
     walk(result);
     (*opts.term_batch_axes)[result.get()] = std::move(merged);

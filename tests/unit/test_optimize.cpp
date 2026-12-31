@@ -5657,3 +5657,158 @@ TEST_CASE("optimize keys batch annotations on live nodes only",
     check_keys_live(*axes_map, optimized);
   }
 }
+
+// HoldPolicy::nested_products: a nested Product factor is optimized on its
+// own, as a plan whose loop nest starts empty, and its node annotations are
+// spliced into the enclosing term's. With the option on, the top node of a
+// nested product that does not depend on the amplitudes is stamped as
+// produced at the root scope; nothing else changes.
+TEST_CASE(
+    "a nested amplitude-independent product is produced at the root scope",
+    "[optimize][annotate][term_batch_axes][hold]") {
+  using namespace sequant;
+  using Axes = container::vector<NodeBatchAnnotation>;
+  using AxesMap = std::unordered_map<Expr const*, Axes>;
+  auto ctx_copy = get_default_context_snapshot();
+  {
+    IndexBasisRegistry reg = *ctx_copy.index_basis_registry();
+    reg.add(L"F", IndexSpace::Type{0b10000}, {.dimension = 100});
+    reg.extent(L"a", 3ul);
+    // the budgets below count one real number per element
+    reg.field(L"F", Field::Real).field(L"a", Field::Real);
+    ctx_copy.set(std::move(reg));
+  }
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx_copy));
+  auto real_field = scoped_real_field_context();
+  auto is_F = [](Index const& ix) { return ix.basis().base_key() == L"F"; };
+  auto des = [](wchar_t const* s) {
+    return deserialize(s, {.def_perm_symm = Symmetry::Nonsymm});
+  };
+  auto product = [](ExprPtrList factors) {
+    return ex<Product>(Product{1, factors, Product::Flatten::No});
+  };
+
+  auto run = [&](ExprPtr const& e, bool nested_products) {
+    auto axes_map = std::make_shared<AxesMap>();
+    OptimizeOptions opts;
+    opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+    opts.idx_to_extent = [](Index const& ix) -> std::size_t {
+      return ix.nonnull() ? ix.basis().extent() : std::size_t{1};
+    };
+    opts.batch_policy.is_batchable_contracted_index = is_F;
+    opts.batch_policy.is_batchable_external_index = is_F;
+    opts.batch_policy.batch_spectator_indices = true;
+    opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
+      return 1;
+    };
+    opts.batch_policy.is_volatile_leaf = [](Tensor const& t) {
+      return t.label() == L"t";
+    };
+    opts.volatile_weight = 20.0;
+    // F has to be sliced in the nested product (more than 1800 elements at
+    // once) as in the term
+    opts.batch_policy.peak_threshold = 1500.0 * 8;
+    opts.batch_policy.infeasible_is_error = false;
+    opts.batch_policy.hold.nested_products = nested_products;
+    opts.term_batch_axes = axes_map;
+    auto optimized = optimize(e, opts);
+    REQUIRE(optimized);
+    auto it = axes_map->find(optimized.get());
+    REQUIRE(it != axes_map->end());
+    return std::pair{optimized, it->second};
+  };
+  // everything of an annotation but root_scope
+  auto same = [](NodeBatchAnnotation const& x, NodeBatchAnnotation const& y) {
+    return x.axes == y.axes && x.opened_here == y.opened_here &&
+           x.held_rebuild_count == y.held_rebuild_count &&
+           x.effective_count == y.effective_count &&
+           x.order_aware == y.order_aware;
+  };
+  auto n_root_scope = [](Axes const& axes) {
+    return std::count_if(axes.begin(), axes.end(),
+                         [](auto const& a) { return a.root_scope; });
+  };
+  // the nested product carries F_1, which the term contracts
+  auto term = [&](ExprPtr const& nested) {
+    return product(
+        {nested, des(L"t{a_3;a_5}"), des(L"q{a_6,a_7;a_1,a_8;F_1}")});
+  };
+
+  SECTION("not volatile") {
+    auto const nested = product(
+        {des(L"c{a_1;a_2}"), des(L"g{a_2;a_4;F_1}"), des(L"d{a_4;a_3}")});
+    auto const [alone_expr, alone] = run(nested, true);
+    REQUIRE(alone.size() == 2);
+    // on its own, it opens a loop over F at its top node
+    REQUIRE(alone.back().opened_here.size() == 1);
+    CHECK(alone.back().opened_here.front().second == BatchModeType::External);
+    CHECK(n_root_scope(alone) == 0);
+
+    auto const [off_expr, off] = run(term(nested), false);
+    auto const [on_expr, on] = run(term(nested), true);
+    CHECK(*on_expr == *off_expr);
+    REQUIRE(off.size() == 4);
+    REQUIRE(on.size() == 4);
+    CHECK(n_root_scope(off) == 0);
+    for (std::size_t i = 0; i != on.size(); ++i) {
+      INFO("node " << i);
+      CHECK(same(on[i], off[i]));
+    }
+    // the term itself slices F where it contracts it
+    CHECK(std::any_of(on.begin(), on.end(), [](auto const& a) {
+      return std::any_of(
+          a.opened_here.begin(), a.opened_here.end(),
+          [](auto const& o) { return o.second == BatchModeType::Contracted; });
+    }));
+
+    REQUIRE(n_root_scope(on) == 1);
+    auto const top = std::find_if(on.begin(), on.end(),
+                                  [](auto const& a) { return a.root_scope; }) -
+                     on.begin();
+    REQUIRE(top >= 1);
+    CHECK(same(on[top - 1], alone[0]));
+    CHECK(same(on[top], alone[1]));
+    CHECK(on[top].held_rebuild_count == 0);
+
+    // the stamp is on the node of the nested product
+    BinarizationOptions bopts;
+    bopts.node_batch_axes = on;
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto const node = binarize(on_expr, {}, bopts);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    std::size_t n_stamped = 0;
+    node.visit_internal([&](auto const& x) {
+      if (!x->root_scope()) return;
+      ++n_stamped;
+      std::multiset<std::wstring> leaves;
+      auto const collect = [&leaves](auto const& self, auto const& n) -> void {
+        if (n.leaf()) {
+          leaves.emplace(n->as_tensor().label());
+          return;
+        }
+        self(self, n.left());
+        self(self, n.right());
+      };
+      collect(collect, x);
+      CHECK(leaves == std::multiset<std::wstring>{L"c", L"d", L"g"});
+    });
+    CHECK(n_stamped == 1);
+  }
+
+  SECTION("a volatile leaf") {
+    auto const nested = product(
+        {des(L"c{a_1;a_2}"), des(L"g{a_2;a_4;F_1}"), des(L"t{a_4;a_3}")});
+    auto const [e, on] = run(term(nested), true);
+    CHECK(on.size() == 4);
+    CHECK(n_root_scope(on) == 0);
+  }
+
+  SECTION("a Sum factor") {
+    auto const sum =
+        ex<Sum>(ExprPtrList{product({des(L"c{a_1;a_2}"), des(L"g{a_2;a_4;F_1}"),
+                                     des(L"d{a_4;a_3}")}),
+                            des(L"h{a_1;a_3;F_1}")});
+    auto const [e, on] = run(term(sum), true);
+    CHECK(n_root_scope(on) == 0);
+  }
+}
