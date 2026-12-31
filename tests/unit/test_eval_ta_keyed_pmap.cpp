@@ -1580,3 +1580,461 @@ TEST_CASE("ta_key_labels", "[eval][ta][keyed_pmap]") {
   }
   world.gop.fence();
 }
+
+TEST_CASE("ta_key_label_product_decision", "[eval][ta][keyed_pmap]") {
+  using sequant::detail::keyed_product_decision;
+  using Case = sequant::detail::KeyedProductCase;
+  ScopedKeyLabels const g({"i_1", "i_2"});
+
+  // l * r -> c placed, whether or not the operands are kept by key
+  auto const by_key = [](std::string const& l, std::string const& r,
+                         std::string const& c, bools const& key) {
+    INFO(l << " * " << r << " -> " << c);
+    for (bool const lk : {false, true})
+      for (bool const rk : {false, true}) {
+        auto const d = keyed_product_decision(l, r, c, lk, rk);
+        CHECK(d.kind == Case::EqualKey);
+        CHECK(d.slabs_by_key);
+        CHECK(d.result_by_key);
+        CHECK((d.result_key == key));
+        CHECK((d.any_key == key));
+      }
+  };
+  // l * r -> c left to TiledArray
+  auto const left_alone = [](std::string const& l, std::string const& r,
+                             std::string const& c, Case kind) {
+    INFO(l << " * " << r << " -> " << c);
+    for (bool const lk : {false, true})
+      for (bool const rk : {false, true}) {
+        auto const d = keyed_product_decision(l, r, c, lk, rk);
+        CHECK(d.kind == kind);
+        CHECK_FALSE(d.slabs_by_key);
+        CHECK_FALSE(d.result_by_key);
+      }
+  };
+
+  SECTION("the operands and the result have the same key labels") {
+    by_key("i_1,i_2;a_1i_1i_2,b_1i_1i_2", "i_1,i_2,x_1;b_1i_1i_2",
+           "i_1,i_2,x_1;a_1i_1i_2", bools{true, true, false});
+    // a further pair, contracted or fused; one key label
+    by_key("i_7,i_1,i_2;a_1i_1i_2,b_1i_1i_7", "i_1,i_7,i_2;b_1i_1i_7",
+           "i_1,i_2;a_1i_1i_2", bools{true, true});
+    by_key("i_7,i_1,i_2;a_1i_1i_2,b_1i_1i_7", "i_1,i_7,i_2;b_1i_1i_7",
+           "i_1,i_7,i_2;a_1i_1i_2", bools{true, false, true});
+    by_key("i_7,i_1;b_1i_1i_7", "i_1,i_7;b_1i_1i_7", "i_1", bools{true});
+    // flat operands and results
+    by_key("i_1,i_2,x_1;a_1i_1i_2", "i_2,i_1,x_1", "i_1,i_2;a_1i_1i_2",
+           bools{true, true});
+    by_key("i_1,i_2,x_1", "i_2,i_1,x_1", "i_1,i_2", bools{true, true});
+  }
+
+  SECTION("an operand lacks a key label of the result, or has a further one") {
+    left_alone("i_1,i_2;a_1i_1i_2,b_1i_1", "i_1;b_1i_1", "i_1,i_2;a_1i_1i_2",
+               Case::OtherKeyedResult);
+    left_alone("i_1,i_2,x_1;a_1i_1i_2", "x_1,x_2", "i_1,i_2,x_2;a_1i_1i_2",
+               Case::OtherKeyedResult);
+    left_alone("i_1,x_1", "i_2,x_1", "i_1,i_2", Case::OtherKeyedResult);
+    left_alone("i_1,i_2;a_1i_1,b_1i_1i_2", "i_1,i_2;b_1i_1i_2", "i_1;a_1i_1",
+               Case::OtherKeyedResult);
+  }
+
+  SECTION("the result has no key label") {
+    // the proto indices i_7 and i_8 are no key labels
+    left_alone("i_7,i_8;a_1i_7i_8,b_1i_7i_8", "i_7,i_8,x_1;b_1i_7i_8",
+               "i_7,i_8,x_1;a_1i_7i_8", Case::NoKeyModes);
+    left_alone("i_1,i_2;a_1i_1i_2", "i_1,i_2;a_1i_1i_2", "", Case::NoKeyModes);
+    left_alone("i_1,x_1", "i_1,x_2", "x_1,x_2", Case::NoKeyModes);
+  }
+}
+
+TEST_CASE("ta_key_label_products", "[eval][ta][keyed_pmap]") {
+  using sequant::DeNest;
+  using sequant::eval_result;
+  using sequant::ResultPtr;
+  using sequant::detail::is_keyed;
+  using sequant::detail::keyed_product_counts;
+  auto& world = TA::get_default_world();
+  auto const uniform = [](std::size_t n, std::size_t tile) {
+    std::vector<std::size_t> b;
+    for (std::size_t x = 0; x <= n; x += tile) b.push_back(x);
+    return TA::TiledRange1(b.begin(), b.end());
+  };
+  // i_1, i_2: 6 tiles; i_7: 2 tiles; x: 3 tiles
+  auto const o = uniform(12, 2), s = uniform(4, 2), x = uniform(48, 16);
+  auto const P = nranks(world);
+  auto const table = pair_table(o, P);
+  OwnerTableGuard const owners(table);
+  ScopedKeyLabels const g({"i_1", "i_2"});
+  bool const placed = switch_on() && world.size() > 1;
+  std::size_t constexpr n = 16;
+  TA::Range const sq{n, n}, line{n};
+
+  // the bytes the ranks send each other as active messages while f runs
+  auto const sent_by = [&](auto&& f) {
+    world.gop.fence();
+    auto const before = madness::RMI::get_stats().nbyte_sent;
+    f();
+    world.gop.fence();
+    double sent =
+        static_cast<double>(madness::RMI::get_stats().nbyte_sent - before);
+    world.gop.sum(sent);
+    return sent;
+  };
+  auto const annot3 = [](std::string l, std::string r, std::string c) {
+    return std::array<std::any, 3>{std::move(l), std::move(r), std::move(c)};
+  };
+  // what a product of nothing sends: the messages of its collective calls
+  double const overhead = [&] {
+    auto const zero = sequant::detail::make_zero_array<FlatArray>(
+        world, TA::TiledRange{o, o, x});
+    ResultPtr const z = eval_result<FlatResult>(zero);
+    double most = 0;
+    for (int k = 0; k != 3; ++k)
+      most = std::max(most, sent_by([&] {
+                        auto const p = z->prod(
+                            *z, annot3("i_1,i_2,x_1", "i_1,i_2,x_1", "i_1,i_2"),
+                            DeNest::False);
+                      }));
+    return most;
+  }();
+
+  // the product of l and r (results of their arrays as given), its result
+  // that of the TiledArray expression off() and, placed, on the owners of the
+  // modes `key`; evaluated again it sends nothing (it makes `n_arrays` arrays,
+  // each of which costs the messages of an empty product). Returns what it sent
+  // first.
+  auto const check = [&](ResultPtr const& l, ResultPtr const& r,
+                         std::string const& la, std::string const& ra,
+                         std::string const& ca,
+                         std::vector<std::size_t> const& key, auto&& off,
+                         bool de_nest = false, int n_arrays = 1) {
+    INFO(la << " * " << ra << " -> " << ca);
+    auto ref = off();
+    using ArrayT = decltype(ref);
+    using ResultT = std::conditional_t<std::is_same_v<ArrayT, FlatArray>,
+                                       FlatResult, NestedResult>;
+    auto const norm = TA::norm2(ref);
+    REQUIRE(norm > 0);
+    double first = 0;
+    for (int k = 0; k != 2; ++k) {
+      keyed_product_counts(true);
+      ResultPtr c;
+      double const sent = sent_by([&] {
+        c = l->prod(*r, annot3(la, ra, ca),
+                    de_nest ? DeNest::True : DeNest::False);
+      });
+      REQUIRE(c->is<ResultT>());
+      auto const& C = c->get<ArrayT>();
+      CHECK(diff_norm(C, ref, ca) <= 1e-12 * norm);
+      auto const counts = keyed_product_counts(true);
+      CHECK(counts.equal_key == (placed ? 1 : 0));
+      if (k == 0) first = sent;
+      if (placed) {
+        CHECK(is_keyed(C));
+        CHECK(owned_by_table(C, key, table));
+        INFO("sent " << sent << " bytes, an empty product " << overhead);
+        if (k == 1) CHECK(sent <= n_arrays * overhead);
+      }
+    }
+    return first;
+  };
+
+  std::string const la = "i_1,i_2;a_1i_1i_2,b_1i_1i_2",
+                    ra = "i_1,i_2,x_1;b_1i_1i_2", ca = "i_1,i_2,x_1;a_1i_1i_2";
+  auto const L = make_nested(world, TA::TiledRange{o, o}, sq, nullptr);
+  auto const R = make_nested(world, TA::TiledRange{o, o, x}, line, nullptr);
+  auto const off = [&] {
+    NestedArray c;
+    c(ca) = L(la) * R(ra);
+    return c;
+  };
+
+  SECTION("the operands on their owners") {
+    auto const l = eval_result<NestedResult>(
+                   sequant::detail::to_keyed_pmap(L, la)),
+               r = eval_result<NestedResult>(
+                   sequant::detail::to_keyed_pmap(R, ra));
+    double const sent = check(l, r, la, ra, ca, {0, 1}, off);
+    if (placed) CHECK(sent <= overhead);
+  }
+
+  SECTION("the operands on TiledArray's map: moved once") {
+    auto const l = eval_result<NestedResult>(L),
+               r = eval_result<NestedResult>(R);
+    CHECK_FALSE(l->as<NestedResult>().on_keyed_pmap());
+    double const sent = check(l, r, la, ra, ca, {0, 1}, off);
+    if (placed) CHECK(sent > overhead);
+    for (auto const& [v, a] : {std::pair{l, L}, std::pair{r, R}}) {
+      CHECK(v->as<NestedResult>().on_keyed_pmap() == placed);
+      if (placed) CHECK(owned_by_table(v->get<NestedArray>(), {0, 1}, table));
+      // the array it was made from stays as it was
+      CHECK_FALSE(is_keyed(a));
+    }
+    CHECK(diff_norm(l->get<NestedArray>(), L, la) == 0.0);
+    CHECK(diff_norm(r->get<NestedArray>(), R, ra) == 0.0);
+  }
+
+  SECTION("flat operands") {
+    auto const A =
+        make_valued<FlatArray>(world, TA::TiledRange{o, x, o}, nullptr);
+    auto const B =
+        make_valued<FlatArray>(world, TA::TiledRange{o, o, x, x}, nullptr);
+    {
+      // a flat operand of a nested one, in either order
+      std::string const fa = "i_2,x_1,i_1", rc = "i_1,i_2;b_1i_1i_2";
+      auto const off_rf = [&] {
+        NestedArray c;
+        c(rc) = R(ra) * A(fa);
+        return c;
+      };
+      check(eval_result<NestedResult>(R), eval_result<FlatResult>(A), ra, fa,
+            rc, {0, 1}, off_rf);
+      auto const a = eval_result<FlatResult>(A);
+      check(a, eval_result<NestedResult>(R), fa, ra, rc, {0, 1}, off_rf);
+      CHECK(a->as<FlatResult>().on_keyed_pmap() == placed);
+    }
+    {
+      // flat operands and result: C(i_1, i_2, x_2)
+      std::string const fa = "i_2,x_1,i_1", fb = "i_1,i_2,x_1,x_2";
+      for (std::string const& fc : {"i_1,i_2,x_2", "x_2,i_2,i_1"}) {
+        auto const a = eval_result<FlatResult>(A),
+                   b = eval_result<FlatResult>(B);
+        std::vector<std::size_t> const key =
+            fc[0] == 'i' ? std::vector<std::size_t>{0, 1}
+                         : std::vector<std::size_t>{1, 2};
+        check(a, b, fa, fb, fc, key, [&] {
+          FlatArray c;
+          c(fc) = A(fa) * B(fb);
+          return c;
+        });
+        CHECK(a->as<FlatResult>().on_keyed_pmap() == placed);
+        CHECK(b->as<FlatResult>().on_keyed_pmap() == placed);
+      }
+    }
+  }
+
+  SECTION("the same outer modes in the operands and the result") {
+    // laid out alike, as one operand is, and as neither operand is
+    auto const F =
+        make_valued<FlatArray>(world, TA::TiledRange{o, o, x}, nullptr);
+    auto const G =
+        make_valued<FlatArray>(world, TA::TiledRange{x, o, o}, nullptr);
+    std::string const f = "i_1,i_2,x_1", q = "x_1,i_2,i_1";
+    for (auto const& [r1, l2, r2] :
+         {std::tuple{&F, f, f}, std::tuple{&G, f, q}}) {
+      for (std::string const& t :
+           {"i_1,i_2,x_1", "x_1,i_2,i_1", "i_2,x_1,i_1"}) {
+        std::vector<std::size_t> const key =
+            t == f   ? std::vector<std::size_t>{0, 1}
+            : t == q ? std::vector<std::size_t>{1, 2}
+                     : std::vector<std::size_t>{0, 2};
+        auto const& Y = *r1;
+        check(eval_result<FlatResult>(F), eval_result<FlatResult>(Y), l2, r2, t,
+              key, [&] {
+                FlatArray c;
+                c(t) = F(l2) * Y(r2);
+                return c;
+              });
+        // with a shape imposed on the result: that of the reference with a
+        // tile taken out
+        FlatArray ref;
+        ref(t) = F(l2) * Y(r2);
+        world.gop.fence();
+        TA::Tensor<float> norms = ref.shape().data().clone();
+        norms.data()[norms.size() - 2] = 0;
+        TA::SparseShape<float> const shape(norms, ref.trange(),
+                                           /*do_not_scale=*/true);
+        FlatArray cut;
+        cut(t) = (F(l2) * Y(r2)).set_shape(shape);
+        world.gop.fence();
+        auto const c = eval_result<FlatResult>(F)->as<FlatResult>().shaped_prod(
+            *eval_result<FlatResult>(Y), annot3(l2, r2, t), shape);
+        auto const& C = c->get<FlatArray>();
+        CHECK(C.is_zero(norms.size() - 2));
+        CHECK(diff_norm(C, cut, t) <= 1e-12 * TA::norm2(cut));
+        if (placed) CHECK(owned_by_table(C, key, table));
+      }
+    }
+    // nested: the result's inner modes in another order too
+    std::string const l = "i_1,i_2,x_1;a_1i_1i_2,b_1i_1i_2",
+                      r = "i_1,i_2,x_1;b_1i_1i_2,c_1i_1i_2",
+                      c = "x_1,i_1,i_2;c_1i_1i_2,a_1i_1i_2";
+    auto const M = make_nested(world, TA::TiledRange{o, o, x}, sq, nullptr);
+    check(
+        eval_result<NestedResult>(M), eval_result<NestedResult>(M), l, r, c,
+        {1, 2},
+        [&] {
+          // the engine emits the natural order of the inner modes
+          NestedArray t, res;
+          t("x_1,i_1,i_2;a_1i_1i_2,c_1i_1i_2") = M(l) * M(r);
+          res(c) = t("x_1,i_1,i_2;a_1i_1i_2,c_1i_1i_2");
+          return res;
+        },
+        /*de_nest=*/false, /*n_arrays=*/3);
+    // the inner modes contracted
+    check(
+        eval_result<NestedResult>(R), eval_result<NestedResult>(R), ra, ra, q,
+        {1, 2},
+        [&] {
+          FlatArray res;
+          res(q) = R(ra).dot_inner(R(ra));
+          return res;
+        },
+        /*de_nest=*/true, /*n_arrays=*/2);
+  }
+
+  SECTION("operands that carry further proto labels") {
+    std::string const l = "i_7,i_1,i_2;a_1i_1i_2,b_1i_1i_7",
+                      r = "i_1,i_7,i_2;b_1i_1i_7";
+    auto const L7 = make_nested(world, TA::TiledRange{s, o, o}, sq, nullptr);
+    auto const R7 = make_nested(world, TA::TiledRange{o, s, o}, line, nullptr);
+    for (std::string const& c :
+         {"i_1,i_2;a_1i_1i_2", "i_1,i_7,i_2;a_1i_1i_2"}) {
+      std::vector<std::size_t> const key = c[6] == '2'
+                                               ? std::vector<std::size_t>{0, 1}
+                                               : std::vector<std::size_t>{0, 2};
+      check(eval_result<NestedResult>(L7), eval_result<NestedResult>(R7), l, r,
+            c, key, [&] {
+              NestedArray res;
+              res(c) = L7(l) * R7(r);
+              return res;
+            });
+    }
+    // the inner modes contracted: a flat result
+    std::string const c = "i_1,i_2";
+    check(
+        eval_result<NestedResult>(R7), eval_result<NestedResult>(R7), r, r, c,
+        {0, 1},
+        [&] {
+          FlatArray res;
+          res(c) = R7(r).dot_inner(R7(r));
+          return res;
+        },
+        /*de_nest=*/true);
+  }
+
+  SECTION("an operand that holds no array of its own stays where it is") {
+    // the block of a value: the value keeps its map
+    auto const r = eval_result<NestedResult>(R);
+    auto const block = r->slice_mode(2, 16, 48);
+    REQUIRE(block->as<NestedResult>().is_view());
+    auto const l = eval_result<NestedResult>(L);
+    NestedArray ref;
+    ref(ca) = L(la) * R(ra).block({0, 0, 1}, {6, 6, 3}, TA::preserve_lobound);
+    for (int k = 0; k != 2; ++k) {
+      auto const c = l->prod(*block, annot3(la, ra, ca), DeNest::False);
+      auto const& C = c->get<NestedArray>();
+      CHECK(diff_norm(C, ref, ca) <= 1e-12 * TA::norm2(ref));
+      if (placed) CHECK(owned_by_table(C, {0, 1}, table));
+      CHECK(block->as<NestedResult>().is_view());
+      CHECK_FALSE(block->as<NestedResult>().on_keyed_pmap());
+      CHECK_FALSE(r->as<NestedResult>().on_keyed_pmap());
+      CHECK(l->as<NestedResult>().on_keyed_pmap() == placed);
+    }
+  }
+
+  SECTION("a value kept by another key stays there") {
+    // read as (i_1, i_2) by one product and as (i_1, i_8) by the next: it is
+    // moved by the first and not sent back and forth
+    auto const r = eval_result<NestedResult>(R);
+    auto const l = eval_result<NestedResult>(L);
+    check(l, r, la, ra, ca, {0, 1}, off);
+    std::string const r8 = "i_1,i_8,x_1;b_1i_1i_8", c8 = "i_1,x_1,x_2";
+    auto const id = r->get<NestedArray>().id();
+    for (int k = 0; k != 2; ++k) {
+      auto const c =
+          r->prod(*r, annot3(r8, "i_1,i_8,x_2;b_1i_1i_8", c8), DeNest::True);
+      FlatArray ref;
+      ref(c8) = R(r8).dot_inner(R("i_1,i_8,x_2;b_1i_1i_8"));
+      CHECK(diff_norm(c->get<FlatArray>(), ref, c8) <= 1e-12 * TA::norm2(ref));
+      if (placed) CHECK(owned_by_table(c->get<FlatArray>(), {0}, table));
+      CHECK(r->get<NestedArray>().id() == id);
+    }
+  }
+
+  SECTION("an operand lacks a key label of the result: nothing requested") {
+    auto const F = make_valued<FlatArray>(world, TA::TiledRange{o, x}, nullptr);
+    auto const A =
+        make_valued<FlatArray>(world, TA::TiledRange{o, x, o}, nullptr);
+    // C(i_1,i_2,x_1;a) = R(i_1,i_2,x_1;a) * F(i_2,x_1); a key label in the
+    // operands alone; no key label at all; flat operands
+    auto const same = [&](ResultPtr const& l, ResultPtr const& r,
+                          std::string const& lx, std::string const& rx,
+                          std::string const& cx, auto&& off_x, bool de_nest) {
+      INFO(lx << " * " << rx << " -> " << cx);
+      decltype(off_x()) ref;
+      double const sent_off = sent_by([&] { ref = off_x(); });
+      using ArrayT = decltype(ref);
+      ResultPtr c;
+      keyed_product_counts(true);
+      double const sent = sent_by([&] {
+        c = l->prod(*r, annot3(lx, rx, cx),
+                    de_nest ? DeNest::True : DeNest::False);
+      });
+      auto const& C = c->get<ArrayT>();
+      CHECK(pmap_type(C) == pmap_type(ref));
+      for (std::size_t t = 0; t != ref.pmap()->size(); ++t)
+        CHECK(C.pmap()->owner(t) == ref.pmap()->owner(t));
+      CHECK(diff_norm(C, ref, cx) <= 1e-12 * TA::norm2(ref));
+      INFO("sent " << sent << " bytes, " << sent_off
+                   << " with placement off, an empty product " << overhead);
+      CHECK(std::abs(sent - sent_off) <= overhead);
+      auto const counts = keyed_product_counts(true);
+      CHECK(counts.equal_key == 0);
+      CHECK(counts.other_keyed_result + counts.no_key_modes ==
+            (placed ? 1 : 0));
+    };
+    std::string const fr = "i_1,i_2,x_1;a_1i_1i_2", ff = "i_2,x_1";
+    auto const r = eval_result<NestedResult>(R);
+    auto const f = eval_result<FlatResult>(F), a = eval_result<FlatResult>(A);
+    same(
+        r, f, fr, ff, fr,
+        [&] {
+          NestedArray c;
+          c(fr) = R(fr) * F(ff);
+          return c;
+        },
+        false);
+    std::string const r7 = "i_7,i_8,x_1;a_1i_7i_8", c7 = "i_7,x_1";
+    same(
+        r, r, r7, r7, c7,
+        [&] {
+          FlatArray c;
+          c(c7) = R(r7).dot_inner(R(r7));
+          return c;
+        },
+        true);
+    std::string const r2 = "i_1,i_2,x_1;a_1i_1i_2", c1 = "i_1,x_1";
+    same(
+        r, r, r2, r2, c1,
+        [&] {
+          FlatArray c;
+          c(c1) = R(r2).dot_inner(R(r2));
+          return c;
+        },
+        true);
+    std::string const f1 = "i_1,x_1", c2 = "i_1,i_2";
+    same(
+        f, f, f1, ff, c2,
+        [&] {
+          FlatArray c;
+          c(c2) = F(f1) * F(ff);
+          return c;
+        },
+        false);
+    std::string const a1 = "i_1,x_1,i_2", c3 = "i_1,x_2,i_2";
+    same(
+        a, a, a1, "i_7,x_1,i_8", "i_1,i_2,i_7,i_8",
+        [&] {
+          FlatArray c;
+          c("i_1,i_2,i_7,i_8") = A(a1) * A("i_7,x_1,i_8");
+          return c;
+        },
+        false);
+    // the operands stay where they were
+    CHECK_FALSE(r->as<NestedResult>().on_keyed_pmap());
+    CHECK_FALSE(f->as<FlatResult>().on_keyed_pmap());
+    CHECK_FALSE(a->as<FlatResult>().on_keyed_pmap());
+  }
+  world.gop.fence();
+}

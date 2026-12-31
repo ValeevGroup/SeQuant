@@ -917,6 +917,13 @@ class KeyedPmap final : public TA::Pmap {
     return sum;
   }
 
+  /// \return whether \p other has the keys of this map, tile by tile, and its
+  ///         table of owners: it then owns every tile as this map does
+  [[nodiscard]] bool same_keys(KeyedPmap const& other) const {
+    return extent_ == other.extent_ && contrib_ == other.contrib_ &&
+           owners_ == other.owners_ && procs_ == other.procs_;
+  }
+
   size_type owner(const size_type tile) const override {
     auto const k = key(tile);
     if (owners_)
@@ -956,6 +963,12 @@ struct KeyedProductPlacement {
   /// the map over the fused modes that names the rank computing each slab
   /// (TiledArray's Expr::set_slab_pmap())
   std::shared_ptr<const TA::Pmap> slab_pmap;
+  /// the outer labels (`outer,...`) of the layout to compute the product in,
+  /// and the map of that layout, where it is not the result's: the result is
+  /// then laid out on result_pmap from there (assign_placed_product()). Null
+  /// map: computed as the result is laid out.
+  std::string computed_outer;
+  std::shared_ptr<const TA::Pmap> computed_pmap;
 };
 
 /// \return whether \p arr is kept on a KeyedPmap
@@ -1128,6 +1141,30 @@ void assign_on(ArrayT& out, std::string const& annot, E&& expr,
   out(annot) = expr;
 }
 
+/// \return whether the maps \p a and \p b of the same tiles give every tile the
+///         same owner
+[[nodiscard]] inline bool same_owners(KeyedPmap const& a, TA::Pmap const& b) {
+  SEQUANT_ASSERT(a.size() == b.size());
+  if (auto const* k = dynamic_cast<KeyedPmap const*>(&b); k && a.same_keys(*k))
+    return true;
+  for (std::size_t ord = 0; ord != a.size(); ++ord)
+    if (a.owner(ord) != b.owner(ord)) return false;
+  return true;
+}
+
+/// \return a copy of \p arr, whose modes \p annot names, on the map \p pmap.
+///         Collective.
+template <typename ArrayT>
+[[nodiscard]] ArrayT copy_on(ArrayT const& arr, std::string const& annot,
+                             std::shared_ptr<TA::Pmap const> const& pmap) {
+  ArrayT out;
+  auto e = arr(annot);
+  e.set_world(arr.world());
+  assign_on(out, annot, e, pmap);
+  ::sequant::detail::drain_lazy_cleanup(out);
+  return out;
+}
+
 /// \brief \p arr kept by key, for an application that hands its arrays to
 ///        the evaluator.
 /// \param annot the annotation of \p arr's modes (`outer,...[;inner,...]`, the
@@ -1143,23 +1180,40 @@ template <typename ArrayT>
   if (!arr.is_initialized()) return arr;
   auto const pmap = keyed_pmap_of(arr.world(), arr.trange(), annot);
   if (!pmap) return arr;
-  if (is_keyed(arr)) {
-    // on a KeyedPmap: of these key modes, or of others (an array assigned
-    // from a relabeled one keeps the map made for the other mode order)?
-    bool same = true;
-    for (std::size_t ord = 0; same && ord != pmap->size(); ++ord)
-      same = pmap->owner(ord) == arr.pmap()->owner(ord);
-    if (same) return arr;
-  }
-  ArrayT out;
-  auto e = arr(annot);
-  e.set_world(arr.world());
-  assign_on(out, annot, e, pmap);
-  ::sequant::detail::drain_lazy_cleanup(out);
-  return out;
+  // on a KeyedPmap: of these key modes, or of others (an array assigned from a
+  // relabeled one keeps the map made for the other mode order)?
+  if (is_keyed(arr) && same_owners(*pmap, *arr.pmap())) return arr;
+  return copy_on(arr, annot, pmap);
 }
 
-/// The cases keyed_product_decision() tells apart
+/// \brief The array \p arr held by an operand of a product computed by key
+///        (moves_operands_to_owners()), whose modes \p annot names, moved to
+///        the owners of its keys.
+/// \return the array on the KeyedPmap of the key modes \p annot gives it
+///         (keyed_pmap_of()); null if there is nothing to move: \p arr has no
+///         key modes, its tiles are where that map puts them, every rank has
+///         them all (a replicated map), or it is kept by key on other key
+///         modes. The last is a value that products read under several labels:
+///         moved for each of them it would go back and forth. Collective.
+template <typename ArrayT>
+[[nodiscard]] std::optional<ArrayT> moved_to_owners(ArrayT const& arr,
+                                                    std::string const& annot) {
+  if (!arr.is_initialized() || arr.pmap()->is_replicated() ||
+      &arr.world() != &TA::get_default_world())
+    return std::nullopt;
+  auto const pmap = keyed_pmap_of(arr.world(), arr.trange(), annot);
+  if (!pmap) return std::nullopt;
+  if (is_keyed(arr) &&
+      static_cast<KeyedPmap const&>(*arr.pmap()).is_key() != pmap->is_key())
+    return std::nullopt;
+  if (same_owners(*pmap, *arr.pmap())) return std::nullopt;
+  return copy_on(arr, annot, pmap);
+}
+
+/// The cases keyed_product_decision() tells apart. With key labels installed
+/// (set_key_labels()) they are three: EqualKey, computed by key whether or not
+/// the operands are kept by key, and NoKeyModes and OtherKeyedResult, for which
+/// nothing is requested.
 enum class KeyedProductCase {
   /// the result has no key modes
   NoKeyModes,
@@ -1225,7 +1279,7 @@ struct KeyedProductDecision {
   /// the case the decision follows from
   KeyedProductCase kind = KeyedProductCase::NoKeyModes;
   /// per outer mode of the result, in its order: whether it is a key mode of
-  /// the result (one of its inner modes depends on it)
+  /// the result (annot_key_modes())
   container::svector<bool> result_key;
   /// per outer mode of the result: whether it is fused (an outer mode of
   /// both operands as well)
@@ -1259,6 +1313,14 @@ struct KeyedProductDecision {
 ///  - A result without key modes: TiledArray's map. The slabs are computed by
 ///    key if the fused modes include every key mode of the operands among the
 ///    result's outer modes, there is one, and an operand is kept by key.
+///
+/// With key labels installed (set_key_labels()) the rule is another one: the
+/// product is computed by key, its slabs and its result, if the result has key
+/// labels among its outer modes and both operands have the same ones, whether
+/// or not the operands are kept by key (one that is not is moved to its owners
+/// first, moves_operands_to_owners(), or its tiles are fetched). For every
+/// other product nothing is requested: it is TiledArray's, and its result
+/// stays where it is computed.
 /// \param lannot,rannot,cannot the annotations of the left and right operands
 ///        and of the result (`outer,...[;inner,...]`)
 /// \param left_keyed,right_keyed whether the operand is kept on a KeyedPmap
@@ -1269,6 +1331,30 @@ struct KeyedProductDecision {
   auto const lo = outer_annot_labels(lannot);
   auto const ro = outer_annot_labels(rannot);
   auto const co = outer_annot_labels(cannot);
+  if (installed_key_labels()) {
+    // the key labels among the outer modes of a value, in one order
+    auto const key_labels_of = [](container::svector<std::string> const& outer,
+                                  std::string const& annot) {
+      auto const is_key = annot_key_modes(annot);
+      KeyLabels labels;
+      for (std::size_t m = 0; m != outer.size(); ++m)
+        if (is_key[m]) labels.insert(outer[m]);
+      return labels;
+    };
+    d.result_key = annot_key_modes(cannot);
+    d.any_key = d.result_key;
+    for (auto const& lbl : co)
+      d.fused.push_back(find_position(lo, lbl).has_value() &&
+                        find_position(ro, lbl).has_value());
+    auto const key = key_labels_of(co, cannot);
+    bool const by_key = !key.empty() && key_labels_of(lo, lannot) == key &&
+                        key_labels_of(ro, rannot) == key;
+    d.kind = key.empty() ? KeyedProductCase::NoKeyModes
+             : by_key    ? KeyedProductCase::EqualKey
+                         : KeyedProductCase::OtherKeyedResult;
+    d.result_by_key = d.slabs_by_key = by_key;
+    return d;
+  }
   // whether each outer mode of the result is a key mode of each of the three
   auto const lkey = key_modes(co, inner_annot_labels(lannot));
   auto const rkey = key_modes(co, inner_annot_labels(rannot));
@@ -1321,6 +1407,14 @@ struct KeyedProductDecision {
 /// order (as TiledArray's set_slab_pmap() takes them); both labeled with the
 /// result's outer labels (keyed_tile_coordinates()). Each changes where
 /// tiles are computed and kept, never a value.
+///
+/// With key labels installed, a product whose outer modes are the same in the
+/// operands and the result (Hadamard) and whose result is laid out as neither
+/// operand is has a layout to be computed in, the left operand's
+/// (KeyedProductPlacement::computed_outer): TiledArray computes such a product
+/// in the layout of an operand and permutes the result's tiles, but reads the
+/// requested map of the result for the operands as well, whose tiles would go
+/// to other ranks than their owners.
 /// \param world the world the result is evaluated in
 /// \param ltr,rtr the outer tiled ranges of the left and right operands, as
 ///        their expressions see them (a block keeps its element bounds)
@@ -1376,7 +1470,48 @@ struct KeyedProductDecision {
     place.slab_pmap = std::make_shared<KeyedPmap>(world, fused_dims, fused_key,
                                                   std::move(fused_labels));
   }
+  bool const hadamard =
+      lo.size() == co.size() && ro.size() == co.size() &&
+      std::find(d.fused.begin(), d.fused.end(), false) == d.fused.end();
+  if (installed_key_labels() && hadamard && lo != co && ro != co) {
+    place.computed_outer = lannot.substr(0, lannot.find(';'));
+    place.computed_pmap = std::make_shared<KeyedPmap>(
+        world, trange_dims(ltr), annot_key_modes(lannot), lo);
+  }
   return place;
+}
+
+/// \return whether the operands of the product \p lannot * \p rannot ->
+///         \p cannot are to be moved to the owners of their keys
+///         (moved_to_owners()) before it is computed: with key labels
+///         installed (set_key_labels()), whether it is computed by key
+///         (keyed_product_placement())
+[[nodiscard]] inline bool moves_operands_to_owners(std::string const& lannot,
+                                                   std::string const& rannot,
+                                                   std::string const& cannot) {
+#ifdef TILEDARRAY_HAS_EXPR_SLAB_PMAP
+  return keyed_product_placement_enabled() && installed_key_labels() &&
+         TA::get_default_world().size() > 1 &&
+         keyed_product_decision(lannot, rannot, cannot, false, false)
+             .slabs_by_key;
+#else
+  return false;
+#endif
+}
+
+/// \return keyed_product_placement() of the product of the results \p x and
+///         \p y for the annotations of the operands and the result, from the
+///         arrays their expressions read: to be called once the product's
+///         operands are in hand (a pending view that had to be applied first
+///         has been)
+template <typename X, typename Y>
+[[nodiscard]] KeyedProductPlacement placement_of_operands(
+    X const& x, std::string const& lannot, Y const& y,
+    std::string const& rannot, std::string const& cannot) {
+  if (!keyed_product_placement_enabled()) return {};
+  return keyed_product_placement(TA::get_default_world(), x.logical_trange(),
+                                 lannot, y.logical_trange(), rannot, cannot,
+                                 x.on_keyed_pmap(), y.on_keyed_pmap());
 }
 
 /// Requests the placement \p place on the product expression \p e: its result
@@ -2489,6 +2624,42 @@ void assign_product(ArrayT& result, std::string const& annot, E&& expr,
   result(annot) = expr;
 }
 
+/// assign_product() of the product \p expr computed and left on the maps
+/// \p place (place_product_by_key()): in the layout of the result, or, where
+/// \p place names another one to compute it in, in that one, the result then
+/// laid out from it, every tile on the rank that computed it
+template <typename ArrayT, typename E, typename Shape>
+void assign_placed_product(ArrayT& result, std::string const& annot, E&& expr,
+                           Shape const* shape,
+                           KeyedProductPlacement const& place) {
+  if (!place.computed_pmap) {
+    assign_product(result, annot,
+                   place_product_by_key(std::forward<E>(expr), place), shape);
+    return;
+  }
+  auto const semi = annot.find(';');
+  auto const computed =
+      place.computed_outer +
+      (semi == std::string::npos ? std::string{} : annot.substr(semi));
+  std::optional<Shape> computed_shape;
+  if (shape) {
+    auto const to = outer_annot_labels(computed);
+    std::vector<unsigned int> perm;
+    for (auto const& lbl : outer_annot_labels(annot))
+      perm.push_back(static_cast<unsigned int>(find_position(to, lbl).value()));
+    computed_shape = shape->perm(TA::Permutation(perm.begin(), perm.end()));
+  }
+  KeyedProductPlacement there;
+  there.result_pmap = place.computed_pmap;
+  ArrayT tmp;
+  assign_product(tmp, computed,
+                 place_product_by_key(std::forward<E>(expr), there),
+                 computed_shape ? &*computed_shape : nullptr);
+  ::sequant::detail::drain_lazy_cleanup(tmp);
+  auto t = tmp(computed);
+  assign_on(result, annot, t, place.result_pmap);
+}
+
 /// A copy of the nested array \p arr with a pending transform applied: as
 /// signed_copy, and the half maps \p inner (one per inner mode) applied to
 /// every cell of the copy. Tile by tile; a deep copy.
@@ -3499,6 +3670,18 @@ class ResultTensorTA final : public Result {
            detail::ta_placement_tag(view_base(), !has_value());
   }
 
+  /// Moves the array this result holds, annotated \p annot, to the owners of
+  /// its keys (detail::moved_to_owners()) and holds it there: whoever holds
+  /// this result (a cell of the evaluator, a cache of the application) finds it
+  /// there from then on, so it is moved once. A pending view holds no array of
+  /// its own, and the result it is a view of is not at hand: it stays as it is.
+  /// Collective.
+  void move_to_owners(std::string const& annot) const {
+    if (!has_value()) return;
+    if (auto moved = detail::moved_to_owners(Result::get<ArrayT>(), annot))
+      reset_value(std::move(*moved));
+  }
+
   /// whether the array whose tiles an expression of this result reads is
   /// kept on a detail::KeyedPmap: the held value, else the parent of the
   /// pending view (for a doublet slice or a time reversal that exchanges
@@ -4128,24 +4311,28 @@ class ResultTensorTA final : public Result {
   /// general products natively -- so an operand that is a pending view
   /// (block, relabel, conjugation, phase) is taken as is. The half-signs of
   /// the larger signed operand move onto the smaller one and the result
-  /// (detail::move_signs).
+  /// (detail::move_signs). The product is computed and left where its key says
+  /// (detail::keyed_product_placement()), its operands moved to their owners
+  /// first if they are to be (detail::moves_operands_to_owners()).
   [[nodiscard]] ResultPtr product(this_type const& o, annot_wrap const& a,
                                   TA::SparseShape<float> const* shape) const {
+    if (detail::moves_operands_to_owners(a.lannot, a.rannot, a.this_annot)) {
+      move_to_owners(a.lannot);
+      o.move_to_owners(a.rannot);
+    }
     auto const mv =
         detail::move_signs(*this, a.lannot, o, a.rannot, a.this_annot);
     this_type const& lx = mv.x ? static_cast<this_type const&>(*mv.x) : *this;
     this_type const& ly = mv.y ? static_cast<this_type const&>(*mv.y) : o;
-    // a flat result has no key modes: nothing to place
-    if (detail::keyed_product_placement_enabled() &&
-        TA::get_default_world().size() > 1)
-      detail::count_keyed_product(detail::KeyedProductCase::NoKeyModes);
     ArrayT result;
     try {
       detail::with_flat_product_operands(
           lx, a.lannot, ly, a.rannot,
           [&](numeric_type factor, auto&& le, auto&& re) {
-            detail::assign_product(result, a.this_annot, factor * (le * re),
-                                   shape);
+            detail::assign_placed_product(
+                result, a.this_annot, factor * (le * re), shape,
+                detail::placement_of_operands(lx, a.lannot, ly, a.rannot,
+                                              a.this_annot));
           });
     } catch (std::exception const& ex) {
       throw std::runtime_error("TA product failed: " + std::string(ex.what()) +
@@ -4515,6 +4702,14 @@ class ResultTensorOfTensorTA final : public Result {
   [[nodiscard]] std::string trange_annot() const override {
     return detail::ta_trange_string(logical_trange()) +
            detail::ta_placement_tag(view_base(), !has_value());
+  }
+
+  /// Moves the array this result holds to the owners of its keys and holds it
+  /// there (see the flat result's move_to_owners())
+  void move_to_owners(std::string const& annot) const {
+    if (!has_value()) return;
+    if (auto moved = detail::moved_to_owners(Result::get<ArrayT>(), annot))
+      reset_value(std::move(*moved));
   }
 
   /// whether the array whose tiles an expression of this result reads is
@@ -5283,7 +5478,7 @@ class ResultTensorOfTensorTA final : public Result {
   /// With a result shape \p shape the product is assigned with it imposed;
   /// a product that needs an inner reorder takes no shape (the caller
   /// declines it before). The product is computed and left on the maps
-  /// \p place (detail::place_product_by_key()).
+  /// \p place (detail::assign_placed_product()).
   template <typename ResultArrayT, typename L, typename R>
   static void emit_product(ResultArrayT& result, L&& le, R&& re,
                            annot_wrap const& a,
@@ -5291,9 +5486,8 @@ class ResultTensorOfTensorTA final : public Result {
                            detail::KeyedProductPlacement const& place) {
     if (!detail::tot_product_needs_inner_reorder(a.lannot, a.rannot,
                                                  a.this_annot)) {
-      detail::assign_product(result, a.this_annot,
-                             detail::place_product_by_key(le * re, place),
-                             shape);
+      detail::assign_placed_product(result, a.this_annot, le * re, shape,
+                                    place);
       return;
     }
     SEQUANT_ASSERT(!shape && "a shaped product with an inner reorder");
@@ -5302,23 +5496,9 @@ class ResultTensorOfTensorTA final : public Result {
     ResultArrayT tmp;
     // the placement names outer modes only, which the two layouts share; the
     // inner reorder below keeps the outer layout, and with it the map
-    tmp(natural) = detail::place_product_by_key(le * re, place);
+    detail::assign_placed_product(tmp, natural, le * re, shape, place);
     ::sequant::detail::drain_lazy_cleanup(tmp);
     result(a.this_annot) = tmp(natural);
-  }
-
-  /// detail::keyed_product_placement() of the product of \p x and \p y for
-  /// the annotations \p a, from the arrays their expressions read: to be
-  /// called once the product's operands are in hand (a pending view that
-  /// had to be applied first has been)
-  template <typename Y>
-  [[nodiscard]] static detail::KeyedProductPlacement keyed_placement_of(
-      this_type const& x, Y const& y, annot_wrap const& a) {
-    if (!detail::keyed_product_placement_enabled()) return {};
-    return detail::keyed_product_placement(
-        TA::get_default_world(), x.logical_trange(), a.lannot,
-        y.logical_trange(), a.rannot, a.this_annot, x.on_keyed_pmap(),
-        y.on_keyed_pmap());
   }
 
   [[nodiscard]] ResultPtr prod(Result const& other,
@@ -5406,6 +5586,16 @@ class ResultTensorOfTensorTA final : public Result {
              extents();
     };
 
+    // the operands of a product computed by key go to their owners first, and
+    // stay there (see the flat result's product())
+    if (detail::moves_operands_to_owners(a.lannot, a.rannot, a.this_annot)) {
+      move_to_owners(a.lannot);
+      if (other.is<that_type>())
+        static_cast<that_type const&>(other).move_to_owners(a.rannot);
+      else if (other.is<this_type>())
+        static_cast<this_type const&>(other).move_to_owners(a.rannot);
+    }
+
     // Every product is a TiledArray expression, so an operand that is a
     // pending view (a block, a relabel, a conjugation, a phase) is taken as
     // is; the half-signs of the larger signed operand move onto the smaller
@@ -5430,7 +5620,8 @@ class ResultTensorOfTensorTA final : public Result {
         detail::with_nested_product_operands(
             lx, a.lannot, ly, a.rannot, [&](auto&& le, auto&& re) {
               emit_product(result, le, re, a, shape,
-                           keyed_placement_of(lx, ly, a));
+                           detail::placement_of_operands(
+                               lx, a.lannot, ly, a.rannot, a.this_annot));
             });
       } catch (std::exception const& ex) {
         throw std::runtime_error(describe(ex.what()));
@@ -5455,10 +5646,10 @@ class ResultTensorOfTensorTA final : public Result {
       try {
         detail::with_nested_product_operands(
             lx, a.lannot, ly, a.rannot, [&](auto&& le, auto&& re) {
-              auto const place = keyed_placement_of(lx, ly, a);
-              detail::assign_product(
-                  result, a.this_annot,
-                  detail::place_product_by_key(le.dot_inner(re), place), shape);
+              detail::assign_placed_product(
+                  result, a.this_annot, le.dot_inner(re), shape,
+                  detail::placement_of_operands(lx, a.lannot, ly, a.rannot,
+                                                a.this_annot));
             });
       } catch (std::exception const& ex) {
         throw std::runtime_error(describe(ex.what()));
@@ -5483,7 +5674,8 @@ class ResultTensorOfTensorTA final : public Result {
         detail::with_nested_product_operands(
             lx, a.lannot, ly, a.rannot, [&](auto&& le, auto&& re) {
               emit_product(result, le, re, a, shape,
-                           keyed_placement_of(lx, ly, a));
+                           detail::placement_of_operands(
+                               lx, a.lannot, ly, a.rannot, a.this_annot));
             });
       } catch (std::exception const& ex) {
         throw std::runtime_error(describe(ex.what()));
