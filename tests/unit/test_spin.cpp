@@ -8,6 +8,7 @@
 
 #include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
+#include <SeQuant/core/context.hpp>
 #include <SeQuant/core/density.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/hash.hpp>
@@ -17,9 +18,12 @@
 #include <SeQuant/core/space.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/string.hpp>
+#include <SeQuant/domain/mbpt/biorthogonalization.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
+#include <SeQuant/domain/mbpt/op.hpp>
 #include <SeQuant/domain/mbpt/space_qns.hpp>  // mbpt::Spin
 #include <SeQuant/domain/mbpt/spin.hpp>
 
@@ -57,7 +61,7 @@ TEST_CASE("spin", "[spin]") {
   auto _ = set_scoped_default_context(ctx);
 
   SECTION("protoindices supported") {
-    auto isr = get_default_context().index_basis_registry();
+    auto ibr = get_default_context().index_basis_registry();
     Index i1(L"i_1");
     Index a1(L"a_1", {i1});
 
@@ -110,10 +114,11 @@ TEST_CASE("spin", "[spin]") {
     auto p2 = Index(L"p_2", {L"p", 0b11, mbpt::Spin::any});
     auto p2_b = Index(L"p↓_2", {L"p↓", 0b11, mbpt::Spin::beta});
 
-    auto p_i = Index({L"p", 0b11, mbpt::Spin::any}, {i});
-    auto p1_i = Index({L"p", 0b11, mbpt::Spin::any}, 1, {i});
-    auto p_i1 = Index({L"p", 0b11, mbpt::Spin::any}, {i1});
-    auto p1_i1 = Index({L"p", 0b11, mbpt::Spin::any}, 1, {i1});
+    const IndexSpace P{L"p", 0b11, mbpt::Spin::any};
+    auto p_i = Index(P, {i});
+    auto p1_i = Index(P, 1, {i});
+    auto p_i1 = Index(P, {i1});
+    auto p1_i1 = Index(P, 1, {i1});
 
     // make_spinalpha
     {
@@ -210,6 +215,48 @@ TEST_CASE("spin", "[spin]") {
     REQUIRE_THAT(swap_spin(input), EquivalentTo("t{p↓1,p↓3;p↑2,p↑4}"));
     REQUIRE(can_expand(input->as<Tensor>()) == false);
     REQUIRE(ms_conserving_columns(input->as<Tensor>()) == false);
+  }
+
+  SECTION("slot variances") {
+    constexpr auto U = SlotVariance::Unspecified;
+    constexpr auto C = SlotVariance::Covariant;
+    constexpr auto X = SlotVariance::Contravariant;
+    const SlotVariances variances{.bra = {X, C}, .ket = {U, X}};
+    const Tensor t(L"t", bra{L"p↑_1", L"p↓_2"}, ket{L"p↑_3", L"p↓_4"},
+                   TensorSymmetries{.column = ColumnSymmetry::Symm,
+                                    .variance = variances});
+    // changing the spin of an index leaves the slots as they are
+    REQUIRE(swap_spin(t).slot_variances() == variances);
+    REQUIRE(remove_spin(t.clone())->as<Tensor>().slot_variances() == variances);
+    // the indices take the variances of their slots to the other bundle
+    REQUIRE(swap_bra_ket(t.clone())->as<Tensor>().slot_variances() ==
+            SlotVariances{.bra = {U, X}, .ket = {X, C}});
+    // also of an index that is in a bra and in a ket slot
+    REQUIRE(
+        swap_bra_ket(
+            ex<Tensor>(L"t", bra{L"a_1", L"a_2"}, ket{L"a_1", L"a_3"},
+                       TensorSymmetries{.variance = {.bra = {X}, .ket = {C}}}))
+            ->as<Tensor>()
+            .slot_variances() == SlotVariances{.bra = {C}, .ket = {X}});
+
+    // each term of the expansion of an antisymmetric tensor permutes slots
+    const Tensor g(L"g", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"},
+                   TensorSymmetries{.perm = Symmetry::Antisymm,
+                                    .variance = {.bra = {X, C}}});
+    const auto expanded = expand_antisymm(g);
+    REQUIRE(expanded->is<Sum>());
+    std::size_t nterms = 0;
+    expanded->visit(
+        [&nterms, C, X](const ExprPtr& expr) {
+          if (!expr.is<Tensor>()) return;
+          const auto& term = expr.as<Tensor>();
+          ++nterms;
+          REQUIRE(term.slot_variances().bra == (term.bra()[0] == Index{L"i_1"}
+                                                    ? SlotVarianceList{X, C}
+                                                    : SlotVarianceList{C, X}));
+        },
+        true);
+    REQUIRE(nterms == 2);
   }
 
   SECTION("Tensor: expand_antisymm") {
@@ -911,6 +958,21 @@ SECTION("Closed-shell spintrace CCD") {
                    EquivalentTo(L"- g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_2,i_1} + "
                                 L"2 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
     }
+    {  // compact = v2, two summands, both tracers
+      for (bool naive : {false, true}) {
+        const auto input = ex<Sum>(ExprPtrList{
+            deserialize(L"3/4 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}",
+                        {.def_perm_symm = Symmetry::Antisymm}),
+            deserialize(L"-1/2 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}",
+                        {.def_perm_symm = Symmetry::Antisymm})});
+
+        auto result =
+            closed_shell_CC_spintrace_v2(input, {.naive_spintrace = naive});
+        REQUIRE_THAT(result,
+                     EquivalentTo(L"- g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_2,i_1} + "
+                                  L"2 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
+      }
+    }
     {  // CSV (aka PNO) for regular cs
       const auto pno_ccd_energy_so = deserialize(
           L"1/4 g{a1<i1,i2>, a2<i1,i2>;i1, i2}:A-C t{i1,i2;a1<i1,i2>, "
@@ -1198,7 +1260,7 @@ SECTION("Closed-shell CC spintrace for variable, constant, product") {
 }
 
 SECTION("Closed-shell spintrace CCSDT terms") {
-  SECTION("A3 * f * t3, , spintracing with partial-expansion") {
+  SECTION("A3-f-t3 partial") {
     auto input = ex<Constant>(3) *
                  ex<Tensor>(antisymm_label(), bra{L"i_1", L"i_2", L"i_3"},
                             ket{L"a_1", L"a_2", L"a_3"}, Symmetry::Antisymm) *
@@ -1225,9 +1287,7 @@ SECTION("Closed-shell spintrace CCSDT terms") {
                      "t{a_1,a_2,a_3;i_1,i_3,i_4}:N-N-S "));
   }
 
-  SECTION(
-      "the most expensive term in CCSDT: A3 * g * t3, spintracing with direct "
-      "full-expansion") {
+  SECTION("A3-g-t3-full") {
     auto input = ex<Constant>(rational{3, 2}) *
                  ex<Tensor>(antisymm_label(), bra{L"i_1", L"i_2", L"i_3"},
                             ket{L"a_1", L"a_2", L"a_3"}, Symmetry::Antisymm) *
@@ -1327,14 +1387,46 @@ SECTION("Closed-shell spintrace CCSDT terms") {
     REQUIRE_THAT(
         result,
         EquivalentTo(
-            L"-6/5 Ŝ{i_1,i_2,i_3;a_1,a_2,a_3} * "
+            L"-1 Ŝ{i_1,i_2,i_3;a_1,a_2,a_3} * "
             "g{a_1,a_2;a_4,a_5}:N-N-S * t{a_3,a_4,a_5;i_1,i_2,i_3}:N-N-S + "
-            "3 Ŝ{i_1,i_2,i_3;a_1,a_2,a_3} * g{a_1,a_2;a_4,a_5}:N-N-S *"
+            "5/2 Ŝ{i_1,i_2,i_3;a_1,a_2,a_3} * g{a_1,a_2;a_4,a_5}:N-N-S *"
             " t{a_3,a_4,a_5;i_3,i_1,i_2}:N-N-S -"
-            " 3/5 Ŝ{i_1,i_2,i_3;a_1,a_2,a_3} * g{a_1,a_2;a_4,a_5}:N-N-S *"
+            " 1/2 Ŝ{i_1,i_2,i_3;a_1,a_2,a_3} * g{a_1,a_2;a_4,a_5}:N-N-S *"
             " t{a_3,a_4,a_5;i_3,i_2,i_1}:N-N-S -"
-            " 6/5 Ŝ{i_1,i_2,i_3;a_1,a_2,a_3} * g{a_1,a_2;a_4,a_5}:N-N-S *"
+            " Ŝ{i_1,i_2,i_3;a_1,a_2,a_3} * g{a_1,a_2;a_4,a_5}:N-N-S *"
             " t{a_3,a_4,a_5;i_2,i_1,i_3}:N-N-S"));
+  }
+
+  SECTION("NNS projection of the v2 term rebuilds the v1 terms") {
+    const auto input = ex<Sum>(ExprPtrList{
+        deserialize(L"3/2 Â{i_1,i_2,i_3;a_1,a_2,a_3} * g{a_1,a_2;a_4,a_5} * "
+                    "t{a_3,a_4,a_5;i_1,i_2,i_3}",
+                    {.def_perm_symm = Symmetry::Antisymm})});
+    const auto v1 = closed_shell_CC_spintrace_v1(input);
+    const auto v2 = closed_shell_CC_spintrace_v2(input);
+
+    // mirror biorthogonal_nns_project: R'(a;i) = sum_p w_p R(a;p(i)), with the
+    // kets permuted and weighted exactly as in the numerical backends
+    const container::svector<Index> kets{Index(L"i_1"), Index(L"i_2"),
+                                         Index(L"i_3")};
+    const auto& weights =
+        mbpt::detail::nns_projection_weights<double>(kets.size());
+    REQUIRE(weights.size() == 6);
+    Sum projected;
+    for (std::size_t p = 0; p < weights.size(); ++p) {
+      const auto permuted =
+          mbpt::detail::compute_permuted_indices({0, 1, 2}, p, kets.size());
+      container::map<Index, Index> replacements;
+      for (std::size_t k = 0; k < kets.size(); ++k)
+        replacements.emplace(kets[k], kets[permuted[k]]);
+      projected.append(
+          transform_expr(v2, replacements, to_rational(weights[p])));
+    }
+
+    // the permuted symmetrizers are merged modulo the symmetrizer, as the
+    // v2 pipeline does
+    REQUIRE_THAT(S_maps(ex<Sum>(std::move(projected))),
+                 EquivalentTo(S_maps(v1)));
   }
 
   SECTION("f * t3") {
@@ -1497,7 +1589,6 @@ SECTION("Relation in spin P operators") {
   auto p6_input = p_aab * input;
   expand(p6_input);
   auto p6_result = expand_P_op(p6_input);
-  reset_tags(p6_result);
   simplify(p6_result);
 
   auto A_12 = ex<Tensor>(antisymm_label(), bra{L"i_1", L"i_2"},
@@ -1511,24 +1602,20 @@ SECTION("Relation in spin P operators") {
   expand(p6_result);
   canonicalize(p6_result);
   p6_result = expand_A_op(p6_result);
-  reset_tags(p6_result);
   simplify(p6_result);
 
   auto p7_input = p_abb * input;
   expand(p7_input);
   auto p7_result = expand_P_op(p7_input);
-  reset_tags(p7_result);
   simplify(p7_result);
 
   p7_result = A_23 * p7_result;
   expand(p7_result);
   p7_result = expand_A_op(p7_result);
-  reset_tags(p7_result);
   simplify(p7_result);
 
   auto expanded_A = A3 * input;
   expanded_A = expand_A_op(expanded_A);
-  reset_tags(expanded_A);
   simplify(expanded_A);
   REQUIRE(p6_result == p7_result);
   REQUIRE(p6_result == expanded_A);
@@ -1722,7 +1809,6 @@ SECTION("Open-shell spin-tracing") {
 
     auto input = ex<Tensor>(A2_aab) * ex<Tensor>(g) * ex<Tensor>(t3);
     auto result = expand_A_op(input);
-    reset_tags(result);
     REQUIRE_THAT(result,
                  EquivalentTo("-1 g{i↑_3,i↑_4;i↑_1,i↑_2}:A-N-S * "
                               "t{a↑_1,a↑_2,a↓_3;i↑_4,i↑_3,i↓_3}:N-N-S"));
@@ -1733,7 +1819,6 @@ SECTION("Open-shell spin-tracing") {
 
     input = ex<Tensor>(A2_aab) * ex<Tensor>(g) * ex<Tensor>(t3);
     result = expand_A_op(input);
-    reset_tags(result);
     REQUIRE_THAT(result,
                  EquivalentTo("-1 g{i↑_3,i↑_4;i↑_1,i↑_2}:A-N-S * "
                               "t{a↑_1,a↑_2,a↓_3;i↑_4,i↑_3,i↓_3}:N-N-S"));
@@ -1758,7 +1843,6 @@ SECTION("Open-shell spin-tracing") {
     auto result2 = ex<Tensor>(A3_aaa) * result[0];
     expand(result2);
     result2 = expand_A_op(result2);
-    reset_tags(result2);
     canonicalize(result2);
     rapid_simplify(result2);
     REQUIRE(result2->size() == 27);
@@ -1768,7 +1852,6 @@ SECTION("Open-shell spin-tracing") {
     auto result3 = ex<Tensor>(A3_bbb) * result[3];
     expand(result3);
     result3 = expand_A_op(result3);
-    reset_tags(result3);
     canonicalize(result3);
     rapid_simplify(result3);
     REQUIRE(result3->size() == 27);
@@ -1797,7 +1880,6 @@ SECTION("Open-shell spin-tracing") {
                        ket{L"i_3", L"i_4", L"i_5"}, Symmetry::Antisymm);
 
     input = expand_P_op(input);
-    reset_tags(input);
     auto result = open_shell_spintrace(
         input,
         IdxGroupList{{L"i_1", L"a_1"}, {L"i_2", L"a_2"}, {L"i_3", L"a_3"}});
@@ -1807,7 +1889,6 @@ SECTION("Open-shell spin-tracing") {
                       result[1];
     expand(result_aab);
     result_aab = expand_A_op(result_aab);
-    reset_tags(result_aab);
     canonicalize(result_aab);
     rapid_simplify(result_aab);
     REQUIRE(result_aab->size() == 18);
@@ -1948,7 +2029,7 @@ SECTION("ResultExpr") {
   REQUIRE(inputs.size() == expected_outputs.size());
 
   for (std::size_t i = 0; i < inputs.size(); ++i) {
-    CAPTURE(inputs.at(i));
+    CAPTURE(toUtf8(inputs.at(i)));
     const ResultExpr input = deserialize<ResultExpr>(inputs.at(i));
 
     container::svector<ResultExpr> expected;
@@ -2054,11 +2135,31 @@ TEST_CASE("spincase-index-keeps-basis-instance", "[spin][basis]") {
   }
 }
 
+TEST_CASE("spincase-index-keeps-generated-ordinal", "[spin]") {
+  using namespace sequant;
+
+  // a generated (temporary) index, e.g. the composite a CSV transform or the
+  // Kramers flip mints: its ordinal is in the range the public ordinal ctor
+  // reserves, and spin-casing must keep it rather than throw
+  const Index i1(L"i_1"), i2(L"i_2");
+  const Index a1(L"a_1", {i1, i2});
+  const Index x =
+      Index::make_tmp_index(a1.basis(), Index::index_vector{i1, i2});
+  REQUIRE(*x.ordinal() >= Index::min_tmp_index());
+  for (auto make :
+       {&mbpt::make_spinalpha, &mbpt::make_spinbeta, &mbpt::make_spinfree}) {
+    Index s;
+    REQUIRE_NOTHROW(s = make(x));
+    CHECK(s.ordinal() == x.ordinal());
+    CHECK(s.proto_indices().size() == 2);
+  }
+}
+
 // a named basis instance and a generic index of the same ordinal are two
 // indices with one label up to the basis name; the index lists of the spin
 // tracers must keep both, else the named one is never assigned a spin
 namespace {
-sequant::IndexSpace isr_space_of(const sequant::Index& idx) {
+sequant::IndexSpace ibr_space_of(const sequant::Index& idx) {
   return sequant::get_default_context().index_basis_registry()->retrieve_space(
       idx.space().type(), idx.space().qns());
 }
@@ -2070,15 +2171,15 @@ TEST_CASE("spintrace-named-basis", "[spin][basis]") {
   using sequant::mbpt::make_spinbeta;
   using sequant::mbpt::make_spinfree;
   using sequant::mbpt::spintrace;
-  auto isr = mbpt::make_sr_spaces();
-  const IndexSpace uocc = isr->retrieve_space(L"a");
-  isr->add(L"μ̃", IndexBasis{uocc, 77}, 120ul);
+  auto ibr = mbpt::make_sr_spaces();
+  const IndexSpace uocc = ibr->retrieve_space(L"a");
+  ibr->add(L"μ̃", uocc, 77, {.extent = 120});
   // the spin-cased counterparts are bases of their own, e.g. of different
   // extents in a spin-polarized state
-  isr->add(L"μ̃↑", IndexBasis{isr->retrieve_space(L"a↑"), 77}, 60ul);
-  isr->add(L"μ̃↓", IndexBasis{isr->retrieve_space(L"a↓"), 77}, 50ul);
+  ibr->add(L"μ̃↑", L"a↑", 77, {.extent = 60});
+  ibr->add(L"μ̃↓", L"a↓", 77, {.extent = 50});
   auto ctx = set_scoped_default_context(
-      Context({.index_basis_registry_shared_ptr = std::move(isr),
+      Context({.index_basis_registry_shared_ptr = std::move(ibr),
                .vacuum = Vacuum::SingleProduct}));
   const IndexBasis pao =
       get_default_context().index_basis_registry()->retrieve(L"μ̃");
@@ -2093,7 +2194,7 @@ TEST_CASE("spintrace-named-basis", "[spin][basis]") {
   CHECK(m1b.label() == L"μ̃↓_1");
   CHECK(m1b.basis().basis_instance() == 77);
   CHECK(m1b.basis().extent() == 50);
-  CHECK(m1b.space() == isr_space_of(m1b));  // sanity: a↓ with the same attr
+  CHECK(m1b.space() == ibr_space_of(m1b));  // sanity: a↓ with the same attr
   CHECK(make_spinfree(m1a) == m1);
   CHECK(make_spinfree(m1b) == m1);
   CHECK(make_spinfree(m1b).basis().extent() == 120);
@@ -2117,8 +2218,8 @@ TEST_CASE("spintrace-named-basis", "[spin][basis]") {
   // a missing counterpart is an error, not derived from the index's own basis
   {
     auto half = mbpt::make_sr_spaces();
-    half->add(L"μ̃", IndexBasis{uocc, 77}, 120ul);
-    half->add(L"μ̃↑", IndexBasis{half->retrieve_space(L"a↑"), 77}, 60ul);
+    half->add(L"μ̃", uocc, 77, {.extent = 120});
+    half->add(L"μ̃↑", L"a↑", 77, {.extent = 60});
     auto half_ctx = set_scoped_default_context(
         Context({.index_basis_registry_shared_ptr = std::move(half),
                  .vacuum = Vacuum::SingleProduct}));
@@ -2126,7 +2227,7 @@ TEST_CASE("spintrace-named-basis", "[spin][basis]") {
         get_default_context().index_basis_registry()->retrieve(L"μ̃"), 1);
     CHECK_NOTHROW(make_spinalpha(m1_half));
     CHECK_THROWS_WITH(make_spinbeta(m1_half),
-                      Catch::Matchers::ContainsSubstring("μ̃↓"));
+                      Catch::Matchers::ContainsSubstring("a↓"));
     CHECK_THROWS_AS(spintrace(term(m1_half)), Exception);
   }
 }
@@ -2255,4 +2356,467 @@ TEST_CASE("spin trace over a real basis", "[spin]") {
         REQUIRE(ix.space().field() == Field::Real);
     }
   }
+}
+
+TEST_CASE("expand_A_op: the terms of a sum share the antisymmetrizer",
+          "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  const std::wstring text =
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S g{i_3,i_4;i_1,i_2}:A-C-S "
+      L"t{a_1,a_2;i_3,i_4}:A-N-S + "
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S g{i_3,a_1;a_3,i_1}:A-C-S "
+      L"t{a_2,a_3;i_2,i_3}:A-N-S";
+  auto reference = expand_A_op(deserialize(text));
+  simplify(reference);
+
+  // unless they are named, the indices of the antisymmetrizer are summed
+  // ones to the canonicalizer, which may rename them in each term on its own.
+  // Whether it does depends on the method: for these terms Topological does
+  // and Complete does not, so the method is set here
+  const auto topological = CanonicalizeOptions::default_options().copy_and_set(
+      CanonicalizationMethod::Topological);
+  {
+    auto ctx = get_default_context();
+    ctx.set(topological);
+    const auto scope = set_scoped_default_context(ctx);
+    auto renamed = deserialize(text);
+    simplify(renamed);
+    REQUIRE_THROWS_WITH(
+        expand_A_op(renamed),
+        Catch::Matchers::ContainsSubstring("different antisymmetrizers"));
+  }
+  {
+    const auto A = deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S");
+    container::set<Index> named;
+    for (const auto& index : A->as<Tensor>().const_indices())
+      named.insert(index);
+    auto ctx = get_default_context();
+    ctx.set(topological.copy_and_set(named));
+    const auto scope = set_scoped_default_context(ctx);
+    auto kept = deserialize(text);
+    simplify(kept);
+    auto expanded = expand_A_op(kept);
+    simplify(expanded);
+    auto difference = expanded - reference;
+    simplify(difference);
+    REQUIRE(difference->is_zero());
+  }
+  // the same indices in another order are another antisymmetrizer
+  REQUIRE_THROWS_AS(
+      expand_A_op(deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S G{a_1,a_2;i_1,i_2} + "
+                              L"Â{i_2,i_1;a_1,a_2}:A-N-S F{a_1,a_2;i_1,i_2}")),
+      Exception);
+  // terms without one are left alone
+  REQUIRE_NOTHROW(
+      expand_A_op(deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S G{a_1,a_2;i_1,i_2} + "
+                              L"F{a_1,a_2;i_1,i_2}")));
+}
+
+TEST_CASE("expand_A_op: a factor that is a sum is antisymmetrized", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  const auto input = deserialize(
+      L"2 Â{i_1,i_2;a_1,a_2}:A-N-S (G{a_1,a_2;i_1,i_2}:N-N-N + "
+      L"f{a_1;i_1} f{a_2;i_2})");
+  REQUIRE(input->is<Product>());
+  REQUIRE(input->as<Product>().factor(1)->is<Sum>());
+
+  // of the product as it is: expand_A_op(const ExprPtr&) expands it first
+  auto expanded = expand_A_op(input.as_shared_ptr<Product>());
+  expand(expanded);
+  simplify(expanded);
+
+  auto reference = input->clone();
+  expand(reference);
+  reference = expand_A_op(reference);
+  simplify(reference);
+
+  REQUIRE(reference->is<Sum>());
+  REQUIRE(reference->size() == 6);  // 4 of G, 2 of f f
+  auto difference = expanded - reference;
+  simplify(difference);
+  REQUIRE(difference->is_zero());
+}
+
+TEST_CASE("spintrace: the terms of a sum share the antisymmetrizer", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  using Catch::Matchers::ContainsSubstring;
+  const auto mismatched = deserialize(
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S g{a_1,a_2;i_1,i_2}:A-C-S + "
+      L"Â{i_2,i_1;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S");
+  REQUIRE_THROWS_WITH(symmetrize_expr(mismatched),
+                      ContainsSubstring("different antisymmetrizers"));
+  REQUIRE_THROWS_WITH(open_shell_CC_spintrace(mismatched),
+                      ContainsSubstring("different antisymmetrizers"));
+  // the closed-shell tracers go through one of the two
+  const container::svector<container::svector<Index>> ext = {
+      {Index{L"i_1"}, Index{L"a_1"}}, {Index{L"i_2"}, Index{L"a_2"}}};
+  REQUIRE_THROWS_WITH(closed_shell_spintrace(mismatched, ext),
+                      ContainsSubstring("different antisymmetrizers"));
+  REQUIRE_THROWS_WITH(closed_shell_spintrace(mismatched, ext, true),
+                      ContainsSubstring("different antisymmetrizers"));
+
+  // closed_shell_CC_spintrace() traces a sum term by term with one method
+  // (V2), so it checks the sum itself
+  for (auto method :
+       {BiorthogonalizationMethod::V1, BiorthogonalizationMethod::V2}) {
+    REQUIRE_THROWS_WITH(
+        closed_shell_CC_spintrace(mismatched, {.method = method}),
+        ContainsSubstring("different antisymmetrizers"));
+  }
+
+  const auto matched = deserialize(
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S g{a_1,a_2;i_1,i_2}:A-C-S + "
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S");
+  REQUIRE_NOTHROW(symmetrize_expr(matched));
+  REQUIRE_NOTHROW(open_shell_CC_spintrace(matched));
+  REQUIRE_NOTHROW(closed_shell_spintrace(matched, ext));
+}
+
+TEST_CASE("expand_A_op: a product has one antisymmetrizer", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  using Catch::Matchers::ContainsSubstring;
+  const auto two = deserialize(
+      L"Â{i_1,i_2;a_1,a_2}:A-N-S Â{i_3,i_4;a_3,a_4}:A-N-S "
+      L"G{a_1,a_2;i_1,i_2}:N-N-N G{a_3,a_4;i_3,i_4}:N-N-N");
+  REQUIRE_THROWS_WITH(expand_A_op(two),
+                      ContainsSubstring("several antisymmetrizers"));
+  REQUIRE_THROWS_WITH(symmetrize_expr(two),
+                      ContainsSubstring("several antisymmetrizers"));
+  REQUIRE_THROWS_WITH(open_shell_CC_spintrace(two),
+                      ContainsSubstring("several antisymmetrizers"));
+  // also as a term of a sum; open_shell_CC_spintrace() does not pass the
+  // terms to either of the functions above
+  const auto sum =
+      deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S F{a_1,a_2;i_1,i_2}:N-N-N") + two;
+  REQUIRE(sum->is<Sum>());
+  REQUIRE_THROWS_WITH(expand_A_op(sum),
+                      ContainsSubstring("several antisymmetrizers"));
+  REQUIRE_THROWS_WITH(open_shell_CC_spintrace(sum),
+                      ContainsSubstring("several antisymmetrizers"));
+}
+
+TEST_CASE("expand_A_op: kinds of antisymmetrizers", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  using Catch::Matchers::ContainsSubstring;
+  const auto different = ContainsSubstring("different antisymmetrizers");
+
+  // a rank-1 antisymmetrizer is only removed, but it names the indices of the
+  // result all the same
+  REQUIRE_THROWS_WITH(expand_A_op(deserialize(L"Â{i_1;a_1}:A-N-S f{a_1;i_1} + "
+                                              L"Â{i_2;a_2}:A-N-S f{a_2;i_2}")),
+                      different);
+  REQUIRE_NOTHROW(
+      expand_A_op(deserialize(L"Â{i_1;a_1}:A-N-S f{a_1;i_1} + "
+                              L"Â{i_1;a_1}:A-N-S t{a_1;i_1}")));
+
+  // terms of different ranks
+  REQUIRE_THROWS_WITH(
+      expand_A_op(deserialize(L"Â{i_1;a_1}:A-N-S f{a_1;i_1} + "
+                              L"Â{i_1,i_2;a_1,a_2}:A-N-S G{a_1,a_2;i_1,i_2}")),
+      different);
+
+  // an antisymmetrizer that does not conserve the particle number
+  const std::wstring R = L"R{a_1;i_1,i_2}:N-N-N", L = L"L{a_1;i_1,i_2}:N-N-N";
+  REQUIRE_THROWS_WITH(expand_A_op(deserialize(L"Â{i_1,i_2;a_1}:A-N-S " + R +
+                                              L" + Â{i_2,i_1;a_1}:A-N-S " + L)),
+                      different);
+  const auto ip = expand_A_op(deserialize(L"Â{i_1,i_2;a_1}:A-N-S " + R +
+                                          L" + Â{i_1,i_2;a_1}:A-N-S " + L));
+  REQUIRE(ip->is<Sum>());
+  REQUIRE(ip->size() == 4);  // the 2 orders of i_1, i_2, of each term
+
+  // spintrace() expands the antisymmetrizer by expand_A_op(), after
+  // external_indices() has asserted the same of the sum, if asserts are on
+  if (assert_behavior() == AssertBehavior::Ignore)
+    REQUIRE_THROWS_WITH(
+        spintrace(
+            deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S g{a_1,a_2;i_1,i_2}:A-C-S + "
+                        L"Â{i_2,i_1;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S")),
+        different);
+}
+
+TEST_CASE("expand_A_op: a factor it cannot permute is named", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  REQUIRE_THROWS_WITH(
+      expand_A_op(deserialize(L"Â{i_1,i_2;a_1,a_2}:A-N-S") * op::t(2)),
+      Catch::Matchers::ContainsSubstring(
+          "Invalid Expr type in transform_product: "));
+}
+
+TEST_CASE("expand_A_op: an antisymmetrizer within a sum factor", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  auto has_A = [](const ExprPtr& expr) {
+    return has_tensor(expr, reserved::antisymm_label());
+  };
+  const std::wstring A = L"Â{i_1,i_2;a_1,a_2}:A-N-S";
+  const auto input =
+      deserialize(L"2 x (" + A + L" g{a_1,a_2;i_1,i_2}:A-C-S + " + A +
+                  L" t{a_1,a_2;i_1,i_2}:A-N-S)");
+  REQUIRE(input->is<Product>());
+  const auto input_copy = input->clone();
+
+  auto expanded = expand_A_op(input);
+  REQUIRE(*input == *input_copy);
+  REQUIRE(!has_A(expanded));
+
+  auto reference = input->clone();
+  expand(reference);
+  reference = expand_A_op(reference);
+  REQUIRE(!has_A(reference));
+  auto difference = expanded - reference;
+  simplify(difference);
+  REQUIRE(difference->is_zero());
+
+  // the check of the terms is of the expanded sum
+  REQUIRE_THROWS_WITH(
+      expand_A_op(
+          deserialize(L"2 x (" + A +
+                      L" g{a_1,a_2;i_1,i_2}:A-C-S + "
+                      L"Â{i_2,i_1;a_1,a_2}:A-N-S t{a_1,a_2;i_1,i_2}:A-N-S)")),
+      Catch::Matchers::ContainsSubstring("different antisymmetrizers"));
+
+  // open_shell_spintrace() expands the antisymmetrizer by expand_A_op()
+  const container::svector<container::svector<Index>> ext = {
+      {Index{L"i_1"}, Index{L"a_1"}}, {Index{L"i_2"}, Index{L"a_2"}}};
+  const auto traced = open_shell_spintrace(input, ext);
+  auto reference_input = input->clone();
+  expand(reference_input);
+  const auto traced_reference = open_shell_spintrace(reference_input, ext);
+  REQUIRE(traced.size() == traced_reference.size());
+  for (std::size_t s = 0; s != traced.size(); ++s) {
+    auto d = traced[s] - traced_reference[s];
+    simplify(d);
+    REQUIRE(d->is_zero());
+  }
+}
+
+TEST_CASE("symmetrize_expr: an antisymmetrizer within a sum factor", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  const std::wstring A = L"Â{i_1,i_2;a_1,a_2}:A-N-S";
+  const auto input =
+      deserialize(L"2 x (" + A + L" g{a_1,a_2;i_1,i_2}:A-C-S + " + A +
+                  L" t{a_1,a_2;i_1,i_2}:A-N-S)");
+  REQUIRE(input->is<Product>());
+  const auto input_copy = input->clone();
+
+  auto symmetrized = symmetrize_expr(input);
+  REQUIRE(*input == *input_copy);
+  REQUIRE(!has_tensor(symmetrized, reserved::antisymm_label()));
+  REQUIRE(has_tensor(symmetrized, reserved::symm_label()));
+
+  auto reference = input->clone();
+  expand(reference);
+  reference = symmetrize_expr(reference);
+  auto difference = symmetrized - reference;
+  simplify(difference);
+  REQUIRE(difference->is_zero());
+}
+
+TEST_CASE("CC spintrace: an antisymmetrizer within a sum factor", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  const std::wstring A = L"Â{i_1,i_2;a_1,a_2}:A-N-S";
+  const auto input =
+      deserialize(L"2 x (" + A + L" g{a_1,a_2;i_1,i_2}:A-C-S + " + A +
+                  L" t{a_1,a_2;i_1,i_2}:A-N-S)");
+  REQUIRE(input->is<Product>());
+  const auto input_copy = input->clone();
+  auto expanded_input = input->clone();
+  expand(expanded_input);
+  REQUIRE(expanded_input->is<Sum>());
+
+  auto same = [](ExprPtr a, const ExprPtr& b) {
+    auto difference = a - b;
+    simplify(difference);
+    return difference->is_zero();
+  };
+
+  for (auto method :
+       {BiorthogonalizationMethod::V1, BiorthogonalizationMethod::V2}) {
+    const auto traced = closed_shell_CC_spintrace(input, {.method = method});
+    REQUIRE(!has_tensor(traced, reserved::antisymm_label()));
+    REQUIRE(same(
+        traced, closed_shell_CC_spintrace(expanded_input, {.method = method})));
+  }
+
+  const auto traced = open_shell_CC_spintrace(input);
+  const auto reference = open_shell_CC_spintrace(expanded_input);
+  REQUIRE(traced.size() == 3);
+  REQUIRE(traced.size() == reference.size());
+  for (std::size_t s = 0; s != traced.size(); ++s) {
+    REQUIRE(!has_tensor(traced[s], reserved::antisymm_label()));
+    REQUIRE(same(traced[s], reference[s]));
+  }
+  REQUIRE(*input == *input_copy);
+
+  // the terms are checked once expanded: closed_shell_spintrace(), which
+  // closed_shell_CC_spintrace() calls, expands too, but V2 gives it the
+  // summands one at a time
+  {
+    auto sum = std::make_shared<Sum>();
+    sum->append(input->clone());
+    sum->append(
+        deserialize(L"Â{i_2,i_1;a_1,a_2}:A-N-S f{a_1;i_1} t{a_2;i_2}:A-N-S"));
+    for (auto method :
+         {BiorthogonalizationMethod::V1, BiorthogonalizationMethod::V2}) {
+      REQUIRE_THROWS_WITH(
+          closed_shell_CC_spintrace(ExprPtr(sum), {.method = method}),
+          Catch::Matchers::ContainsSubstring("different antisymmetrizers"));
+    }
+  }
+
+  // a product that expands to a scalar
+  const auto zero = open_shell_CC_spintrace(
+      deserialize(L"0 x (" + A + L" g{a_1,a_2;i_1,i_2}:A-C-S + " + A +
+                  L" t{a_1,a_2;i_1,i_2}:A-N-S)"));
+  REQUIRE(zero.size() == 1);
+  REQUIRE(zero[0]->is_zero());
+}
+
+TEST_CASE("spintrace: the argument is left as it is", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+  // expand() rewrites the summands of a sum in place
+  const std::wstring A = L"Â{i_1,i_2;a_1,a_2}:A-N-S";
+  auto make = [&]() {
+    auto sum = std::make_shared<Sum>();
+    sum->append(deserialize(L"2 x (" + A + L" g{a_1,a_2;i_1,i_2}:A-C-S + " + A +
+                            L" t{a_1,a_2;i_1,i_2}:A-N-S)"));
+    sum->append(deserialize(A + L" f{a_1;i_1} t{a_2;i_2}:A-N-S"));
+    return ExprPtr(sum);
+  };
+  const auto original = make();
+  REQUIRE(original->is<Sum>());
+  REQUIRE(original->as<Sum>().summand(0)->is<Product>());
+  const container::svector<container::svector<Index>> ext = {
+      {Index{L"i_1"}, Index{L"a_1"}}, {Index{L"i_2"}, Index{L"a_2"}}};
+
+  auto leaves_argument = [&](auto&& function) {
+    const auto argument = make();
+    function(argument);
+    return *argument == *original;
+  };
+  REQUIRE(leaves_argument([](auto& e) { (void)expand_A_op(e); }));
+  REQUIRE(leaves_argument([](auto& e) { (void)symmetrize_expr(e); }));
+  REQUIRE(leaves_argument([&](auto& e) { (void)spintrace(e, ext); }));
+  REQUIRE(
+      leaves_argument([&](auto& e) { (void)closed_shell_spintrace(e, ext); }));
+  REQUIRE(
+      leaves_argument([&](auto& e) { (void)open_shell_spintrace(e, ext); }));
+  REQUIRE(leaves_argument([](auto& e) {
+    (void)closed_shell_CC_spintrace(e,
+                                    {.method = BiorthogonalizationMethod::V1});
+  }));
+  REQUIRE(leaves_argument([](auto& e) {
+    (void)closed_shell_CC_spintrace(e,
+                                    {.method = BiorthogonalizationMethod::V2});
+  }));
+  REQUIRE(leaves_argument([](auto& e) { (void)open_shell_CC_spintrace(e); }));
+}
+
+TEST_CASE("symmetrizers permute labels", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+
+  auto term = [](std::wstring_view str) {
+    return deserialize<ExprPtr>(str, {.def_perm_symm = Symmetry::Nonsymm});
+  };
+
+  SECTION("an index follows its protoindices") {
+    // a_3<i_1> is not an index of the symmetrizer: it is rewritten too
+    REQUIRE_THAT(
+        S_maps(term(L"Ŝ{i_1,i_2;a_1<i_1>,a_2<i_2>} X{a_1<i_1>;i_1} "
+                    L"Y{a_2<i_2>;i_2} Z{a_3<i_1>;a_3<i_1>}")),
+        EquivalentTo("1/2 X{a_1<i_1>;i_1} Y{a_2<i_2>;i_2} Z{a_3<i_1>;a_3<i_1>}"
+                     " + 1/2 X{a_2<i_2>;i_2} Y{a_1<i_1>;i_1} "
+                     "Z{a_3<i_2>;a_3<i_2>}"));
+    REQUIRE_THAT(
+        expand_P_op(term(L"P̂{i_1,i_2;} X{a_1<i_1>;i_1} Y{a_2<i_2>;i_2}")),
+        EquivalentTo("X{a_1<i_2>;i_2} Y{a_2<i_1>;i_1}"));
+    REQUIRE_THAT(expand_P_op(term(L"P̂{i_1,i_2;a_1<i_1>,a_2<i_2>} "
+                                  L"X{a_1<i_1>;i_1} Y{a_2<i_2>;i_2}")),
+                 EquivalentTo("X{a_2<i_2>;i_2} Y{a_1<i_1>;i_1}"));
+  }
+
+  SECTION("indices of one pair can be antisymmetrized") {
+    const auto input = term(
+        L"Â{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>} "
+        L"t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_1,i_2}");
+    REQUIRE_THAT(expand_A_op(input),
+                 EquivalentTo("1/4 t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_1,i_2}"
+                              " - 1/4 t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_2,i_1}"
+                              " - 1/4 t{a_2<i_1,i_2>,a_1<i_1,i_2>;i_1,i_2}"
+                              " + 1/4 t{a_2<i_1,i_2>,a_1<i_1,i_2>;i_2,i_1}"));
+    REQUIRE_THAT(symmetrize_expr(input),
+                 EquivalentTo("1/2 Ŝ{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>} "
+                              "t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_1,i_2}"
+                              " - 1/2 Ŝ{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>} "
+                              "t{a_1<i_1,i_2>,a_2<i_1,i_2>;i_2,i_1}"));
+  }
+
+  // SEQUANT_ENFORCE aborts when asserts abort
+  if (assert_behavior() != AssertBehavior::Abort) {
+    using Catch::Matchers::ContainsSubstring;
+
+    SECTION("indices of different ranges cannot be permuted") {
+      // a_1<i_1> and a_2<i_2> span different ranges, so neither can be
+      // permuted without i_1 and i_2, nor i_1 and i_2 without them
+      const auto input =
+          term(L"Â{i_1,i_2;a_1<i_1>,a_2<i_2>} t{a_1<i_1>,a_2<i_2>;i_1,i_2}");
+      REQUIRE_THROWS_WITH(expand_A_op(input),
+                          ContainsSubstring("not among its indices"));
+      REQUIRE_THROWS_WITH(symmetrize_expr(input),
+                          ContainsSubstring("not among its indices"));
+      // the protoindices are not indices of the antisymmetrizer; the
+      // permutations of the symmetrizer that stands for it are checked too
+      const auto input2 =
+          term(L"Â{i_1,i_2;a_1<i_3>,a_2<i_4>} t{a_1<i_3>,a_2<i_4>;i_1,i_2}");
+      REQUIRE_THROWS_WITH(expand_A_op(input2),
+                          ContainsSubstring("not among its indices"));
+      REQUIRE_THROWS_WITH(symmetrize_expr(input2),
+                          ContainsSubstring("not among its indices"));
+      REQUIRE_THROWS_WITH(
+          expand_P_op(term(L"P̂{;a_1<i_1>,a_2<i_2>} X{a_1<i_1>;i_1} "
+                           L"Y{a_2<i_2>;i_2}")),
+          ContainsSubstring("not among its indices"));
+      REQUIRE_THROWS_WITH(
+          S_maps(term(L"Ŝ{i_1,i_2;a_1<i_1>,a_2<i_1>} X{a_1<i_1>;i_1} "
+                      L"Y{a_2<i_1>;i_2}")),
+          ContainsSubstring("not among its indices"));
+    }
+
+    SECTION("a term with two indices of one label is rejected") {
+      REQUIRE_THROWS_WITH(
+          S_maps(term(L"Ŝ{i_1,i_2;a_1<i_1>,a_2<i_2>} X{a_1<i_1>;i_1} "
+                      L"Y{a_2<i_2>;i_2} Z{a_1<i_2>;a_1<i_2>}")),
+          ContainsSubstring("have one label and different protoindices"));
+    }
+  }
+}
+
+TEST_CASE("open-shell spintrace with protoindices", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+
+  // a_2<i_1> is summed and depends on the external i_1
+  const auto input =
+      deserialize<ExprPtr>(L"f{a_1<i_1>;a_2<i_1>} t{a_2<i_1>;i_1}",
+                           {.def_perm_symm = Symmetry::Antisymm});
+  const Index i1(L"i_1");
+  const Index a1(L"a_1", {i1});
+  const auto result = open_shell_spintrace(
+      input, container::svector<container::svector<Index>>{{i1, a1}});
+  REQUIRE(result.size() == 2);
+  REQUIRE_THAT(result[0],
+               EquivalentTo("f{a↑_1<i↑_1>;a↑_2<i↑_1>} t{a↑_2<i↑_1>;i↑_1}"));
+  REQUIRE_THAT(result[1],
+               EquivalentTo("f{a↓_1<i↓_1>;a↓_2<i↓_1>} t{a↓_2<i↓_1>;i↓_1}"));
 }

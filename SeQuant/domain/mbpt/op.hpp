@@ -58,7 +58,7 @@ namespace mbpt {
 
 namespace detail {
 /// Prefactor applied to an operator of rank {c,a}
-enum class Normalization {
+enum class Normalization : std::uint8_t {
   Default,    ///< 1/(c! a!)
   Implicit,   ///< none; Â and Ŝ include their normalization
   SquareRoot  ///< 1/sqrt(c! a!)
@@ -257,10 +257,10 @@ class QuantumNumberChange
       return 2;
     } else if (get_default_context().vacuum() == Vacuum::SingleProduct ||
                get_default_context().vacuum() == Vacuum::MultiProduct) {
-      auto isr = get_default_context().index_basis_registry();
-      const auto& isr_base_spaces = isr->base_spaces();
-      SEQUANT_ASSERT(isr_base_spaces.size() > 0);
-      return isr_base_spaces.size() * 2;
+      auto ibr = get_default_context().index_basis_registry();
+      const auto& ibr_base_spaces = ibr->base_spaces();
+      SEQUANT_ASSERT(ibr_base_spaces.size() > 0);
+      return ibr_base_spaces.size() * 2;
     } else {
       throw Exception("unknown Vacuum type");
     }
@@ -310,7 +310,8 @@ class QuantumNumberChange
           "QuantumNumberChange<N>(initializer_list<initializer_list> i): each "
           "element of i must contain 2 elements");
     }
-    for (std::size_t c = 0; c != size(); ++c) {
+    const auto n = size();
+    for (std::size_t c = 0; c != n; ++c) {
       this->operator[](c) = interval_t{*((i.begin() + c)->begin()),
                                        *((i.begin() + c)->begin() + 1)};
     }
@@ -381,7 +382,8 @@ class QuantumNumberChange
   /// @param i an array of N intervals
   /// @return true if `i[k]` overlaps with `*this[k]` for all `k`
   bool overlaps_with(base_type i) {
-    for (std::size_t c = 0; c != this->size(); ++c) {
+    const auto n = this->size();
+    for (std::size_t c = 0; c != n; ++c) {
       if (!boost::numeric::overlap(i[c], this->operator[](c))) {
         return false;
       }
@@ -392,7 +394,8 @@ class QuantumNumberChange
   auto hash_value() const {
     SEQUANT_ASSERT(size() > 0);
     auto val = sequant::hash::value(this->operator[](0));
-    for (std::size_t c = 1; c != size(); ++c) {
+    const auto n = size();
+    for (std::size_t c = 1; c != n; ++c) {
       sequant::hash::combine(val, sequant::hash::value(this->operator[](c)));
     }
     return val;
@@ -406,14 +409,14 @@ class QuantumNumberChange
   /// space defined in the current context
   interval_t count_in_active_space(bool particle, bool creators) {
     const auto& qnvec = this->base();
-    auto isr = get_default_context().index_basis_registry();
-    const auto& base_spaces = isr->base_spaces();
+    auto ibr = get_default_context().index_basis_registry();
+    const auto& base_spaces = ibr->base_spaces();
     interval_t result = 0;
     for (unsigned int i = 0; i < base_spaces.size(); i++) {
       const auto& base_space = base_spaces[i];
       const auto& active_space = particle
-                                     ? isr->particle_space(base_space.qns())
-                                     : isr->hole_space(base_space.qns());
+                                     ? ibr->particle_space(base_space.qns())
+                                     : ibr->hole_space(base_space.qns());
       const auto intersect_type =
           base_space.attr().intersection(active_space.attr()).type();
       if (IndexSpace::Type{} != intersect_type) {
@@ -468,7 +471,7 @@ using qnc_t = qns_t;
 using op_t = mbpt::Operator<qnc_t>;
 
 /// combines 2 sets of quantum numbers using Wick's theorem
-qns_t combine(qns_t, qns_t);
+qns_t combine(qns_t, const qns_t&);
 
 /// @brief Constructs quantum numbers for an excitation operator based on the
 /// defined context
@@ -543,8 +546,8 @@ struct EVOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
   /// Pairs of operators that must be connected. Operator-level calls use
   /// labels: `{opL,opR}` applies to every matching pair with `opL` to the
-  /// left of `opR`. Tensor-level calls use zero-based normal-operator
-  /// positions.
+  /// left of `opR`. Tensor-level calls use zero-based positions among the
+  /// fermionic normal operators of a term; bosonic operators are not counted.
   OpConnections<T> connect = {};
   /// Pairs of operators that must not be connected, using the same label or
   /// position convention as connect.
@@ -653,7 +656,7 @@ class OpMaker {
   /// @param[in] params named parameters for operator construction
   OpMaker(const std::wstring& label, ncre nc, nann na, const OpParams& params);
 
-  enum class UseDepIdx {
+  enum class UseDepIdx : std::uint8_t {
     /// bra/cre indices depend on ket
     Bra,
     /// ket/ann indices depend on bra
@@ -801,6 +804,16 @@ class OpMaker {
     }
   }
 
+  /// @param[in] t the tensor (or the expression of tensors) that the normal
+  /// operator is summed with
+  /// @param[in] creidxs,annidxs the indices of the creators and annihilators
+  /// @return the normal operator with respect to the default vacuum; each of
+  /// its operators has the variance opposite to that of the slot of @p t that
+  /// holds its index, unless @p t is an (anti)symmetrizer, whose operators
+  /// are covariant if their index is in a basis with a general metric
+  static ExprPtr make_nop(const ExprPtr& t, const IndexContainer& creidxs,
+                          const IndexContainer& annidxs);
+
   /// @tparam TensorGenerator callable with signature
   /// `TensorGenerator(range<Index>, range<Index>, Symmetry)` that returns a
   /// Tensor with the respective bra/cre and ket/ann indices and of the given
@@ -821,9 +834,7 @@ class OpMaker {
 
     const auto t =
         tensor_generator(op_info.creidxs, op_info.annidxs, op_info.opsymm);
-    auto result =
-        t * ex<NormalOperator<S>>(cre(op_info.creidxs), ann(op_info.annidxs),
-                                  get_default_context().vacuum());
+    auto result = t * make_nop(t, op_info.creidxs, op_info.annidxs);
     return apply_normalization(result, normalization, op_info.mult);
   }
 
@@ -858,9 +869,7 @@ class OpMaker {
     const auto t = tensor_generator(op_info.creidxs, op_info.annidxs,
                                     batch_indices, op_info.opsymm);
 
-    auto result =
-        t * ex<NormalOperator<S>>(cre(op_info.creidxs), ann(op_info.annidxs),
-                                  get_default_context().vacuum());
+    auto result = t * make_nop(t, op_info.creidxs, op_info.annidxs);
     return apply_normalization(result, normalization, op_info.mult);
   }
 
@@ -997,6 +1006,12 @@ class Operator : public Operator<void, S> {
 
   bool static_equal(const Expr& other) const override;
 
+  /// orders by label (see LexicographicCompareOptions::cardinal_tensor_labels
+  /// ), then by quantum numbers, then by batch ordinals, then by order
+  std::weak_ordering static_lexicographic_compare(
+      const Expr& other,
+      const LexicographicCompareOptions& opts) const override;
+
 };  // class Operator
 
 extern template class Operator<qns_t, Statistics::FermiDirac>;
@@ -1109,14 +1124,14 @@ ExprPtr S(std::int64_t K, std::optional<std::wstring> grants_of = {});
 /// @param R rank of the perturbation operator
 /// @param params OpParams for operator construction. Default: order=1
 /// @pre `params.order==1`, only first order perturbation is supported now
-/// @pre If batching is used, ISR must contain batching space
+/// @pre If batching is used, IBR must contain batching space
 ExprPtr Hʼ(std::size_t R, const OpParams& params = {.order = 1});
 
 /// @brief Makes perturbed particle-conserving excitation operator
 /// @param K rank of the excitation operator
 /// @param params OpParams for operator construction. Default: order=1
 /// @pre `params.order==1`, only first order perturbation is supported now
-/// @pre If batching is used, ISR must contain batching space
+/// @pre If batching is used, IBR must contain batching space
 ExprPtr tʼ(std::size_t K, const OpParams& params = {.order = 1});
 
 /// @brief Makes sum of perturbed particle-conserving excitation operators
@@ -1124,7 +1139,7 @@ ExprPtr tʼ(std::size_t K, const OpParams& params = {.order = 1});
 /// @param params OpParams for operator construction. Default: order=1,
 /// skip1=false
 /// @pre `params.order==1`, only first order perturbation is supported now
-/// @pre If batching is used, ISR must contain batching space
+/// @pre If batching is used, IBR must contain batching space
 ExprPtr Tʼ(std::size_t K,
            const OpParams& params = {.order = 1, .skip1 = false});
 
@@ -1132,7 +1147,7 @@ ExprPtr Tʼ(std::size_t K,
 /// @param K rank of the deexcitation operator
 /// @param params OpParams for operator construction. Default: order=1
 /// @pre `params.order==1`, only first order perturbation is supported now
-/// @pre If batching is used, ISR must contain batching space
+/// @pre If batching is used, IBR must contain batching space
 ExprPtr λʼ(std::size_t K, const OpParams& params = {.order = 1});
 
 /// @brief Makes sum of perturbed particle-conserving deexcitation operators
@@ -1140,7 +1155,7 @@ ExprPtr λʼ(std::size_t K, const OpParams& params = {.order = 1});
 /// @param params OpParams for operator construction. Default: order=1,
 /// skip1=false
 /// @pre `params.order==1`, only first order perturbation is supported now
-/// @pre If batching is used, ISR must contain batching space
+/// @pre If batching is used, IBR must contain batching space
 ExprPtr Λʼ(std::size_t K,
            const OpParams& params = {.order = 1, .skip1 = false});
 
@@ -1292,14 +1307,14 @@ ExprPtr S(std::int64_t K, std::optional<std::wstring> grants_of = {});
 /// @param R rank of the perturbation operator
 /// @param params OpParams for operator construction. Default: order=1
 /// @pre `params.order==1`, only first order perturbation is supported now
-/// @pre If batching is used, ISR must contain batching space
+/// @pre If batching is used, IBR must contain batching space
 ExprPtr Hʼ(std::size_t R, const OpParams& params = {.order = 1});
 
 /// @brief Makes perturbed particle-conserving excitation operator from OpParams
 /// @param K rank of the excitation operator
 /// @param params OpParams for operator construction. Default: order=1
 /// @pre `params.order==1`, only first order perturbation is supported now
-/// @pre If batching is used, ISR must contain batching space
+/// @pre If batching is used, IBR must contain batching space
 ExprPtr tʼ(std::size_t K, const OpParams& params = {.order = 1});
 
 /// @brief Makes sum of perturbed particle-conserving excitation operators
@@ -1307,7 +1322,7 @@ ExprPtr tʼ(std::size_t K, const OpParams& params = {.order = 1});
 /// @param params OpParams for operator construction. Default: order=1,
 /// skip1=false
 /// @pre `params.order==1`, only first order perturbation is supported now
-/// @pre If batching is used, ISR must contain batching space
+/// @pre If batching is used, IBR must contain batching space
 ExprPtr Tʼ(std::size_t K,
            const OpParams& params = {.order = 1, .skip1 = false});
 
@@ -1315,7 +1330,7 @@ ExprPtr Tʼ(std::size_t K,
 /// @param K rank of the deexcitation operator
 /// @param params OpParams for operator construction. Default: order=1
 /// @pre `params.order==1`, only first order perturbation is supported now
-/// @pre If batching is used, ISR must contain batching space
+/// @pre If batching is used, IBR must contain batching space
 ExprPtr λʼ(std::size_t K, const OpParams& params = {.order = 1});
 
 /// @brief Makes sum of perturbed particle-conserving deexcitation operators
@@ -1323,7 +1338,7 @@ ExprPtr λʼ(std::size_t K, const OpParams& params = {.order = 1});
 /// @param params OpParams for operator construction. Default: order=1,
 /// skip1=false
 /// @pre `params.order==1`, only first order perturbation is supported now
-/// @pre If batching is used, ISR must contain batching space
+/// @pre If batching is used, IBR must contain batching space
 ExprPtr Λʼ(std::size_t K,
            const OpParams& params = {.order = 1, .skip1 = false});
 
@@ -1366,11 +1381,27 @@ bool lowers_rank_to_vacuum(const ExprPtr& op_or_op_product,
 }  // namespace op
 
 namespace detail {
-/// @return true if the reference occupied space is the Wick vacuum's
+/// @return the space occupied in the Wick vacuum, for any quantum numbers:
+/// null for Vacuum::Physical, which has no occupied states whether or not the
+/// registry declares a vacuum-occupied space, else the vacuum-occupied space
+/// of the registry
+/// @throw Exception if the vacuum is not Vacuum::Physical and the registry
+///        does not declare a vacuum-occupied space
+inline IndexSpace::Type vacuum_occupied_type() {
+  const auto& ctx = get_default_context();
+  if (ctx.vacuum() == Vacuum::Physical) return IndexSpace::Type::null;
+  const auto ibr = ctx.index_basis_registry();
+  SEQUANT_ASSERT(ibr, "the default context has no IndexBasisRegistry");
+  return ibr->vacuum_occupied_space();
+}
+
+/// @return true if the reference occupied space is the Wick vacuum's; a
+/// registry that declares no reference-occupied space has an empty one
 inline bool reference_is_vacuum() {
-  const auto isr = get_default_context().index_basis_registry();
-  SEQUANT_ASSERT(isr, "the default context has no IndexBasisRegistry");
-  return isr->reference_occupied_space() == isr->vacuum_occupied_space();
+  const auto ibr = get_default_context().index_basis_registry();
+  SEQUANT_ASSERT(ibr, "the default context has no IndexBasisRegistry");
+  return ibr->reference_occupied_space(/* nulltype_ok = */ true) ==
+         vacuum_occupied_type();
 }
 
 /// @brief Enforces that the reference is the Wick vacuum

@@ -7,6 +7,7 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/index.hpp>
+#include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/math.hpp>
 #include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/reserved.hpp>
@@ -69,8 +70,8 @@ Index make_index_with_spincase(const Index& idx, mbpt::Spin s) {
   IndexSpace space;
   // try looking up space in registry
   const auto label = mbpt::spinannotation_replacе(idx.space().base_key(), s);
-  if (auto isr = get_default_context().index_basis_registry()) {
-    auto* space_ptr = isr->retrieve_space_ptr(label);
+  if (auto ibr = get_default_context().index_basis_registry()) {
+    auto* space_ptr = ibr->retrieve_space_ptr(label);
     // the field is part of the match: a registered space of another field is a
     // basis the source index is not over, so it falls through to the mint path
     // below, which carries the source space's field
@@ -104,8 +105,10 @@ Index make_index_with_spincase(const Index& idx, mbpt::Spin s) {
         ") before spin-casing");
   auto protoindices = idx.proto_indices();
   for (auto& pidx : protoindices) pidx = make_index_with_spincase(pidx, s);
-  return Index{std::move(basis), idx.ordinal(), protoindices,
-               idx.symmetric_proto_indices()};
+  // with_basis keeps the ordinal as is: a generated (tmp) ordinal, which the
+  // public ordinal ctor rejects, stays the index's own; the proto-index bundle
+  // symmetry carries over
+  return idx.with_basis(basis, std::move(protoindices));
 }
 
 template <typename Container, typename TraceFunction, typename... Args>
@@ -207,6 +210,10 @@ template <typename Container, typename TraceFunction, typename... Args>
                           std::move(expression));
       }
     }();
+    // the permuted indices bring the variances of their slots with them
+    if (expr.slot_variances().specified())
+      result.set_slot_variances(variances_of_indices(
+          expr.slots(), result.bra(), result.ket(), result.aux()));
 
     result.expression() = tracer(
         result.expression(),
@@ -242,7 +249,8 @@ ExprPtr swap_bra_ket(const ExprPtr& expr) {
   // Lambda for tensor
   auto tensor_swap = [](const Tensor& tensor) {
     // in-place slot transpose on a copy: label, symmetries, aux slots, and
-    // the states are untouched by construction
+    // the states are untouched by construction, and the variances of the bra
+    // and the ket slots are swapped with the indices
     auto copy = ex<Tensor>(tensor);
     static_cast<AbstractTensor&>(copy->as<Tensor>())._swap_bra_ket();
     return copy;
@@ -406,6 +414,7 @@ ExprPtr expand_antisymm(const Tensor& tensor, bool skip_spinsymm) {
   if (tensor.bra_rank() <= 1) {
     auto syms = tensor.symmetries();
     syms.perm = Symmetry::Nonsymm;
+    syms.variance = tensor.slot_variances();
     Tensor new_tensor(tensor.label(), tensor.bra(), tensor.ket(), tensor.aux(),
                       syms);
     // the rebuild keeps the source's traits and its slots' field, so its two
@@ -446,6 +455,9 @@ ExprPtr expand_antisymm(const Tensor& tensor, bool skip_spinsymm) {
       // N.B. must copy
       auto syms = tensor.symmetries();
       syms.perm = Symmetry::Nonsymm;
+      // the permuted indices bring the variances of their slots with them
+      syms.variance =
+          tensor.slot_variances_of(bra_list, ket_list, tensor.aux());
       auto new_tensor = Tensor(tensor.label(), bra(bra_list), ket(ket_list),
                                tensor.aux(), syms);
       // the permuted slots are the source's own, over the same field and
@@ -539,33 +551,154 @@ container::svector<container::map<Index, Index>> A_maps(const Tensor& A) {
   return result;
 }
 
-ExprPtr expand_A_op(const ProductPtr& product) {
-  bool has_A_operator = false;
+namespace {
 
-  // Check A and build replacement map
-  container::svector<container::map<Index, Index>> map_list;
-  Tensor A_tensor;
-  for (auto& term : product) {
-    if (term->is<Tensor>()) {
-      auto A = term->as<Tensor>();
-      if (A.label() == reserved::antisymm_label() && A.bra_rank() <= 1 &&
-          A.ket_rank() <= 1) {
-        return remove_tensor(product, reserved::antisymm_label());
-      } else if ((A.label() == reserved::antisymm_label())) {
-        has_A_operator = true;
-        A_tensor = A;
-        map_list = A_maps(A);
-        break;
-      }
+/// @return true if expand() would rewrite @p expr: it has a product with a
+/// factor that is a sum or a product, or a sum with a summand that is a sum
+bool has_nested_sum_or_product(const Expr& expr) {
+  if (expr.is<Sum>()) {
+    for (auto&& summand : expr.as<Sum>().summands()) {
+      if (summand->is<Sum>() || has_nested_sum_or_product(*summand))
+        return true;
+    }
+  } else if (expr.is<Product>()) {
+    for (auto&& factor : expr.as<Product>().factors()) {
+      if (factor->is<Sum>() || factor->is<Product>()) return true;
     }
   }
+  return false;
+}
 
-  if (!has_A_operator) return product;
+/// expand() rewrites the expression that its argument points to, which is
+/// the caller's if the argument is a copy of the pointer only.
+/// @return @p expr if it has nothing to expand (the usual case), else an
+/// expanded copy of it
+ExprPtr expanded(const ExprPtr& expr) {
+  if (!has_nested_sum_or_product(*expr)) return expr;
+  return expand(expr->clone());
+}
+
+/// @param caller the name of the calling function, for the message
+/// @return the antisymmetrizer among the factors of @p product, if any
+/// @throw Exception if there are several: the callers handle one
+const Tensor* antisymmetrizer(const Product& product,
+                              const std::string& caller) {
+  const Tensor* A = nullptr;
+  for (auto&& factor : product.factors()) {
+    if (!factor->is<Tensor>() ||
+        factor->as<Tensor>().label() != reserved::antisymm_label())
+      continue;
+    if (A)
+      throw Exception(caller + ": a product with several antisymmetrizers, " +
+                      toUtf8(serialize(*A)) + " and " +
+                      toUtf8(serialize(factor->as<Tensor>())) +
+                      ", is not supported");
+    A = &factor->as<Tensor>();
+  }
+  return A;
+}
+
+/// The antisymmetrizer of a term says which index is in which slot of the
+/// result, so a function that drops or rewrites it term by term needs it to
+/// be the same in all terms.
+/// @param caller the name of that function, for the message
+/// @throw Exception if two terms of @p sum have different antisymmetrizers
+void require_common_antisymmetrizer(const Sum& sum, const std::string& caller) {
+  const Tensor* A = nullptr;
+  for (auto&& summand : sum.summands()) {
+    if (!summand->is<Product>()) continue;
+    const Tensor* A_of_summand =
+        antisymmetrizer(summand->as<Product>(), caller);
+    if (!A_of_summand) continue;
+    if (!A)
+      A = A_of_summand;
+    else if (*A != *A_of_summand)
+      throw Exception(
+          caller + ": the terms of the sum have different antisymmetrizers, " +
+          toUtf8(serialize(*A)) + " and " + toUtf8(serialize(*A_of_summand)) +
+          "; the terms must have one result. If they do, and "
+          "canonicalization renamed or reordered the indices of the "
+          "antisymmetrizer, give them as CanonicalizeOptions::named_indices");
+  }
+}
+
+/// A (anti)symmetrizer permutes labels, in every index of its term, the
+/// protoindices included: an index takes the label of its image and the images
+/// of its protoindices. The replacement maps of a symmetrizer are that
+/// permutation only if it maps the indices of the symmetrizer onto themselves,
+/// e.g. `i_1 <-> i_2` turns `a_1<i_1>` into `a_1<i_2>`, so `a_1<i_1>` and
+/// `a_2<i_2>` can be permuted together with `i_1` and `i_2`, and not without
+/// them.
+/// @param product a term
+/// @param symmetrizer a (anti)symmetrizer among the factors of @p product
+/// @param make_maps makes the replacement maps of the permutations of
+/// @p symmetrizer; not called if @p product has no index with protoindices
+/// @throw Exception (see SEQUANT_ENFORCE) if @p product has two indices of one
+/// label (see enforce_one_index_per_label()) or if a map takes an index of
+/// @p symmetrizer to an index that is not one of its indices
+template <typename MakeMaps>
+void enforce_label_permutations(const Product& product,
+                                const Tensor& symmetrizer,
+                                MakeMaps&& make_maps) {
+  auto for_each_index = [&](auto&& visit) {
+    for (const auto& factor : product.factors()) {
+      if (!factor->template is<AbstractTensor>()) continue;
+      for (const IndexSlot slot :
+           factor->template as<AbstractTensor>()._slots())
+        if (slot.index().nonnull() && !visit(slot.index())) return;
+    }
+  };
+  bool have_proto_indices = false;
+  for_each_index([&](const Index& idx) {
+    have_proto_indices = idx.has_proto_indices();
+    return !have_proto_indices;
+  });
+  if (!have_proto_indices) return;
+
+  container::svector<Index> indices;
+  for_each_index([&](const Index& idx) {
+    indices.push_back(idx);
+    return true;
+  });
+  enforce_one_index_per_label(indices);
+
+  const container::svector<container::map<Index, Index>> maps = make_maps();
+  const auto symmetrizer_indices =
+      symmetrizer.const_braket_indices() | ranges::to<container::set<Index>>;
+  for (const auto& map : maps) {
+    for (const Index& idx : symmetrizer_indices) {
+      Index renamed = idx;
+      renamed.transform_proto_indices(map);
+      const auto it = map.find(idx);
+      SEQUANT_ENFORCE(
+          it != map.end()
+              ? renamed.proto_indices() == it->second.proto_indices()
+              : symmetrizer_indices.contains(renamed),
+          "a permutation of " + toUtf8(serialize(symmetrizer)) + " takes " +
+              toUtf8(idx.full_label()) +
+              " to an index that is not among its indices: its protoindices "
+              "are permuted without it, or it without them");
+    }
+  }
+}
+
+}  // namespace
+
+ExprPtr expand_A_op(const ProductPtr& product) {
+  const Tensor* A = antisymmetrizer(*product, "expand_A_op");
+  if (!A) return product;
+  if (A->bra_rank() <= 1 && A->ket_rank() <= 1)
+    return remove_tensor(product, reserved::antisymm_label());
+
+  const Tensor& A_tensor = *A;
+  const auto map_list = A_maps(A_tensor);
+  enforce_label_permutations(*product, A_tensor, [&] { return map_list; });
 
   const auto nf = rational{
       1, (factorial(A_tensor.bra_rank()) * factorial(A_tensor.ket_rank()))};
 
   auto new_result = std::make_shared<Sum>();
+  const auto temp_product = remove_tensor(product, reserved::antisymm_label());
   for (auto&& map : map_list) {
     // Get phase of the transformation
     int phase;
@@ -576,23 +709,8 @@ ExprPtr expand_A_op(const ProductPtr& product) {
       phase = bubble_sort_parity(transformed_list);
     }
 
-    ProductPtr new_product = std::make_shared<Product>();
-    new_product->scale(product->scalar());
-    auto temp_product = remove_tensor(product, reserved::antisymm_label());
-    for (auto&& term : *temp_product) {
-      if (term->is<Tensor>()) {
-        auto new_tensor = term->as<Tensor>();
-        new_tensor.transform_indices(map);
-        new_product->append(1, ex<Tensor>(new_tensor));
-      } else {
-        new_product->append(1, term);
-      }
-    }
-    new_product->scale(phase * nf);
-    new_result->append(new_product);
+    new_result->append(transform_expr(temp_product, map, rational{phase * nf}));
   }  // map_list
-
-  reset_tags(new_result);
 
   return new_result;
 }
@@ -601,18 +719,9 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
   auto result = std::make_shared<Sum>();
 
   // Drops canonical-order assumption; handles arbitrary sequence and variables.
-  const auto& factors = product->factors();
-  auto it = ranges::find_if(factors, [](const ExprPtr& factor) {
-    return factor->is<Tensor>() &&
-           factor->as<Tensor>().label() == reserved::antisymm_label();
-  });
-
-  if (it == ranges::end(factors)) {
-    return product;
-  }
-
-  const Tensor& A_tensor = (*it)->as<Tensor>();
-  SEQUANT_ASSERT(A_tensor.label() == reserved::antisymm_label());
+  const Tensor* A = antisymmetrizer(*product, "symmetrize_expr");
+  if (!A) return product;
+  const Tensor& A_tensor = *A;
 
   auto A_is_nconserving = A_tensor.bra_rank() == A_tensor.ket_rank();
 
@@ -625,8 +734,10 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
   std::optional<Tensor> S;
   if (A_is_nconserving) {
     SEQUANT_ASSERT(A_tensor.rank() > 1);
+    auto symmetries = symmetrizer_symmetries;
+    symmetries.variance = A_tensor.slot_variances();
     S = Tensor(reserved::symm_label(), A_tensor.bra(), A_tensor.ket(),
-               A_tensor.aux(), symmetrizer_symmetries);
+               A_tensor.aux(), symmetries);
   } else {  // A is N-nonconserving
     auto n = std::min(A_tensor.bra_rank(), A_tensor.ket_rank());
 
@@ -635,9 +746,12 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
                                          A_tensor.bra().begin() + n);
       container::svector<Index> ket_list(A_tensor.ket().begin(),
                                          A_tensor.ket().begin() + n);
+      auto symmetries = symmetrizer_symmetries;
+      symmetries.variance = A_tensor.slot_variances();
+      symmetries.variance.bra = symmetries.variance.bra.first(n);
+      symmetries.variance.ket = symmetries.variance.ket.first(n);
       S = Tensor(reserved::symm_label(), bra(std::move(bra_list)),
-                 ket(std::move(ket_list)), A_tensor.aux(),
-                 symmetrizer_symmetries);
+                 ket(std::move(ket_list)), A_tensor.aux(), symmetries);
     }
   }
 
@@ -648,7 +762,7 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
   // ket)
   // Uses a permuted list of int to generate permutations
   // TODO factor out for reuse
-  auto maps_from_list = [](const container::svector<Index>& list) {
+  auto maps_from_list = [](const container::svector_base<Index>& list) {
     container::svector<std::size_t> int_list(list.size());
     std::iota(int_list.begin(), int_list.end(), 0);
     container::svector<container::map<Index, Index>> result;
@@ -691,6 +805,9 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
   }
 
   SEQUANT_ASSERT(!maps.empty());
+  // the symmetrizer stands for the permutations that are not in maps
+  enforce_label_permutations(*product, A_tensor,
+                             [&] { return A_maps(A_tensor); });
 
   for (auto&& map : maps) {
     Product new_product{};
@@ -716,18 +833,21 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
     result->append(ex<Product>(new_product));
   }
 
-  reset_tags(result);
-
   return result;
 }
 
-ExprPtr symmetrize_expr(const ExprPtr& expr) {
+ExprPtr symmetrize_expr(const ExprPtr& expression) {
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
+
   if (expr->is<Constant>() || expr->is<Variable>() || expr->is<Tensor>())
     return expr;
 
   if (expr->is<Product>())
     return symmetrize_expr(expr.as_shared_ptr<Product>());
   else if (expr->is<Sum>()) {
+    require_common_antisymmetrizer(expr->as<Sum>(), "symmetrize_expr");
     auto result = std::make_shared<Sum>();
     for (auto&& summand : *expr) {
       result->append(symmetrize_expr(summand));
@@ -739,13 +859,18 @@ ExprPtr symmetrize_expr(const ExprPtr& expr) {
   }
 }
 
-ExprPtr expand_A_op(const ExprPtr& expr) {
+ExprPtr expand_A_op(const ExprPtr& expression) {
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
+
   if (expr->is<Constant>() || expr->is<Variable>() || expr->is<Tensor>())
     return expr;
 
   if (expr->is<Product>())
     return expand_A_op(expr.as_shared_ptr<Product>());
   else if (expr->is<Sum>()) {
+    require_common_antisymmetrizer(expr->as<Sum>(), "expand_A_op");
     auto result = std::make_shared<Sum>();
     for (auto&& summand : *expr) {
       result->append(expand_A_op(summand));
@@ -793,6 +918,7 @@ ExprPtr expand_P_op(const ProductPtr& product) {
           (P.bra_rank() > 1 || (P.ket_rank() > 1))) {
         has_P_operator = true;
         auto map = P_maps(P);
+        enforce_label_permutations(*product, P, [&] { return map; });
         map_list.insert(map_list.end(), map.begin(), map.end());
       } else if ((P.label() == reserved::transposition_label()) &&
                  (P.bra_rank() == 1 && (P.ket_rank() == 1))) {
@@ -863,8 +989,6 @@ ExprPtr S_maps(const ExprPtr& expr) {
   // Check if S operator is present
   if (!has_tensor(expr, reserved::symm_label())) return expr;
 
-  reset_tags(expr);
-
   // Lambda for applying S on products
   auto expand_S_product = [](const ProductPtr& product) -> ExprPtr {
     // check if S is present
@@ -879,6 +1003,8 @@ ExprPtr S_maps(const ExprPtr& expr) {
         auto factor_as_tensor = factor.as<Tensor>();
         S_tensor_rank = factor_as_tensor.ket_rank();
         maps = S_replacement_maps(factor_as_tensor);
+        enforce_label_permutations(*product, factor_as_tensor,
+                                   [&] { return maps; });
         break;
       }
     }
@@ -919,7 +1045,6 @@ ExprPtr S_maps(const ExprPtr& expr) {
     }
   }
 
-  reset_tags(result);
   return result;
 }
 
@@ -935,8 +1060,7 @@ ExprPtr closed_shell_spintrace_impl(const ExprPtr& expression,
   // non-symmetric.
   // full_expansion: it fully expands the antisymmetrizer directly (can be used
   // for v2 eqs, however it is not an optimized way).
-  ExprPtr expr = expression;
-  expand(expr);
+  ExprPtr expr = expanded(expression);
 
   if (has_tensor(expr, reserved::antisymm_label())) {
     if (full_expansion) {
@@ -1092,9 +1216,15 @@ container::svector<ResultExpr> closed_shell_spintrace(const ResultExpr& expr,
       full_expansion);
 }
 
-ExprPtr closed_shell_CC_spintrace_v1(ExprPtr const& expr,
+ExprPtr closed_shell_CC_spintrace_v1(ExprPtr const& expression,
                                      ClosedShellCCSpintraceOptions options) {
   SEQUANT_ASSERT(options.method == BiorthogonalizationMethod::V1);
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
+  if (expr->is<Sum>())
+    require_common_antisymmetrizer(expr->as<Sum>(),
+                                   "closed_shell_CC_spintrace");
   using ranges::views::transform;
 
   auto const ext_idxs = external_indices(expr);
@@ -1112,14 +1242,34 @@ ExprPtr closed_shell_CC_spintrace_v1(ExprPtr const& expr,
   return st_expr;
 }
 
-ExprPtr closed_shell_CC_spintrace_v2(ExprPtr const& expr,
+ExprPtr closed_shell_CC_spintrace_v2(ExprPtr const& expression,
                                      ClosedShellCCSpintraceOptions options) {
   SEQUANT_ASSERT(options.method == BiorthogonalizationMethod::V2);
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
+  if (expr->is<Sum>())
+    require_common_antisymmetrizer(expr->as<Sum>(),
+                                   "closed_shell_CC_spintrace");
   using ranges::views::transform;
   auto const ext_idxs = external_indices(expr);
-  auto st_expr = options.naive_spintrace
-                     ? spintrace(expr, ext_idxs)
-                     : closed_shell_spintrace(expr, ext_idxs);
+  ExprPtr st_expr;
+  if (expr->is<Sum>()) {
+    // Canonicalize and merge each traced contribution before retaining the
+    // next one, so equivalent terms do not accumulate across input summands.
+    st_expr = transform_sum_expr(
+        *expr,
+        [&](const ExprPtr& term) {
+          auto contribution = options.naive_spintrace
+                                  ? spintrace(term, ext_idxs)
+                                  : closed_shell_spintrace(term, ext_idxs);
+          return canonicalize(std::move(contribution));
+        },
+        {.canonicalize = false});
+  } else {
+    st_expr = options.naive_spintrace ? spintrace(expr, ext_idxs)
+                                      : closed_shell_spintrace(expr, ext_idxs);
+  }
   canonicalize(st_expr);
 
   if (!ext_idxs.empty()) {
@@ -1232,8 +1382,16 @@ ExprPtr merge_tensors(const Tensor& O1, const Tensor& O2) {
   // corruption v1/ast_conversions.hpp declines to risk. The cost is only the
   // AntiHermitian preimage, which is outside the hash and derives to the same
   // braket-Nonsymm anyway.
-  return ex<Tensor>(Tensor(O1.label(), bra(b), ket(k), aux(a), O1.symmetry(),
-                           O1.braket_symmetry(), O1.column_symmetry()));
+  const SlotVariances variances =
+      O1.slot_variances().specified() || O2.slot_variances().specified()
+          ? variances_of_indices(ranges::views::concat(O1.slots(), O2.slots()),
+                                 b, k, a)
+          : SlotVariances{};
+  return ex<Tensor>(Tensor(O1.label(), bra(b), ket(k), aux(a),
+                           TensorSymmetries{.perm = O1.symmetry(),
+                                            .braket = O1.braket_symmetry(),
+                                            .column = O1.column_symmetry(),
+                                            .variance = variances}));
 }
 
 std::vector<ExprPtr> open_shell_A_op(const Tensor& A) {
@@ -1256,8 +1414,6 @@ std::vector<ExprPtr> open_shell_A_op(const Tensor& A) {
                    make_spinbeta);
     std::transform(spin_ket.end() - i, spin_ket.end(), spin_ket.end() - i,
                    make_spinbeta);
-    ranges::for_each(spin_bra, [](const Index& i) { i.reset_tag(); });
-    ranges::for_each(spin_ket, [](const Index& i) { i.reset_tag(); });
     result.at(i) = ex<Tensor>(Tensor(reserved::antisymm_label(), spin_bra,
                                      spin_ket, A.aux(), Symmetry::Antisymm));
     // std::wcout << to_latex(result.at(i)) << " ";
@@ -1379,7 +1535,6 @@ std::vector<ExprPtr> open_shell_spintrace_impl(
   // Expand 'A' operator and 'antisymm' tensors; the indices are collected
   // from the result, since simplify() renumbers the dummies
   auto expanded_expr = expand_A_op(expr);
-  reset_tags(expanded_expr);
   expand(expanded_expr);
   simplify(expanded_expr);
 
@@ -1393,11 +1548,7 @@ std::vector<ExprPtr> open_shell_spintrace_impl(
 
   container::set<Index> ext_idxlist;
   for (const auto& idxgrp : ext_index_groups) {
-    for (const Index& current : idxgrp) {
-      Index idx = current;
-      idx.reset_tag();
-      ext_idxlist.insert(std::move(idx));
-    }
+    for (const Index& idx : idxgrp) ext_idxlist.insert(idx);
   }
   grand_idxlist.insert(ext_idxlist.begin(), ext_idxlist.end());
 
@@ -1508,18 +1659,19 @@ std::vector<ExprPtr> open_shell_spintrace_impl(
 
   // Loop over external index replacement maps
   for (auto& e : e_rep) {
-    // Add spin labels to external indices
-    auto spin_expr = append_spin(expanded_expr, e);
-    reset_tags(spin_expr);
     Sum e_result{};
 
     // Loop over internal index replacement maps
     for (auto& i : i_rep) {
-      // Add spin labels to internal indices, expand antisymmetric tensors
-      ExprPtr spin_expr_i = append_spin(spin_expr, i);
+      // Add spin labels, expand antisymmetric tensors. The labels of the
+      // external and the internal indices are appended at once: appending
+      // those of an index renames the protoindices of the others, which the
+      // replacements of these would then not match
+      auto replacements = e;
+      replacements.insert(i.begin(), i.end());
+      ExprPtr spin_expr_i = append_spin(expanded_expr, replacements);
       spin_expr_i = expand_antisymm(spin_expr_i, true);
       expand(spin_expr_i);
-      reset_tags(spin_expr_i);
       Sum i_result{};
 
       if (spin_expr_i->is<Tensor>() || spin_expr_i->is<Constant>() ||
@@ -1553,7 +1705,6 @@ std::vector<ExprPtr> open_shell_spintrace_impl(
 
   // Canonicalize and simplify all expressions
   for (auto& expression : result) {
-    reset_tags(expression);
     canonicalize(expression);
     rapid_simplify(expression);
   }
@@ -1583,8 +1734,16 @@ std::vector<ExprPtr> open_shell_spintrace(
   return open_shell_spintrace_impl(expr, ext_index_groups, target_spin_case);
 }
 
-std::vector<ExprPtr> open_shell_CC_spintrace(const ExprPtr& expr) {
+std::vector<ExprPtr> open_shell_CC_spintrace(const ExprPtr& expression) {
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
+  if (expr->is<Constant>() || expr->is<Variable>()) return {expr};
   SEQUANT_ASSERT(expr->is<Sum>() || expr->is<Product>());
+  if (expr->is<Sum>())
+    require_common_antisymmetrizer(expr->as<Sum>(), "open_shell_CC_spintrace");
+  else if (expr->is<Product>())
+    (void)antisymmetrizer(expr->as<Product>(), "open_shell_CC_spintrace");
   // Pop the antisymmetrizer A off a copy of the leading term to detect and
   // retrieve it. Energy-like expressions (e.g. CC energy) have none.
   // The input is assumed homogeneous: either every term carries a leading
@@ -1743,11 +1902,7 @@ ExprPtr spintrace_impl(const ExprPtr& expression, IdxGroups&& ext_index_groups,
     // style (indices that are not repeated in an expression)
     container::set<Index> ext_idxlist;
     for (const auto& idxgrp : ext_index_groups) {
-      for (const Index& current : idxgrp) {
-        Index idx = current;
-        idx.reset_tag();
-        ext_idxlist.insert(std::move(idx));
-      }
+      for (const Index& idx : idxgrp) ext_idxlist.insert(idx);
     }
 
     // List of internal indices, i.e. indices that are contracted over
@@ -1838,8 +1993,7 @@ ExprPtr spintrace_impl(const ExprPtr& expression, IdxGroups&& ext_index_groups,
   };
 
   // Expand antisymmetrizer operator (A) if present in the expression
-  ExprPtr expr = expression;
-  expand(expr);
+  ExprPtr expr = expanded(expression);
 
   if (has_tensor(expr, reserved::antisymm_label())) expr = expand_A_op(expr);
 
@@ -1866,8 +2020,6 @@ ExprPtr spintrace_impl(const ExprPtr& expression, IdxGroups&& ext_index_groups,
   }
 
   SEQUANT_ASSERT(result);
-
-  reset_tags(result);
 
   simplify(result);
 

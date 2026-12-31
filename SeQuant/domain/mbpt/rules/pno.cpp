@@ -12,6 +12,7 @@
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/expr.hpp>
+#include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
 #include <SeQuant/domain/mbpt/context.hpp>
@@ -125,10 +126,22 @@ ExprPtr projection_move_legs(ExprPtr const& node, projection_scope& scope) {
 
   container::map<Index, Index> replacements;
   container::svector<ExprPtr> overlaps;
+  // the bra and ket slots whose variance changes with the basis of their leg
+  struct moved_slot {
+    SlotType type;
+    std::size_t ordinal;
+    SlotVariance variance;
+  };
+  container::svector<moved_slot> moved_slots;
+  const SlotVariances variances = tnsr._slot_variances();
   std::size_t slot = 0;
   for (Index const& x : tnsr._braket()) {
+    const std::size_t ordinal =
+        slot < tnsr._bra_rank() ? slot : slot - tnsr._bra_rank();
     const bool bra_leg = slot++ < tnsr._bra_rank();
-    if (is_occupied(x) || ranges::contains(scope.externals, x)) continue;
+    if (is_occupied(x) ||
+        (!opts.move_externals && ranges::contains(scope.externals, x)))
+      continue;
     auto const& target_pair = own_pair ? pair : x.proto_indices();
     auto const& target_instance = opts.basis == ProjectionBasis::Integral
                                       ? cell_instance
@@ -138,28 +151,66 @@ ExprPtr projection_move_legs(ExprPtr const& node, projection_scope& scope) {
              idx.basis().basis_instance() == target_instance;
     };
     if (on_target(x)) continue;
+    // a leg on a cluster that shares no occupied index with the own pair
+    // stays: its overlap would join two unrelated clusters
+    if (opts.connected_legs_only && own_pair && !x.proto_indices().empty() &&
+        !ranges::any_of(x.proto_indices(), [&pair](Index const& p) {
+          return ranges::contains(pair, p);
+        }))
+      continue;
     // sibling summands share a leg's replacement; two integrals of one
     // product do not (x' s{x';x} ... s{x;x''} x''), nor do two targets
     auto it = scope.moved.find(x);
     const bool reuse = it != scope.moved.end() && on_target(it->second) &&
                        !scope.moved_here.contains(x);
+    // the caller's leg basis: as given under `Amplitude`; under `Integral`
+    // only its space, the instance is the cell's
+    const IndexBasis minted_in =
+        !opts.leg_basis ? IndexBasis{x.space(), target_instance}
+        : opts.basis == ProjectionBasis::Amplitude
+            ? *opts.leg_basis
+            : IndexBasis{opts.leg_basis->space(), target_instance};
     const Index replacement =
         reuse ? it->second
-              : Index::make_tmp_index(default_registry_resolved(IndexBasis{
-                                          x.space(), target_instance}),
+              : Index::make_tmp_index(default_registry_resolved(minted_in),
                                       target_pair,
                                       own_pair || x.symmetric_proto_indices());
     if (it == scope.moved.end()) scope.moved.emplace(x, replacement);
     scope.moved_here.insert(x);
     replacements.emplace(x, replacement);
+    // the integral holds matrix elements, so the slot of its moved leg is
+    // covariant if the leg's new basis has a general metric; the overlap
+    // stands for the slot of x and is summed with that of x'
+    const SlotVariance x_variance =
+        (bra_leg ? variances.bra : variances.ket)[ordinal];
+    const SlotVariance replacement_variance =
+        replacement.basis().metric() == IndexBasisMetric::General
+            ? SlotVariance::Covariant
+            : SlotVariance::Unspecified;
+    if (replacement_variance != x_variance)
+      moved_slots.push_back({bra_leg ? SlotType::Bra : SlotType::Ket, ordinal,
+                             replacement_variance});
     // keeps x' and x each in one bra and one ket
-    overlaps.push_back(bra_leg ? make_overlap(x, replacement)
-                               : make_overlap(replacement, x));
+    overlaps.push_back(bra_leg ? make_overlap(x, replacement, x_variance,
+                                              opposite(replacement_variance))
+                               : make_overlap(replacement, x,
+                                              opposite(replacement_variance),
+                                              x_variance));
   }
   if (replacements.empty()) return node;
 
+  auto moved = transform_expr(node, replacements);
+  if (!moved_slots.empty()) {
+    if (!moved->is<Tensor>())
+      throw Exception("mbpt::project_integral_domains: the integral " +
+                      toUtf8(tnsr._label()) +
+                      " is not a Tensor, so the variances of its moved legs "
+                      "cannot be set");
+    for (const auto& [type, ordinal, variance] : moved_slots)
+      moved->as<Tensor>().set_slot_variance(type, ordinal, variance);
+  }
   auto result = std::make_shared<Product>();
-  result->append(1, transform_expr(node, replacements));
+  result->append(1, std::move(moved));
   for (auto const& s : overlaps) result->append(1, s);
   return result;
 }
@@ -204,6 +255,7 @@ ExprPtr projection_rewrite(ExprPtr const& x, projection_scope& scope) {
 ExprPtr projection_term(ExprPtr const& term, ProjectionOptions const& opts) {
   projection_scope scope{.opts = opts};
   std::size_t rank = 0;
+  bool symmetrizer = false;
   auto const& registry = *get_default_mbpt_context().op_registry();
   term->visit(
       [&](ExprPtr const& x) {
@@ -211,12 +263,22 @@ ExprPtr projection_term(ExprPtr const& term, ProjectionOptions const& opts) {
         auto const& t = x->as<AbstractTensor>();
         if (t._label() == reserved::symm_label() ||
             t._label() == reserved::antisymm_label()) {
+          symmetrizer = true;
           rank = t._bra_rank();
           for (Index const& idx : t._slots()) scope.externals.push_back(idx);
         } else if (is_amplitude_tensor(t, registry))
           ++scope.order;
       },
       /* atoms_only = */ true);
+  // a block whose symmetrizer the caller expanded or stripped: its externals
+  // are the term's own, the rank the number of unoccupied ones
+  if (!symmetrizer)
+    for (auto const& group : external_indices(*term))
+      for (auto const& si : group) {
+        if (si.slot_type() == SlotType::Proto) continue;
+        scope.externals.push_back(si.index());
+        if (!is_occupied(si.index())) ++rank;
+      }
   if (rank != 2) return term;
   return projection_rewrite(term, scope);
 }

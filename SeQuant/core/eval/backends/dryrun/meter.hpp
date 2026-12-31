@@ -6,6 +6,9 @@
 #include <SeQuant/core/eval/backends/dryrun/eval_expr.hpp>
 #include <SeQuant/core/eval/backends/dryrun/size_regime.hpp>
 #include <SeQuant/core/eval/cache_manager.hpp>
+#include <SeQuant/core/eval/disk_spill.hpp>
+#include <SeQuant/core/eval/hold_candidates.hpp>
+#include <SeQuant/core/eval/op_counts.hpp>
 #include <SeQuant/core/eval/ordered_executor.hpp>
 #include <SeQuant/core/eval/peak_monitor.hpp>
 #include <SeQuant/core/eval/peak_profile.hpp>
@@ -13,16 +16,20 @@
 #include <SeQuant/core/logger.hpp>
 #include <SeQuant/core/optimize/single_term_detail.hpp>
 #include <SeQuant/core/utility/aggregate.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <ranges>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace sequant::eval::dryrun {
@@ -71,8 +78,11 @@ struct CacheConfig {
 /// \param cfg   footprint/repeat/volatility/batchability configuration.
 /// \param regime the size regime supplying extents and CSV moment tables.
 /// \return a \c CacheManager over \c EvalNodeDryRun.
+/// \note The cache's keys point into \p nodes, so an lvalue forest must
+///       outlive it; a temporary one is held by the cache (\c
+///       sequant::cache_manager()).
 template <typename NodeRange>
-auto build_dryrun_cache(NodeRange const& nodes, CacheConfig const& cfg,
+auto build_dryrun_cache(NodeRange&& nodes, CacheConfig const& cfg,
                         SizeRegime const& regime) {
   auto memsize = sequant::opt::detail::memsize_counter(regime.idx_to_extent(),
                                                        regime.inner_pow_fn());
@@ -99,7 +109,8 @@ auto build_dryrun_cache(NodeRange const& nodes, CacheConfig const& cfg,
   // Note: the gated sequant::cache_manager() overload below stamps the
   // cross-occurrence lifetime mask on `nodes` itself before its DAG walk /
   // veto (cache_manager.hpp), so this call site does not need to do so.
-  return sequant::cache_manager(nodes, std::move(is_volatile), cfg.min_repeats,
+  return sequant::cache_manager(std::forward<NodeRange>(nodes),
+                                std::move(is_volatile), cfg.min_repeats,
                                 std::move(footprint_of), cfg.max_footprint);
 }
 
@@ -136,11 +147,67 @@ struct MeterReport {
 
   std::size_t builds_total = 0;
 
+  /// High-water of a second evaluation over the same cache, after
+  /// \c CacheManager::reset(): what an iteration costs once the persistent
+  /// values exist. Set only if \c MeterOptions::steady_iteration asked for it;
+  /// every other field describes the first evaluation alone.
+  std::optional<double> peak_bytes_steady;
+  /// High-water of the values charged as kept on disk (\c DiskSpill), over
+  /// the evaluations metered; zero without \c MeterOptions::disk.
+  double disk_peak_bytes = 0;
+  /// The copies the evaluation makes to give a value an array of its own
+  /// (eval::detail::PricedCopies): of the first evaluation, and of the
+  /// second if \c MeterOptions::steady_iteration asked for it
+  eval::detail::PricedCopies copies_first;
+  std::optional<eval::detail::PricedCopies> copies_steady;
+  /// With MeterOptions::hold_candidates: the flops and cost of the second
+  /// (steady) evaluation, and the hold candidates of the forest with the
+  /// builds of both evaluations attributed to them (eval::hold_candidates)
+  double flops_steady = 0, cost_steady = 0;
+  std::optional<eval::HoldCandidates> hold_candidates;
+
   std::vector<HomeFidelity> home_fidelity;  ///< sorted: builds desc
 
   BatchScheduler scheduler =
       BatchScheduler::forest_descent;  ///< which executor this report
                                        ///< describes
+};
+
+/// What \c meter measures beyond one evaluation of the forest.
+struct MeterOptions {
+  /// Also meter a second evaluation over the same cache, reset in between
+  /// (\c MeterReport::peak_bytes_steady).
+  bool steady_iteration = false;
+  /// If set, large idle values of an ordered schedule are charged as kept on
+  /// disk (see \c DiskSpill): they leave the peaks reported and are counted
+  /// in \c MeterReport::disk_peak_bytes. The accounting is left in the
+  /// object.
+  DiskSpill* disk = nullptr;
+  /// Machine parameters of the \c CostModel's exec-cost roofline; the default
+  /// (no machine balance) prices every op by its flops. Pass the optimizer's
+  /// \c RooflineParams so a replay of a DP-chosen tree prices each op the way
+  /// the DP did.
+  RooflineParams roofline = {};
+  /// what a backend's leaf server holds beside a leaf while it serves it
+  /// (see DryRunLeafEvaluator::fetch_transient); none if empty
+  std::function<std::size_t(EvalNodeDryRun const&, std::size_t)>
+      leaf_fetch_transient;
+  /// With \c disk: before the first evaluation the modeled size of every
+  /// value is entered into \c disk->measured_bytes (where none is), and
+  /// the dry-run array ops make an on-disk zero destination, so a value
+  /// the schedule keeps on disk and assembles by scattering is assembled
+  /// there in the first evaluation already -- what a backend that seeds
+  /// its DiskSpill with the plan's sizes does. Off: as before.
+  bool assemble_on_disk_from_plan = false;
+  /// Fill MeterReport::hold_candidates and the steady totals; needs
+  /// steady_iteration.
+  bool hold_candidates = false;
+  /// If set, the switch and counts of the ordered executor's half builds of
+  /// values that are their own time-reversal image (see
+  /// \c SelfImageHalving), installed on the metered cache: the replay
+  /// prices the half builds the wet run makes. The counts are left in the
+  /// object.
+  SelfImageHalving* self_image_halving = nullptr;
 };
 
 ///
@@ -329,13 +396,17 @@ MeterReport assemble_report(Cache const& cache, PeakMonitor const& mon,
 /// DryRun sizing backend, metering the replay with a fresh, \c PeakMonitor
 /// -wired, build-tallying cache, and returns the assembled \c MeterReport.
 ///
-/// Mirrors MPQC's wet dispatch: this drives the same driver entry
-/// point (\c sequant::evaluate(Nodes const&, BatchPolicy const&, layout, F,
-/// CacheManager&, mode_order, ScopeGuardFactory), \c ordered_executor.hpp) a
-/// real solve would use under \p policy -- both executors are selected
-/// by the same \c policy.scheduler, not independently maintained code paths --
-/// so the metered replay is exactly the run \p policy describes, not a
-/// hand-rolled proxy of it. Non-throwing wrapper (if desired) is the
+/// Mirrors MPQC's wet dispatch: this drives the per-root driver entry
+/// (\c sequant::evaluate_each(Nodes const&, BatchPolicy const&, F,
+/// CacheManager&, mode_order, ScopeGuardFactory), \c ordered_executor.hpp)
+/// -- both executors are selected by the same \c policy.scheduler, not
+/// independently maintained code paths -- so the metered replay is the run
+/// \p policy describes, not a hand-rolled proxy of it. The roots of
+/// \p forest are not summed: they may be the results of different equations
+/// (residuals of different shapes, a scalar), which a real solve keeps
+/// apart -- and holds all at once, which is how they are metered: a finished
+/// root counts toward the peak of every later one, and all of them at the
+/// end of each evaluation. Non-throwing wrapper (if desired) is the
 /// caller's responsibility; an exception from the replay propagates out of
 /// this call, but the RAII logger-state guard still restores
 /// \c Logger::instance().eval on the way out.
@@ -363,16 +434,21 @@ MeterReport assemble_report(Cache const& cache, PeakMonitor const& mon,
 ///        \c Logger::instance().eval.stream is redirected there for the
 ///        duration of the call (restored on exit, along with the elevated
 ///        \c eval.level and the installed \c eval.node_meta).
+/// \param opts what to meter beyond the one evaluation, and the roofline
+///        the \c CostModel prices each op by (\c MeterOptions).
 /// \return the assembled \c MeterReport (peak, persistent/volatile
 ///         FLOPs+time, build-vs-home fidelity), stamped with
 ///         \p policy.scheduler.
 ///
 inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
                          BatchPolicy const& policy, SizeRegime const& regime,
-                         CacheConfig const& cfg,
-                         std::ostream* trace = nullptr) {
-  auto cm = std::make_shared<CostModel const>(regime);
-  DryRunLeafEvaluator yield{cm};
+                         CacheConfig const& cfg, std::ostream* trace = nullptr,
+                         MeterOptions const& opts = {}) {
+  if (opts.hold_candidates && !opts.steady_iteration)
+    throw Exception(
+        "meter: MeterOptions::hold_candidates needs steady_iteration");
+  auto cm = std::make_shared<CostModel const>(regime, opts.roofline);
+  DryRunLeafEvaluator yield{cm, opts.leaf_fetch_transient};
 
   // Default is_volatile the same way build_dryrun_cache does (an empty
   // cfg.is_volatile means nothing is volatile) -- but keep the defaulted
@@ -402,13 +478,17 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
 
   PeakMonitor mon;
   cache.set_peak_monitor(&mon);
+  if (opts.disk) cache.set_disk_spill(opts.disk);
+  if (opts.self_image_halving)
+    cache.set_self_image_halving(opts.self_image_halving);
 
   // Backend array-ops for the dry-run backend: the batched executors build a
   // scatter destination / enumerate axis batches through this seam (the same
   // one the wet run uses), so the dry replay realizes the same scatter
   // footprint and batch count. Sourced from the shared CostModel -- no array in
   // the DAG is consulted. Must outlive the replay below (it is a local here).
-  auto const dry_aops = make_dryrun_array_ops(cm);
+  bool const zeros_on_disk = opts.disk && opts.assemble_on_disk_from_plan;
+  auto const dry_aops = make_dryrun_array_ops(cm, zeros_on_disk);
   cache.set_array_ops(&dry_aops);
 
   // The same block_of source the driver entry itself derives from
@@ -422,6 +502,11 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
           : std::function<std::size_t(Index const&)>(
                 [](Index const&) -> std::size_t { return 1; });
   RichSchedule const rich = compute_dag_boulevard(forest, *cm, block_of);
+  if (zeros_on_disk)
+    for (auto const& cell : rich.cells)
+      opts.disk->measured_bytes.try_emplace(
+          cell.hash, cm->memsize(container::svector<Index>(
+                         cell.carried.begin(), cell.carried.end())));
 
   // RAII save/restore of every Logger::eval field this call touches, so an
   // exception from the replay below still leaves the process-wide Singleton
@@ -458,7 +543,7 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
   // every non-leaf node, so installing it unconditionally would fire on the
   // ordered path's own evaluate_impl calls too. Ordered
   // (evaluate_ordered_schedule) drives its own executor via the driver entry
-  // (sequant::evaluate(forest, policy, ...) below, which dispatches on
+  // (sequant::evaluate_each(forest, policy, ...) below, which dispatches on
   // policy.scheduler) -- installing the forest custom evaluator for ordered
   // would silently reroute its builds through the forest evaluator instead
   // of run_ordered_contracted_block, diverging from what the wet ordered run
@@ -477,11 +562,55 @@ inline MeterReport meter(std::vector<EvalNodeDryRun> const& forest,
     cache.set_custom_evaluator(sequant::make_evaluator<Trace::On>(
         policy, yield, sequant::make_no_scope_guard{}));
 
-  (void)sequant::evaluate<Trace::On>(forest, policy, std::wstring{}, yield,
-                                     cache, {}, sequant::make_no_scope_guard{});
+  // The roots are evaluated but not summed: they are the results of
+  // different equations, of different shapes.
+  eval::detail::priced_copies() = {};
+  (void)sequant::evaluate_each<Trace::On>(forest, policy, yield, cache, {},
+                                          sequant::make_no_scope_guard{});
 
-  return assemble_report(cache, mon, rich, forest, is_volatile,
-                         policy.scheduler);
+  MeterReport report =
+      assemble_report(cache, mon, rich, forest, is_volatile, policy.scheduler);
+  report.copies_first = eval::detail::priced_copies();
+  // the builds of the first evaluation by value, and the values it keeps
+  // for the next (hold candidates)
+  std::unordered_map<std::size_t, eval::BuildTotals> first_totals;
+  eval::SliceCounts first_counts;
+  std::unordered_set<std::size_t> kept;
+  if (opts.hold_candidates) {
+    first_totals = eval::build_totals(cache.recompute_tally());
+    first_counts = eval::slice_counts(cache.recompute_tally());
+    kept = eval::kept_values(cache);
+  }
+  if (opts.steady_iteration) {
+    // persistent values stay; the volatile ones are built again
+    cache.reset();
+    mon.hwmark_bytes = 0;
+    eval::detail::priced_copies() = {};
+    (void)sequant::evaluate_each<Trace::On>(forest, policy, yield, cache, {},
+                                            sequant::make_no_scope_guard{});
+    report.peak_bytes_steady = static_cast<double>(mon.hwmark_bytes);
+    report.copies_steady = eval::detail::priced_copies();
+  }
+  if (opts.hold_candidates) {
+    auto const steady_totals =
+        eval::build_totals(cache.recompute_tally(), &first_counts);
+    for (auto const& [hash, t] : steady_totals) {
+      report.flops_steady += t.flops;
+      report.cost_steady += t.exec;
+    }
+    report.hold_candidates = eval::hold_candidates(
+        forest, compute_volatility(forest, is_volatile), kept, first_totals,
+        steady_totals, [&cm](EvalNodeDryRun const& n) {
+          container::svector<Index> const ix(n->canon_indices().begin(),
+                                             n->canon_indices().end());
+          double const bytes = static_cast<double>(cm->memsize(ix));
+          return std::pair<double, double>{bytes,
+                                           bytes / cm->bytes_per_element(ix)};
+        });
+  }
+  if (opts.disk)
+    report.disk_peak_bytes = static_cast<double>(opts.disk->peak_bytes_on_disk);
+  return report;
 }
 
 }  // namespace sequant::eval::dryrun

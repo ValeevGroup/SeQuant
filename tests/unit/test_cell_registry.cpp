@@ -5,6 +5,7 @@
 
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 using sequant::eval::CellId;
 using sequant::eval::CellReadResolver;
@@ -17,30 +18,27 @@ using sequant::eval::Read;
 using sequant::eval::TableCell;
 
 namespace {
-// cell 0: Leaf value 0 (life 2); cell 1: Build value 1 at scope [(1,0)] sliced
-// pos 0 on (1,0) (life 1); cell 2: Build value 2 at the same scope reading
-// cell 0 whole and cell 1 with a declared slice {0 -> (1,0)}.
+// cell 0: a persistent Leaf, value 0; cell 1: Build value 1 at scope [(1,0)]
+// sliced pos 0 on (1,0); cell 2: Build value 2 at the same scope reading
+// cell 0 with a declared slice {0 -> (1,0)} and cell 1 whole.
 CellTable make_table() {
   CellTable t;
   TableCell leaf;
   leaf.value_id = 0;
   leaf.production.kind = ProductionKind::Leaf;
   leaf.persistent = true;
-  leaf.life = 2;
   t.cells.push_back(leaf);
   TableCell b1;
   b1.value_id = 1;
   b1.production.kind = ProductionKind::Build;
   b1.scope.path = {{LoopKey{1, 0}, 0}};
   b1.sliced = {{0, LoopKey{1, 0}}};
-  b1.life = 1;
   t.cells.push_back(b1);
   TableCell b2;
   b2.value_id = 2;
   b2.production.kind = ProductionKind::Build;
   b2.scope.path = {{LoopKey{1, 0}, 0}};
   b2.sliced = {{0, LoopKey{1, 0}}};
-  b2.life = 0;
   t.cells.push_back(b2);
   t.reads.push_back(Read{2, 0, 0, {{0, LoopKey{1, 0}}}, {}});
   t.reads.push_back(Read{2, 1, 1, {}, {}});
@@ -56,7 +54,7 @@ sequant::eval::dryrun::SizeRegime cell_registry_test_regime() {
 }
 }  // namespace
 
-TEST_CASE("cell registry: set, read, life and batch clearing",
+TEST_CASE("cell registry: set, read, release and batch clearing",
           "[cell_registry]") {
   auto const t = make_table();
   CellRegistry reg(t);
@@ -67,22 +65,27 @@ TEST_CASE("cell registry: set, read, life and batch clearing",
   reg.set(1, r);
   CHECK(reg.peek(1) == r);
   CHECK(reg.read(1) == r);
-  CHECK_THROWS(reg.read(1));  // life exhausted
-  reg.set(1, r);              // a new batch's production restores life
+  CHECK(reg.read(1) == r);  // a read does not use the value up
+  CHECK(reg.live_bytes() == r->size_in_bytes());
+  reg.release(1);  // the schedule says nothing reads it again
+  CHECK_FALSE(reg.peek(1));
+  CHECK(reg.drained(1));
+  CHECK(reg.live_bytes() == 0);
+  CHECK_THROWS(reg.read(1));  // nothing to read
+  reg.release(1);             // releasing an empty cell changes nothing
+  reg.set(1, r);              // a new batch's production
   reg.clear_bound_to(LoopKey{1, 0});
   CHECK_FALSE(reg.peek(1));  // bound to (1,0): cleared
   reg.set(0, r);
   reg.clear_bound_to(LoopKey{1, 0});
   CHECK(reg.peek(0) == r);  // whole leaf: untouched
+  reg.release(0);
+  CHECK(reg.peek(0) == r);  // persistent: never released
 }
 
-TEST_CASE(
-    "cell registry: the read that spends a cell's last life hands over sole "
-    "ownership",
-    "[cell_registry]") {
-  // A cell with no reader left this evaluation must not keep its value alive:
-  // the reader that took it is its only holder, driven by the flag this
-  // read reports.
+TEST_CASE("last-read-hands-over-ownership", "[cell_registry]") {
+  // The reader the schedule names as a cell's last takes the value: the
+  // registry lets go, so the reader is its only holder.
   auto const t = make_table();
   CellRegistry reg(t);
   auto cm = std::make_shared<sequant::eval::dryrun::CostModel const>(
@@ -90,19 +93,18 @@ TEST_CASE(
   sequant::ResultPtr r = std::make_shared<sequant::eval::dryrun::ResultDryRun>(
       sequant::container::svector<sequant::Index>{sequant::Index{L"i_1"}}, cm);
 
-  reg.set(1, r);  // cell 1: Build, non-persistent, life 1
-  bool exhausted = false;
-  CHECK(reg.read(1, &exhausted) == r);
-  CHECK(exhausted);
+  reg.set(1, r);  // cell 1: Build, non-persistent
+  CHECK(reg.take(1) == r);
   CHECK_FALSE(reg.peek(1));  // the registry has let go
-  reg.set(1, r);             // a later production restores value AND life
+  CHECK(reg.drained(1));
+  CHECK_THROWS(reg.take(1));
+  reg.set(1, r);  // a later production is a fresh one
   CHECK(reg.peek(1) == r);
 
-  reg.set(0, r);  // cell 0: Leaf, PERSISTENT, life 2
-  bool persistent_exhausted = true;
-  CHECK(reg.read(0, &persistent_exhausted) == r);
-  CHECK_FALSE(persistent_exhausted);  // a persistent cell never exhausts
-  CHECK(reg.peek(0) == r);
+  reg.set(0, r);  // cell 0: Leaf, PERSISTENT
+  CHECK(reg.take(0) == r);
+  CHECK(reg.peek(0) == r);  // a persistent cell is never given away
+  CHECK_FALSE(reg.drained(0));
 }
 
 TEST_CASE("cell read resolver: declared slice against the batch context",
@@ -123,6 +125,10 @@ TEST_CASE("cell read resolver: declared slice against the batch context",
     if (h == 0 || h == 1) return h;
     return std::nullopt;
   });
+  // The release plan's answer for this table: cell 2's read of cell 1 (the
+  // second Read) is cell 1's last.
+  sequant::container::vector<char> const last_reads{0, 1};
+  res.set_last_reads(&last_reads);
   res.begin_consumer(2);
   sequant::eval::BatchContext ctx;
   ctx.push_back({sequant::Index{L"i_1"},
@@ -133,11 +139,13 @@ TEST_CASE("cell read resolver: declared slice against the batch context",
   REQUIRE(got0.has_value());
   // sliced pos 0 to [2,4): extent 2 with lobound 2
   CHECK(sequant::eval::dryrun::detail::lobounds_of(**got0).at(0) == 2);
+  CHECK_FALSE(res.operand_drained(0));  // not the last read: still held
   auto got1 = res.fetch(1, ctx);
   REQUIRE(got1.has_value());
   CHECK(*got1 == b1);  // whole read: same object
-  // cell 1's life was 1: that read was its last, so the registry no longer
-  // holds it -- operand_drained() reports the source cell itself as drained.
+  // That read was cell 1's last, so the reader took the value and the
+  // registry no longer holds it -- operand_drained() reports the source cell
+  // itself as drained.
   CHECK(res.operand_drained(1));
   CHECK_THROWS(res.fetch(1, ctx));  // no remaining Read of value 1 for cell 2
   CHECK_FALSE(res.fetch(77, ctx).has_value());  // not a value: transient
@@ -146,10 +154,79 @@ TEST_CASE("cell read resolver: declared slice against the batch context",
   CHECK(res.operand_drained(77));
 }
 
-TEST_CASE(
-    "cell read resolver: leaf first touch defers without consuming; a "
-    "non-leaf miss throws",
-    "[cell_registry]") {
+TEST_CASE("cell read resolver: a read is sliced where its source cell is",
+          "[cell_registry][time-reversal]") {
+  // The positions a fetched value is a slice along: those of the Read's own
+  // slice and those its source cell is sliced at -- a form built inside the
+  // loop (cell 1 of make_table, read whole by cell 2) or an Assemble cell
+  // inside an enclosing loop -- which the table leaves out of the Read. A
+  // read through a time reversal checks all of them.
+  using sequant::eval::LoopKey;
+  auto cm = std::make_shared<sequant::eval::dryrun::CostModel const>(
+      cell_registry_test_regime());
+  sequant::container::svector<sequant::Index> idx{sequant::Index{L"i_1"}};
+  sequant::ResultPtr const leaf =
+      std::make_shared<sequant::eval::dryrun::ResultDryRun>(idx, cm);
+  sequant::eval::BatchContext ctx;
+  ctx.push_back({sequant::Index{L"i_1"},
+                 sequant::eval::DagScopeLevel{1, L"i", 0, 0, 0},
+                 {2, 4},
+                 std::nullopt});
+  using slicing_t =
+      sequant::container::svector<std::pair<std::size_t, LoopKey>>;
+  {
+    auto const t = make_table();
+    CellRegistry reg(t);
+    reg.set(0, leaf);
+    reg.set(1, leaf->slice_mode(0, 2, 4));
+    CellReadResolver res(reg, [](std::size_t h) -> std::optional<std::size_t> {
+      if (h == 0 || h == 1) return h;
+      return std::nullopt;
+    });
+    res.begin_consumer(2);
+    REQUIRE(res.fetch(0, ctx).has_value());  // the Read slices the leaf
+    CHECK(res.last_slicing() == slicing_t{{0, LoopKey{1, 0}}});
+    REQUIRE(res.fetch(1, ctx).has_value());  // read whole, built sliced
+    CHECK(res.last_slicing() == slicing_t{{0, LoopKey{1, 0}}});
+    CHECK(res.last_sliced_positions() ==
+          sequant::container::svector<std::size_t>{0});
+  }
+  {
+    // an Assemble cell over an inner loop (2,0), inside the enclosing loop
+    // (1,0) it is sliced by, read whole by a consumer in the enclosing loop
+    CellTable t;
+    TableCell src;
+    src.value_id = 0;
+    src.production.kind = ProductionKind::Build;
+    src.scope.path = {{LoopKey{1, 0}, 0}, {LoopKey{2, 0}, 0}};
+    src.sliced = {{0, LoopKey{1, 0}}};
+    t.cells.push_back(src);
+    TableCell a;
+    a.value_id = 0;
+    a.production.kind = ProductionKind::Assemble;
+    a.production.source = 0;
+    a.scope.path = {{LoopKey{1, 0}, 0}};
+    a.sliced = {{0, LoopKey{1, 0}}};
+    t.cells.push_back(a);
+    TableCell c;
+    c.value_id = 1;
+    c.production.kind = ProductionKind::Build;
+    c.scope.path = {{LoopKey{1, 0}, 0}};
+    t.cells.push_back(c);
+    t.reads.push_back(Read{2, 0, 1, {}, {}});
+    CellRegistry reg(t);
+    reg.set(1, leaf->slice_mode(0, 2, 4));
+    CellReadResolver res(reg, [](std::size_t h) -> std::optional<std::size_t> {
+      if (h == 0) return h;
+      return std::nullopt;
+    });
+    res.begin_consumer(2);
+    REQUIRE(res.fetch(0, ctx).has_value());
+    CHECK(res.last_slicing() == slicing_t{{0, LoopKey{1, 0}}});
+  }
+}
+
+TEST_CASE("resolver-leaf-first-touch", "[cell_registry]") {
   auto const t = make_table();
   CellRegistry reg(t);
   auto cm = std::make_shared<sequant::eval::dryrun::CostModel const>(
@@ -241,48 +318,6 @@ TEST_CASE("cell registry: cell_of finds a value's form by residency",
   CHECK_FALSE(reg.cell_of(6, root).has_value());
 }
 
-TEST_CASE("table_read spends one declared life and reports exhaustion once",
-          "[cell_registry]") {
-  // The shared ownership helper: EVERY site that spends a table-declared
-  // life routes through it -- CellReadResolver::fetch for a consumer's
-  // operand reads, and the ordered executor's block-close handoffs for the
-  // read an Assemble declares of its production.source (a close that takes
-  // the per-batch value from a step's own result, a child's closed result or
-  // a resident home still owes the table that read). The two must not drift:
-  // TableRead::exhausted is set on the read that spends the LAST life and on
-  // no other, and never for a persistent cell -- the caller (not table_read
-  // itself) decides what to do with that flag.
-  auto const t = make_table();
-  CellRegistry reg(t);
-  auto cm = std::make_shared<sequant::eval::dryrun::CostModel const>(
-      cell_registry_test_regime());
-  sequant::ResultPtr r = std::make_shared<sequant::eval::dryrun::ResultDryRun>(
-      sequant::container::svector<sequant::Index>{sequant::Index{L"i_1"}}, cm);
-
-  std::size_t released = 0;
-  reg.set(1, r);  // cell 1: Build, non-persistent, life 1
-  {
-    auto const tr = sequant::eval::table_read(reg, 1);
-    CHECK(tr.value == r);
-    CHECK(tr.exhausted);
-    if (tr.exhausted) ++released;
-  }
-  CHECK(released == 1);
-  CHECK_FALSE(reg.peek(1));  // sole ownership handed to the reader
-
-  reg.set(0, r);  // cell 0: Leaf, PERSISTENT, life 2
-  {
-    auto const tr1 = sequant::eval::table_read(reg, 0);
-    auto const tr2 = sequant::eval::table_read(reg, 0);
-    CHECK(tr1.value == r);
-    CHECK(tr2.value == r);
-    if (tr1.exhausted) ++released;
-    if (tr2.exhausted) ++released;
-  }
-  CHECK(released == 1);  // a persistent cell never exhausts
-  CHECK(reg.peek(0) == r);
-}
-
 TEST_CASE("cell registry owns results: bytes, fill-once, persistence",
           "[cell_registry]") {
   // Strictness is asked for HERE, on this registry's own hooks (see
@@ -292,14 +327,13 @@ TEST_CASE("cell registry owns results: bytes, fill-once, persistence",
   // order the cases ran in.
   //
   // A separate small table (not make_table()'s): cell 0 Leaf persistent;
-  // cell 1 Build non-persistent bound to (1,0), life 1; cell 2 Build
-  // persistent (whole -- unbound), life 2.
+  // cell 1 Build non-persistent bound to (1,0); cell 2 Build persistent
+  // (whole -- unbound).
   CellTable t;
   TableCell leaf;
   leaf.value_id = 0;
   leaf.production.kind = ProductionKind::Leaf;
   leaf.persistent = true;
-  leaf.life = 2;
   t.cells.push_back(leaf);
   TableCell b1;
   b1.value_id = 1;
@@ -308,13 +342,11 @@ TEST_CASE("cell registry owns results: bytes, fill-once, persistence",
   b1.sliced = {{0, LoopKey{1, 0}}};  // bound_instances reads `sliced`, not
                                      // `scope.path` -- this is what makes
                                      // clear_bound_to(LoopKey{1, 0}) reach it
-  b1.life = 1;
   t.cells.push_back(b1);
   TableCell b2;
   b2.value_id = 2;
   b2.production.kind = ProductionKind::Build;
   b2.persistent = true;
-  b2.life = 2;
   t.cells.push_back(b2);
 
   sequant::eval::PersistentValueStore store;
@@ -336,16 +368,14 @@ TEST_CASE("cell registry owns results: bytes, fill-once, persistence",
   reg.set(1, r1);
   CHECK(reg.live_bytes() == r1->size_in_bytes());
   CHECK(bytes_seen == reg.live_bytes());
-  CHECK_THROWS(reg.set(1, r1));  // fill-once: cell 1 not read/cleared since
+  CHECK_THROWS(reg.set(1, r1));  // fill-once: cell 1 not taken/cleared since
   reg.clear_bound_to(sequant::eval::LoopKey{1, 0});
   CHECK(reg.live_bytes() == 0);
   reg.set(1, r1);  // allowed again after the clearing boundary
   reg.set(2, r2);
   CHECK(store.holds(1002));  // persistent cell published
   CHECK(store.get(1002) == r2);
-  bool ex = false;
-  auto got = reg.read(1, &ex);
-  CHECK(ex);
+  auto got = reg.take(1);
   CHECK(got == r1);
   CHECK_FALSE(reg.peek(1));
   CHECK(reg.drained(1));
@@ -355,12 +385,16 @@ TEST_CASE("cell registry owns results: bytes, fill-once, persistence",
   reg2.seed_persistent();
   CHECK(reg2.peek(2) == r2);  // seeded from the store
   CHECK_FALSE(reg2.peek(1));
+  std::vector<sequant::eval::CellId> live2;
+  reg2.for_each_live(
+      [&live2](sequant::eval::CellId c, sequant::ResultPtr const&) {
+        live2.push_back(c);
+      });
+  CHECK(live2 == std::vector<sequant::eval::CellId>{2});
+  CHECK(reg2.holds(r2));
 }
 
-TEST_CASE(
-    "cell registry: clear_bound_to clears an implicitly bound cell but leaves "
-    "a produce_if_absent cell for its instance alone",
-    "[cell_registry]") {
+TEST_CASE("registry-clear-bound-to", "[cell_registry]") {
   // Three non-persistent Build cells at the SAME scope [(1,0)], differing
   // only in how they relate to that loop instance:
   //   cell 0 -- sliced by (1,0): EXPLICITLY bound (detail::bound_instances).
@@ -378,7 +412,6 @@ TEST_CASE(
     c.scope.path = {{LoopKey{1, 0}, 0}};
     if (sliced) c.sliced = {{0, LoopKey{1, 0}}};
     c.produce_if_absent = pia;
-    c.life = 1;
     t.cells.push_back(c);
   };
   add(/*sliced=*/true, /*pia=*/false);
@@ -414,7 +447,6 @@ TEST_CASE(
   c.scope.path = {{LoopKey{1, 0}, 0}, {LoopKey{2, 0}, 0}};
   c.sliced = {{0, LoopKey{1, 0}}};  // bound to the OUTER loop
   c.produce_if_absent = true;       // invariant to its own innermost loop
-  c.life = 1;
   t2.cells.push_back(c);
   CellRegistry reg2(t2);
   reg2.set(0, r);
@@ -424,9 +456,7 @@ TEST_CASE(
   CHECK_FALSE(reg2.peek(0));  // an instance it IS bound to: cleared
 }
 
-TEST_CASE(
-    "cell read resolver: a table value never fetched is NOT reported drained",
-    "[cell_registry]") {
+TEST_CASE("resolver-unfetched-not-drained", "[cell_registry]") {
   // operand_drained() gates in-place accumulation. With no record of ever
   // having served this value, the safe answer is "not drained" (some cell may
   // still be holding it for another reader): out-of-place costs one
@@ -442,39 +472,124 @@ TEST_CASE(
   CHECK(rr.operand_drained(999));        // not a table value: private
 }
 
-TEST_CASE("cell registry: forgo spends a read the executor will not perform",
-          "[cell_registry]") {
-  // make_table(): cell 0 is a PERSISTENT Leaf (life 2), cell 1 a
-  // non-persistent Build with life 1, cell 2 a Build with life 0.
-  auto const t = make_table();
+TEST_CASE("registry-live-cells", "[cell_registry]") {
+  // for_each_live and holds follow every way a slot gains or loses a value,
+  // and visit cells in ascending order.
+  CellTable t;
+  for (std::size_t i = 0; i < 4; ++i) {
+    TableCell c;
+    c.value_id = i;
+    c.production.kind = ProductionKind::Build;
+    c.scope.path = {{LoopKey{1, 0}, 0}};
+    c.persistent = (i == 3);
+    t.cells.push_back(c);
+  }
   CellRegistry reg(t);
   auto cm = std::make_shared<sequant::eval::dryrun::CostModel const>(
       cell_registry_test_regime());
-  sequant::ResultPtr r = std::make_shared<sequant::eval::dryrun::ResultDryRun>(
-      sequant::container::svector<sequant::Index>{sequant::Index{L"i_1"}}, cm);
+  auto make = [&cm](std::wstring_view label) {
+    return std::make_shared<sequant::eval::dryrun::ResultDryRun>(
+        sequant::container::svector<sequant::Index>{
+            sequant::Index{std::wstring(label)}},
+        cm);
+  };
+  sequant::ResultPtr r0 = make(L"i_1"), r1 = make(L"i_2"), r3 = make(L"i_3");
+  auto live = [&reg] {
+    std::vector<CellId> out;
+    reg.for_each_live(
+        [&out](CellId c, sequant::ResultPtr const&) { out.push_back(c); });
+    return out;
+  };
 
-  // Forgoing a non-persistent cell's LAST life releases the value, exactly as
-  // the draining read does: bytes accounted, slot emptied, drained.
-  reg.set(1, r);
-  CHECK(reg.remaining_life(1) == 1);
-  CHECK(reg.live_bytes() == r->size_in_bytes());
-  reg.forgo(1, 0);  // no-op
-  CHECK(reg.remaining_life(1) == 1);
-  reg.forgo(1, 1);
-  CHECK(reg.remaining_life(1) == 0);
-  CHECK_FALSE(reg.peek(1));
-  CHECK(reg.drained(1));
-  CHECK(reg.live_bytes() == 0);
-  // ... and the fill-once mark went with it, so the next batch's production
-  // is a fresh one rather than a duplicate.
-  CHECK_NOTHROW(reg.set(1, r));
+  CHECK(live().empty());
+  reg.set(1, r1);
+  reg.set(3, r3);
+  reg.set(0, r0);
+  CHECK(live() == std::vector<CellId>{0, 1, 3});
+  CHECK(reg.holds(r1));
 
-  // A persistent cell never drains, so forgoing it is a no-op.
-  reg.set(0, r);
-  reg.forgo(0, 5);
-  CHECK(reg.peek(0) == r);
+  (void)reg.take(1);
+  CHECK(live() == std::vector<CellId>{0, 3});
+  CHECK_FALSE(reg.holds(r1));
 
-  // Forgoing more reads than the table declared is an accounting bug in the
-  // caller: it would release a value another consumer is still owed.
-  CHECK_THROWS(reg.forgo(1, 2));
+  (void)reg.take(3);  // a persistent cell is never given away
+  CHECK(live() == std::vector<CellId>{0, 3});
+
+  reg.release(0);
+  CHECK(live() == std::vector<CellId>{3});
+
+  reg.set(0, r0);
+  reg.clear_bound_to(LoopKey{1, 0});
+  CHECK(live() == std::vector<CellId>{3});
+  CHECK(reg.holds(r3));
+
+  reg.set(2, nullptr);  // a null value does not make the cell live
+  CHECK(live() == std::vector<CellId>{3});
+
+  reg.set(3, nullptr);  // nor keeps a live (persistent) cell live
+  CHECK(live().empty());
+  CHECK_FALSE(reg.holds(r3));
+}
+
+TEST_CASE("registry-holds-shared-buffer", "[cell_registry]") {
+  // holds() answers for a buffer for as long as any cell holds it, holds_if()
+  // asks only the cells that do, and a production whose stored_form hook
+  // throws leaves the cell as it was.
+  CellTable t;
+  for (std::size_t i = 0; i < 2; ++i) {
+    TableCell c;
+    c.value_id = i;
+    c.production.kind = ProductionKind::Build;
+    c.persistent = (i == 1);
+    t.cells.push_back(c);
+  }
+  auto cm = std::make_shared<sequant::eval::dryrun::CostModel const>(
+      cell_registry_test_regime());
+  auto make = [&cm](std::wstring_view label) {
+    return std::make_shared<sequant::eval::dryrun::ResultDryRun>(
+        sequant::container::svector<sequant::Index>{
+            sequant::Index{std::wstring(label)}},
+        cm);
+  };
+  sequant::ResultPtr r = make(L"i_1"), other = make(L"i_2");
+
+  SECTION("one buffer in two cells") {
+    CellRegistry reg(t);
+    auto const in = [](CellId want) {
+      return [want](CellId c) { return c == want; };
+    };
+    reg.set(0, r);
+    reg.set(1, r);
+    reg.set(1, r);  // persistent: re-storing the same buffer adds no entry
+    CHECK(reg.holds(r));
+    CHECK(reg.holds_if(r, in(0)));
+    CHECK(reg.holds_if(r, in(1)));
+    (void)reg.take(0);
+    CHECK(reg.holds(r));  // cell 1 still holds it
+    CHECK_FALSE(reg.holds_if(r, in(0)));
+    CHECK(reg.holds_if(r, in(1)));
+    reg.set(1, other);
+    CHECK_FALSE(reg.holds(r));
+    CHECK_FALSE(reg.holds_if(r, in(1)));
+    CHECK(reg.holds(other));
+    CHECK(reg.holds_if(other, in(1)));
+  }
+
+  SECTION("stored_form throws") {
+    bool fail = false;
+    sequant::eval::CellRegistryHooks hooks;
+    hooks.stored_form = [&fail](CellId, sequant::ResultPtr v) {
+      if (fail) throw sequant::Exception("stored_form failed");
+      return v;
+    };
+    CellRegistry reg(t, hooks);
+    reg.set(1, r);
+    auto const bytes = reg.live_bytes();
+    fail = true;
+    CHECK_THROWS_AS(reg.set(1, other), sequant::Exception);
+    CHECK(reg.peek(1) == r);
+    CHECK(reg.holds(r));
+    CHECK_FALSE(reg.holds(other));
+    CHECK(reg.live_bytes() == bytes);
+  }
 }

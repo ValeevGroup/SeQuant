@@ -10,6 +10,8 @@
 
 #include <range/v3/range/conversion.hpp>
 
+#include <cstddef>
+#include <functional>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -67,7 +69,19 @@ static_assert(meta::can_evaluate<EvalNodeDryRun>);
 /// argument correctly regardless of the leaf's flat/nested-ness.
 ///
 struct DryRunLeafEvaluator {
+  using fetch_transient_type =
+      std::function<std::size_t(EvalNodeDryRun const&, std::size_t)>;
+
   std::shared_ptr<CostModel const> cm;
+  /// optional: the bytes a backend's leaf server holds beside the leaf while
+  /// it serves it (\p leaf and the bytes of the leaf's token), priced as a
+  /// transient of the fetch (eval::detail::last_op_transient_bytes, added to
+  /// the fetch's working set by fetch_leaf_traced)
+  fetch_transient_type fetch_transient;
+
+  explicit DryRunLeafEvaluator(std::shared_ptr<CostModel const> c,
+                               fetch_transient_type f = {})
+      : cm(std::move(c)), fetch_transient(std::move(f)) {}
 
   [[nodiscard]] ResultPtr operator()(EvalNodeDryRun const& leaf) const {
     SEQUANT_ASSERT(leaf.leaf());
@@ -78,10 +92,19 @@ struct DryRunLeafEvaluator {
       return eval_result<ResultScalar<double>>(1.0);
     }
     container::svector<Index> idx = leaf->canon_indices() | ranges::to<annot_t>;
-    return make_dryrun_result(std::move(idx), cm);
+    auto r = make_dryrun_result(std::move(idx), cm);
+    if (fetch_transient)
+      eval::detail::last_op_transient_bytes() =
+          fetch_transient(leaf, r->size_in_bytes());
+    return r;
   }
 };
 
 }  // namespace sequant::eval::dryrun
+
+// the size of a leaf does not depend on the variances of its slots
+template <>
+inline constexpr bool sequant::meta::variance_aware_leaf_evaluator<
+    sequant::eval::dryrun::DryRunLeafEvaluator> = true;
 
 #endif  // SEQUANT_CORE_EVAL_BACKENDS_DRYRUN_EVAL_EXPR_HPP

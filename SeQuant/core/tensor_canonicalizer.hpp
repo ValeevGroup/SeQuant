@@ -11,15 +11,29 @@
 #include <SeQuant/core/utility/macros.hpp>
 
 #include <range/v3/algorithm/for_each.hpp>
-#include <range/v3/algorithm/sort.hpp>
-#include <range/v3/view/counted.hpp>
+#include <range/v3/algorithm/is_sorted.hpp>
+#include <range/v3/range/conversion.hpp>
+#include <range/v3/view/iota.hpp>
 #include <range/v3/view/take.hpp>
-#include <range/v3/view/zip.hpp>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <type_traits>
+#include <utility>
 
 namespace sequant {
+
+class AbstractTensor;
+
+/// @return true for reserved bookkeeping operators ((anti)symmetrizer,
+///         transposition) whose bra<->ket orientation defines/extracts
+///         external indices: canonicalization must never reorient them.
+///         Their Conjugate braket symmetry is the reserved Symm->Conjugate
+///         demotion sentinel (see Tensor's constructor), not a foldable
+///         value symmetry.
+bool braket_orientation_pinned(const AbstractTensor& t);
 
 /// @brief Base class for Tensor canonicalizers
 /// To make custom canonicalizer make a derived class and install an instance
@@ -86,6 +100,125 @@ bool braket_orientation_pinned(const AbstractTensor& t);
 ///         returns.
 bool braket_foldable(const AbstractTensor& t);
 
+/// @brief the elementwise conjugation of @p t's array, spelled on the core
+/// conjugation model: the adjoint state with the bra/ket bundles exchanged,
+/// i.e. `conj T{a;b}` is spelled `T⁺{b;a}` (the definition of the adjoint
+/// state; the network contracts by labels, so the two are one labeled
+/// array). A definite hermiticity consumes the state in the exchange itself
+/// (`T{b;a} = s conj T{a;b}`), leaving the bundles exchanged; over a real
+/// basis the coset rule turns it into `꙳` with the slots in place. An
+/// involution. Used by the Kramers network/block fold and the Kramers
+/// tracer, whose time-reversal image is the conjugate of the flavor-flipped
+/// array. The Kramers orientation verdicts (kramers_flavor_key,
+/// kramers_noncanonical) read a marked tensor in its VALUE orientation, so a
+/// folded spelling is a fixed point of the fold.
+/// @return the sign consumed by a definite hermiticity (-1 for an
+///         anti-Hermitian @p t), +1 otherwise
+std::int8_t kramers_conjugate_mark(AbstractTensor& t);
+
+/// @return whether the Kramers fold may spell @p t's bra<->ket exchange: a
+///         c-number, not orientation-pinned, whose exchange is a bare swap
+///         (braket_foldable) or the adjoint itself (a definite hermiticity,
+///         BraKetSymmetry::Conjugate/AntiConjugate, the fold's own mark)
+bool kramers_orientation_free(const AbstractTensor& t);
+
+/// @brief eval-boundary respelling of a definite-hermiticity Kramers tensor
+/// whose bra carries more down-flavored slots than its ket: the bundles are
+/// exchanged through adjoint(), which such a hermiticity consumes
+/// (`T{b;a} = s conj T{a;b}`), so the tensor left behind is the up-row
+/// spelling a leaf provider serves and the as-written value is that spelling
+/// conjugated, transposed and scaled by the returned sign -- the caller
+/// records `{conj, braket_swap, s}` as the retrieval transform. Not a
+/// symbolic respelling: the two orientations of such a tensor are two values.
+/// No-op for any other tensor (kramers_foldable() false, no definite
+/// hermiticity, a bra with no more down slots than the ket, or a Hermitian
+/// tensor whose bra and ket carry different numbers of composite slots,
+/// which kramers_composite_ket_exchange() orients).
+/// @return {whether the exchange was made, the sign it consumed}
+std::pair<bool, std::int8_t> kramers_uprow_exchange(AbstractTensor& t);
+
+/// @brief eval-boundary respelling of a Hermitian Kramers tensor
+/// (BraKetSymmetry::Conjugate) whose bra carries more composite
+/// (proto-carrying) slots than its ket: the bundles are exchanged through
+/// adjoint(), which the hermiticity consumes (`T{b;a} = conj T{a;b}`), so the
+/// tensor left behind has its composites in the ket, and the as-written
+/// value is that spelling conjugated and transposed -- the caller records
+/// `{conj, braket_swap}` (and the returned sign, +1) as the retrieval
+/// transform. The adjoint spellings of such a tensor (a coefficient leaf
+/// C{a;a<ij>} and C{a<ij>;a} = conj C{a;a<ij>}) are then one stored array.
+/// Conjugate only: an anti-Hermitian tensor's exchange costs a sign, which
+/// the leaf's re-marking (EvalExpr::denoted_expr) does not take.
+/// No-op for any other tensor (kramers_foldable() false, another bra<->ket
+/// symmetry, or a bra with no more composite slots than the ket).
+/// @return {whether the exchange was made, the sign it consumed}
+std::pair<bool, std::int8_t> kramers_composite_ket_exchange(AbstractTensor& t);
+
+/// @return whether the Kramers (time-reversal) fold applies to @p t:
+///         KramersSymmetry::TimeReversal, a c-number, and not
+///         orientation-pinned (reserved operators never fold)
+bool kramers_foldable(const AbstractTensor& t);
+
+/// @brief Kramers (time-reversal) fold of a single tensor: if @p t's FIRST
+/// flavored slot (bra, ket, aux order) carries the non-canonical (down)
+/// flavor, every flavored slot index is replaced by its Kramers partner
+/// (proto indices flipped recursively, unflavored slots untouched) and, with
+/// @p mark, the elementwise conjugation is spelled on the tensor
+/// (kramers_conjugate_mark), preserving the value up to the returned phase:
+/// T = phase * conj(T_flipped), phase = (-1)^(#slots flipped from down) times
+/// the sign the mark consumes. With @p mark false only the slots are flipped
+/// and the caller owns the conjugation (the eval boundary records it as the
+/// leaf's retrieval transform). No-op (phase +1) if the fold does not apply
+/// or the first flavored slot is already canonical. Idempotent.
+/// @return the phase (+1 or -1)
+int canonicalize_kramers(AbstractTensor& t, bool mark = true);
+
+/// @brief flips every flavored slot index of @p t to its Kramers partner in
+/// place (proto indices recursively, unflavored slots untouched); no marker
+/// or phase bookkeeping -- an involution used by canonicalize_kramers() and
+/// by consumers that must restore a folded spelling
+/// @return whether any slot was flipped
+bool kramers_flip_slots(AbstractTensor& t);
+
+/// @brief the DEEP variant of kramers_flip_slots: every slot index is replaced
+/// by its kramers_flipped_deep image, so the flavoured proto indices of an
+/// unflavoured (e.g. Kramers-union) composite are flipped too -- the
+/// whole-expression time-reversal flip; no marker or phase bookkeeping
+/// @return whether any slot changed
+bool kramers_flip_slots_deep(AbstractTensor& t);
+
+/// @brief whether @p idx is a Kramers-UNION index: a spin-free index (its
+/// space has no Kramers partner) of a space whose flavoured subspaces ARE
+/// registered Kramers partners in @p isr, i.e. the union of the ↑ and ↓
+/// halves of one space (the expansion dummy of a Kramers-union CSV
+/// transform, a union-contracted integral leg). The time-reversal image of a
+/// tensor over such an axis permutes the axis (swaps the two halves, with a
+/// sign), so it is NOT an elementwise {conj, phase} of the tensor: a leaf
+/// with a union slot must not be Kramers-folded at the eval-leaf level (the
+/// network-level fold, which relabels the summed union dummy consistently
+/// across the term, is unaffected). Indices of spaces without flavoured
+/// partners (e.g. a density-fitting auxiliary index) are not union indices.
+bool kramers_union_index(const Index& idx, const IndexBasisRegistry& isr);
+
+/// @return true if any slot (bra, ket, aux) of @p t is a Kramers-union index
+/// (see kramers_union_index) under the default context's registry
+bool has_kramers_union_slot(const AbstractTensor& t);
+
+/// @brief flavor key of @p t: label + per-bundle flavor characters
+/// ('a'/'b'/'-' for up/down/unflavored, so up orders first) SORTED within
+/// each bundle, the bra
+/// and ket bundles ordered canonically for braket-foldable tensors -- hence
+/// invariant under every symmetry the canonicalizer may exercise
+/// (within-bundle permutation, bra<->ket exchange) and under index
+/// relabeling
+/// @param flipped if true, the key of the Kramers-flipped spelling
+std::wstring kramers_flavor_key(const AbstractTensor& t, bool flipped = false);
+
+/// @return whether @p t is spelled in its non-canonical Kramers orientation:
+///         more down- than up-flavored slots, or (tie) the flipped flavor
+///         key orders before its own (see kramers_flavor_key); false for
+///         tensors without flavored slots
+bool kramers_noncanonical(const AbstractTensor& t);
+
 class DefaultTensorCanonicalizer : public TensorCanonicalizer {
  public:
   DefaultTensorCanonicalizer() = default;
@@ -93,7 +226,9 @@ class DefaultTensorCanonicalizer : public TensorCanonicalizer {
   /// @tparam IndexContainer a Container of Index objects such that @c
   /// IndexContainer::value_type is convertible to Index (e.g. this can be
   /// std::vector or std::set , but not std::map)
-  /// @param external_indices container of external Index objects
+  /// @param external_indices container of external Index objects; must
+  /// include the protoindices of its members (see
+  /// enforce_protoindices_named())
   /// @warning @c external_indices is assumed to be immutable during the
   /// lifetime of this object
   template <typename IndexContainer>
@@ -101,6 +236,7 @@ class DefaultTensorCanonicalizer : public TensorCanonicalizer {
     ranges::for_each(external_indices, [this](const Index& idx) {
       this->external_indices_.emplace(idx);
     });
+    enforce_protoindices_named(external_indices_);
   }
   virtual ~DefaultTensorCanonicalizer() = default;
 
@@ -125,11 +261,50 @@ class DefaultTensorCanonicalizer : public TensorCanonicalizer {
   ///       indices) than the internal indices
   ExprPtr apply(AbstractTensor& t) const override;
 
-  /// Core of DefaultTensorCanonicalizer::apply, only does the canonicalization,
-  /// i.e. no tagging/untagging
+  /// Canonicalizes (sorts the slots of) @p t with the given comparers; slots
+  /// that these do not order are ordered by their variances
   template <typename IndexComp, typename IndexPairComp>
   ExprPtr apply(AbstractTensor& t, const IndexComp& idxcmp,
                 const IndexPairComp& paircmp) const {
+    using index_pair_ref = std::pair<const Index&, const Index&>;
+    auto pair_less = [&paircmp](const index_pair_ref& lhs,
+                                const index_pair_ref& rhs) {
+      if constexpr (std::is_invocable_r_v<bool, const IndexPairComp&,
+                                          const index_pair_ref&,
+                                          const index_pair_ref&>) {
+        return paircmp(lhs, rhs);
+      } else {
+        if (paircmp(lhs.first, rhs.first)) return true;
+        if (paircmp(rhs.first, lhs.first)) return false;
+        return paircmp(lhs.second, rhs.second);
+      }
+    };
+    auto order = [](const auto& less) {
+      return [&less](const auto& lhs, const auto& rhs) {
+        return less(lhs, rhs) ? -1 : (less(rhs, lhs) ? 1 : 0);
+      };
+    };
+    auto no_tie_break = [](const auto&, const auto&) { return false; };
+    return this->apply(t, order(idxcmp), order(pair_less), no_tie_break,
+                       no_tie_break);
+  }
+
+  /// Core of DefaultTensorCanonicalizer::apply, only does the canonicalization
+  /// (sorting of the slots)
+  ///
+  /// What a slot is, the space of its index and its variance, comes before
+  /// the label of the index in it, so that the layout of the slots of the
+  /// canonical tensor does not depend on the labels.
+  /// @param idx_order 3-way comparison of two indices (negative, 0, positive)
+  /// @param pair_order 3-way comparison of two {bra index, ket index} pairs
+  /// @param idx_tie less-than comparison of two indices, orders the slots
+  ///        that neither @p idx_order nor their variances do
+  /// @param pair_tie same as @p idx_tie , for pairs
+  template <typename IndexOrder, typename IndexPairOrder, typename IndexTie,
+            typename IndexPairTie>
+  ExprPtr apply(AbstractTensor& t, const IndexOrder& idx_order,
+                const IndexPairOrder& pair_order, const IndexTie& idx_tie,
+                const IndexPairTie& pair_tie) const {
     // nothing to do for non-particle-symmetric tensors
     if (t._column_symmetry() == ColumnSymmetry::Nonsymm) return nullptr;
 
@@ -143,42 +318,72 @@ class DefaultTensorCanonicalizer : public TensorCanonicalizer {
     // nothing to do for rank-1 tensors
     if (_bra_rank == 1 && _ket_rank == 1) return nullptr;
 
-    using ranges::begin;
-    using ranges::end;
-    using ranges::views::counted;
-    using ranges::views::take;
-    using ranges::views::zip;
+    // slots are sorted through their ordinals and then permuted, since a slot
+    // is more than the index in it
+    // N.B. indexing the type-erased views of the slots is slow
+    auto pointers_to = [](auto&& indices) {
+      container::svector<const Index*> result;
+      result.reserve(indices.size());
+      for (const Index& idx : indices) result.push_back(&idx);
+      return result;
+    };
+    const auto _bra = pointers_to(t._bra());
+    const auto _ket = pointers_to(t._ket());
+    const SlotVariances variances = t._slot_variances();
+    const bool has_variances = variances.specified();
+
+    auto slot_less = [&idx_order, &idx_tie, has_variances](
+                         const auto& indices, SlotVarianceList vars) {
+      return [&indices, &idx_order, &idx_tie, has_variances, vars](
+                 std::size_t i, std::size_t j) {
+        const Index& lhs = *indices[i];
+        const Index& rhs = *indices[j];
+        if (const int res = idx_order(lhs, rhs); res != 0) return res < 0;
+        if (has_variances && vars[i] != vars[j]) return vars[i] < vars[j];
+        return idx_tie(lhs, rhs);
+      };
+    };
 
     bool even = true;
     switch (s) {
       case Symmetry::Antisymm:
       case Symmetry::Symm: {
-        auto _bra = mutable_bra_range(t);
-        auto _ket = mutable_ket_range(t);
-        // std::{stable_}sort does not necessarily use swap! so must implement
-        // sort ourselves .. thankfully ranks will be low so can stick with
-        // bubble
+        auto bra_perm = identity_permutation(_bra_rank);
+        auto ket_perm = identity_permutation(_ket_rank);
         const int parity =
-            bubble_sort_parity(_bra, idxcmp) * bubble_sort_parity(_ket, idxcmp);
+            bubble_sort_parity(bra_perm, slot_less(_bra, variances.bra)) *
+            bubble_sort_parity(ket_perm, slot_less(_ket, variances.ket));
         if (is_antisymm) even = parity == 1;
+        permute_slots(t, bra_perm, ket_perm);
       } break;
 
       case Symmetry::Nonsymm: {
         // sort particles with bra and ket functions first,
         // then the particles with either bra or ket index
-        auto _bra = mutable_bra_range(t);
-        auto _ket = mutable_ket_range(t);
-        auto _zip_braket = zip(take(_bra, _rank), take(_ket, _rank));
-        bubble_sort(begin(_zip_braket), end(_zip_braket), paircmp);
-        if (_bra_rank > _rank) {
-          auto size_of_rest = _bra_rank - _rank;
-          auto rest_of = counted(begin(_bra) + _rank, size_of_rest);
-          bubble_sort(begin(rest_of), end(rest_of), idxcmp);
-        } else if (_ket_rank > _rank) {
-          auto size_of_rest = _ket_rank - _rank;
-          auto rest_of = counted(begin(_ket) + _rank, size_of_rest);
-          bubble_sort(begin(rest_of), end(rest_of), idxcmp);
-        }
+        using index_pair_ref = std::pair<const Index&, const Index&>;
+        auto column_less = [&](std::size_t i, std::size_t j) {
+          const index_pair_ref lhs{*_bra[i], *_ket[i]};
+          const index_pair_ref rhs{*_bra[j], *_ket[j]};
+          if (const int res = pair_order(lhs, rhs); res != 0) return res < 0;
+          if (has_variances) {
+            const std::pair lhs_variances{variances.bra[i], variances.ket[i]};
+            const std::pair rhs_variances{variances.bra[j], variances.ket[j]};
+            if (lhs_variances != rhs_variances)
+              return lhs_variances < rhs_variances;
+          }
+          return pair_tie(lhs, rhs);
+        };
+
+        auto perm = identity_permutation(std::max(_bra_rank, _ket_rank));
+        bubble_sort(perm.begin(), perm.begin() + _rank, column_less);
+        if (_bra_rank > _rank)
+          bubble_sort(perm.begin() + _rank, perm.end(),
+                      slot_less(_bra, variances.bra));
+        else if (_ket_rank > _rank)
+          bubble_sort(perm.begin() + _rank, perm.end(),
+                      slot_less(_ket, variances.ket));
+        permute_slots(t, perm | ranges::views::take(_bra_rank),
+                      perm | ranges::views::take(_ket_rank));
       } break;
     }
 
@@ -191,11 +396,31 @@ class DefaultTensorCanonicalizer : public TensorCanonicalizer {
     return result;
   }
 
+ protected:
+  /// @return the external indices among the indices of @p t
+  container::set<Index> external_indices_of(const AbstractTensor& t) const;
+
+  /// @return the ordinals `0, 1, ... n-1`, with counted swaps
+  static container::svector<SwapCountable<std::size_t>> identity_permutation(
+      std::size_t n) {
+    return ranges::views::iota(std::size_t{0}, n) |
+           ranges::to<container::svector<SwapCountable<std::size_t>>>();
+  }
+
+  /// permutes the bra and the ket slots of @p t by the from-permutations
+  /// @p bra_perm and @p ket_perm , unless they are the identity
+  template <typename BraPerm, typename KetPerm>
+  static void permute_slots(AbstractTensor& t, const BraPerm& bra_perm,
+                            const KetPerm& ket_perm) {
+    using perm_t = container::svector<std::size_t>;
+    if (!ranges::is_sorted(bra_perm))
+      t._permute_bra(bra_perm | ranges::to<perm_t>());
+    if (!ranges::is_sorted(ket_perm))
+      t._permute_ket(ket_perm | ranges::to<perm_t>());
+  }
+
  private:
   container::set<Index> external_indices_;
-
- protected:
-  void tag_indices(AbstractTensor& t) const;
 };
 
 class TensorBlockCanonicalizer : public DefaultTensorCanonicalizer {
@@ -220,8 +445,18 @@ class TensorBlockCanonicalizer : public DefaultTensorCanonicalizer {
 
   ExprPtr apply(AbstractTensor& t) const override;
 
+  /// @param fold_kramers if true, canonicalize_kramers() is applied; OFF by
+  ///        default: inside a network the per-tensor fold would flip one
+  ///        tensor's dummies but not its partner's (the network fold owns
+  ///        that decision); the eval leaf boundary opts in explicitly
+  TensorBlockCanonicalizer& fold_kramers(bool fold_kramers) {
+    fold_kramers_ = fold_kramers;
+    return *this;
+  }
+
  private:
   bool fold_signed_braket_ = true;
+  bool fold_kramers_ = false;
 };
 
 }  // namespace sequant

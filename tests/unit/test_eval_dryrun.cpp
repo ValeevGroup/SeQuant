@@ -16,22 +16,16 @@
 //      the scratch-folded batched peak via the metered dry-run replay
 //      (dryrun::meter).
 
-// Flip Trace::Default -> Trace::On for this ENTIRE translation unit (must
-// precede every SeQuant/core/eval/eval.hpp inclusion, directly or
-// transitively -- header include guards mean the Trace enum's Default member
-// is fixed, for this whole TU, by whether this macro is defined before the
-// header's FIRST inclusion). This is load-bearing for the [dryrun-eval]
-// replay below: make_batched_custom_evaluator's inner per-batch/per-member
-// replay calls `evaluate(*mem, le_g, bs.cache)` WITHOUT an explicit `<Trace::
-// ...>` argument, so those nested calls (and their note_working_set() calls,
-// which are gated at COMPILE TIME on the EvalTrace template argument, not
-// just Logger's runtime level) only fire if Trace::Default resolves to On.
-// Without this, working_set_hwmark() would reflect only the outermost
-// custom-evaluator interception and stay blind to everything the batched
-// replay does inside it -- exactly the visibility the replay witness needs.
-// mpqc's own C60 trace (614336.log, cited throughout this file) was captured
-// the same way (SEQUANT_EVAL_TRACE defined in that build).
-#define SEQUANT_EVAL_TRACE 1
+// Every evaluate()/make_evaluator()/make_batched_custom_evaluator() call in
+// this file passes Trace::On explicitly. This is load-bearing for the
+// [dryrun-eval] replay below: the batched evaluator's nested
+// per-batch/per-member re-entries (and their note_working_set() calls) are
+// gated at COMPILE TIME on the EvalTrace template argument, not just on
+// Logger's runtime level. Without it, working_set_hwmark() would reflect only
+// the outermost custom-evaluator interception and stay blind to everything the
+// batched replay does inside it. (Do NOT instead #define SEQUANT_EVAL_TRACE
+// here: that flips Trace::Default for this TU only, which is an ODR violation
+// against the other TUs linked into the same test executable.)
 
 #include <SeQuant/core/eval/backends/dryrun/cost_model_object.hpp>
 #include <SeQuant/core/eval/backends/dryrun/eval_expr.hpp>
@@ -39,14 +33,18 @@
 #include <SeQuant/core/eval/backends/dryrun/result.hpp>
 #include <SeQuant/core/eval/backends/dryrun/size_regime.hpp>
 
+#include "csv_size_fixtures.hpp"
+#include "tensor_power_fixtures.hpp"
+
 #include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/batch_policy.hpp>
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/eval/eval.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
+#include <SeQuant/core/eval/hold_candidates.hpp>
+#include <SeQuant/core/eval/op_counts.hpp>
 #include <SeQuant/core/eval/ordered_executor.hpp>
 #include <SeQuant/core/eval/peak_profile.hpp>
-#include <SeQuant/core/eval/schedule_dump.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/result_expr.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
@@ -68,6 +66,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "catch2_sequant.hpp"
 #include "csv_test_utils.hpp"
@@ -79,8 +78,10 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -93,6 +94,8 @@
 #include <vector>
 
 using namespace sequant;
+using sequant::eval::dryrun::kMaxCompositeGroup;
+using sequant::eval::dryrun::MomentTable;
 using sequant::eval::dryrun::SizeRegime;
 
 namespace {
@@ -117,7 +120,7 @@ SizeRegime probe_regime() {
   };
   // CC-average PNO ~58, OSV ~20 (order-of-magnitude stand-ins; see report).
   double const pno = 58.0, osv = 20.0;
-  for (std::size_t k = 0; k <= 4; ++k) {
+  for (std::size_t k = 0; k <= kMaxCompositeGroup; ++k) {
     r.csv_pno_moment[k] = std::pow(pno, double(k));
     r.csv_osv_moment[k] = std::pow(osv, double(k));
   }
@@ -169,13 +172,13 @@ TEST_CASE("dryrun size regime basic extents", "[dryrun-probe]") {
 TEST_CASE("dryrun size regime keys a named basis by its label",
           "[dryrun][sizing][basis]") {
   using namespace sequant;
-  auto isr = mbpt::make_min_sr_spaces();
-  const IndexSpace a = isr->retrieve_space(L"a");
+  auto ibr = mbpt::make_min_sr_spaces();
+  const IndexSpace a = ibr->retrieve_space(L"a");
   constexpr IndexBasis::instance_type P =
       std::numeric_limits<IndexBasis::instance_type>::max();
-  isr->add(L"μ̃", IndexBasis{a, P});  // before the Context adopts the registry
+  ibr->add(L"μ̃", a, P);  // before the Context adopts the registry
   auto ctx = set_scoped_default_context(
-      Context({.index_basis_registry_shared_ptr = std::move(isr),
+      Context({.index_basis_registry_shared_ptr = std::move(ibr),
                .vacuum = Vacuum::SingleProduct}));
   const auto& registry = *get_default_context().index_basis_registry();
   eval::dryrun::SizeRegime r;
@@ -190,6 +193,91 @@ TEST_CASE("dryrun size regime keys a named basis by its label",
   CHECK(r.extent(unnamed) == 40);
   CHECK(r.slice_extents(pao).size() == 3);
   CHECK(r.slice_extents(virt).empty());
+}
+
+TEST_CASE("dryrun size regime prices a composite by its basis instance",
+          "[dryrun][sizing][basis]") {
+  using namespace sequant;
+  eval::dryrun::SizeRegime r;
+  r.space_extent = {{L"i", 10u}, {L"a", 300u}};
+  eval::dryrun::SizeRegime::CsvMomentTables perturbed;
+  // every table varies with k, so a check also pins the column it reads
+  for (std::size_t k = 0; k <= kMaxCompositeGroup; ++k) {
+    auto const dk = static_cast<double>(k);
+    r.csv_pno_moment[k] = 14.0 + dk;
+    r.csv_osv_moment[k] = 9.0 + dk;
+    perturbed.pno[k] = 19.0 + dk;
+    perturbed.osv[k] = 12.0 + dk;
+    perturbed.by_rank[3][k] = 25.0 + dk;
+  }
+  constexpr IndexBasis::instance_type P = 10;
+  const Index i1(L"i_1"), i2(L"i_2"), i3(L"i_3"), i4(L"i_4");
+  r.csv_moment_by_instance[eval::dryrun::SizeRegime::csv_basis_key(
+      Index(L"a_1").space(), P)] = perturbed;
+  const Index pno(L"a_1", {i1, i2}), osv(L"a_2", {i1}),
+      triple(L"a_3", {i1, i2, i3}), quad(L"a_4", {i1, i2, i3, i4});
+  // no instance: the default tables
+  CHECK(r.inner_pow(pno, 2) == Catch::Approx(16.0));
+  CHECK(r.inner_pow(osv, 1) == Catch::Approx(10.0));
+  CHECK(r.inner_pow(triple, 1) == Catch::Approx(15.0));
+  CHECK(r.inner_pow(quad, 3) == Catch::Approx(17.0));
+  // the listed instance: its own tables, rank dispatch included
+  CHECK(r.inner_pow(pno.replace_basis_instance(P), 2) == Catch::Approx(21.0));
+  CHECK(r.inner_pow(osv.replace_basis_instance(P), 1) == Catch::Approx(13.0));
+  CHECK(r.inner_pow(triple.replace_basis_instance(P), 1) ==
+        Catch::Approx(26.0));
+  // a rank without a table of its own falls back to the instance's PNO table,
+  // not to the default one
+  CHECK(r.inner_pow(quad.replace_basis_instance(P), 3) == Catch::Approx(22.0));
+  // an instance that is not listed: the default tables
+  CHECK(r.inner_pow(pno.replace_basis_instance(P + 1), 2) ==
+        Catch::Approx(16.0));
+  // the same instance number of another space is another basis instance
+  CHECK(r.inner_pow(Index(L"p_1", {i1, i2}).replace_basis_instance(P), 2) ==
+        Catch::Approx(16.0));
+  // a plain index is sized by its space extent whatever its instance
+  CHECK(r.inner_pow(Index(L"a_5").replace_basis_instance(P), 2) ==
+        Catch::Approx(9.0e4));
+}
+
+TEST_CASE("dryrun size regime scales the composites of a listed space",
+          "[dryrun][sizing][basis]") {
+  using namespace sequant;
+  eval::dryrun::SizeRegime r;
+  r.space_extent = {{L"i", 10u}, {L"a", 300u}, {L"p", 310u}};
+  eval::dryrun::SizeRegime::CsvMomentTables listed;
+  // every table varies with k, so a check also pins the column it reads
+  for (std::size_t k = 0; k <= kMaxCompositeGroup; ++k) {
+    auto const dk = static_cast<double>(k);
+    r.csv_pno_moment[k] = 14.0 + dk;
+    r.csv_osv_moment[k] = 9.0 + dk;
+    listed.pno[k] = 19.0 + dk;
+    listed.osv[k] = 12.0 + dk;
+  }
+  constexpr IndexBasis::instance_type P = 10;
+  const Index i1(L"i_1"), i2(L"i_2");
+  // the tables count the members of one sector of p (say one spin flavour)
+  // and a composite of p spans two: its domain, hence every power mean of
+  // it, is twice the table's
+  const Index wide(L"p_1", {i1, i2}), narrow(L"a_1", {i1, i2});
+  r.csv_moment_by_instance[eval::dryrun::SizeRegime::csv_basis_key(wide.space(),
+                                                                   P)] = listed;
+  r.csv_moment_by_instance[eval::dryrun::SizeRegime::csv_basis_key(
+      narrow.space(), P)] = listed;
+  r.csv_space_scale[std::wstring{wide.space().base_key()}] = 2.0;
+  // the default tables, whatever the rank and the group size
+  CHECK(r.inner_pow(wide, 1) == Catch::Approx(2 * 15.0));
+  CHECK(r.inner_pow(wide, 3) == Catch::Approx(2 * 17.0));
+  CHECK(r.inner_pow(Index(L"p_2", {i1}), 2) == Catch::Approx(2 * 11.0));
+  // the tables of a listed instance
+  CHECK(r.inner_pow(wide.replace_basis_instance(P), 2) ==
+        Catch::Approx(2 * 21.0));
+  // a space that is not listed keeps its tables' moments
+  CHECK(r.inner_pow(narrow, 1) == Catch::Approx(15.0));
+  CHECK(r.inner_pow(narrow.replace_basis_instance(P), 2) ==
+        Catch::Approx(21.0));
+  // a plain index of the listed space is sized by its extent alone
+  CHECK(r.inner_pow(Index(L"p_3"), 1) == Catch::Approx(310.0));
 }
 
 TEST_CASE("dryrun regime self-consistency (no cluster anchors needed)",
@@ -239,14 +327,56 @@ TEST_CASE("dryrun regime self-consistency (no cluster anchors needed)",
 // raw moments would be caught even though the CURRENT SizeRegime factories
 // in this file (probe_regime/df_regime) all use a constant domain, for which
 // M_k == d for every k and the bug would otherwise be invisible.
+// SizeRegime::extent is the integer extent of a proto-FREE index; a composite
+// (proto-indexed CSV/PNO index) is sized by inner_pow and has no integer
+// extent, so asking for one is refused rather than answered with the extent
+// registered under the composite's base key (which names the space it is
+// expanded in, e.g. the PAO count, not its size).
+// A group of more than four composites on one cluster is priced by its own
+// column, p * M_k^k, not by reusing column 4 (which under-priced it by
+// p^((k - 4)/4)); a group beyond the table is an error, not an extrapolation.
+TEST_CASE("regime-max-composite-group", "[dryrun][sizing][extent-contract]") {
+  SizeRegime r;
+  r.space_extent = {{L"i", 10u}};
+  double const p = 0.25;
+  for (std::size_t k = 1; k <= kMaxCompositeGroup; ++k)
+    r.csv_pno_moment[k] = std::pow(p, 1.0 / double(k)) * (20.0 + 2.0 * k);
+  Index const i1(L"i_1"), i2(L"i_2");
+  Index const a(L"a_1", {i1, i2});
+  for (std::size_t k = 1; k <= kMaxCompositeGroup; ++k) {
+    double prod = 1.0;
+    for (std::size_t m = 0; m < k; ++m) prod *= r.inner_pow(a, k);
+    CHECK(prod == Catch::Approx(p * std::pow(20.0 + 2.0 * k, double(k))));
+  }
+  CHECK_THROWS_AS(r.inner_pow(a, kMaxCompositeGroup + 1), sequant::Exception);
+  CHECK_THROWS_AS(r.inner_pow(a, 0), sequant::Exception);
+  // a plain index is unaffected by the table bound
+  CHECK(r.inner_pow(i1, 5) == Catch::Approx(1e5));
+}
+
+TEST_CASE("SizeRegime refuses the integer extent of a composite",
+          "[dryrun][sizing][extent-contract]") {
+  SizeRegime r;
+  r.space_extent = {{L"i", 10u}, {L"a", 300u}};
+  for (std::size_t k = 0; k <= kMaxCompositeGroup; ++k)
+    r.csv_pno_moment[k] = 7.0;
+  Index const i1(L"i_1"), i2(L"i_2");
+  Index const a_i1i2(L"a_1", {i1, i2});
+  CHECK(r.extent(i1) == 10);
+  CHECK_THROWS_AS(r.extent(a_i1i2), sequant::Exception);
+  CHECK_THROWS_AS(r.idx_to_extent()(a_i1i2), sequant::Exception);
+  CHECK(r.inner_pow(a_i1i2, 1) == Catch::Approx(7.0));
+}
+
 TEST_CASE("dryrun power-mean sizing contract", "[dryrun][sizing]") {
   // Heavy-tailed PNO domain: power means strictly increasing in k.
   // (For any non-degenerate distribution, M_1 < M_2 < M_3 < M_4 by Jensen.)
   SizeRegime r;
   const std::size_t occ = 10;
   r.space_extent[L"i"] = occ;  // occupied index extent
-  const std::array<double, 5> Mk{1.0, 30.0, 40.0, 55.0, 75.0};  // M_0..M_4
-  for (std::size_t k = 0; k <= 4; ++k) {
+  // M_0..M_8 (heavy tail, non-decreasing)
+  const MomentTable Mk{1.0, 30.0, 40.0, 55.0, 75.0, 90.0, 100.0, 108.0, 115.0};
+  for (std::size_t k = 0; k <= kMaxCompositeGroup; ++k) {
     r.csv_pno_moment[k] = Mk[k];
     r.csv_osv_moment[k] = Mk[k];
   }
@@ -284,7 +414,7 @@ TEST_CASE("dryrun power-mean sizing contract", "[dryrun][sizing]") {
 // behavior where every proto-rank >= 2 used the PNO table).
 TEST_CASE("dryrun rank-general CSV moment dispatch", "[dryrun][sizing]") {
   SizeRegime r;
-  for (std::size_t k = 0; k <= 4; ++k) {
+  for (std::size_t k = 0; k <= kMaxCompositeGroup; ++k) {
     r.csv_osv_moment[k] = 3.0;   // rank-1 table (flat, distinct value)
     r.csv_pno_moment[k] = 30.0;  // rank-2 table (flat, distinct value)
   }
@@ -340,65 +470,31 @@ namespace {
 // ...) sizes a k-composite group as mean(d^k), the true block-sparse volume.
 // pno_M[k]/osv_M[k] for k in [1,4]; index 0 unused (kept 1). Rank >= 3
 // (CSV-CCSDT) is not populated here (CCSD is ranks 1-2).
-SizeRegime df_regime(std::size_t mu_tilde, std::size_t aux, std::size_t i_occ,
-                     std::array<double, 5> const& pno_M,
-                     std::array<double, 5> const& osv_M) {
-  SizeRegime r;
-  r.space_extent = {
-      {L"i", i_occ},
-      {L"μ̃", mu_tilde},
-      {L"Κ", aux},
-      {L"a", mu_tilde},
-  };
-  r.csv_pno_moment = pno_M;
-  r.csv_osv_moment = osv_M;
-  return r;
+// The named problem sizes (kWater20_pVDZF12, kC60_pVDZF12), their provenance
+// and the occupancy adjustment mpqc applies to the moment tables live in
+// csv_size_fixtures.hpp; the aliases below keep this file's historical names.
+using sequant::tests::csv_sizes::occupancy_adjusted_moments;
+using ProblemSize = sequant::tests::csv_sizes::CsvProblemSize;
+inline constexpr auto const& kC60_pVDZF12 =
+    sequant::tests::csv_sizes::kC60_pVDZF12;
+inline constexpr auto const& kWater20_pVDZF12 =
+    sequant::tests::csv_sizes::kWater20_pVDZF12;
+
+// Regime for the post-transform (mu~ + K) residual from explicit extents and
+// moments (occupancy 1 unless given): see df_size_regime for the shape.
+[[maybe_unused]] SizeRegime df_regime(std::size_t mu_tilde, std::size_t aux,
+                                      std::size_t i_occ,
+                                      MomentTable const& pno_M,
+                                      MomentTable const& osv_M,
+                                      double pno_occupancy = 1.0,
+                                      double osv_occupancy = 1.0) {
+  return sequant::tests::csv_sizes::df_size_regime(ProblemSize{
+      mu_tilde, aux, i_occ, pno_M, osv_M, pno_occupancy, osv_occupancy});
 }
-
-// One named (molecule, basis, parameter-set) problem size for the DryRun cost
-// model: base-space extents + the measured heavy-tailed CSV power means. Single
-// source of truth -- use df_regime(kFoo) at every call site instead of
-// repeating the literals, so a moment re-measurement is a one-line edit.
-struct ProblemSize {
-  std::size_t mu_tilde;         // PAO domain extent (= #AO)
-  std::size_t aux;              // DF aux (K) extent
-  std::size_t i_occ;            // active occupied extent
-  std::array<double, 5> pno_M;  // per-pair PNO power means M_0..M_4 (0 unused)
-  std::array<double, 5> osv_M;  // per-orbital OSV power means M_0..M_4
-};
-
-// C60, cc-pVDZ-F12, TCUTPNO=1e-8 / TCUTOSV=1e-9. Extents from the Owl job log;
-// PNO/OSV power means M_1..M_4 measured by mpqc PaoPnoRMP2 (job 617809 -- the
-// TRUE pVDZ-F12 values; NOTE the earlier 48.60/64.35 PNO + 206/234 OSV numbers
-// were from job 617653, which was mis-configured with an aug-cc-pVTZ OBS).
-inline constexpr ProblemSize kC60_pVDZF12{
-    /*mu_tilde=*/1800u,
-    /*aux=*/4320u,
-    /*i_occ=*/120u,
-    /*pno_M=*/
-    {1.0, 42.029069767441861, 46.039206412923569, 49.766252354482994,
-     53.151291880343109},
-    /*osv_M=*/
-    {1.0, 148.25, 155.04434849422921, 161.33527408797721, 166.85553430303926}};
-
-// Water-20 (H2O)20 / cc-pVDZ-F12, extracted from Owl job 649160:
-//   ext(i)=80 (active occ), ext(K)=1682 (DF aux; from g(i,i,K)=86.1MB),
-//   ext(mu~)=896 (PAO; from g(mu~,mu~,K)=10.8GB), and the measured heavy-tailed
-//   CSV moments (PNO M_1..M_4 per pair, OSV M_1..M_4 per orbital).
-inline constexpr ProblemSize kWater20_pVDZF12{
-    /*mu_tilde=*/896u,
-    /*aux=*/1682u,
-    /*i_occ=*/80u,
-    /*pno_M=*/
-    {1.0, 23.175775480059084, 25.865548281212597, 28.171416142614103,
-     30.03848680550367},
-    /*osv_M=*/
-    {1.0, 58.987499999999997, 59.289227520688783, 59.584437469011633,
-     59.872014818179686}};
 
 // Build a SizeRegime from a named ProblemSize.
 SizeRegime df_regime(ProblemSize const& p) {
-  return df_regime(p.mu_tilde, p.aux, p.i_occ, p.pno_M, p.osv_M);
+  return sequant::tests::csv_sizes::df_size_regime(p);
 }
 
 // Batchable = the two modes mpqc's runtime batches on the CSV path: PAO (mu~)
@@ -412,7 +508,7 @@ bool is_df_batchable(Index const& ix) {
 
 }  // namespace
 
-// Diagnostic ([.]): does the order-aware ordered-key DP actually ENGAGE on the
+// Diagnostic: does the order-aware ordered-key DP actually ENGAGE on the
 // real C60 giant, or does build_cells' m>7 fallback (enumeration blowup guard)
 // make it inert? Prints m (# batchable indices), ordered, nCells. Fast: only
 // Regression (fast, no DP solve): is_valid must ACCEPT a CSV (proto-indexed)
@@ -424,6 +520,23 @@ bool is_df_batchable(Index const& ix) {
 // aborted every CSV-CCk run at MPQC_ASSERT(is_valid(e)); the proto-aware
 // external-index comparison fixes it. This reuses the real C60 doubles residual
 // data file (a genuine proto-indexed CSV Sum).
+TEST_CASE("is_valid accepts Re/Im/Power nodes", "[utilities][is_valid]") {
+  using namespace sequant;
+  // The time-reversal fold of a complex network emits Re(...) summands; the
+  // production path validates every summand before binarization, so these
+  // node types must be accepted (they are valid iff their inner is).
+  auto prod = deserialize(L"t{a_1;i_1} g{i_1;a_1}");
+  std::string msg;
+  REQUIRE(is_valid(ex<RealPart>(prod), &msg));
+  REQUIRE(is_valid(ex<ImagPart>(prod), &msg));
+  REQUIRE(is_valid(ex<Power>(ex<Variable>(L"x"), 2), &msg));
+  auto sum = deserialize(L"t{a_1;i_1} g{i_1;a_1} + f{a_1;i_1} h{i_1;a_1}");
+  REQUIRE(is_valid(ex<RealPart>(sum), &msg));
+  // an invalid inner is still reported
+  auto bad = deserialize(L"t{a_1;i_1} g{i_1;a_1} f{a_1;i_2}");
+  REQUIRE(!is_valid(ex<RealPart>(bad), &msg));
+}
+
 TEST_CASE("is_valid accepts a CSV proto-indexed residual",
           "[utilities][is_valid][csv]") {
   using namespace sequant;
@@ -482,6 +595,7 @@ TEST_CASE("optimize_result keys batch annotations onto the whole Sum",
   policy.batch_target_size = [](Index const&) -> std::size_t { return 256; };
   policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
   policy.peak_threshold = 100e9;
+  policy.infeasible_is_error = false;  // may be over budget
 
   auto axes_map = std::make_shared<std::unordered_map<
       Expr const*, container::vector<NodeBatchAnnotation>>>();
@@ -548,8 +662,7 @@ TEST_CASE("optimize_result keys batch annotations onto the whole Sum",
 // contraction, binarize's node_counter == node_batch_axes.size() assertion
 // aborts. Mirrors MPQC's path: DenseTimeSpaceBatched optimize + head-pinned
 // binarize with the CSV rank-1 residual head R{a<i>;i}.
-TEST_CASE("optimizer node_axes match binarize on the water-20 R1 f*C summand",
-          "[optimize][batch][r1-offbyone]") {
+TEST_CASE("node-axes-match-binarize", "[optimize][batch][r1-offbyone]") {
   using namespace sequant;
   auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
 
@@ -566,6 +679,7 @@ TEST_CASE("optimizer node_axes match binarize on the water-20 R1 f*C summand",
   policy.batch_target_size = [](Index const&) -> std::size_t { return 256; };
   policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
   policy.peak_threshold = 100e9;
+  policy.infeasible_is_error = false;  // may be over budget
 
   auto axes_map = std::make_shared<std::unordered_map<
       Expr const*, container::vector<NodeBatchAnnotation>>>();
@@ -615,7 +729,7 @@ TEST_CASE("optimizer node_axes match binarize on the water-20 R1 f*C summand",
 
 // build_context, no DP solve.
 TEST_CASE("ordered-key C60 giant: does order_aware engage (m vs cap)?",
-          "[.][ordered-key-c60-m]") {
+          "[ordered-key-c60-m]") {
   using namespace sequant;
   auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
 
@@ -652,183 +766,11 @@ TEST_CASE("ordered-key C60 giant: does order_aware engage (m vs cap)?",
              << ctx.nCells << L" (nB=" << ctx.nB << L")\n";
 }
 
-// Diagnostic + regression ([.]): scan EVERY summand of the C60 CSV-CCSD doubles
-// residual under the batching configuration recommended for deployment, and
-// report the modeled peak per term.
-//
-// Configuration (see the role-based batchability control):
-//   - PAOs (mu~) are NOT batchable at all;
-//   - the DF aux (K) is batchable in the CONTRACTED role;
-//   - the occupied space is batchable in BOTH roles. Admitting its CONTRACTED
-//     occurrences is what controls the g.g-over-K intermediates
-//     (mu~,i3,mu~,i4): with external-occ only, those plateau at a ~391 GB floor
-//     that NO occ block size can reach, because i3,i4 occur contracted there.
-//     Re-admitting them brings the whole residual under budget.
-//
-// A correct inner_pow (CSV composite sizing) is REQUIRED: without it composites
-// size at their base PAO extent and the factorization inverts (4-PAO integral).
-TEST_CASE("C60 residual peak per summand under the recommended batching",
-          "[.][occ-driver-scan]") {
-  using namespace sequant;
-  auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
-
-  auto const body = slurp(std::string(SEQUANT_UNIT_TESTS_SOURCE_DIR) +
-                          "/data/csv_ccsd_doubles_residual_df.txt");
-  REQUIRE(!body.empty());
-  std::string line = body;
-  if (auto nl = line.find('\n'); nl != std::string::npos)
-    line = line.substr(0, nl);
-  auto expr = deserialize<ExprPtr>(line);
-  REQUIRE(expr);
-  REQUIRE(expr->is<Sum>());
-  auto const& summands = expr->as<Sum>().summands();
-
-  auto regime = df_regime(kC60_pVDZF12);
-  auto idxsz = regime.idx_to_extent();
-  auto inner_pow = regime.inner_pow_fn();
-  std::function<bool(Tensor const&)> is_vol = [](Tensor const& t) {
-    return t.label() == L"t";
-  };
-  // aux + occ are contracted-batchable; PAOs are not batchable at all.
-  auto is_batchable_contracted = [](Index const& ix) {
-    auto const k = ix.basis().base_key();
-    return k == L"Κ" || k == L"i";  // DF aux (Greek Kappa) + occupied
-  };
-  // occ is additionally batchable in the external (spectator) role.
-  std::function<bool(Index const&)> is_batchable_external =
-      [](Index const& ix) { return ix.basis().base_key() == L"i"; };
-  std::function<std::size_t(Index const&)> bts =
-      [](Index const& ix) -> std::size_t {
-    return ix.basis().base_key() == L"i" ? std::size_t{8} : std::size_t{72};
-  };
-
-  auto measure = [&](TensorNetwork const& net,
-                     container::svector<Index> const& tgt, bool spectator,
-                     double& flops_out) {
-    opt::detail::PeakBatchedModel model{idxsz, bts, is_vol, inner_pow};
-    model.is_batchable_contracted_index = is_batchable_contracted;
-    model.is_batchable_external_index = is_batchable_external;
-    model.batch_spectator_indices = spectator;
-    model.perf_first = true;
-    model.peak_threshold = 100e9;
-    model.numeric_size = 8.0;
-    auto ctx = model.build_context(net, tgt);
-    auto st = opt::detail::solve_single_term(model, net, tgt, ctx);
-    std::size_t const root = (std::size_t{1} << ctx.nt) - 1;
-    int const best = model.select_root(ctx, st);
-    flops_out = (best >= 0) ? st[root][0][best].flops : 0.0;
-    double pk = 0.0;
-    (void)model.reconstruct_batched_modes(ctx, st, &pk);
-    return pk / 1e9;  // GB
-  };
-
-  double max_on = 0.0, tot_off = 0.0, tot_on = 0.0;
-  std::size_t arg_on = 0;
-  for (std::size_t gi = 0; gi < summands.size(); ++gi) {
-    ExprPtr g = summands[gi];
-    if (g->is<Product>())
-      g = ex<Product>(g->as<Product>().scalar(), g->as<Product>().factors(),
-                      Product::Flatten::Yes);
-    if (!g->is<Product>()) continue;
-    TensorNetwork net(g->as<Product>().factors());
-    container::svector<Index> targets;
-    double f_off = 0.0, f_on = 0.0;
-    double const p_off = measure(net, targets, false, f_off);
-    double const p_on = measure(net, targets, true, f_on);
-    tot_off += f_off;
-    tot_on += f_on;
-    if (p_on > max_on) {
-      max_on = p_on;
-      arg_on = gi;
-    }
-    if (p_off > 50.0 || p_on != p_off)
-      std::wcerr << L"[occ-driver] summand " << gi << L": peak " << p_off
-                 << L" -> " << p_on << L" GB   flops " << f_off << L" -> "
-                 << f_on << L"\n";
-  }
-  std::wcerr << L"[occ-driver] MAX peak=" << max_on << L" GB (summand "
-             << arg_on << L"), budget 100 GB;  total flops " << tot_off
-             << L" -> " << tot_on << L" (added compute "
-             << (tot_off > 0.0 ? (tot_on - tot_off) / tot_off * 100.0 : 0.0)
-             << L"%)\n";
-  // Batching an external/spectator mode is work-neutral: no recompute is added.
-  CHECK(tot_on == tot_off);
-}
-
-// Regression ([.]): the C60 giant (summand 38) is (g.C)(g.C).t where the two
-// DF integrals g share the same aux Κ. Contracting Κ early reconstructs the
-// (μ̃μ̃|μ̃μ̃) 4-PAO integral -- ~1800^4*8 ≈ 84 TB. That factorization ONLY looks
-// competitive when the PNO composites a<i,j> are mis-sized at their base PAO
-// extent (1800) instead of the per-pair PNO domain, i.e. when inner_pow is
-// omitted. With correct inner_pow the DP picks the g.C 3-center path (Κ sliced)
-// and the modeled peak is orders of magnitude below any 4-PAO scale. Guards
-// both: (1) omitting inner_pow now THROWS; (2) with it, no 4-PAO node forms.
-TEST_CASE("no 4-PAO integral with correct composite sizing (C60 giant)",
-          "[.][roofline-4pao]") {
-  using namespace sequant;
-  auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
-
-  auto const body = slurp(std::string(SEQUANT_UNIT_TESTS_SOURCE_DIR) +
-                          "/data/csv_ccsd_doubles_residual_df.txt");
-  REQUIRE(!body.empty());
-  std::string line = body;
-  if (auto nl = line.find('\n'); nl != std::string::npos)
-    line = line.substr(0, nl);
-  auto expr = deserialize<ExprPtr>(line);
-  REQUIRE(expr);
-  REQUIRE(expr->is<Sum>());
-  auto const& summands = expr->as<Sum>().summands();
-  std::size_t const gi = 38 < summands.size() ? 38 : 0;
-  ExprPtr giant = summands[gi];
-  if (giant->is<Product>())
-    giant = ex<Product>(giant->as<Product>().scalar(),
-                        giant->as<Product>().factors(), Product::Flatten::Yes);
-  REQUIRE(giant->is<Product>());
-  TensorNetwork net(giant->as<Product>().factors());
-  container::svector<Index> targets;
-
-  auto regime = df_regime(kC60_pVDZF12);
-  auto idxsz = regime.idx_to_extent();
-  std::function<std::size_t(Index const&)> bts = [](Index const& ix) {
-    return ix.basis().base_key() == L"μ̃" ? std::size_t{256} : std::size_t{72};
-  };
-  auto is_aux = [](Index const& ix) {
-    return ix.basis().base_key() == L"Κ";  // K only; PAO NOT batchable
-  };
-  std::function<bool(Tensor const&)> is_vol = [](Tensor const& t) {
-    return t.label() == L"t";
-  };
-
-  // (1) Omitting inner_pow on this composite network is now a hard error.
-  {
-    opt::detail::PeakBatchedModel bad{idxsz, bts, is_vol, {}};
-    bad.is_batchable_contracted_index = is_aux;
-    CHECK_THROWS_AS(bad.build_context(net, targets), sequant::Exception);
-  }
-
-  // (2) With correct composite sizing, the DP forms NO 4-PAO integral.
-  opt::detail::PeakBatchedModel model{idxsz, bts, is_vol,
-                                      regime.inner_pow_fn()};
-  model.is_batchable_contracted_index = is_aux;
-  model.perf_first = true;
-  model.volatile_weight = 20.0;
-  model.peak_threshold = std::numeric_limits<double>::infinity();
-  model.numeric_size = 8.0;
-  auto ctx = model.build_context(net, targets);
-  auto st = opt::detail::solve_single_term(model, net, targets, ctx);
-  double peak_bytes = 0.0;
-  (void)model.reconstruct_batched_modes(ctx, st, &peak_bytes);
-  std::wcerr << L"[roofline-4pao] K-only modeled peak=" << (peak_bytes / 1e9)
-             << L" GB (a 4-PAO mu~^4 node would be ~84000 GB)\n";
-  // A μ̃^4 node is 1800^4*8 ≈ 84000 GB; correct sizing keeps the peak far below.
-  CHECK(peak_bytes < 10000e9);
-}
-
-// Hidden ([.]) whole-residual dev sweep (no correctness assertions): optimizes
+#ifndef SEQUANT_SKIP_LONG_TESTS
+// Whole-residual dev sweep (no correctness assertions): optimizes
 // every summand and prints, per term, whether its free-mu~ giant got a mu~/K
-// batch mode or escaped slicing. Select explicitly:
-//   ./unit_tests-sequant "[dryrun-df]"
-TEST_CASE("dryrun POST-transform PAO/K batch-mode verdict", "[.][dryrun-df]") {
+// batch mode or escaped slicing.
+TEST_CASE("dryrun POST-transform PAO/K batch-mode verdict", "[dryrun-df]") {
   // Augment the default mbpt registry with PAO (mu~) and DF-aux (K) so the
   // post-transform fixture deserializes; raise the dummy-ordinal ceiling for
   // mpqc's high internal ordinals (mu~_1152, a_21674, ...).
@@ -941,8 +883,11 @@ TEST_CASE("dryrun POST-transform PAO/K batch-mode verdict", "[.][dryrun-df]") {
   auto regime = df_regime(
       /*mu_tilde=*/kC60_pVDZF12.mu_tilde, /*aux=*/kC60_pVDZF12.aux,
       /*i_occ=*/occ_ext,
-      std::array<double, 5>{1.0, pno_mom, pno_m2, pno_m3, pno_m4},
-      std::array<double, 5>{1.0, osv_mom, osv_m2, osv_m3, osv_m4});
+      // M_5..M_8 flat at M_4 (unmeasured; see csv_size_fixtures.hpp)
+      MomentTable{1.0, pno_mom, pno_m2, pno_m3, pno_m4, pno_m4, pno_m4, pno_m4,
+                  pno_m4},
+      MomentTable{1.0, osv_mom, osv_m2, osv_m3, osv_m4, osv_m4, osv_m4, osv_m4,
+                  osv_m4});
   std::wcerr << L"[dryrun-df] moments: PNO M_1..M_4=" << pno_mom << L","
              << pno_m2 << L"," << pno_m3 << L"," << pno_m4 << L"  OSV M_1..M_4="
              << osv_mom << L"," << osv_m2 << L"," << osv_m3 << L"," << osv_m4
@@ -1019,6 +964,7 @@ TEST_CASE("dryrun POST-transform PAO/K batch-mode verdict", "[.][dryrun-df]") {
     };
     opts.batch_policy.accumulation_factor = 1.0;
     opts.batch_policy.peak_threshold = peak_threshold;
+    opts.batch_policy.infeasible_is_error = false;  // may be over budget
     opts.volatile_weight = vol_weight;
     if (use_roofline) {
       opts.roofline.machine_balance = 200.0;
@@ -1296,6 +1242,7 @@ TEST_CASE("dryrun POST-transform PAO/K batch-mode verdict", "[.][dryrun-df]") {
   REQUIRE(total_mu_nodes > 0);
   SUCCEED();
 }
+#endif  // !defined(SEQUANT_SKIP_LONG_TESTS)
 
 // ===========================================================================
 // DryRun eval BACKEND (zero-data Result + eval_expr) and the
@@ -1328,7 +1275,7 @@ SizeRegime backend_test_regime() {
       {L"a", 20},
   };
   double const pno = 4.0;
-  for (std::size_t k = 0; k <= 4; ++k)
+  for (std::size_t k = 0; k <= kMaxCompositeGroup; ++k)
     r.csv_pno_moment[k] = std::pow(pno, double(k));
   r.csv_osv_moment = r.csv_pno_moment;
   return r;
@@ -1351,7 +1298,75 @@ TEST_CASE("dryrun cost model memsize matches memsize_counter",
   auto direct = sequant::opt::detail::memsize_counter(
       r.idx_to_extent(), r.inner_pow_fn())(idx, container::svector<Index>{},
                                            container::svector<Index>{});
-  CHECK(cm.memsize(idx) == static_cast<std::size_t>(direct * 8.0));
+  // Bytes: the default registry is complex, so an element is two reals.
+  CHECK(cm.memsize(idx) == static_cast<std::size_t>(direct * 16.0));
+  CHECK(cm.numeric_size() == 8.0);
+}
+
+TEST_CASE("dryrun cost model sizes elements and flops by the field",
+          "[dryrun-costmodel]") {
+  auto r = backend_test_regime();
+  CostModel cm{r};
+  container::svector<Index> out{Index{L"a_3"}, Index{L"i_1"}};
+  container::svector<Index> contracted{Index{L"i_2"}};
+  auto const madds =
+      sequant::opt::detail::flops_counter(r.idx_to_extent(), r.inner_pow_fn())(
+          out, contracted, container::svector<Index>{});
+  auto const elems = sequant::opt::detail::memsize_counter(
+      r.idx_to_extent(), r.inner_pow_fn())(out, container::svector<Index>{},
+                                           container::svector<Index>{});
+  // Complex (the default registry): two reals per element, four real
+  // multiply-adds per complex one.
+  CHECK(cm.memsize(out) == static_cast<std::size_t>(elems * 16.0));
+  CHECK(cm.flops(out, contracted) == Catch::Approx(madds * 4.0));
+
+  // Real spaces: one real per element, one multiply-add each.
+  auto resetter = scoped_real_field_context();
+  container::svector<Index> rout{Index{L"a_3"}, Index{L"i_1"}};
+  container::svector<Index> rcontracted{Index{L"i_2"}};
+  CHECK(cm.memsize(rout) == static_cast<std::size_t>(elems * 8.0));
+  CHECK(cm.flops(rout, rcontracted) == Catch::Approx(madds));
+  // exec_cost takes real flops and bytes; with no roofline it is the flops.
+  CHECK(cm.exec_cost(cm.flops(rout, rcontracted), Field::Real, cm.memsize(rout),
+                     cm.memsize(rcontracted),
+                     cm.memsize(rout)) == Catch::Approx(madds));
+  CHECK(cm.exec_cost(cm.flops(out, contracted), Field::Complex, cm.memsize(out),
+                     cm.memsize(contracted),
+                     cm.memsize(out)) == Catch::Approx(madds * 4.0));
+}
+
+TEST_CASE("dryrun result applies a canon transform as a relabel",
+          "[dryrun-costmodel]") {
+  // Every leaf fetch applies its CanonTransform (phase, conj, relabel) to
+  // the yielded result; the dry run must honor that hook (it used to throw
+  // "Not implemented: apply_transform" and abort the whole prediction). In
+  // the size model phase and conj are free, the relabel reorders modes.
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  container::svector<Index> pre{Index{L"a_3"}, Index{L"i_1"}};
+  container::svector<Index> post{Index{L"i_1"}, Index{L"a_3"}};
+  ResultDryRun res{pre, cm};
+  Result const& base = res;  // the hooks are the Result interface's
+  // read (the engine's leaf fetch), the result is a view of the value read,
+  // as the TiledArray backend's is: no bytes of its own; stored, an array of
+  // its own
+  auto out = base.apply_transform(
+      CanonTransform{}, std::array<std::any, 2>{std::any{pre}, std::any{post}});
+  REQUIRE(out);
+  REQUIRE(out->size_in_bytes() == 0);
+  REQUIRE(out->is_buffer_alias());
+  REQUIRE(out->is<ResultDryRun>());
+  REQUIRE(out->as<ResultDryRun>().owned_bytes() == base.size_in_bytes());
+  REQUIRE(out->as<ResultDryRun>().indices() == post);
+  ResultPtr stored;
+  {
+    sequant::eval::detail::TransformStoreScope const store{true};
+    stored = base.apply_transform(
+        CanonTransform{},
+        std::array<std::any, 2>{std::any{pre}, std::any{post}});
+  }
+  REQUIRE(stored->size_in_bytes() == base.size_in_bytes());
+  REQUIRE(stored->as<ResultDryRun>().indices() == post);
 }
 
 TEST_CASE("dryrun cost model memsize honors an extent override",
@@ -1377,14 +1392,11 @@ TEST_CASE("dryrun cost model flops and exec_cost are finite/positive",
   CHECK(f > 0.0);
   // exec_cost takes the op's FULL compulsory traffic: both operand footprints
   // plus the result's (see the roofline note on CostModel::exec_cost).
-  CHECK(cm.exec_cost(f, cm.memsize(out), cm.memsize(contracted),
+  CHECK(cm.exec_cost(f, Field::Complex, cm.memsize(out), cm.memsize(contracted),
                      cm.memsize(out)) > 0.0);
 }
 
-TEST_CASE(
-    "dryrun product roofline exec charges both operands and the result, "
-    "order-independently",
-    "[dryrun-costmodel][roofline]") {
+TEST_CASE("roofline-exec-charges", "[dryrun-costmodel][roofline]") {
   // The roofline `traffic` term is the COMPULSORY single-pass data movement of
   // one contraction -- read both operands, WRITE the result -- which is what
   // the optimizer's DP charges (S[lp] + S[rp] + S[n]; PeakModel::relax and
@@ -1402,6 +1414,7 @@ TEST_CASE(
                              .fast_mem_elems = 1000000.0};
   auto const regime = backend_test_regime();
   auto cm = std::make_shared<CostModel const>(regime, rp);
+  auto real_field = scoped_real_field_context();  // 8-byte real elements
 
   Index const i1{L"i_1"}, i2{L"i_2"}, a3{L"a_3"}, a4{L"a_4"};
   // Deliberately lopsided operands: big = 20*20*10 = 4000 elements,
@@ -1486,8 +1499,7 @@ TEST_CASE("dryrun flat result size delegates to cost model",
   CHECK(rt.size_in_bytes() == cm->memsize(idx));
 }
 
-TEST_CASE("dryrun flat result prod yields the result annotation index set",
-          "[dryrun-result]") {
+TEST_CASE("flat-result-prod-annotation", "[dryrun-result]") {
   auto r = backend_test_regime();
   auto cm = std::make_shared<CostModel const>(r);
   ResultDryRun l{{Index{L"a_3"}, Index{L"i_2"}}, cm};
@@ -1516,6 +1528,452 @@ TEST_CASE("dryrun flat result full contraction yields a scalar",
   CHECK(is_scalar);
 }
 
+TEST_CASE("dryrun prices a time-reversal image as a view and its copies",
+          "[dryrun-result][time-reversal]") {
+  // The TiledArray backend reads an image as a view (an alias of the
+  // partner tiles with the conjugation, the half-signs and the inner half
+  // maps pending) and copies at most the operand a product leaves a sign or a
+  // map on. The dry run prices the same: an image read owns no bytes, an
+  // image stored owns its own, and a product (or a sum) reports the bytes of
+  // the operand it copies (eval::detail::last_op_transient_bytes).
+  using sequant::eval::detail::last_op_transient_bytes;
+  using sequant::eval::detail::TransformStoreScope;
+  using HX = HalfExchange;
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  auto const aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+  Index const i1{L"i_1"}, i2{L"i_2"}, a1{L"a_1"}, a2{L"a_2"};
+  auto const tok = [&](container::svector<Index> ix) {
+    return make_dryrun_result(std::move(ix), cm);
+  };
+  auto const image = [&](ResultPtr const& t, container::svector<HX> x) {
+    auto const& ix = t->as<ResultDryRun>().indices();
+    return aops.time_reverse(*t, Index::index_vector(ix.begin(), ix.end()), x,
+                             {});
+  };
+  auto const bytes = [&](container::svector<Index> ix) {
+    return cm->memsize(ix);
+  };
+  auto const copies = [&](ResultPtr const& l, ResultPtr const& rr,
+                          container::svector<Index> res) {
+    last_op_transient_bytes() = 0;
+    auto const& li = l->as<ResultDryRun>().indices();
+    auto const& ri = rr->as<ResultDryRun>().indices();
+    (void)l->prod(*rr, annot3(li, ri, std::move(res)), DeNest::False);
+    return last_op_transient_bytes();
+  };
+  auto const A = tok({i1, a1});        // 200 elements
+  auto const B = tok({a1, i2});        // 200 elements
+  auto const v = tok({a1});            // 20 elements
+  auto const big = tok({i1, a1, a2});  // 4000 elements
+
+  SECTION("a read is a view, a store owns its bytes") {
+    auto const read = image(A, {HX::Signed, HX::None});
+    CHECK(read->size_in_bytes() == 0);
+    CHECK(read->is_buffer_alias());
+    CHECK(read->as<ResultDryRun>().owned_bytes() == bytes({i1, a1}));
+    ResultPtr stored;
+    {
+      TransformStoreScope const store{true};
+      stored = image(A, {HX::Signed, HX::None});
+    }
+    CHECK(stored->size_in_bytes() == bytes({i1, a1}));
+    CHECK_FALSE(stored->is_buffer_alias());
+    // the phase and the conjugation of the time reversal keep it a view
+    CHECK(read->mult_by_phase(-1)->size_in_bytes() == 0);
+  }
+  SECTION("an unsigned exchange is a tile alias: no copy") {
+    CHECK(copies(image(A, {HX::Unsigned, HX::None}), v, {i1}) == 0);
+  }
+  SECTION("a sign on a contracted label goes onto the smaller operand") {
+    CHECK(copies(image(A, {HX::None, HX::Signed}), v, {i1}) == bytes({a1}));
+    CHECK(copies(image(big, {HX::None, HX::Signed, HX::None}), A, {i1, a2}) ==
+          0 + bytes({i1, a1}));
+    // the image the smaller: it is the one copied
+    CHECK(copies(image(v, {HX::Signed}), big, {i1, a2}) == bytes({a1}));
+  }
+  SECTION("a sign on a label the result carries goes to the result") {
+    CHECK(copies(image(A, {HX::Signed, HX::None}), v, {i1}) == 0);
+  }
+  SECTION("signs both operands carry on a label cancel") {
+    CHECK(copies(image(A, {HX::None, HX::Signed}),
+                 image(B, {HX::Signed, HX::None}), {i1, i2}) == 0);
+  }
+  SECTION("a sign on a label only its operand carries stays: a copy of it") {
+    CHECK(copies(image(A, {HX::Signed, HX::None}), v, {}) == bytes({i1, a1}));
+  }
+  SECTION("a sum copies the operand that carries a sign") {
+    last_op_transient_bytes() = 0;
+    auto const s = image(A, {HX::Signed, HX::None});
+    (void)s->sum(*A, annot3({i1, a1}, {i1, a1}, {i1, a1}));
+    CHECK(last_op_transient_bytes() == bytes({i1, a1}));
+  }
+  SECTION("the op's working set counts the copy, and the view not") {
+    auto& logger = Logger::instance();
+    auto const prev_level = logger.eval.level;
+    auto* const prev_stream = logger.eval.stream;
+    std::ostringstream os;
+    logger.eval.level = 2;
+    logger.eval.stream = &os;
+    auto expr = deserialize<ExprPtr>("A{i_1;a_1} * v{a_1}");
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto node = binarize<EvalExprDryRun>(expr);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    auto const la = node.left()->annot();
+    auto const ra = node.right()->annot();
+    auto const lt = tok(container::svector<Index>(la.begin(), la.end()));
+    auto const rt = tok(container::svector<Index>(ra.begin(), ra.end()));
+    container::svector<HX> x(la.size(), HX::None);
+    for (std::size_t k = 0; k != la.size(); ++k)
+      if (la[k].space() == a1.space()) x[k] = HX::Signed;
+    auto const hwmark = [&](ResultPtr const& l) {
+      auto cache = sequant::CacheManager<EvalNodeDryRun>::empty();
+      (void)sequant::apply_one_op_traced<Trace::On>(node, l, rt, cache);
+      return cache.working_set_hwmark();
+    };
+    auto const plain = hwmark(lt);
+    auto const imaged = hwmark(image(lt, x));
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    auto const res = cm->memsize(
+        container::svector<Index>(node->annot().begin(), node->annot().end()));
+    // plain: the result and both operands; imaged: the result, no bytes for
+    // the view, the smaller operand and its signed copy
+    CHECK(plain == res + bytes({i1, a1}) + bytes({a1}));
+    CHECK(imaged == res + 2 * bytes({a1}));
+  }
+  SECTION("a conjugated or phased read is a view, a store owns its bytes") {
+    // The TiledArray backend reads a leaf through its conjugation, phase and
+    // bra<->ket swap as a pending view (apply_transform), which every
+    // consumer folds into its expression; the array it stores through them
+    // is one of its own.
+    std::array<std::any, 2> const same{container::svector<Index>{i1, a1},
+                                       container::svector<Index>{i1, a1}};
+    for (auto const& tr :
+         {CanonTransform{.conj = true}, CanonTransform{.phase = -1},
+          CanonTransform{.conj = true, .braket_swap = true}}) {
+      auto const read = A->apply_transform(tr, same);
+      CHECK(read->size_in_bytes() == 0);
+      CHECK(read->is_buffer_alias());
+      ResultPtr stored;
+      {
+        TransformStoreScope const store{true};
+        stored = A->apply_transform(tr, same);
+      }
+      CHECK(stored->size_in_bytes() == bytes({i1, a1}));
+      CHECK_FALSE(stored->is_buffer_alias());
+    }
+  }
+  SECTION("an in-place sum copies an addend with a sign once") {
+    // sum_in_place_traced relabels the addend into the accumulator's
+    // layout. The dry run's relabel of an addend that owns its array (a value
+    // stored through an image, its sign pending) is a token of its own: it
+    // stands for the one copy the backend makes of the addend as it
+    // accumulates (the backend's relabel is lazy). A relabeled read view owns
+    // nothing: its copy is the accumulation's transient. Either way the
+    // accumulation's working set holds the accumulator and one array of the
+    // addend, and the tally one copy.
+    auto& logger = Logger::instance();
+    auto const prev_level = logger.eval.level;
+    auto* const prev_stream = logger.eval.stream;
+    std::ostringstream os;
+    logger.eval.level = 2;
+    logger.eval.stream = &os;
+    auto expr = deserialize<ExprPtr>("A{i_1;a_1} + B{i_1;a_1}");
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto node = binarize<EvalExprDryRun>(expr);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    REQUIRE(node->op_type() == EvalOp::Sum);
+    auto const la = node.left()->annot();
+    auto const ra = node.right()->annot();
+    container::svector<Index> const lix(la.begin(), la.end()),
+        rix(ra.begin(), ra.end());
+    container::svector<HX> x(rix.size(), HX::None);
+    for (std::size_t k = 0; k != rix.size(); ++k)
+      if (rix[k].space() == a1.space()) x[k] = HX::Signed;
+    ResultPtr stored;
+    {
+      TransformStoreScope const store{true};
+      stored = image(tok(rix), x);
+    }
+    REQUIRE_FALSE(stored->is_buffer_alias());
+    auto const read = image(tok(rix), x);
+    REQUIRE(read->is_buffer_alias());
+    // the last working-set sample of the accumulation (its SumInplace) and
+    // the copies it priced
+    auto const accumulate = [&](ResultPtr const& addend) {
+      auto cache = sequant::CacheManager<EvalNodeDryRun>::empty();
+      sequant::eval::PeakMonitor mon;
+      std::size_t last = 0;
+      mon.on_sample = [&last](
+                          std::size_t total, std::size_t,
+                          std::vector<sequant::eval::PeakLiveEntry> const&) {
+        last = total;
+      };
+      cache.set_peak_monitor(&mon);
+      auto const before = sequant::eval::detail::priced_copies().count;
+      (void)sequant::sum_in_place_traced<Trace::On>(node, tok(lix), addend,
+                                                    cache);
+      return std::pair{last,
+                       sequant::eval::detail::priced_copies().count - before};
+    };
+    auto const [s_stored, n_stored] = accumulate(stored);
+    auto const [s_read, n_read] = accumulate(read);
+    logger.eval.level = prev_level;
+    logger.eval.stream = prev_stream;
+    CHECK(s_stored == bytes(lix) + bytes(rix));
+    CHECK(n_stored == 1);
+    CHECK(s_read == bytes(lix) + bytes(rix));
+    CHECK(n_read == 1);
+  }
+  SECTION("what a pending value's copy is made from stays alive beside it") {
+    // An op that reads a pending view as an array (a power, a
+    // symmetrization) copies it for the op: a transient of the op. An
+    // accumulator that owns an array with a sign pending takes a new one, its
+    // own array alive beside the new one until the copy is done: a transient
+    // of the accumulation. A view whose value is held elsewhere adds nothing
+    // alive.
+    auto const v = image(A, {HX::Signed, HX::None});
+    last_op_transient_bytes() = 0;
+    (void)v->pow(rational{2});
+    CHECK(last_op_transient_bytes() == bytes({i1, a1}));
+    last_op_transient_bytes() = 0;
+    (void)v->symmetrize();
+    CHECK(last_op_transient_bytes() == bytes({i1, a1}));
+    ResultPtr acc;
+    {
+      TransformStoreScope const store{true};
+      acc = image(A, {HX::Signed, HX::None});
+    }
+    last_op_transient_bytes() = 0;
+    acc->add_inplace(*tok({i1, a1}));
+    CHECK(last_op_transient_bytes() == bytes({i1, a1}));
+    auto view_acc = image(A, {HX::Signed, HX::None});
+    last_op_transient_bytes() = 0;
+    view_acc->add_inplace(*tok({i1, a1}));
+    CHECK(last_op_transient_bytes() == 0);
+  }
+}
+
+TEST_CASE("dryrun: a non-last read of an adjoint leaf on disk keeps it",
+          "[dryrun-result][time-reversal]") {
+  // The adjoint leaf pair, its conjugated read NOT the leaf's last: R1 = C *
+  // F, R2 = C' * G (C' = C{a_2<i_1,i_2>;a_4}, the adjoint spelling; G large,
+  // so that R2's op is the peak), R3 = C * H after it. C goes to disk
+  // (min_bytes between |G| and |C|): R2's read loads it, and the view it
+  // reads through keeps the loaded value alive through R2's op, as a plain
+  // read's operand does. The peak is the forest's spelled as written, and
+  // R2's op: R1 (3072 B) + G (6144) + C (18432) + R2 (196608) = 224256 B.
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto ctx0 = get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
+  mbpt::add_fermi_spin(*isr);
+  ctx0.set(isr);
+  ctx0.set(
+      CanonicalizeOptions{.fold_kramers_eval_leaves =
+                              CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx0));
+  SizeRegime regime;
+  for (auto const& [label, n] : {std::pair{L"i_1", 8}, std::pair{L"a_1", 6}})
+    regime.space_extent[std::wstring(Index(label).space().base_key())] =
+        static_cast<std::size_t>(n);
+  regime.csv_pno_moment.fill(3.0);
+  auto const tensor = [](std::wstring_view s, BraKetSymmetry bks) {
+    auto const t = deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                   .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                   .def_col_symm = ColumnSymmetry::Nonsymm})
+                       ->as<Tensor>();
+    return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                      Symmetry::Nonsymm, bks, ColumnSymmetry::Nonsymm,
+                      KramersSymmetry::TimeReversal);
+  };
+  Index const i1{L"i_1"}, i2{L"i_2"}, pns{L"a_2", {i1, i2}};
+  auto const root = [&](std::wstring_view c, std::wstring_view f,
+                        IndexSet const& open) {
+    BinarizationOptions const fold{.kramers_fold_intermediates = true};
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize<EvalExprDryRun>(
+        ex<Product>(1,
+                    ExprPtrList{tensor(c, BraKetSymmetry::Conjugate),
+                                tensor(f, BraKetSymmetry::Nonsymm)},
+                    Product::Flatten::No),
+        open, fold);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  auto const forest = [&](std::wstring_view c2) {
+    return std::vector<EvalNodeDryRun>{
+        root(L"C{a_1;a_2<i_1,i_2>}", L"F{a_1;}", IndexSet{pns}),
+        root(c2, L"G{a_4;i_4,i_6}",
+             IndexSet{pns, Index{L"i_4"}, Index{L"i_6"}}),
+        root(L"C{a_5;a_2<i_1,i_2>}", L"H{a_5;}", IndexSet{pns})};
+  };
+  BatchPolicy policy;
+  policy.scheduler = sequant::BatchScheduler::ordered;
+  auto const metered = [&](std::vector<EvalNodeDryRun> const& f,
+                           sequant::eval::DiskSpill& disk) {
+    disk.min_bytes = 10000;  // C (18432 B) to disk; G (6144 B) and F, H not
+    sequant::eval::dryrun::MeterOptions opts;
+    opts.disk = &disk;
+    return sequant::eval::dryrun::meter(
+        f, policy, regime, sequant::eval::dryrun::CacheConfig{}, nullptr, opts);
+  };
+  sequant::eval::DiskSpill disk, disk_as_written;
+  auto const adjoint = forest(L"C{a_2<i_1,i_2>;a_4}");
+  REQUIRE(!adjoint[1].leaf());
+  auto const& c2 = adjoint[1].left()->is_tensor() &&
+                           adjoint[1].left()->as_tensor().label() == L"C"
+                       ? adjoint[1].left()
+                       : adjoint[1].right();
+  REQUIRE(c2->canon_transform().conj);
+  auto const rep = metered(adjoint, disk);
+  auto const rep_as_written =
+      metered(forest(L"C{a_4;a_2<i_1,i_2>}"), disk_as_written);
+  // one C cell on disk, written once
+  CHECK(disk.n_writes == 1);
+  CHECK(disk.bytes_written == 18432);
+  CHECK(rep_as_written.peak_bytes == 224256.0);
+  CHECK(rep.peak_bytes == 224256.0);
+}
+
+TEST_CASE("dryrun: an adjoint leaf pair is one leaf cell",
+          "[dryrun-result][time-reversal]") {
+  // A Hermitian leaf C{a_1;a_2<i_1,i_2>} and its adjoint spelling
+  // C{a_2<i_1,i_2>;a_4} are one array (the uranyl plan's 0/7#5 and 0/7#7):
+  // one leaf value, one cell, written to disk once, and reading the adjoint
+  // spelling (a conjugated view of it) copies nothing.
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  auto ctx0 = get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
+  mbpt::add_fermi_spin(*isr);
+  mbpt::add_df_spaces(isr);
+  ctx0.set(isr);
+  ctx0.set(
+      CanonicalizeOptions{.fold_kramers_eval_leaves =
+                              CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx0));
+  SizeRegime regime;
+  for (auto const& [label, n] :
+       {std::pair{L"i_1", 8}, std::pair{L"a_1", 6}, std::pair{L"i↑_1", 4},
+        std::pair{L"i↓_1", 4}, std::pair{L"a↑_1", 3}, std::pair{L"a↓_1", 3}})
+    regime.space_extent[std::wstring(Index(label).space().base_key())] =
+        static_cast<std::size_t>(n);
+  regime.csv_pno_moment.fill(3.0);
+  auto const cm = std::make_shared<CostModel const>(regime);
+  auto const tensor = [](std::wstring_view s, BraKetSymmetry bks) {
+    auto const t = deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                   .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                   .def_col_symm = ColumnSymmetry::Nonsymm})
+                       ->as<Tensor>();
+    return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                      Symmetry::Nonsymm, bks, ColumnSymmetry::Nonsymm,
+                      KramersSymmetry::TimeReversal);
+  };
+  Index const i1{L"i_1"}, i2{L"i_2"}, pns{L"a_2", {i1, i2}};
+  auto const root = [&](std::wstring_view c, std::wstring_view f,
+                        IndexSet const& open) {
+    BinarizationOptions const fold{.kramers_fold_intermediates = true};
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize<EvalExprDryRun>(
+        ex<Product>(1,
+                    ExprPtrList{tensor(c, BraKetSymmetry::Conjugate),
+                                tensor(f, BraKetSymmetry::Nonsymm)},
+                    Product::Flatten::No),
+        open, fold);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  std::vector<EvalNodeDryRun> const forest{
+      root(L"C{a_1;a_2<i_1,i_2>}", L"F{a_1;i_3}", IndexSet{pns, Index{L"i_3"}}),
+      root(L"C{a_2<i_1,i_2>;a_4}", L"G{a_4;i_4}",
+           IndexSet{pns, Index{L"i_4"}})};
+  // the leaf values of the forest (by identity), by label, and their bytes
+  std::map<std::wstring, std::set<std::size_t>> leaf_values;
+  std::size_t leaf_bytes = 0;
+  std::function<void(EvalNodeDryRun const&)> walk =
+      [&](EvalNodeDryRun const& n) {
+        if (!n.leaf()) {
+          walk(n.left());
+          walk(n.right());
+          return;
+        }
+        if (!n->is_tensor()) return;
+        if (!leaf_values[std::wstring(n->as_tensor().label())]
+                 .insert(n->hash_value())
+                 .second)
+          return;
+        auto const& ix = n->canon_indices();
+        leaf_bytes += make_dryrun_result(
+                          container::svector<Index>(ix.begin(), ix.end()), cm)
+                          ->size_in_bytes();
+      };
+  for (auto const& root : forest) walk(root);
+  CHECK(leaf_values[L"C"].size() == 1);
+  CHECK(leaf_values[L"F"].size() == 1);
+  CHECK(leaf_values[L"G"].size() == 1);
+  // the ordered meter, every leaf eligible for the disk: one cell per leaf
+  // value, each written once; and the forest costs what it costs with the
+  // second C spelled as the first (one leaf read twice as written): reading
+  // the adjoint spelling holds no second buffer and copies nothing
+  BatchPolicy policy;
+  policy.scheduler = sequant::BatchScheduler::ordered;
+  auto const metered = [&](std::vector<EvalNodeDryRun> const& f,
+                           sequant::eval::DiskSpill& disk) {
+    disk.min_bytes = 1;
+    sequant::eval::dryrun::MeterOptions opts;
+    opts.disk = &disk;
+    return sequant::eval::dryrun::meter(
+        f, policy, regime, sequant::eval::dryrun::CacheConfig{}, nullptr, opts);
+  };
+  sequant::eval::DiskSpill disk, disk_as_written;
+  auto const rep = metered(forest, disk);
+  auto const rep_as_written =
+      metered({root(L"C{a_1;a_2<i_1,i_2>}", L"F{a_1;i_3}",
+                    IndexSet{pns, Index{L"i_3"}}),
+               root(L"C{a_4;a_2<i_1,i_2>}", L"G{a_4;i_4}",
+                    IndexSet{pns, Index{L"i_4"}})},
+              disk_as_written);
+  CHECK(disk.n_writes == 3);
+  CHECK(disk.bytes_written == leaf_bytes);
+  CHECK(disk.bytes_written == disk_as_written.bytes_written);
+  CHECK(rep.peak_bytes == rep_as_written.peak_bytes);
+  CHECK(rep.copies_first.count == rep_as_written.copies_first.count);
+  CHECK(rep.copies_first.bytes == rep_as_written.copies_first.bytes);
+}
+
+TEST_CASE("dryrun prices what a leaf's server holds beside the leaf",
+          "[dryrun-result][time-reversal]") {
+  // a backend's leaf server may hold arrays beside the leaf while it serves
+  // it (DryRunLeafEvaluator::fetch_transient): the fetch's working set counts
+  // them on top of the leaf
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  auto& logger = Logger::instance();
+  auto const prev_level = logger.eval.level;
+  auto* const prev_stream = logger.eval.stream;
+  std::ostringstream os;
+  logger.eval.level = 2;
+  logger.eval.stream = &os;
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  auto const node =
+      binarize<EvalExprDryRun>(deserialize<ExprPtr>("t{a_1;i_1}"));
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  auto const leaf_bytes = cm->memsize(container::svector<Index>(
+      node->canon_indices().begin(), node->canon_indices().end()));
+  auto const hwmark = [&](DryRunLeafEvaluator const& yield) {
+    auto cache = sequant::CacheManager<EvalNodeDryRun>::empty();
+    (void)sequant::fetch_leaf_traced<Trace::On>(node, yield, cache);
+    return cache.working_set_hwmark();
+  };
+  auto const plain = hwmark(DryRunLeafEvaluator{cm});
+  auto const served = hwmark(DryRunLeafEvaluator{
+      cm, [](EvalNodeDryRun const&, std::size_t bytes) { return 2 * bytes; }});
+  logger.eval.level = prev_level;
+  logger.eval.stream = prev_stream;
+  CHECK(plain == leaf_bytes);
+  CHECK(served == 3 * leaf_bytes);
+}
+
 TEST_CASE("dryrun flat result slice_mode shrinks the sliced mode",
           "[dryrun-result]") {
   auto r = backend_test_regime();
@@ -1529,6 +1987,32 @@ TEST_CASE("dryrun flat result slice_mode shrinks the sliced mode",
   CHECK(sliced->size_in_bytes() == full / 4);
 }
 
+// A value shared by several occurrences keeps the labels of the one that
+// produced it; permute/adjoint must carry its slices to the positions the
+// engine's annotations name, not look them up by the stored labels.
+TEST_CASE("dryrun permute and adjoint move slices by annotation",
+          "[dryrun-result]") {
+  using sequant::eval::dryrun::detail::lobounds_of;
+  using sequant::eval::dryrun::detail::overrides_of;
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  // stored as (a_3,i_3), read here as (a_2,i_2), sliced on a_2 to [4,8)
+  ResultDryRun const t{{Index{L"a_3"}, Index{L"i_3"}}, cm};
+  auto const sliced = static_cast<Result const&>(t).slice_mode(0, 4, 8);
+  container::svector<Index> const pre{Index{L"a_2"}, Index{L"i_2"}};
+  container::svector<Index> const post{Index{L"i_2"}, Index{L"a_2"}};
+  std::array<std::any, 2> const ann{pre, post};
+  for (auto const& out :
+       {sliced->permute(ann),
+        sliced->apply_transform(CanonTransform{.conj = true}, ann)}) {
+    REQUIRE(out);
+    CHECK(overrides_of(*out) == ExtentOverrides{{1, 4}});
+    CHECK(lobounds_of(*out) == ExtentOverrides{{1, 4}});
+    // the conjugated read is a view (no bytes of its own) of the same slice
+    CHECK(out->as<ResultDryRun>().owned_bytes() == sliced->size_in_bytes());
+  }
+}
+
 TEST_CASE("dryrun axis_batches tiles the axis space extent",
           "[dryrun-result]") {
   auto r = backend_test_regime();
@@ -1540,8 +2024,7 @@ TEST_CASE("dryrun axis_batches tiles the axis space extent",
   CHECK(batches.back().second == 20);
 }
 
-TEST_CASE("dryrun make_zeros builds a full-extent flat scatter destination",
-          "[dryrun-result][pre-sized]") {
+TEST_CASE("make-zeros-flat", "[dryrun-result][pre-sized]") {
   // The runtime External-mode scatter builds its destination from the node's
   // own (unsliced) index list via BackendArrayOps::make_zeros -- every mode at
   // its space's full extent, a structural fact queryable immediately via
@@ -1561,8 +2044,7 @@ TEST_CASE("dryrun make_zeros builds a full-extent flat scatter destination",
   CHECK(dest->size_in_bytes() == full_bytes);
 }
 
-TEST_CASE("dryrun make_zeros builds a full-extent nested scatter destination",
-          "[dryrun-result][pre-sized]") {
+TEST_CASE("make-zeros-nested", "[dryrun-result][pre-sized]") {
   // ToT analogue of the flat case above -- CSV/PNO residuals carry
   // ResultDryRunNested tokens, so make_zeros must build a nested full-extent
   // destination when the descriptor carries a proto-indexed (composite) leg.
@@ -1585,10 +2067,7 @@ TEST_CASE("dryrun make_zeros builds a full-extent nested scatter destination",
   CHECK(dest->size_in_bytes() == full_bytes);
 }
 
-TEST_CASE(
-    "dryrun result write_into_slice assembles disjoint blocks into a "
-    "pre-sized destination",
-    "[dryrun-result][write-into-slice]") {
+TEST_CASE("write-into-slice-blocks", "[dryrun-result][write-into-slice]") {
   auto r = backend_test_regime();
   auto cm = std::make_shared<CostModel const>(r);
 
@@ -1640,9 +2119,8 @@ TEST_CASE(
         std::pair<std::size_t, std::size_t>{2, 6});
 }
 
-TEST_CASE(
-    "dryrun result write_into_slice REFUSES a gapped or overlapping block",
-    "[dryrun-result][write-into-slice]") {
+TEST_CASE("write-into-slice-refuses-gaps",
+          "[dryrun-result][write-into-slice]") {
   // Copilot review (PR #613): the contiguity requirement used to be carried by
   // a SEQUANT_ASSERT alone. Asserts are compiled out in non-Debug builds (and
   // CI builds with SEQUANT_ASSERT_BEHAVIOR=THROW rather than relying on the
@@ -1688,8 +2166,146 @@ TEST_CASE(
   }
 }
 
-TEST_CASE("dryrun nested result uses moment-aware inner extent, not extent^k",
-          "[dryrun-nested]") {
+TEST_CASE("write-into-slice-refuses-mismatched-modes",
+          "[dryrun-result][write-into-slice]") {
+  // A block scattered along one mode must agree with the destination on every
+  // other mode they share. Issue #762's shape: the block is sliced to an
+  // enclosing batch of i_1 that the destination is not; the mismatch must
+  // surface at the scatter, not at whichever consumer next contracts the
+  // destination.
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  Index i1{L"i_1"}, a3{L"a_3"};
+  ResultDryRun const tmpl{{i1, a3}, cm};
+  Result const& tmpl_r = tmpl;
+
+  // the block: i_1 in the enclosing batch [0,3), a_3 in the scatter block [0,5)
+  auto const blk = tmpl_r.slice_mode(0, 0, 3)->slice_mode(1, 0, 5);
+  REQUIRE(blk);
+
+  SECTION("destination at the full extent of the enclosing mode") {
+    ResultDryRun dest{{i1, a3}, cm};
+    CHECK_THROWS_AS(static_cast<Result&>(dest).write_into_slice(*blk, 1, 0, 5),
+                    sequant::Exception);
+  }
+  SECTION("destination sliced to another batch of the enclosing mode") {
+    auto dest = tmpl_r.slice_mode(0, 3, 6);
+    CHECK_THROWS_AS(dest->write_into_slice(*blk, 1, 0, 5), sequant::Exception);
+  }
+  SECTION("destination sliced to the same batch") {
+    auto dest = tmpl_r.slice_mode(0, 0, 3);
+    CHECK_NOTHROW(dest->write_into_slice(*blk, 1, 0, 5));
+  }
+}
+
+// The block is the destination value's own per-batch form, so the scatter is
+// positional; a block that carries another occurrence's labels (a shared
+// value passed through by a pow or scalar product) must still assemble.
+TEST_CASE("write-into-slice-is-positional",
+          "[dryrun-result][write-into-slice]") {
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  ResultDryRun const stored{{Index{L"i_3"}, Index{L"a_3"}}, cm};
+  Result const& stored_r = stored;
+  container::svector<Index> const idx{Index{L"i_1"}, Index{L"a_1"}};
+
+  SECTION("blocks tile the scattered mode") {
+    ResultDryRun dest{idx, cm, {{1, 0}}};  // mode 1 unfilled
+    Result& dest_w = dest;
+    for (std::size_t lo = 0; lo != 20; lo += 5)
+      dest_w.write_into_slice(*stored_r.slice_mode(1, lo, lo + 5), 1, lo,
+                              lo + 5);
+    CHECK(dest_w.size_in_bytes() == cm->memsize(idx));
+  }
+  // the width mismatch trips a SEQUANT_ASSERT ahead of the throw
+  if (assert_behavior() != AssertBehavior::Abort) {
+    SECTION("a block of the wrong width is refused") {
+      ResultDryRun dest{idx, cm, {{1, 0}}};
+      CHECK_THROWS_AS(static_cast<Result&>(dest).write_into_slice(
+                          *stored_r.slice_mode(1, 0, 4), 1, 0, 5),
+                      sequant::Exception);
+    }
+  }
+  SECTION("the enclosing batch is compared by position") {
+    // whole on the scattered mode, so only the enclosing i batch can differ
+    auto const dest = [&] {
+      return static_cast<Result const&>(ResultDryRun{idx, cm})
+          .slice_mode(0, 0, 3);
+    };
+    CHECK_THROWS_AS(
+        dest()->write_into_slice(*stored_r.slice_mode(0, 3, 6), 1, 0, 20),
+        sequant::Exception);
+    CHECK_NOTHROW(
+        dest()->write_into_slice(*stored_r.slice_mode(0, 0, 3), 1, 0, 20));
+  }
+}
+
+// size_in_bytes() is memoized; a write or an accumulation that changes the
+// extents must invalidate it.
+TEST_CASE("size-in-bytes-follows-mutation",
+          "[dryrun-result][write-into-slice]") {
+  using sequant::eval::dryrun::detail::overrides_of;
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  ResultDryRun const stored{{Index{L"i_3"}, Index{L"a_3"}}, cm};
+  Result const& stored_r = stored;
+  container::svector<Index> const idx{Index{L"i_1"}, Index{L"a_1"}};
+
+  SECTION("flat, write_into_slice") {
+    ResultDryRun dest{idx, cm, {{1, 0}}};  // mode 1 unfilled
+    Result& dest_w = dest;
+    auto const before = dest_w.size_in_bytes();
+    dest_w.write_into_slice(*stored_r.slice_mode(1, 0, 5), 1, 0, 5);
+    CHECK(dest_w.size_in_bytes() != before);
+    CHECK(dest_w.size_in_bytes() == cm->memsize(idx, overrides_of(dest_w)));
+  }
+  SECTION("flat, add_inplace") {
+    ResultDryRun acc{idx, cm, {{1, 0}}};  // mode 1 unfilled
+    Result& acc_w = acc;
+    auto const before = acc_w.size_in_bytes();
+    acc_w.add_inplace(*stored_r.slice_mode(1, 0, 5));
+    CHECK(acc_w.size_in_bytes() != before);
+    CHECK(acc_w.size_in_bytes() == cm->memsize(idx, overrides_of(acc_w)));
+  }
+  SECTION("flat, clone then write") {
+    ResultDryRun orig{idx, cm, {{1, 0}}};  // mode 1 unfilled
+    Result const& orig_r = orig;
+    auto const before = orig_r.size_in_bytes();
+    auto const copy = orig_r.clone();
+    CHECK(copy->size_in_bytes() == before);
+    copy->write_into_slice(*stored_r.slice_mode(1, 0, 5), 1, 0, 5);
+    CHECK(copy->size_in_bytes() != before);
+    CHECK(copy->size_in_bytes() == cm->memsize(idx, overrides_of(*copy)));
+    CHECK(orig_r.size_in_bytes() == before);
+  }
+
+  Index i1{L"i_1"}, i2{L"i_2"}, a3{L"a_3"};
+  Index a_pno{L"a_1", {i1, i2}};
+  container::svector<Index> outer{i1, a3};
+  container::svector<Index> inner{a_pno};
+  container::svector<Index> canon{i1, a3, a_pno};
+  ResultDryRunNested tmpl{outer, inner, cm, {}, canon};
+  Result const& tmpl_r = tmpl;
+
+  SECTION("nested, write_into_slice") {
+    ResultDryRunNested dest{outer, inner, cm, {{0, 0}}, canon};
+    Result& dest_w = dest;
+    auto const before = dest_w.size_in_bytes();
+    dest_w.write_into_slice(*tmpl_r.slice_mode(0, 0, 5), 0, 0, 5);
+    CHECK(dest_w.size_in_bytes() != before);
+    CHECK(dest_w.size_in_bytes() == cm->memsize(canon, overrides_of(dest_w)));
+  }
+  SECTION("nested, add_inplace") {
+    ResultDryRunNested acc{outer, inner, cm, {{0, 0}}, canon};
+    Result& acc_w = acc;
+    auto const before = acc_w.size_in_bytes();
+    acc_w.add_inplace(*tmpl_r.slice_mode(0, 0, 5));
+    CHECK(acc_w.size_in_bytes() != before);
+    CHECK(acc_w.size_in_bytes() == cm->memsize(canon, overrides_of(acc_w)));
+  }
+}
+
+TEST_CASE("nested-moment-aware-extent", "[dryrun-nested]") {
   auto r = backend_test_regime();
   // Non-trivial second moment: <#PNO^2> != <#PNO>^2 (dispersion inflates it).
   r.csv_pno_moment[1] = 4.0;
@@ -1720,8 +2336,7 @@ TEST_CASE("dryrun nested result uses moment-aware inner extent, not extent^k",
   CHECK(rc.size_in_bytes() == with_composite);
 }
 
-TEST_CASE("dryrun make_dryrun_result dispatches flat vs nested by content",
-          "[dryrun-nested]") {
+TEST_CASE("make-dryrun-result-dispatch", "[dryrun-nested]") {
   auto r = backend_test_regime();
   auto cm = std::make_shared<CostModel const>(r);
   Index i1{L"i_1"}, i2{L"i_2"};
@@ -1762,19 +2377,24 @@ TEST_CASE("dryrun leaf yielder builds a sized token from a tensor leaf",
   CHECK(res->size_in_bytes() == cm->memsize(idx));
 }
 
-TEST_CASE(
-    "dryrun external-mode scatter replay models the sliced footprint (D3.1)",
-    "[dryrun-extmode][eval]") {
-  // The runtime External-mode scatter branch in make_batched_custom_evaluator
-  // (eval.hpp) builds its destination once via BackendArrayOps::make_zeros and
-  // then calls dest->write_into_slice(...) for every block; the dry-run Result
-  // classes model both, so the witness measures external batching. This test
-  // drives that same scatter branch the TA regression
-  // `batched_eval_external_proto_occ_scatter` (test_eval_ta.cpp) exercises, on
-  // the dry-run backend: a small forest carrying the occupied index only as a
-  // protoindex of a composite PNO leg (canonicalization promotes it to a plain
-  // outer canon index, so index_position locates it directly -- no proto-aware
-  // locator needed, exactly as that TA test documents).
+TEST_CASE("external-scatter-replay", "[dryrun-extmode][eval]") {
+  // D3.1 regression: the runtime External-mode scatter branch in
+  // make_batched_custom_evaluator (eval.hpp) calls, on the first block,
+  // part->pre_sized_zeros_over_mode(dest_mode, carrier_full, carrier_mode),
+  // then dest->write_into_slice(...) for every block. Before this task the
+  // dry-run Result classes did not override pre_sized_zeros_over_mode, so
+  // the replay hit the base class's `throw
+  // detail::unimplemented_method("pre_sized_zeros_over_mode")` the moment an
+  // External mode was stamped -- the witness could not measure external
+  // batching at all (doc/developer/cost_model.rst,
+  // "Ordered batch contexts and costing").
+  // This test drives the SAME scatter branch the TA
+  // regression `batched_eval_external_proto_occ_scatter`
+  // (test_eval_ta_batched_external.cpp) exercises, on the dry-run backend: a
+  // small forest carrying the occupied index ONLY as a protoindex of a
+  // composite PNO leg (canonicalization promotes it to a plain outer canon
+  // index, so index_position locates it directly -- no proto-aware locator
+  // needed, exactly as that TA test documents).
   auto ctx = get_default_context_snapshot();
   ctx.set_first_dummy_index_ordinal(1000000);
   auto ctx_resetter = set_scoped_default_context(std::move(ctx));
@@ -1834,7 +2454,7 @@ TEST_CASE(
 
   // Reference: plain unbatched evaluation (node_slice_mask are ignored without
   // a custom evaluator).
-  auto const ref = evaluate(node, yield);
+  auto const ref = evaluate<Trace::On>(node, yield);
   REQUIRE(ref);
   auto const ref_bytes = ref->size_in_bytes();
   REQUIRE(ref_bytes > 0);
@@ -1849,7 +2469,7 @@ TEST_CASE(
   auto cache = sequant::CacheManager<node_t>::empty();
   auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
   cache.set_array_ops(&aops);
-  cache.set_custom_evaluator(make_batched_custom_evaluator(
+  cache.set_custom_evaluator(make_batched_custom_evaluator<Trace::On>(
       yield, [](Index const&) -> std::size_t { return 4; }, accept_occ, spy,
       never_volatile{}));
 
@@ -1857,7 +2477,7 @@ TEST_CASE(
   bool threw = false;
   std::string what;
   try {
-    result = evaluate(node, yield, cache);
+    result = evaluate<Trace::On>(node, yield, cache);
   } catch (std::exception const& e) {
     threw = true;
     what = e.what();
@@ -1898,10 +2518,7 @@ TEST_CASE(
 
 // Minutes-long under ASan/valgrind; see tests/unit/CMakeLists.txt.
 #ifndef SEQUANT_SKIP_LONG_TESTS
-TEST_CASE(
-    "dryrun eval backend replays the post-transform giant term through the "
-    "real batched runtime",
-    "[dryrun-eval]") {
+TEST_CASE("giant-term-replay", "[dryrun-eval]") {
   auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
 
   auto const body = slurp(std::string(SEQUANT_UNIT_TESTS_SOURCE_DIR) +
@@ -1966,7 +2583,8 @@ TEST_CASE(
   policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
   policy.accumulation_factor = 1.0;
   policy.peak_threshold = 40e9;  // DP-side knob only; the runtime evaluator
-                                 // never consults peak_threshold.
+  policy.infeasible_is_error = false;  // may be over budget
+                                       // never consults peak_threshold.
 
   auto axes_map = std::make_shared<std::unordered_map<
       Expr const*, container::vector<NodeBatchAnnotation>>>();
@@ -2001,10 +2619,6 @@ TEST_CASE(
   auto node = binarize<EvalExprDryRun>(optimized, {}, bopts);
   SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
 
-  if (std::getenv("SEQUANT_SCHED_DUMP"))
-    std::cerr << "SCHEDULE_IR_JSON "
-              << sequant::eval::schedule_ir_json(node, "giant") << "\n";
-
   // Locate the giant sub-node (the free-mu~ contraction node whose modeled
   // size dwarfs everything else -- same identification criterion the
   // [dryrun-df] verdict case above used) purely to REPORT what the DP
@@ -2037,7 +2651,7 @@ TEST_CASE(
   auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
   cache.set_array_ops(&aops);
   cache.set_custom_evaluator(
-      sequant::make_evaluator(policy, DryRunLeafEvaluator{cm}));
+      sequant::make_evaluator<Trace::On>(policy, DryRunLeafEvaluator{cm}));
 
   // Enable eval tracing (redirected to a private ostringstream, not stdout)
   // so working_set_hwmark() actually accumulates: the engine's per-op hwmark
@@ -2055,14 +2669,6 @@ TEST_CASE(
 
   std::cerr << "[dryrun-eval] replaying giant term through the batched "
                "runtime evaluator ...\n";
-  // Enable THIS replay's per-DISTINCT-value build tally on its own cache
-  // (CacheManager::tally_build, keyed by the exact cache identity) so the
-  // avoidable-recompute breakdown is accumulated. Using the test's OWN replay
-  // -- not a separate metered replay -- means the numbers match the exact
-  // run events the visualizer consumes (same cache, same slicing), and there is
-  // no second replay flooding the SCHEDULE_RUN_EVENT stream.
-  bool const sched_dump = std::getenv("SEQUANT_SCHED_DUMP") != nullptr;
-  if (sched_dump) cache.set_recompute_tally_enabled(true);
   auto t1 = std::chrono::steady_clock::now();
   ResultPtr result;
   bool threw = false;
@@ -2072,52 +2678,6 @@ TEST_CASE(
   } catch (std::exception const& e) {
     threw = true;
     what = e.what();
-  }
-  if (sched_dump) {
-    // The replay's per-node avoidable recompute, keyed by the node's
-    // topological hash (the SAME join key the IR and run-event nodes carry) so
-    // the visualizer joins each DAG node to these numbers instead of
-    // recomputing avoidable. Rolled up per DISTINCT value over its SLICES (see
-    // BuildTally): for each slice total += builds*cost and build_once += cost,
-    // so avoidable -- the arithmetic the replay repeated beyond building each
-    // distinct slice once -- is sum over slices of (builds-1)*cost. A value
-    // tiled over DISTINCT slices has builds==1 per slice => 0 avoidable (pure
-    // tiling, even non-uniform); a value rebuilt at the SAME slice (an
-    // invariant rebuilt every block of a loop it does not carry) has builds>1
-    // there. Keeps only values with a positive avoidable amount, worst first.
-    struct AvoidableNode {
-      std::string label;
-      double count = 0;
-      double flops = 0;
-    };
-    std::vector<AvoidableNode> av;
-    for (auto const& [node, t] : cache.recompute_tally()) {
-      double total = 0, once = 0, extra_builds = 0;
-      for (auto const& [sig, bc] : t.slices) {
-        total += bc.count * bc.flops;
-        once += bc.flops;
-        extra_builds += static_cast<double>(bc.count - 1);
-      }
-      if (total - once <= 0.0) continue;
-      av.push_back({.label = std::to_string(node->hash_value()),
-                    .count = extra_builds,
-                    .flops = total - once});
-    }
-    std::sort(av.begin(), av.end(),
-              [](AvoidableNode const& a, AvoidableNode const& b) {
-                return a.flops > b.flops;
-              });
-    std::ostringstream cjson;
-    cjson << "SCHEDULE_COST_JSON {\"term_id\":\"giant\",\"nodes\":[";
-    for (std::size_t i = 0; i < av.size(); ++i) {
-      if (i) cjson << ',';
-      cjson << "{\"sig\":\""
-            << sequant::eval::detail::sched_json_escape(av[i].label)
-            << "\",\"count\":" << av[i].count << ",\"flops\":" << av[i].flops
-            << "}";
-    }
-    cjson << "]}";
-    std::cerr << cjson.str() << "\n";
   }
   auto const eval_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                            std::chrono::steady_clock::now() - t1)
@@ -2235,10 +2795,7 @@ TEST_CASE(
 // so no ASSERTION is made about it.
 // Minutes-long under ASan/valgrind; see tests/unit/CMakeLists.txt.
 #ifndef SEQUANT_SKIP_LONG_TESTS
-TEST_CASE(
-    "dryrun perf-first never forms the 4-PAO AO integral and peaks on the "
-    "genuine 4-PNO W node (C60 giant)",
-    "[dryrun-objective]") {
+TEST_CASE("perf-first-no-4pao", "[dryrun-objective]") {
   auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
 
   auto const body = slurp(std::string(SEQUANT_UNIT_TESTS_SOURCE_DIR) +
@@ -2324,6 +2881,7 @@ TEST_CASE(
              ? std::atof(std::getenv("SEQUANT_UT_DRYRUN_PEAK_THR_GB"))
              : 40.0) *
         1e9;
+    policy.infeasible_is_error = false;  // may be over budget
 
     auto axes_map = std::make_shared<std::unordered_map<
         Expr const*, container::vector<NodeBatchAnnotation>>>();
@@ -2508,18 +3066,20 @@ TEST_CASE(
   // dominated by the GENUINE 4-PNO intermediate the perf-first schedule forms
   // -- the CC doubles W node {a_1<i,i> a_2<i,i> a_3<i,i> a_4<i,i>} with FOUR
   // distinct PNO legs over one occ-pair (see SEQUANT_UT_DRYRUN_PERF_TREE
-  // dump). With the FAITHFUL measured moments (kC60_pVDZF12), it is sized
-  // occ^2 * M_4^4 = 120^2 * 53.151^4 * 8 ~= 0.92 TB (dense occ^2 pairs; the
-  // screened ~6300 CC pairs would give ~0.40 TB). This is the CORRECT,
-  // moment-aware size (df_regime's csv_pno_moment[k] are power means), NOT a
-  // naive-product artifact and NOT a mis-sized twin R{a<i,i>,a<i,i>} (which
-  // would be occ^2*M_2^2 ~= 0.3 GB). The Kappa mode is CONTRACTED at this
-  // node, so batching cannot shrink W -- it is the irreducible peak floor of
-  // the flop-optimal factorization, and precisely why perf-first (which forms
-  // it) OOMs C60 while peak-first (which does not) does not. A 0.5..2 TB band
-  // brackets the real-moment value with margin and is non-flaky.
-  CHECK(perf_first.peak_bytes < 2e12);
-  CHECK(perf_first.peak_bytes > 5e11);
+  // dump). With the FAITHFUL measured moments and pair occupancy
+  // (kC60_pVDZF12), it is sized occ^2 * p * M_4^4 = 120^2 * 0.4375 *
+  // 53.151^4 * 8 ~= 0.40 TB (the ~6300 stored CC pairs of 120^2; the dense
+  // pair grid, p = 1, would give ~0.92 TB). This is the CORRECT, moment- and
+  // occupancy-aware size (df_regime's csv_pno_moment[k] are the
+  // occupancy-folded power means), NOT a naive-product artifact and NOT a
+  // mis-sized twin R{a<i,i>,a<i,i>} (which would be occ^2*p*M_2^2 ~= 0.15
+  // GB). The Kappa mode is CONTRACTED at this node, so batching cannot shrink
+  // W -- it is the irreducible peak floor of the flop-optimal factorization,
+  // and precisely why perf-first (which forms it) OOMs C60 while peak-first
+  // (which does not) does not. A 0.2..1 TB band brackets the real value with
+  // margin and is non-flaky.
+  CHECK(perf_first.peak_bytes < 1e12);
+  CHECK(perf_first.peak_bytes > 2e11);
 }
 #endif  // !defined(SEQUANT_SKIP_LONG_TESTS)
 
@@ -2530,9 +3090,7 @@ TEST_CASE(
 // BatchModeType::External only on occ labels; with the flag off the reported
 // peak stays over budget and no External mode is stamped. The size of the drop
 // is not pinned.
-TEST_CASE(
-    "dryrun external-mode seeding lowers the DP-reported peak of the C60 giant",
-    "[dryrun-extmode]") {
+TEST_CASE("external-seeding-lowers-peak", "[dryrun-extmode]") {
   auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
 
   auto const body = slurp(std::string(SEQUANT_UNIT_TESTS_SOURCE_DIR) +
@@ -2680,11 +3238,8 @@ TEST_CASE(
 // tests), the footprint would not move.
 //
 // This does NOT touch runtime, optimize() selection, or emit wiring. It sizes
-// ONE node's free-index set twice, with two extent functions. Hidden tag; run:
-//   ./tests/unit/unit_tests-sequant "[dryrun-occ-sizing]"
-TEST_CASE(
-    "dryrun external-occ slicing shrinks the PPL W footprint (P1 sizing gate)",
-    "[.][dryrun-occ-sizing]") {
+// ONE node's free-index set twice, with two extent functions.
+TEST_CASE("external-occ-sizing", "[dryrun-occ-sizing]") {
   auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
 
   auto const body = slurp(std::string(SEQUANT_UNIT_TESTS_SOURCE_DIR) +
@@ -2723,6 +3278,7 @@ TEST_CASE(
   policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
   policy.accumulation_factor = 1.0;
   policy.peak_threshold = 40.0 * 1e9;
+  policy.infeasible_is_error = false;  // may be over budget
 
   auto axes_map = std::make_shared<std::unordered_map<
       Expr const*, container::vector<NodeBatchAnnotation>>>();
@@ -2861,165 +3417,7 @@ TEST_CASE(
         Catch::Approx(giant_full_bytes * expected_ratio).epsilon(1e-9));
 }
 
-// P1 recognition gate: prove the batched DP's batchable-mode scan
-// (batchable_mode_list) now admits the external occupied protoindices carried
-// on the C60 giant's composite (PNO) legs. Before the proto-aware change,
-// batchable_mode_list scanned only the top-level bra/ket/aux slots, so the
-// residual's external occ pair -- which lives ONLY as protoindices of the
-// composite legs and never as a top-level slot -- was dropped from
-// canon_indices_ and could never enter the batchable set. The forest-batching
-// feature needs it there. This is the recognition twin of the
-// [dryrun-occ-sizing] sizing gate: same C60 term, same optimize+binarize, same
-// giant-node locator and ext_occ extraction; it asserts on the batchable list,
-// not the footprint. Hidden tag; run:
-//   ./tests/unit/unit_tests-sequant "[dryrun-occ-recognize]"
-TEST_CASE(
-    "dryrun external occ is recognized as a batchable mode (P1 recognition "
-    "gate)",
-    "[.][dryrun-occ-recognize]") {
-  auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
-
-  auto const body = slurp(std::string(SEQUANT_UNIT_TESTS_SOURCE_DIR) +
-                          "/data/csv_ccsd_doubles_residual_df.txt");
-  REQUIRE(!body.empty());
-  std::string line = body;
-  if (auto nl = line.find('\n'); nl != std::string::npos)
-    line = line.substr(0, nl);
-  auto expr = deserialize<ExprPtr>(line);
-  REQUIRE(static_cast<bool>(expr));
-  REQUIRE(expr->is<Sum>());
-  auto const& summands = expr->as<Sum>().summands();
-  REQUIRE(!summands.empty());
-  auto flatten_product = [](ExprPtr const& e) -> ExprPtr {
-    if (!e->is<Product>()) return e;
-    auto const& p = e->as<Product>();
-    return ex<Product>(p.scalar(), p.factors(), Product::Flatten::Yes);
-  };
-  // Same term as [dryrun-occ-sizing]: index 38 is the C60 PPL/ladder giant.
-  std::size_t giant_idx = 38;
-  if (giant_idx >= summands.size()) giant_idx = 0;
-  ExprPtr giant = flatten_product(summands[giant_idx]);
-  REQUIRE(giant);
-
-  // FAITHFUL real C60 config -- SAME regime/policy as [dryrun-occ-sizing].
-  auto regime = df_regime(kC60_pVDZF12);
-
-  sequant::BatchPolicy policy;
-  policy.is_batchable_contracted_index = is_df_batchable;
-  policy.batch_target_size = [](Index const& ix) -> std::size_t {
-    return ix.basis().base_key() == L"μ̃" ? std::size_t{256} : std::size_t{72};
-  };
-  policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
-  policy.accumulation_factor = 1.0;
-  policy.peak_threshold = 40.0 * 1e9;
-
-  auto axes_map = std::make_shared<std::unordered_map<
-      Expr const*, container::vector<NodeBatchAnnotation>>>();
-  OptimizeOptions opts;
-  opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
-  opts.idx_to_extent = regime.idx_to_extent();
-  opts.inner_pow = regime.inner_pow_fn();
-  opts.batch_policy = policy;
-  opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
-  opts.roofline.fast_mem_elems = 1000000.0;
-  opts.term_batch_axes = axes_map;
-
-  auto optimized = optimize(giant, opts);
-  REQUIRE(static_cast<bool>(optimized));
-  auto it = axes_map->find(optimized.get());
-  container::vector<NodeBatchAnnotation> node_axes;
-  if (it != axes_map->end()) node_axes = it->second;
-  BinarizationOptions bopts;
-  bopts.node_batch_axes = node_axes;
-  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
-  auto node = binarize<EvalExprDryRun>(optimized, {}, bopts);
-  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
-
-  // Locate the giant PPL W node (identical locator to [dryrun-occ-sizing]) and
-  // grab its intermediate tensor: the perf-first (gC)^2 ladder W whose four PNO
-  // composite legs share one occ pair, carries NO free mu~ and NO free K, and
-  // has >= 2 PNO legs. That tensor's composite legs carry the external occ pair
-  // as protoindices -- the external mode the forest batching targets.
-  auto memsize_full = sequant::opt::detail::memsize_counter(
-      regime.idx_to_extent(), regime.inner_pow_fn());
-  auto free_has_bare = [](std::vector<Index> const& ixs, std::wstring_view bk) {
-    for (auto const& ix : ixs)
-      if (ix.basis().base_key() == bk) return true;
-    return false;
-  };
-  auto count_pno = [](std::vector<Index> const& ixs) {
-    std::size_t n = 0;
-    for (auto const& ix : ixs)
-      if (ix.proto_indices().size() >= 2) ++n;
-    return n;
-  };
-  double giant_full_bytes = 0.0;
-  ExprPtr giant_tensor;
-  node.visit_internal([&](auto const& n) {
-    if (!n->is_tensor()) return;
-    auto free_ixs = node_free_indices(*n);
-    if (free_has_bare(free_ixs, L"μ̃") || free_has_bare(free_ixs, L"Κ")) return;
-    if (count_pno(free_ixs) < 2) return;
-    double const bytes =
-        memsize_full(free_ixs, std::vector<Index>{}, std::vector<Index>{}) *
-        8.0;
-    if (bytes > giant_full_bytes) {
-      giant_full_bytes = bytes;
-      giant_tensor = n->as_tensor().clone();
-    }
-  });
-  REQUIRE(giant_full_bytes > 0.0);
-  REQUIRE(static_cast<bool>(giant_tensor));
-
-  // The external occ protos the recognition must surface (same extraction as
-  // [dryrun-occ-sizing]): distinct occupied ("i") protos of the giant's
-  // composite legs.
-  std::vector<Index> ext_occ;
-  for (auto const& ix : giant_tensor->as<Tensor>().const_braketaux_indices())
-    for (auto const& p : ix.proto_indices())
-      if (p.basis().base_key() == L"i") {
-        bool seen = false;
-        for (auto const& e : ext_occ)
-          if (e.full_label() == p.full_label()) seen = true;
-        if (!seen) ext_occ.push_back(p);
-      }
-  REQUIRE(!ext_occ.empty());
-
-  // Build a one-tensor network from the giant W node and scan it exactly as the
-  // batched DP does (cost_model's build_context calls this same function with
-  // the same is_batchable predicate). is_df_batchable admits ONLY mu~/K; before
-  // the proto-aware change the returned list carries NO occupied index, so this
-  // gate FAILS. After it, the external occ pair must appear.
-  auto tn = TensorNetwork{container::vector<ExprPtr>{giant_tensor}};
-  auto batchable =
-      sequant::opt::detail::batchable_mode_list(tn, is_df_batchable);
-
-  std::vector<Index> batchable_v(batchable.begin(), batchable.end());
-  std::wcerr << L"\n=== [dryrun-occ-recognize] P1 RECOGNITION GATE (C60 giant, "
-             << L"term " << giant_idx << L") ===\n"
-             << L"external occ protos on giant (" << ext_occ.size() << L") = {"
-             << describe_indices(ext_occ) << L"}\n"
-             << L"batchable_mode_list (" << batchable_v.size() << L") = {"
-             << describe_indices(batchable_v) << L"}\n";
-
-  auto is_active_occ = [](Index const& ix) {
-    return ix.basis().base_key() == L"i";
-  };
-  // The giant's external occ must now be a batchable mode, even though it has
-  // no top-level slot on the node.
-  CHECK(std::any_of(batchable.begin(), batchable.end(), is_active_occ));
-
-  // ...and the surfaced occ mode is exactly one of the giant's external occ
-  // protos, not some unrelated occupied index.
-  bool matches_ext = false;
-  for (auto const& b : batchable)
-    if (is_active_occ(b))
-      for (auto const& e : ext_occ)
-        if (b.full_label() == e.full_label()) matches_ext = true;
-  CHECK(matches_ext);
-}
-
+#ifndef SEQUANT_SKIP_LONG_TESTS
 // P4 GO/NO-GO AUDIT (Concern #3): across ALL C60 residual terms under the
 // perf-first (DenseTimeSpaceBatched) objective, does external-occ FOREST
 // batching (P3, the result-external occ carried as composite protos)
@@ -3038,10 +3436,7 @@ TEST_CASE(
 // P1 [dryrun-occ-sizing] slice -- O(1), no DP), giving the footprint AFTER
 // external-occ forest batching. The verdict classifies each term as
 // BOUNDED-by-P3 (occ slice fits) / NEEDS-mu-forest / NEEDS-k-forest / GAP.
-// Hidden; run:
-//   ./tests/unit/unit_tests-sequant "[dryrun-c60-batchability-audit]"
-TEST_CASE("dryrun C60 per-term perf-first batchability audit (P4 go/no-go)",
-          "[.][dryrun-c60-batchability-audit]") {
+TEST_CASE("c60-perf-first-audit", "[dryrun-c60-batchability-audit]") {
   auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
 
   auto const body = slurp(std::string(SEQUANT_UNIT_TESTS_SOURCE_DIR) +
@@ -3100,6 +3495,7 @@ TEST_CASE("dryrun C60 per-term perf-first batchability audit (P4 go/no-go)",
   policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
   policy.accumulation_factor = 1.0;
   policy.peak_threshold = kThrGB * 1e9;
+  policy.infeasible_is_error = false;  // may be over budget
 
   struct TermVerdict {
     std::size_t t = 0;
@@ -3157,9 +3553,8 @@ TEST_CASE("dryrun C60 per-term perf-first batchability audit (P4 go/no-go)",
       for (auto const& f : giant->as<Product>().factors())
         if (f->is<Tensor>()) gts.push_back(f);
       TensorNetwork gtn{gts};
-      container::svector<Index> const empty_tidxs{};  // matches single_term_opt
-      auto conn =
-          sequant::opt::detail::outer_product_connectivity(gtn, empty_tidxs);
+      auto conn = sequant::opt::detail::outer_product_connectivity(
+          gtn, gtn.ext_indices());
       std::size_t const nt = gts.size();
       std::size_t total_ge2 = 0, connected_ge2 = 0;
       for (std::size_t n = 1; n < conn.size(); ++n) {
@@ -3370,6 +3765,7 @@ TEST_CASE("dryrun C60 per-term perf-first batchability audit (P4 go/no-go)",
 
   REQUIRE(verdicts.size() > 0);
 }
+#endif  // !defined(SEQUANT_SKIP_LONG_TESTS)
 
 // The opt-in scratch-fold peak sink captures the batched-inner peak the
 // OUTER cache.working_set_hwmark() misses. Reuse the [dryrun-objective]
@@ -3419,6 +3815,7 @@ TEST_CASE("dryrun scratch-fold captures batched peak", "[dryrun][peak]") {
   policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
   policy.accumulation_factor = 1.0;
   policy.peak_threshold = 40e9;
+  policy.infeasible_is_error = false;  // may be over budget
 
   auto axes_map = std::make_shared<std::unordered_map<
       Expr const*, container::vector<NodeBatchAnnotation>>>();
@@ -3453,7 +3850,7 @@ TEST_CASE("dryrun scratch-fold captures batched peak", "[dryrun][peak]") {
   auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
   cache.set_array_ops(&aops);
   std::atomic<double> peak{0.0};
-  cache.set_custom_evaluator(sequant::make_evaluator(
+  cache.set_custom_evaluator(sequant::make_evaluator<Trace::On>(
       policy, DryRunLeafEvaluator{cm}, sequant::make_no_scope_guard{}, &peak));
 
   std::ostringstream trace_os;
@@ -3539,8 +3936,8 @@ TEST_CASE("dryrun scratch-fold captures batched peak", "[dryrun][peak]") {
 
 // Regression guard: a metered replay's peak_bytes must be the
 // TRUE co-resident sum across the cache scope chain, not
-// max(scratch_hwmark, outer_hwmark). eval.hpp's 7 note_working_set() call
-// sites now add cache.parent()->chain_residency() (CacheManager) to
+// max(scratch_hwmark, outer_hwmark). eval.hpp's note_working_set() call
+// sites add CacheManager::outer_residency() (through log::working_set) to
 // the per-op hwmark, so a scratch cache chained (CacheManager::set_parent)
 // to an outer cache holding a PERSISTENT, ALIVE cross-term entry folds that
 // outer residency into its own working_set_hwmark(). Before this fix, a
@@ -3643,11 +4040,13 @@ TEST_CASE("dryrun peak is co-resident sum", "[dryrun][peak]") {
   auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
   scratch_isolated.set_array_ops(&aops);
   scratch_isolated.set_custom_evaluator(
-      make_batched_custom_evaluator(yield, target_batch_size, accept_occ,
-                                    make_no_scope_guard{}, never_volatile{}));
+      make_batched_custom_evaluator<Trace::On>(
+          yield, target_batch_size, accept_occ, make_no_scope_guard{},
+          never_volatile{}));
   ResultPtr result_isolated;
   try {
-    result_isolated = sequant::evaluate(node, yield, scratch_isolated);
+    result_isolated =
+        sequant::evaluate<Trace::On>(node, yield, scratch_isolated);
   } catch (std::exception const&) {
   }
   size_t const hwmark_isolated = scratch_isolated.working_set_hwmark();
@@ -3659,12 +4058,12 @@ TEST_CASE("dryrun peak is co-resident sum", "[dryrun][peak]") {
   auto scratch_chained = sequant::CacheManager<node_t>::empty();
   scratch_chained.set_parent(&outer);
   scratch_chained.set_array_ops(&aops);
-  scratch_chained.set_custom_evaluator(
-      make_batched_custom_evaluator(yield, target_batch_size, accept_occ,
-                                    make_no_scope_guard{}, never_volatile{}));
+  scratch_chained.set_custom_evaluator(make_batched_custom_evaluator<Trace::On>(
+      yield, target_batch_size, accept_occ, make_no_scope_guard{},
+      never_volatile{}));
   ResultPtr result_chained;
   try {
-    result_chained = sequant::evaluate(node, yield, scratch_chained);
+    result_chained = sequant::evaluate<Trace::On>(node, yield, scratch_chained);
   } catch (std::exception const&) {
   }
   size_t const hwmark_chained = scratch_chained.working_set_hwmark();
@@ -3748,6 +4147,7 @@ TEST_CASE("dryrun gated cache footprint-gates the giant", "[dryrun][cache]") {
   policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
   policy.accumulation_factor = 1.0;
   policy.peak_threshold = 40e9;
+  policy.infeasible_is_error = false;  // may be over budget
 
   // Optimize (perf-first) + binarize the giant, carrying the per-node batch
   // modes so the binarized tree matches the real schedule.
@@ -3864,9 +4264,9 @@ TEST_CASE("dryrun gated cache footprint-gates the giant", "[dryrun][cache]") {
   auto const aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
   task_cache.set_array_ops(&aops);
   task_cache.set_custom_evaluator(
-      sequant::make_evaluator(policy, DryRunLeafEvaluator{cm}));
-  REQUIRE_NOTHROW(
-      (void)sequant::evaluate(node, DryRunLeafEvaluator{cm}, task_cache));
+      sequant::make_evaluator<Trace::On>(policy, DryRunLeafEvaluator{cm}));
+  REQUIRE_NOTHROW((void)sequant::evaluate<Trace::On>(
+      node, DryRunLeafEvaluator{cm}, task_cache));
   CHECK_FALSE(task_cache.exists(giant_node));  // still not registered => never
                                                // resident
   CHECK_FALSE(task_cache.alive(giant_node));
@@ -3882,117 +4282,6 @@ TEST_CASE("dryrun gated cache footprint-gates the giant", "[dryrun][cache]") {
       << (task_cache.exists(small_node) ? L"YES" : L"no") << L"\n";
 }
 
-// PNO-CCSD water-20 aux-batching FRAGMENTATION surrogate. Faithfully mirrors
-// the MPQC water-20 pVDZ-F12 PNO-CCSD run (job 658937): the SAME csv doubles
-// residual equation, df_regime(kWater20_pVDZF12) (extents/moments verified
-// against the job log), and the EXACT batch config make_csv_batch_policy emits
-// for aux-only batching (objective dense_time_space, K contracted-batchable,
-// target 256, peak_threshold 1e11, persistent_only false, no PAO/occ axis).
-// MPQC drives batching through this same DP, so the aprime decisions reproduce
-// by construction. Purpose: reproduce the batched-member explosion (the
-// ~405-vs-83 group fragmentation the new-vs-old logs showed) and, under
-// SEQUANT_DP_RECOMPUTE_DEBUG=1, expose why -- the K-carrying gC-class
-// composites are charged rf==1 (the escaped-mode recompute model charges ZERO
-// recompute to a node that CARRIES the only batch mode), so the DP prices
-// slicing them as free and over-batches; the runtime then rebuilds them per
-// batch group (the measured 2.5x product-work regression). See
-// cost_model.hpp:1811-1817 ("if the expensive gC-class nodes show rf==1, the DP
-// is not pricing the runtime recompute").
-TEST_CASE("dryrun water-20 aux-batch fragmentation: gC composites priced rf==1",
-          "[.][dryrun-water-frag]") {
-  auto ctx_resetter = sequant::tests::scoped_csv_ccsd_context();
-
-  auto const body = slurp(std::string(SEQUANT_UNIT_TESTS_SOURCE_DIR) +
-                          "/data/csv_ccsd_doubles_residual_df.txt");
-  REQUIRE(!body.empty());
-  std::string line = body;
-  if (auto nl = line.find('\n'); nl != std::string::npos)
-    line = line.substr(0, nl);
-  auto expr = deserialize<ExprPtr>(line);
-  REQUIRE(static_cast<bool>(expr));
-  REQUIRE(expr->is<Sum>());
-  auto const& summands = expr->as<Sum>().summands();
-  REQUIRE(!summands.empty());
-  auto flatten_product = [](ExprPtr const& e) -> ExprPtr {
-    if (!e->is<Product>()) return e;
-    auto const& p = e->as<Product>();
-    return ex<Product>(p.scalar(), p.factors(), Product::Flatten::Yes);
-  };
-  std::size_t nterms = summands.size();
-  if (char const* nt = std::getenv("SEQUANT_UT_DRYRUN_NTERMS"))
-    nterms = std::min<std::size_t>(nterms, std::atoll(nt));
-  auto regime = df_regime(kWater20_pVDZF12);
-
-  // EXACT MPQC aux-only config (make_csv_batch_policy with aux_target=256,
-  // pao_target=0, occ_target=0): K is the ONLY batchable mode, contracted role.
-  sequant::BatchPolicy policy;
-  policy.is_batchable_contracted_index = [](Index const& ix) {
-    return ix.basis().base_key() == L"Κ";
-  };
-  policy.is_batchable_external_index = [](Index const&) { return false; };
-  policy.batch_spectator_indices = false;
-  policy.batch_target_size = [](Index const&) -> std::size_t { return 256; };
-  policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
-  policy.accumulation_factor = 1.0;
-  policy.persistent_only = false;
-  policy.peak_threshold = 1e11;
-
-  auto axes_map = std::make_shared<std::unordered_map<
-      Expr const*, container::vector<NodeBatchAnnotation>>>();
-  OptimizeOptions opts;
-  // MPQC "dense_time_space" + aux batch keywords => the perf-first BATCHED
-  // objective (the batchability model that emits the contracted-K aprime; plain
-  // DenseTimeSpace carries no per-index batch model, options.hpp:62).
-  opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
-  opts.idx_to_extent = regime.idx_to_extent();
-  opts.inner_pow = regime.inner_pow_fn();
-  opts.batch_policy = policy;
-  opts.volatile_weight = 20.0;
-  opts.roofline.machine_balance = 200.0;
-  opts.roofline.fast_mem_elems = 1000000.0;
-  opts.term_batch_axes = axes_map;
-
-  std::size_t n_kcon = 0;      // K-contracted batched-member annotations
-  std::size_t n_terms_ok = 0;  // terms that optimized
-  for (std::size_t s = 0; s < nterms; ++s) {
-    ExprPtr const term = flatten_product(summands[s]);
-    if (!term) continue;
-    ExprPtr optimized;
-    try {
-      optimized = optimize(term, opts);
-    } catch (std::exception const&) {
-      continue;
-    }
-    if (!optimized) continue;
-    ++n_terms_ok;
-    auto it = axes_map->find(optimized.get());
-    if (it == axes_map->end()) continue;
-    for (auto const& na : it->second)
-      for (auto const& e : na.axes)
-        if (e.second == sequant::BatchModeType::Contracted &&
-            e.first.basis().base_key() == L"Κ")
-          ++n_kcon;
-  }
-  std::wcerr
-      << L"\n=== [dryrun-water-frag] water-20 aux-only, " << n_terms_ok
-      << L" terms optimized ===\n  K-contracted batched-member "
-         L"annotations: "
-      << n_kcon
-      << L"\n  (SEQUANT_DP_RECOMPUTE_DEBUG=1 dumps per-node rf; CONFIRMED "
-         L"all 91 K-carrying gC composites -- largest 34 GB -- priced "
-         L"rf==1 while the 46 K-escaping nodes are charged rf==7: the DP "
-         L"prices slicing the gC giants as free, cost_model.hpp:1811)\n";
-  CHECK(n_terms_ok > 0);
-  // Reproduces the MPQC-log fragmentation (~35 distinct batched-member shapes):
-  // aux batching promotes MANY nodes to K-batched members. The mechanism is the
-  // rf==1 pricing of every K-carrying gC composite (confirmed via
-  // SEQUANT_DP_RECOMPUTE_DEBUG): the escaped-mode recompute model charges zero
-  // to a node that CARRIES the only batch mode, so the flops-neutral slice
-  // looks free -- but the runtime rebuilds each such composite per consumer
-  // batch group (the measured 2.5x product-work regression, not modeled here).
-  CHECK(n_kcon > 20);
-}
-
 // Does canonicalization preserve DISTINCT composite (PNO) proto pairs? A
 // contraction spanning composites on different occ pairs (a<i_1,i_2>,
 // b<i_2,i_3>) physically spans THREE occ; if canon_indices collapsed the pairs
@@ -4004,17 +4293,17 @@ TEST_CASE("canon_indices preserves distinct composite proto pairs",
   auto ctx = get_default_context_snapshot();
   ctx.set_first_dummy_index_ordinal(1000000);
   REQUIRE(ctx.index_basis_registry() != nullptr);
-  auto isr = std::make_shared<sequant::IndexBasisRegistry>(
+  auto ibr = std::make_shared<sequant::IndexBasisRegistry>(
       *ctx.index_basis_registry());
-  sequant::mbpt::add_pao_basis(isr, sequant::mbpt::Spin::any);
-  sequant::mbpt::add_df_spaces(isr);
-  ctx.set(isr);
+  sequant::mbpt::add_pao_basis(ibr, sequant::mbpt::Spin::any);
+  sequant::mbpt::add_df_spaces(ibr);
+  ctx.set(ibr);
   auto resetter = set_scoped_default_context(std::move(ctx));
 
   Index const i1{L"i_1"}, i2{L"i_2"}, i3{L"i_3"};
   auto const a_space = Index{L"a_1"}.space();
-  Index const a1{a_space, container::vector<Index>{i1, i2}};  // pair (i_1,i_2)
-  Index const a2{a_space, container::vector<Index>{i2, i3}};  // pair (i_2,i_3)
+  Index const a1{a_space, 1, {i1, i2}};  // pair (i_1,i_2)
+  Index const a2{a_space, 2, {i2, i3}};  // pair (i_2,i_3)
   Tensor const t(L"I", bra{a1}, ket{a2}, Symmetry::Nonsymm);
   REQUIRE(a1.has_proto_indices());
   REQUIRE(a2.has_proto_indices());
@@ -4090,10 +4379,7 @@ TEST_CASE("PeakMonitor tracks hierarchy-wide co-resident high-water",
   CHECK(peaks == std::vector<std::size_t>{100, 300});
 }
 
-TEST_CASE(
-    "PeakMonitor wired onto a CacheManager observes the same high-water as "
-    "the cache's own working_set_hwmark()",
-    "[meter]") {
+TEST_CASE("peak-monitor-cache-hwmark", "[meter]") {
   using sequant::eval::dryrun::CostModel;
   using sequant::eval::dryrun::DryRunLeafEvaluator;
   using sequant::eval::dryrun::EvalExprDryRun;
@@ -4155,10 +4441,7 @@ TEST_CASE(
   CHECK(mon.hwmark_bytes == cache.working_set_hwmark());
 }
 
-TEST_CASE(
-    "assemble_report rolls a metered dry-run replay's per-node build tally "
-    "into a MeterReport (peak, persistent/volatile FLOPs+time, build-vs-home)",
-    "[meter]") {
+TEST_CASE("meter-assemble-report", "[meter]") {
   using sequant::eval::compute_dag_boulevard;
   using sequant::eval::PeakMonitor;
   using sequant::eval::dryrun::assemble_report;
@@ -4303,10 +4586,7 @@ TEST_CASE(
 // PeakMonitor parent-chain under a real batched walk); with it forest_descent,
 // the SAME forest runs through today's unbatched per-tree descent. Both modes
 // must report a positive peak/build count and the matching `scheduler` value.
-TEST_CASE(
-    "meter runs the policy-selected executor (ordered and forest) with "
-    "the sizing backend and a metered cache",
-    "[meter]") {
+TEST_CASE("meter-policy-executor", "[meter]") {
   using sequant::BatchModeType;
   using sequant::BatchPolicy;
   using sequant::Index;
@@ -4326,11 +4606,11 @@ TEST_CASE(
 
   // A single-root, fully-contracted product -- a_3 is a genuine operand
   // index of BOTH factors (contracted away at the root), hand-stamped as the
-  // root's one Contracted batch axis (no optimize() involved, matching
-  // test_eval_dryrun.cpp's hand-built batch-annotation recipe): the driver
-  // entry rebuilds its schedule from the forest's OWN node_slice_mask()
-  // stamps, not from BatchPolicy predicates, so this alone is enough for it
-  // to realize a non-root-only loop nest.
+  // root's one Contracted batch axis and as the loop the root opens (no
+  // optimize() involved, matching test_eval_dryrun.cpp's hand-built
+  // batch-annotation recipe): the driver entry rebuilds its schedule from the
+  // forest's OWN stamps, not from BatchPolicy predicates, so these two stamps
+  // are enough for it to realize a non-root-only loop nest.
   auto expr =
       sequant::deserialize<sequant::ExprPtr>(L"g{i_1;a_3} * h{a_3;i_1}");
   REQUIRE(static_cast<bool>(expr));
@@ -4342,6 +4622,10 @@ TEST_CASE(
 
   Index const a3{L"a_3"};
   node->set_node_slice_mask({{a3, BatchModeType::Contracted}});
+  // The root reduces a_3 in batches, so it is also the node that opens that
+  // loop; the DP records both (NodeBatchAnnotation::opened_here), and the
+  // boulevard reads the loop's kind off the open.
+  node->set_batch_loops_opened_here({{a3, BatchModeType::Contracted}});
 
   std::vector<EvalNodeDryRun> const forest{node};
 
@@ -4358,6 +4642,33 @@ TEST_CASE(
   CHECK(ord_report.peak_bytes > 0.0);
   CHECK(ord_report.builds_total > 0);
   CHECK(ord_report.scheduler == sequant::BatchScheduler::ordered);
+  CHECK_FALSE(ord_report.peak_bytes_steady.has_value());
+  CHECK(ord_report.disk_peak_bytes == 0.0);
+
+  // ---- a second, steady evaluation: the first one's report is unchanged,
+  // and with nothing volatile here the steady one builds nothing new. ----
+  {
+    sequant::eval::dryrun::MeterOptions opts;
+    opts.steady_iteration = true;
+    auto const two = meter(forest, policy, regime, cfg, nullptr, opts);
+    CHECK(two.peak_bytes == ord_report.peak_bytes);
+    CHECK(two.builds_total == ord_report.builds_total);
+    REQUIRE(two.peak_bytes_steady.has_value());
+    CHECK(*two.peak_bytes_steady <= two.peak_bytes);
+  }
+
+  // ---- disk accounting: with every value eligible by size, whatever the
+  // schedule can keep on disk leaves the peak. ----
+  {
+    sequant::eval::DiskSpill disk;
+    disk.min_bytes = 0;
+    sequant::eval::dryrun::MeterOptions opts;
+    opts.disk = &disk;
+    auto const spilled = meter(forest, policy, regime, cfg, nullptr, opts);
+    CHECK(spilled.peak_bytes <= ord_report.peak_bytes);
+    CHECK(spilled.disk_peak_bytes ==
+          static_cast<double>(disk.peak_bytes_on_disk));
+  }
 
   // ---- forest descent: the SAME forest/policy, scheduler reset. ----
   policy.scheduler = sequant::BatchScheduler::forest_descent;
@@ -4365,6 +4676,889 @@ TEST_CASE(
   CHECK(fd_report.peak_bytes > 0.0);
   CHECK(fd_report.builds_total > 0);
   CHECK(fd_report.scheduler == sequant::BatchScheduler::forest_descent);
+}
+
+namespace {
+
+/// (g{o_2;i_1} * h{a_3;o_2}) * q{i_1;o_5}: S = g*h is built in a loop over
+/// i opened at S (External) and scattered into its whole value at the root
+/// scope; the root reads S whole after the loop. q is volatile, so the root
+/// is built again on every evaluation and S, which it reads, is kept
+/// (TableCell::persistent): it is still held when the root's operation is
+/// metered. Extents i 6 (batches of 4 and 2), a 20, o 2: S (a x i, 120
+/// elements) is the largest value; g has 12, h 40, q 12, the result 40.
+struct ScatterKeptFixture {
+  sequant::eval::dryrun::SizeRegime regime;
+  std::vector<sequant::eval::dryrun::EvalNodeDryRun> forest;
+  sequant::BatchPolicy policy;
+  sequant::eval::dryrun::CacheConfig cfg;
+  std::size_t s_bytes = 0;  ///< S's modeled bytes
+};
+
+ScatterKeptFixture scatter_kept_fixture() {
+  using namespace sequant;
+  ScatterKeptFixture f;
+  f.regime.space_extent = {{L"i", 6}, {L"a", 20}, {L"o", 2}};
+  auto const expr =
+      deserialize<ExprPtr>(L"(g{o_2;i_1} * h{a_3;o_2}) * q{i_1;o_5}");
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  f.forest.push_back(binarize<eval::dryrun::EvalExprDryRun>(expr));
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  Index const i1{L"i_1"};
+  auto& S = f.forest.front().left();
+  REQUIRE_FALSE(S.leaf());
+  S->set_node_slice_mask({{i1, BatchModeType::External}});
+  S->set_batch_loops_opened_here({{i1, BatchModeType::External}});
+  eval::dryrun::CostModel const cm{f.regime};
+  f.s_bytes = cm.memsize(container::svector<Index>(S->canon_indices().begin(),
+                                                   S->canon_indices().end()));
+  f.policy.scheduler = BatchScheduler::ordered;
+  f.policy.is_batchable_external_index = [](Index const& ix) {
+    return ix.basis().base_key() == L"i";
+  };
+  f.policy.batch_target_size = [](Index const& ix) -> std::size_t {
+    return ix.basis().base_key() == L"i" ? 4 : 1;
+  };
+  f.policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"q"; };
+  f.cfg.is_volatile = [](eval::dryrun::EvalNodeDryRun const& n) {
+    return n.leaf() && n->is_tensor() && n->as_tensor().label() == L"q";
+  };
+  return f;
+}
+
+}  // namespace
+
+// MeterOptions::assemble_on_disk_from_plan: what a backend that seeds its
+// DiskSpill with the plan's sizes does -- a value kept on disk and
+// assembled by scattering is assembled on disk in the first evaluation
+// already, so it is never whole in memory beside its loop.
+TEST_CASE("meter: a value kept on disk is assembled there from the plan",
+          "[meter][disk][hold]") {
+  auto const f = scatter_kept_fixture();
+  auto const run = [&](bool from_plan) {
+    sequant::eval::DiskSpill disk;
+    disk.min_bytes = f.s_bytes;  // S alone is large enough for the disk
+    sequant::eval::dryrun::MeterOptions opts;
+    opts.disk = &disk;
+    opts.assemble_on_disk_from_plan = from_plan;
+    auto const rep = sequant::eval::dryrun::meter(f.forest, f.policy, f.regime,
+                                                  f.cfg, nullptr, opts);
+    return std::pair{rep, disk};
+  };
+  auto const [off, off_disk] = run(false);
+  auto const [on, on_disk] = run(true);
+  // without the plan's sizes, S is assembled in memory and moved to disk
+  // when complete; with them, on disk
+  CHECK(off_disk.n_assembled_on_disk == 0);
+  CHECK(on_disk.n_assembled_on_disk == 1);
+  // S whole no longer sits in memory beside the loop: the peak is that of
+  // the root, which reads S whole from disk
+  CHECK(on.peak_bytes < off.peak_bytes);
+  // the same value is on disk either way
+  CHECK(on.disk_peak_bytes == off.disk_peak_bytes);
+  CHECK(on.disk_peak_bytes == static_cast<double>(f.s_bytes));
+}
+
+// An Assemble step is timed with the per-batch build it runs: the batched
+// value has one time, like every value built at the root scope.
+TEST_CASE("run record times the builds and the assembly of a batched value",
+          "[ordered-executor][schedule-document][hold]") {
+  namespace sched = sequant::eval::schedule;
+  auto const f = scatter_kept_fixture();
+  auto const cm =
+      std::make_shared<sequant::eval::dryrun::CostModel const>(f.regime);
+  auto const rich = sequant::eval::compute_dag_boulevard(
+      f.forest, *cm, f.policy.batch_target_size);
+  auto const legality =
+      sequant::eval::analyze_legality(rich, f.forest, f.policy);
+  auto const ordered =
+      sequant::eval::build_ordered_schedule(rich, legality, f.policy, {L"i"});
+  auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+  auto cache =
+      sequant::CacheManager<sequant::eval::dryrun::EvalNodeDryRun>::empty();
+  cache.set_array_ops(&aops);
+  sequant::eval::dryrun::DryRunLeafEvaluator const yield{cm};
+  using annot_t = std::remove_cvref_t<decltype(f.forest.front()->annot())>;
+  sched::RunRecord run;
+  (void)sequant::eval::evaluate_ordered_schedule(
+      f.forest, ordered, rich, annot_t{}, yield, cache,
+      f.policy.batch_target_size, {}, f.cfg.is_volatile, &run, {});
+  REQUIRE_FALSE(run.builds.empty());
+  // S is built once per batch of i (4, then 2) by the Assemble step that
+  // scatters it, the root once at the root scope
+  auto const s_hash = f.forest.front().left()->hash_value();
+  auto const s_cell = std::ranges::find_if(
+      rich.cells, [&](auto const& c) { return c.hash == s_hash; });
+  REQUIRE(s_cell != rich.cells.end());
+  CHECK(run.builds.size() == 2);
+  CHECK(run.builds.at(std::to_string(s_cell->value_id)) == 2);
+  CHECK(run.seconds.size() == run.builds.size());
+  for (auto const& [id, n] : run.builds) {
+    REQUIRE(run.seconds.count(id) == 1);
+    CHECK(run.seconds.at(id) >= 0.0);
+  }
+}
+
+// The hold candidates of a metered forest: g*h is held outside the loop over
+// F that slices its consumer (the amplitude-dependent root), kept across
+// evaluations, and would otherwise be built once per evaluation. Every build
+// of either evaluation is attributed once: the rows and the unattributed
+// remainder add up to the meter's totals.
+TEST_CASE("meter: hold candidates add up to the meter's totals",
+          "[meter][hold]") {
+  using namespace sequant;
+  auto ctx_copy = get_default_context_snapshot();
+  {
+    IndexBasisRegistry reg = *ctx_copy.index_basis_registry();
+    reg.add(L"F", IndexSpace::Type{0b10000}, {.dimension = 100});
+    reg.extent(L"a", 3ul);
+    reg.field(L"F", Field::Real).field(L"a", Field::Real);
+    ctx_copy.set(std::move(reg));
+  }
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx_copy));
+  auto is_F = [](Index const& ix) { return ix.basis().base_key() == L"F"; };
+  auto const expr = deserialize(L"g{F1;a1} h{a1;a2} t{a2;a3,a4}",
+                                {.def_perm_symm = Symmetry::Nonsymm});
+  auto axes_map = std::make_shared<std::unordered_map<
+      Expr const*, container::vector<NodeBatchAnnotation>>>();
+  OptimizeOptions opts;
+  opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+  opts.idx_to_extent = [](Index const& ix) -> std::size_t {
+    return ix.nonnull() ? ix.basis().extent() : std::size_t{1};
+  };
+  opts.batch_policy.is_batchable_external_index = is_F;
+  opts.batch_policy.batch_spectator_indices = true;
+  opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
+    return 1;
+  };
+  opts.batch_policy.peak_threshold = 9000.0;
+  opts.batch_policy.infeasible_is_error = false;
+  opts.batch_policy.is_volatile_leaf = [](Tensor const& t) {
+    return t.label() == L"t";
+  };
+  opts.batch_policy.hold.enabled = true;
+  opts.batch_policy.hold.slow_min_bytes = 0.0;
+  opts.volatile_weight = 20.0;
+  opts.term_batch_axes = axes_map;
+  auto const optimized = optimize(expr, opts);
+  auto const it = axes_map->find(optimized.get());
+  REQUIRE(it != axes_map->end());
+  BinarizationOptions bopts;
+  bopts.node_batch_axes = it->second;
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  std::vector<eval::dryrun::EvalNodeDryRun> const forest{
+      binarize<eval::dryrun::EvalExprDryRun>(optimized, {}, bopts)};
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  eval::dryrun::SizeRegime regime;
+  regime.space_extent = {{L"F", 100}, {L"a", 3}};
+  eval::dryrun::CacheConfig cfg;
+  cfg.is_volatile = [](eval::dryrun::EvalNodeDryRun const& n) {
+    return n.leaf() && n->is_tensor() && n->as_tensor().label() == L"t";
+  };
+  BatchPolicy policy = opts.batch_policy;
+  policy.scheduler = BatchScheduler::ordered;
+  eval::dryrun::MeterOptions mo;
+  mo.steady_iteration = true;
+  mo.hold_candidates = true;
+  auto const rep =
+      eval::dryrun::meter(forest, policy, regime, cfg, nullptr, mo);
+  REQUIRE(rep.hold_candidates.has_value());
+  auto const& hc = *rep.hold_candidates;
+  auto const held = std::ranges::find_if(
+      hc.rows, [](eval::HoldCandidate const& r) { return r.held; });
+  REQUIRE(held != hc.rows.end());
+  CHECK(held->kept);
+  CHECK(held->terms == 1u);
+  CHECK(held->rebuilds == 1u);
+  CHECK(held->made_of == "g h");
+  CHECK(held->first.builds > 0u);
+  CHECK(held->steady.builds == 0u);
+  CHECK(held->rebuild_exec() > 0.0);
+  double first = hc.unowned_first.flops, steady = hc.unowned_steady.flops;
+  for (auto const& r : hc.rows) {
+    first += r.first.flops;
+    steady += r.steady.flops;
+  }
+  CHECK(first == Catch::Approx(rep.flops_persistent + rep.flops_volatile));
+  CHECK(steady == Catch::Approx(rep.flops_steady));
+  // the held value is not built again
+  CHECK(rep.flops_steady < rep.flops_persistent + rep.flops_volatile);
+}
+
+// HoldPolicy::amplitude_dependent: W = sum_K g y, y = h t, read by the root
+// R = sum_F W v. Not held, W and y are built in every pair of batches of F and
+// K; held, W is built once per evaluation in a loop over K of its own and is
+// in memory, whole, while the loop over F reads slices of it -- in the first
+// evaluation and in every later one, since it depends on the amplitudes and
+// is not kept.
+TEST_CASE("meter: a held amplitude-dependent value is built per evaluation",
+          "[meter][hold]") {
+  using namespace sequant;
+  auto ctx_copy = get_default_context_snapshot();
+  {
+    IndexBasisRegistry reg = *ctx_copy.index_basis_registry();
+    reg.add(L"F", IndexSpace::Type{0b10000}, {.dimension = 10});
+    reg.add(L"K", IndexSpace::Type{0b100000}, {.dimension = 1000});
+    reg.add(L"G", IndexSpace::Type{0b1000000}, {.dimension = 4});
+    reg.extent(L"a", 3ul);
+    reg.extent(L"i", 180ul);
+    for (auto const* s : {L"F", L"K", L"G", L"a", L"i"})
+      reg.field(s, Field::Real);
+    ctx_copy.set(std::move(reg));
+  }
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx_copy));
+  auto const batched = [](Index const& ix) {
+    auto const k = ix.basis().base_key();
+    return k == L"F" || k == L"K";
+  };
+  auto const expr =
+      deserialize(L"g{F1;K1,a8,G1} h{K1;a1,a2} t{a1,a2;a4} v{a4,a8,G1;F1,i1}",
+                  {.def_perm_symm = Symmetry::Nonsymm});
+
+  struct Run {
+    eval::dryrun::MeterReport report;
+    std::size_t root_scope = 0;
+    double w_bytes = 0;
+  };
+  auto const run = [&](bool hold) {
+    auto axes_map = std::make_shared<std::unordered_map<
+        Expr const*, container::vector<NodeBatchAnnotation>>>();
+    OptimizeOptions opts;
+    opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+    opts.idx_to_extent = [](Index const& ix) -> std::size_t {
+      return ix.nonnull() ? ix.basis().extent() : std::size_t{1};
+    };
+    opts.batch_policy.is_batchable_contracted_index = batched;
+    opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
+      return 1;
+    };
+    opts.batch_policy.peak_threshold = 64000.0;
+    opts.batch_policy.is_volatile_leaf = [](Tensor const& t) {
+      return t.label() == L"t";
+    };
+    opts.batch_policy.hold.amplitude_dependent = hold;
+    opts.volatile_weight = 1.25;
+    opts.term_batch_axes = axes_map;
+    auto const optimized = optimize(expr, opts);
+    auto const it = axes_map->find(optimized.get());
+    REQUIRE(it != axes_map->end());
+    BinarizationOptions bopts;
+    bopts.node_batch_axes = it->second;
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    std::vector<eval::dryrun::EvalNodeDryRun> const forest{
+        binarize<eval::dryrun::EvalExprDryRun>(optimized, {}, bopts)};
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    eval::dryrun::SizeRegime regime;
+    regime.space_extent = {
+        {L"F", 10}, {L"K", 1000}, {L"G", 4}, {L"a", 3}, {L"i", 180}};
+    eval::dryrun::CostModel const cm{regime};
+    Run out;
+    // W is the amplitude-dependent child of the root
+    forest.front().visit_internal([&](auto const& n) {
+      if (n->root_scope()) ++out.root_scope;
+    });
+    auto const& root = forest.front();
+    auto const& w = root.left().leaf() ? root.right() : root.left();
+    REQUIRE_FALSE(w.leaf());
+    out.w_bytes = static_cast<double>(cm.memsize(container::svector<Index>(
+        w->canon_indices().begin(), w->canon_indices().end())));
+    eval::dryrun::CacheConfig cfg;
+    cfg.is_volatile = [](eval::dryrun::EvalNodeDryRun const& n) {
+      return n.leaf() && n->is_tensor() && n->as_tensor().label() == L"t";
+    };
+    BatchPolicy policy = opts.batch_policy;
+    policy.scheduler = BatchScheduler::ordered;
+    eval::dryrun::MeterOptions mo;
+    mo.steady_iteration = true;
+    mo.hold_candidates = true;
+    out.report = eval::dryrun::meter(forest, policy, regime, cfg, nullptr, mo);
+    REQUIRE(out.report.hold_candidates.has_value());
+    REQUIRE(out.report.peak_bytes_steady.has_value());
+    return out;
+  };
+  auto const off = run(false);
+  auto const on = run(true);
+  REQUIRE(off.root_scope == 0u);
+  REQUIRE(on.root_scope == 1u);
+  REQUIRE(on.w_bytes == 8.0 * 10 * 36);
+  // every product depends on t: none is a candidate row, and the builds of a
+  // later evaluation are those of the first
+  auto const& off_hc = *off.report.hold_candidates;
+  auto const& on_hc = *on.report.hold_candidates;
+  CHECK(off_hc.rows.empty());
+  CHECK(on_hc.rows.empty());
+  // y and W per batch of F and K, R per batch of F
+  CHECK(off_hc.unowned_steady.builds == 2u * 10 * 1000 + 10);
+  // y and W per batch of K, R per batch of F
+  CHECK(on_hc.unowned_steady.builds == 2u * 1000 + 10);
+  CHECK(on_hc.unowned_first.builds == on_hc.unowned_steady.builds);
+  CHECK(on.report.flops_steady < off.report.flops_steady);
+  // the peaks are at the root's build, in the loop over F: held, W is in
+  // memory whole, and t, read by the builds of y alone, is not any more
+  double const t_bytes = 8.0 * 27;
+  CHECK(on.report.peak_bytes == off.report.peak_bytes + on.w_bytes - t_bytes);
+  CHECK(*on.report.peak_bytes_steady ==
+        *off.report.peak_bytes_steady + on.w_bytes - t_bytes);
+}
+
+// An amplitude-independent subtree of two contractions under the
+// amplitude-dependent root that contracts it with t: ((g h) w) t, the root
+// opening a loop over F. Its interior node g*h is read by the value above it
+// (the top) alone, so the interior's builds are attributed to the top unless
+// the schedule keeps the interior node itself across evaluations. Not held,
+// the top and its interior are built per batch of F in every evaluation, and
+// neither is kept. Held, the top and its subtree are built once, whole, at
+// the root scope: the top is kept, and the interior node, homed at the root
+// scope too, is a transient of it -- it is not kept, since nothing built
+// again reads it. The optimizer holds the top of g (h w) the same way.
+TEST_CASE("meter: hold candidates attribute an interior node to its owner",
+          "[meter][hold]") {
+  using namespace sequant;
+  auto ctx_copy = get_default_context_snapshot();
+  {
+    IndexBasisRegistry reg = *ctx_copy.index_basis_registry();
+    reg.add(L"F", IndexSpace::Type{0b10000}, {.dimension = 100});
+    reg.extent(L"a", 3ul);
+    reg.field(L"F", Field::Real).field(L"a", Field::Real);
+    ctx_copy.set(std::move(reg));
+  }
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx_copy));
+  using node_t = eval::dryrun::EvalNodeDryRun;
+  auto const is_t = [](node_t const& n) {
+    return n.leaf() && n->is_tensor() && n->as_tensor().label() == L"t";
+  };
+  eval::dryrun::SizeRegime regime;
+  regime.space_extent = {{L"F", 100}, {L"a", 3}};
+  eval::dryrun::CacheConfig cfg;
+  cfg.is_volatile = is_t;
+  BatchPolicy policy;
+  policy.scheduler = BatchScheduler::ordered;
+  policy.is_batchable_external_index = [](Index const& ix) {
+    return ix.basis().base_key() == L"F";
+  };
+  policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"t"; };
+  auto const meter = [&](std::vector<node_t> const& forest,
+                         BatchPolicy const& p) {
+    eval::dryrun::MeterOptions mo;
+    mo.steady_iteration = true;
+    mo.hold_candidates = true;
+    return eval::dryrun::meter(forest, p, regime, cfg, nullptr, mo);
+  };
+
+  // ((g h) w) t, the root opening the loop over F in batches of 25; with
+  // \p hold, the top (g h) w is held at the root scope, as the optimizer
+  // stamps a held node: it carries F, so it would be built once per
+  // production of the root (\p rebuilds)
+  auto const by_hand = [&](bool hold, std::size_t rebuilds = 1) {
+    auto const expr =
+        deserialize(L"((g{F1;a1} * h{a1;a2}) * w{a2;a5}) * t{a5;a3,a4}",
+                    {.def_perm_symm = Symmetry::Nonsymm});
+    std::vector<node_t> forest;
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    forest.push_back(binarize<eval::dryrun::EvalExprDryRun>(expr));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    Index const F1{L"F1"};
+    auto& root = forest.front();
+    root->set_node_slice_mask({{F1, BatchModeType::External}});
+    root->set_batch_loops_opened_here({{F1, BatchModeType::External}});
+    if (hold) {
+      root.left()->set_root_scope(true);
+      root.left()->set_held_rebuild_count(rebuilds);
+    }
+    return forest;
+  };
+  BatchPolicy by_hand_policy = policy;
+  by_hand_policy.batch_target_size = [](Index const& ix) -> std::size_t {
+    return ix.basis().base_key() == L"F" ? 25 : 1;
+  };
+
+  // the root contracts t with the top, whose one non-leaf operand is the
+  // interior node, a contraction of two leaves
+  struct Shape {
+    node_t const* top = nullptr;
+    node_t const* interior = nullptr;
+  };
+  auto const shape_of = [&](node_t const& root) {
+    REQUIRE_FALSE(root.leaf());
+    REQUIRE(is_t(root.left()) != is_t(root.right()));
+    Shape s;
+    s.top = is_t(root.left()) ? &root.right() : &root.left();
+    REQUIRE_FALSE(s.top->leaf());
+    REQUIRE(s.top->left().leaf() != s.top->right().leaf());
+    s.interior = s.top->left().leaf() ? &s.top->right() : &s.top->left();
+    REQUIRE(s.interior->left().leaf());
+    REQUIRE(s.interior->right().leaf());
+    return s;
+  };
+  // one multiply-add per element of the union of a contraction's indices
+  // (the spaces are real): what the dry run counts for one whole build
+  auto const flops_of = [](node_t const& n) {
+    container::svector<Index> all;
+    for (auto const* c : {&n.left(), &n.right()})
+      for (auto const& ix : (*c)->canon_indices())
+        if (std::ranges::find(all, ix) == all.end()) all.push_back(ix);
+    double f = 1;
+    for (auto const& ix : all) f *= static_cast<double>(ix.basis().extent());
+    return f;
+  };
+  auto const row_of = [](eval::HoldCandidates const& hc, std::size_t hash) {
+    return std::ranges::find(hc.rows, hash, &eval::HoldCandidate::hash);
+  };
+  // the rows and the unowned remainder add up to the meter's totals, and the
+  // remainder is the amplitude-dependent work, the same in both evaluations
+  auto const adds_up = [](eval::dryrun::MeterReport const& rep) {
+    REQUIRE(rep.hold_candidates.has_value());
+    auto const& hc = *rep.hold_candidates;
+    double first = hc.unowned_first.flops, steady = hc.unowned_steady.flops;
+    double cost_steady = hc.unowned_steady.exec;
+    std::size_t builds = hc.unowned_first.builds;
+    for (auto const& r : hc.rows) {
+      first += r.first.flops;
+      steady += r.steady.flops;
+      cost_steady += r.steady.exec;
+      builds += r.first.builds;
+    }
+    CHECK(first == Catch::Approx(rep.flops_persistent + rep.flops_volatile));
+    CHECK(builds == rep.builds_total);
+    CHECK(steady == Catch::Approx(rep.flops_steady));
+    CHECK(cost_steady == Catch::Approx(rep.cost_steady));
+    CHECK(hc.unowned_first.flops == Catch::Approx(rep.flops_volatile));
+    CHECK(hc.unowned_steady.flops == Catch::Approx(rep.flops_volatile));
+  };
+  // the interior node is homed at the root scope, as the top is: its home
+  // does not tell that it is not kept
+  auto const homed_at_root = [&](std::vector<node_t> const& forest,
+                                 BatchPolicy const& p, std::size_t hash) {
+    eval::dryrun::CostModel const cm{regime};
+    auto const rich =
+        eval::compute_dag_boulevard(forest, cm, p.batch_target_size);
+    auto const cell =
+        std::ranges::find(rich.cells, hash, &eval::ValueCell::hash);
+    REQUIRE(cell != rich.cells.end());
+    return !cell->is_leaf && cell->home_modes.empty();
+  };
+  // a held top is kept and not built again; its row has the builds of its
+  // interior node, which is not a row of its own
+  auto const check_held = [&](std::vector<node_t> const& forest,
+                              BatchPolicy const& p) {
+    auto const s = shape_of(forest.front());
+    REQUIRE((*s.top)->root_scope());
+    auto const rep = meter(forest, p);
+    adds_up(rep);
+    auto const& hc = *rep.hold_candidates;
+    auto const top = row_of(hc, (*s.top)->hash_value());
+    REQUIRE(top != hc.rows.end());
+    CHECK(top->held);
+    CHECK(top->kept);
+    CHECK(top->terms == 1u);
+    CHECK(top->rebuilds == 1u);
+    CHECK(top->rebuilds_known);
+    CHECK(top->first.builds == 2u);
+    CHECK(top->steady.builds == 0u);
+    CHECK(top->first.flops ==
+          Catch::Approx(flops_of(*s.top) + flops_of(*s.interior)));
+    CHECK(top->first.flops == Catch::Approx(rep.flops_persistent));
+    // were it not held, it and its interior node would be built once per
+    // evaluation
+    CHECK(top->rebuild_exec() > 0.0);
+    CHECK(top->rebuild_flops() == Catch::Approx(top->first.flops));
+    CHECK(homed_at_root(forest, p, (*s.interior)->hash_value()));
+    CHECK(row_of(hc, (*s.interior)->hash_value()) == hc.rows.end());
+    CHECK(hc.owner.at((*s.interior)->hash_value()) == (*s.top)->hash_value());
+    CHECK(hc.rows.size() == 1u);
+  };
+
+  SECTION("nothing held") {
+    auto const forest = by_hand(false);
+    auto const s = shape_of(forest.front());
+    CHECK(eval::detail::leaf_labels(*s.interior) == "g h");
+    auto const rep = meter(forest, by_hand_policy);
+    adds_up(rep);
+    auto const& hc = *rep.hold_candidates;
+    auto const top = row_of(hc, (*s.top)->hash_value());
+    REQUIRE(top != hc.rows.end());
+    CHECK_FALSE(top->held);
+    CHECK_FALSE(top->kept);
+    CHECK(top->terms == 1u);
+    CHECK(top->rebuilds == 0u);
+    CHECK(top->made_of == "g h w");
+    CHECK(top->indices == "F a");
+    // the top and its interior node, per batch of F (4 batches), in either
+    // evaluation
+    CHECK(top->first.builds == 8u);
+    CHECK(top->steady.builds == 8u);
+    CHECK(top->first.flops ==
+          Catch::Approx(flops_of(*s.top) + flops_of(*s.interior)));
+    CHECK(top->steady.flops == Catch::Approx(top->first.flops));
+    CHECK(top->rebuild_exec() == Catch::Approx(top->steady.exec));
+    CHECK(top->rebuild_exec() > 0.0);
+    CHECK(row_of(hc, (*s.interior)->hash_value()) == hc.rows.end());
+    CHECK(hc.owner.at((*s.interior)->hash_value()) == (*s.top)->hash_value());
+    CHECK(hc.rows.size() == 1u);
+  }
+
+  SECTION("the top held") {
+    auto const forest = by_hand(true);
+    check_held(forest, by_hand_policy);
+  }
+
+  SECTION("the top held, its rebuild count not recorded") {
+    // as a schedule loaded from a document has it: what holding the top
+    // saves is unknown, not nothing
+    auto const forest = by_hand(true, 0);
+    auto const s = shape_of(forest.front());
+    auto const rep = meter(forest, by_hand_policy);
+    adds_up(rep);
+    auto const& hc = *rep.hold_candidates;
+    auto const top = row_of(hc, (*s.top)->hash_value());
+    REQUIRE(top != hc.rows.end());
+    CHECK(top->held);
+    CHECK(top->kept);
+    CHECK(top->rebuilds == 0u);
+    CHECK_FALSE(top->rebuilds_known);
+    CHECK(top->steady.builds == 0u);
+    CHECK(top->rebuild_exec() < 0.0);
+    CHECK(top->rebuild_flops() < 0.0);
+    CHECK(top->model_benefit() < 0.0);
+    CHECK(top->once_exec() > 0.0);
+  }
+
+  SECTION("the top held by the optimizer") {
+    // g (h w): without a hold the optimizer contracts h w with t first
+    auto const expr = deserialize(L"g{F1;a1} h{a1;a2} w{a2;a5} t{a5;a3,a4}",
+                                  {.def_perm_symm = Symmetry::Nonsymm});
+    auto axes_map = std::make_shared<std::unordered_map<
+        Expr const*, container::vector<NodeBatchAnnotation>>>();
+    OptimizeOptions opts;
+    opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+    opts.idx_to_extent = [](Index const& ix) -> std::size_t {
+      return ix.nonnull() ? ix.basis().extent() : std::size_t{1};
+    };
+    opts.batch_policy = policy;
+    opts.batch_policy.batch_spectator_indices = true;
+    opts.batch_policy.batch_target_size = [](Index const&) -> std::size_t {
+      return 1;
+    };
+    opts.batch_policy.peak_threshold = 9000.0;
+    opts.batch_policy.infeasible_is_error = false;
+    opts.batch_policy.hold.enabled = true;
+    opts.batch_policy.hold.slow_min_bytes = 0.0;
+    opts.volatile_weight = 20.0;
+    opts.term_batch_axes = axes_map;
+    auto const optimized = optimize(expr, opts);
+    auto const it = axes_map->find(optimized.get());
+    REQUIRE(it != axes_map->end());
+    BinarizationOptions bopts;
+    bopts.node_batch_axes = it->second;
+    std::vector<node_t> forest;
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    forest.push_back(
+        binarize<eval::dryrun::EvalExprDryRun>(optimized, {}, bopts));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    auto const s = shape_of(forest.front());
+    CHECK(eval::detail::leaf_labels(*s.interior) == "h w");
+    check_held(forest, opts.batch_policy);
+  }
+}
+
+namespace {
+
+/// The cells of the hold table \p t before its "made of" column, each with
+/// the position it ends at: the header's first, then one entry per row (the
+/// lines between the header and the summary of the smaller values). Checks
+/// that no line is longer than 170 characters, that there are no tabs, and
+/// that every row lines up with the header: the same cells ending at the same
+/// positions, and "made of" starting where the header's does.
+std::vector<std::vector<std::pair<std::string, std::size_t>>> hold_table_cells(
+    std::string const& t) {
+  CHECK(t.find('\t') == std::string::npos);
+  std::vector<std::string> lines;
+  for (std::size_t b = 0; b < t.size();) {
+    auto e = t.find('\n', b);
+    if (e == std::string::npos) e = t.size();
+    lines.push_back(t.substr(b, e - b));
+    b = e + 1;
+  }
+  for (auto const& l : lines) CHECK(l.size() < 170);
+  auto const header = std::ranges::find_if(lines, [](std::string const& l) {
+    return l.find("made of") != std::string::npos;
+  });
+  REQUIRE(header != lines.end());
+  auto const width = header->find("made of");
+  std::vector<std::vector<std::pair<std::string, std::size_t>>> out;
+  for (auto it = header;
+       it != lines.end() && !it->starts_with("  smaller than"); ++it) {
+    REQUIRE(it->size() > width);
+    CHECK(it->at(width - 1) == ' ');
+    CHECK(it->at(width) != ' ');
+    auto const fixed = it->substr(0, width);
+    std::vector<std::pair<std::string, std::size_t>> cells;
+    for (std::size_t b = fixed.find_first_not_of(' '); b != std::string::npos;
+         b = fixed.find_first_not_of(' ', b)) {
+      auto e = fixed.find(' ', b);
+      if (e == std::string::npos) e = fixed.size();
+      cells.emplace_back(fixed.substr(b, e - b), e);
+      b = e;
+    }
+    out.push_back(std::move(cells));
+  }
+  auto const ends = [](auto const& cells) {
+    std::vector<std::size_t> e;
+    for (auto const& c : cells) e.push_back(c.second);
+    return e;
+  };
+  for (auto const& r : out) CHECK(ends(r) == ends(out.front()));
+  return out;
+}
+
+/// The cell of \p row in the column the header \p cells names \p column
+std::string hold_table_cell(
+    std::vector<std::vector<std::pair<std::string, std::size_t>>> const& cells,
+    std::size_t row, std::string const& column) {
+  auto const& header = cells.front();
+  auto const it = std::ranges::find(
+      header, column, &std::pair<std::string, std::size_t>::first);
+  REQUIRE(it != header.end());
+  REQUIRE(row < cells.size());
+  auto const col = static_cast<std::size_t>(it - header.begin());
+  REQUIRE(col < cells[row].size());
+  return cells[row][col].first;
+}
+
+}  // namespace
+
+// The measured side and the table: seconds by value go to the candidate
+// owning the value; at a disk limit the two rankings pick different sets,
+// and the table says what separates them.
+TEST_CASE("hold table: two rankings at a disk limit", "[hold]") {
+  using namespace sequant::eval;
+  auto row = [](std::size_t h, double bytes, bool held, bool kept,
+                std::size_t rebuilds, double once, double steady) {
+    HoldCandidate r;
+    r.hash = h;
+    r.bytes = bytes;
+    r.elements = bytes / 8;
+    r.held = held;
+    r.kept = kept;
+    r.rebuilds = rebuilds;
+    r.first.exec = r.first.exec_once = once;
+    r.steady.exec = steady;
+    r.made_of = "x";
+    r.indices = "i";
+    return r;
+  };
+  HoldCandidates c;
+  // A: held, 4 GB, model 1000/B; B: held, 1 GB, 2000/B; C: rebuilt, 2 GB,
+  // 500/B
+  c.rows = {row(11, 4e9, true, true, 1, 4e12, 0),
+            row(21, 1e9, true, true, 1, 2e12, 0),
+            row(31, 2e9, false, false, 0, 0, 1e12)};
+  c.owner = {{11, 11}, {12, 11}, {21, 21}, {31, 31}};
+  RichSchedule rich;
+  for (std::size_t h : {11, 12, 21, 31, 99}) {
+    ValueCell cell{};
+    cell.value_id = rich.cells.size();
+    cell.hash = h;
+    rich.cells.push_back(cell);
+  }
+  schedule::RunRecord run;
+  run.seconds = {{"0", 10.0}, {"1", 5.0}, {"2", 30.0}, {"3", 40.0}, {"4", 1.0}};
+  run.size = {{"0", 3500000000}, {"2", 1000000000}, {"3", 7}};
+  add_measured(c, run, rich, {});
+  CHECK(c.rows[0].seconds == 15.0);
+  CHECK(c.rows[1].seconds == 30.0);
+  CHECK(c.rows[2].seconds == 40.0);
+  CHECK(c.unowned_seconds == 1.0);
+  CHECK(c.rows[0].realized_bytes == 3.5e9);
+  CHECK(c.rows[2].realized_bytes < 0);  // not kept: no stored size
+  HoldTableLimits lim;
+  lim.limit = 5e9;
+  lim.capacity = 6.25e9;
+  lim.margin = 0.8;
+  lim.min_bytes = 1;
+  lim.disk_bytes = 5e9;
+  auto const t = format_hold_table(c, lim);
+  CAPTURE(t);
+  // model: B then A (5 GB); measured: B then C (3 GB), A does not fit
+  CHECK(t.find("the model ranking holds 2 (5 GB)") != std::string::npos);
+  CHECK(t.find("the measured ranking 2 (3 GB)") != std::string::npos);
+  // left per iteration: C's 40 s by the model's set, A's 15 s by the other
+  CHECK(t.find("the measured ranking saves 25 s") != std::string::npos);
+  CHECK(t.find("hold candidates of the schedule") == 0);
+
+  // the rows line up with the header, in model order (B, A, C), with the
+  // rank of each by the measured benefit (B 30 s/GB, C 20, A 15/3.5)
+  auto const cells = hold_table_cells(t);
+  REQUIRE(cells.size() == 4u);
+  CHECK(cells.front().size() == 13u);
+  CHECK(hold_table_cell(cells, 1, "bytes") == "1GB");
+  CHECK(hold_table_cell(cells, 2, "bytes") == "4GB");
+  CHECK(hold_table_cell(cells, 3, "bytes") == "2GB");
+  CHECK(hold_table_cell(cells, 2, "realized") == "3.5GB");
+  CHECK(hold_table_cell(cells, 3, "realized") == "-");
+  CHECK(hold_table_cell(cells, 1, "held") == "yes");
+  CHECK(hold_table_cell(cells, 3, "held") == "no");
+  CHECK(hold_table_cell(cells, 1, "s/GB") == "30");
+  CHECK(hold_table_cell(cells, 3, "s/GB") == "20");
+  CHECK(hold_table_cell(cells, 1, "rk_s") == "1");
+  CHECK(hold_table_cell(cells, 2, "rk_s") == "3");
+  CHECK(hold_table_cell(cells, 3, "rk_s") == "2");
+}
+
+// The edges of the hold table: a held value whose rebuild count is unknown
+// (a schedule loaded from a document) prints "-" for what holding it saves,
+// ranks last, is in neither hold set, enters no sum, and its bytes stay
+// where the plan keeps them; without a limit no sets are printed; with
+// nothing measured the measured columns print "-".
+TEST_CASE("hold table: unknown rebuilds, no limit, not measured", "[hold]") {
+  using namespace sequant::eval;
+  auto row = [](std::size_t h, double bytes, bool held, bool kept,
+                std::size_t rebuilds, double once, double steady,
+                bool rebuilds_known = true) {
+    HoldCandidate r;
+    r.hash = h;
+    r.bytes = bytes;
+    r.elements = bytes / 8;
+    r.held = held;
+    r.kept = kept;
+    r.rebuilds = rebuilds;
+    r.rebuilds_known = rebuilds_known;
+    r.first.exec = r.first.exec_once = once;
+    r.steady.exec = steady;
+    r.made_of = "x";
+    r.indices = "i";
+    return r;
+  };
+  // A, B, C as in "two rankings at a disk limit"; D: held, 0.5 GB, rebuild
+  // count unknown, small enough to fit in either set were it offered; E:
+  // held, 1 kB, unknown; F: rebuilt, 2 kB, 3e9 per evaluation
+  auto const candidates = [&] {
+    HoldCandidates c;
+    c.rows = {row(11, 4e9, true, true, 1, 4e12, 0),
+              row(21, 1e9, true, true, 1, 2e12, 0),
+              row(31, 2e9, false, false, 0, 0, 1e12),
+              row(41, 5e8, true, true, 0, 1e12, 0, false),
+              row(51, 1e3, true, true, 0, 1e9, 0, false),
+              row(61, 2e3, false, false, 0, 0, 3e9)};
+    c.owner = {{11, 11}, {12, 11}, {21, 21}, {31, 31},
+               {41, 41}, {51, 51}, {61, 61}};
+    return c;
+  };
+  RichSchedule rich;
+  for (std::size_t h : {11, 12, 21, 31, 99, 41, 51, 61}) {
+    ValueCell cell{};
+    cell.value_id = rich.cells.size();
+    cell.hash = h;
+    rich.cells.push_back(cell);
+  }
+  schedule::RunRecord run;
+  run.seconds = {{"0", 10.0}, {"1", 5.0}, {"2", 30.0}, {"3", 40.0},
+                 {"4", 1.0},  {"5", 7.0}, {"6", 5.0},  {"7", 2.0}};
+  run.size = {{"0", 3500000000}, {"2", 1000000000}, {"3", 7}};
+  HoldTableLimits lim;
+  lim.min_bytes = 1000000;
+  // A, B and D held; D stays where the plan keeps it
+  lim.disk_bytes = 5.5e9;
+
+  auto c = candidates();
+  CHECK(c.rows[3].model_benefit() < 0);
+  add_measured(c, run, rich, {});
+  CHECK(c.rows[3].seconds == 7.0);
+  CHECK(c.rows[3].rebuild_seconds() < 0);
+  CHECK(c.rows[3].measured_benefit() < 0);
+
+  SECTION("an unknown rebuild count") {
+    lim.limit = 6e9;
+    lim.capacity = 7.5e9;
+    lim.margin = 0.8;
+    auto const t = format_hold_table(c, lim);
+    CAPTURE(t);
+    // D is the last row by either ranking, and what holding it saves is
+    // unknown
+    auto const cells = hold_table_cells(t);
+    REQUIRE(cells.size() == 5u);
+    CHECK(hold_table_cell(cells, 4, "bytes") == "500MB");
+    for (auto const* col : {"rebuild/it", "rebuild_s", "cost/B", "s/GB"})
+      CHECK(hold_table_cell(cells, 4, col) == "-");
+    CHECK(hold_table_cell(cells, 4, "once_s") == "7");
+    CHECK(hold_table_cell(cells, 4, "rk") == "4");
+    CHECK(hold_table_cell(cells, 4, "rk_s") == "4");
+    // D's 0.5 GB stays on disk; 5.5 GB are left, where D would fit after
+    // B and A (model) or B and C (measured): it is in neither set
+    CHECK(t.find("the plan keeps 5.5 GB on disk, 5.5 GB of it in 3 held") !=
+          std::string::npos);
+    CHECK(t.find("500 MB of it kept otherwise") != std::string::npos);
+    CHECK(t.find("the model ranking holds 2 (5 GB)") != std::string::npos);
+    CHECK(t.find("the measured ranking 2 (3 GB)") != std::string::npos);
+    CHECK(t.find("1 held value(s) whose rebuild count is unknown") !=
+          std::string::npos);
+    // D's 7 s are in neither sum: C's 40 s, A's 15 s
+    CHECK(t.find("40 s by the model's set, 15 s by the measured set") !=
+          std::string::npos);
+    CHECK(t.find("the measured ranking saves 25 s") != std::string::npos);
+    // the smaller values: F's rebuild and seconds, E's unknown in neither
+    CHECK(t.find("smaller than 1 MB: 2 value(s), 3 kB, rebuild/it "
+                 "3.000e+09 (1 unknown), 2 s\n") != std::string::npos);
+  }
+
+  SECTION("no limit") {
+    auto const t = format_hold_table(c, lim);
+    CAPTURE(t);
+    CHECK(hold_table_cells(t).size() == 5u);
+    CHECK(t.find("disk limit") == std::string::npos);
+    CHECK(t.find("ranking") == std::string::npos);
+    CHECK(t.find("rebuild left") == std::string::npos);
+    CHECK(t.find("not measured") == std::string::npos);
+  }
+
+  SECTION("nothing measured") {
+    auto const u = candidates();
+    lim.limit = 6e9;
+    lim.capacity = 7.5e9;
+    lim.margin = 0.8;
+    auto const t = format_hold_table(u, lim);
+    CAPTURE(t);
+    CHECK(t.find("(not measured)") != std::string::npos);
+    auto const cells = hold_table_cells(t);
+    REQUIRE(cells.size() == 5u);
+    for (std::size_t r = 1; r != cells.size(); ++r)
+      for (auto const* col :
+           {"realized", "once_s", "rebuild_s", "s/GB", "rk_s"})
+        CHECK(hold_table_cell(cells, r, col) == "-");
+    CHECK(hold_table_cell(cells, 1, "rebuild/it") == "2.000e+12");
+    // the model's set only, and no seconds
+    CHECK(t.find("the model ranking holds 2 (5 GB)\n") != std::string::npos);
+    CHECK(t.find("measured ranking") == std::string::npos);
+    CHECK(t.find("rebuild left") == std::string::npos);
+    CHECK(t.find("smaller than 1 MB: 2 value(s), 3 kB, rebuild/it "
+                 "3.000e+09 (1 unknown)\n") != std::string::npos);
+    CHECK(t.find(" s\n") == std::string::npos);
+  }
+}
+
+// The header of the hold table totals a dry evaluation in the optimizer's
+// cost, the unit its rows and its unattributed work are in, and gives the
+// dense-model flops of the same evaluations beside it, each under its name.
+TEST_CASE("hold table: header gives the cost of the rows and the flops",
+          "[hold]") {
+  using namespace sequant::eval;
+  HoldCandidates c;
+  HoldTableLimits lim;
+  lim.cost_first = 4.94e15;
+  lim.cost_steady = 3.25e14;
+  lim.flops_first = 2.01e16;
+  lim.flops_steady = 1.939e15;
+  auto const t = format_hold_table(c, lim);
+  CAPTURE(t);
+  // every line stays short, and the header of the columns is found
+  CHECK(hold_table_cells(t).size() == 1u);
+  auto const b = t.find("  model: ");
+  REQUIRE(b != std::string::npos);
+  auto const header = t.substr(b, t.find('\n', b) - b);
+  CHECK(header ==
+        "  model: the optimizer's cost (flop-equivalents) of a dry "
+        "evaluation, 4.940e+15 first, 3.250e+14 steady (dense-model flops "
+        "2.010e+16 first, 1.939e+15 steady)");
 }
 
 TEST_CASE("range evaluate does not accumulate into a cached result",
@@ -4394,4 +5588,1306 @@ TEST_CASE("range evaluate does not accumulate into a cached result",
   // 3 * (2 * 2); with the cache buffer used as the accumulator the third use
   // reads the partial sum (2A) and the total comes out 4A = 16
   REQUIRE(sum->get<double>() == Catch::Approx(12.0));
+}
+
+// Issue #762: under forest descent, an External loop opened INSIDE an
+// enclosing batch loop must pre-size its scatter destination to the enclosing
+// loops' current batches on every mode the node carries: each partial is
+// evaluated sliced to those batches, so a destination at their full extent
+// would disagree with it. In every section the root opens a Contracted loop
+// over i_1 and X = g * h, which carries i_1, opens the External loop(s) below
+// it. The ordered scheduler realizes the same stamps as a reference.
+TEST_CASE("forest-descent-nested-external-scatter", "[batch][forest_descent]") {
+  using sequant::BatchModeType;
+  using sequant::BatchPolicy;
+  using sequant::Index;
+  using sequant::eval::dryrun::CacheConfig;
+  using sequant::eval::dryrun::CostModel;
+  using sequant::eval::dryrun::DryRunLeafEvaluator;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  using sequant::eval::dryrun::meter;
+  using sequant::eval::dryrun::SizeRegime;
+  using Mask = container::svector<std::pair<Index, BatchModeType>>;
+  constexpr auto C = BatchModeType::Contracted;
+  constexpr auto E = BatchModeType::External;
+
+  SizeRegime regime;
+  regime.space_extent = {
+      {L"i", 10},
+      {L"a", 20},
+  };
+
+  BatchPolicy policy;
+  policy.is_batchable_contracted_index = [](Index const& ix) {
+    return ix.basis().base_key() == L"i";
+  };
+  policy.is_batchable_external_index = [](Index const& ix) {
+    return ix.basis().base_key() == L"a";
+  };
+  policy.batch_target_size = [](Index const& ix) -> std::size_t {
+    return ix.basis().base_key() == L"i" ? std::size_t{3} : std::size_t{5};
+  };
+
+  auto binarize_expr = [](std::wstring_view s) {
+    auto expr = sequant::deserialize<sequant::ExprPtr>(s);
+    REQUIRE(static_cast<bool>(expr));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return sequant::binarize<EvalExprDryRun>(expr);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+  // stamps a non-leaf node; every mode a loop opened here is carried by its
+  // children (a Contracted loop) or by the node itself (an External loop)
+  auto stamp = [](EvalNodeDryRun& n, Mask const& mask, Mask const& opens) {
+    REQUIRE_FALSE(n.leaf());
+    for (auto const& [ix, kind] : opens)
+      REQUIRE(sequant::index_position(n, ix).has_value() ==
+              (kind == BatchModeType::External));
+    n->set_node_slice_mask(mask);
+    n->set_batch_loops_opened_here(opens);
+  };
+
+  Index const i1{L"i_1"};
+  Index const i3{L"i_3"};
+  Index const a1{L"a_1"};
+  Index const a2{L"a_2"};
+
+  std::optional<EvalNodeDryRun> root;
+  SECTION("one External loop under one Contracted loop") {
+    auto& node = root.emplace(
+        binarize_expr(L"(g{i_1;a_3} * h{a_3;a_1}) * L{a_1;i_1,i_2}"));
+    stamp(node, {{i1, C}}, {{i1, C}});
+    stamp(node.left(), {{i1, C}, {a1, E}}, {{a1, E}});  // X
+  }
+  SECTION("one External loop under two Contracted loops") {
+    // the middle node opens a second Contracted loop, over i_3, that X also
+    // carries
+    auto& node = root.emplace(binarize_expr(
+        L"((g{i_1,i_3;a_3} * h{a_3;a_1}) * L{a_1;i_3}) * M{i_2;i_1}"));
+    stamp(node, {{i1, C}}, {{i1, C}});
+    stamp(node.left(), {{i1, C}, {i3, C}}, {{i3, C}});
+    stamp(node.left().left(), {{i1, C}, {i3, C}, {a1, E}}, {{a1, E}});  // X
+  }
+  SECTION("two External loops on one node under one Contracted loop") {
+    auto& node = root.emplace(
+        binarize_expr(L"(g{i_1;a_3} * h{a_3;a_1,a_2}) * L{a_1,a_2;i_1,i_2}"));
+    stamp(node, {{i1, C}}, {{i1, C}});
+    stamp(node.left(), {{i1, C}, {a1, E}, {a2, E}}, {{a1, E}, {a2, E}});  // X
+  }
+
+  REQUIRE(root);
+  auto const& node = *root;
+
+  std::vector<EvalNodeDryRun> const forest{node};
+  CacheConfig const cfg;
+
+  policy.scheduler = sequant::BatchScheduler::ordered;
+  auto const ord_report = meter(forest, policy, regime, cfg);
+  CHECK(ord_report.builds_total > 0);
+
+  policy.scheduler = sequant::BatchScheduler::forest_descent;
+  // forest descent's meter reports no builds for a root-opened loop (issue
+  // #755), so its result is checked by direct evaluation below.
+  REQUIRE_NOTHROW(meter(forest, policy, regime, cfg));
+
+  // The batched forest-descent result has the unbatched result's size.
+  auto cm = std::make_shared<CostModel const>(regime);
+  DryRunLeafEvaluator yield{cm};
+  auto const ref = sequant::evaluate<Trace::On>(node, yield);
+  REQUIRE(ref);
+
+  auto cache = sequant::CacheManager<EvalNodeDryRun>::empty();
+  auto const aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+  cache.set_array_ops(&aops);
+  cache.set_custom_evaluator(sequant::make_evaluator<Trace::On>(
+      policy, yield, sequant::make_no_scope_guard{}));
+  sequant::ResultPtr result;
+  REQUIRE_NOTHROW(result = sequant::evaluate<Trace::On>(node, yield, cache));
+  REQUIRE(result);
+  CHECK(result->size_in_bytes() == ref->size_in_bytes());
+}
+
+// An element-wise power is a build of its own: the dry-run backend sizes it
+// like its operand and charges one operation per element, so the meter sees
+// both ops of a Hadamard product with a power factor, under either scheduler.
+TEST_CASE("meter-elementwise-power", "[meter]") {
+  // a real-basis registry: the tensors here pin BraKetSymmetry::Symm, which
+  // over the (default) complex basis no trait derives
+  [[maybe_unused]] auto const real_basis_scope = scoped_real_field_context();
+  using namespace sequant;
+  using sequant::eval::dryrun::CacheConfig;
+  using sequant::eval::dryrun::CostModel;
+  using sequant::eval::dryrun::DryRunLeafEvaluator;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  using sequant::eval::dryrun::meter;
+  using sequant::eval::dryrun::SizeRegime;
+
+  SizeRegime regime;
+  regime.space_extent = {
+      {L"i", 10},
+      {L"a", 20},
+  };
+  double const nelem = 10. * 10. * 20. * 20.;
+
+  const TensorSymmetries dsym{.perm = Symmetry::Symm,
+                              .braket = BraKetSymmetry::Symm,
+                              .column = ColumnSymmetry::Symm};
+  auto D = ex<Tensor>(L"D", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"}, dsym);
+  auto M = ex<Tensor>(L"M", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"},
+                      TensorSymmetries{.perm = Symmetry::Antisymm});
+
+  SECTION("the power result is sized like its operand") {
+    auto cm = std::make_shared<CostModel const>(regime);
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    auto node = binarize<EvalExprDryRun>(pow(D, rational{-1}));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    REQUIRE(node->op_type() == EvalOp::Power);
+    auto const res = evaluate<Trace::On>(node, DryRunLeafEvaluator{cm});
+    REQUIRE(res);
+    auto const operand = DryRunLeafEvaluator{cm}(node.left());
+    CHECK(res->size_in_bytes() == operand->size_in_bytes());
+    CHECK(res->size_in_bytes() == static_cast<std::size_t>(nelem * 8));
+  }
+
+  SECTION("both schedulers meter the product and the power") {
+    ResultExpr ell(Tensor(L"ℓ", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"},
+                          TensorSymmetries{.perm = Symmetry::Antisymm}),
+                   M * pow(D, rational{-1}));
+    std::vector<EvalNodeDryRun> const forest{binarize<EvalExprDryRun>(ell)};
+    for (auto const scheduler :
+         {BatchScheduler::ordered, BatchScheduler::forest_descent}) {
+      CAPTURE(static_cast<int>(scheduler));
+      BatchPolicy policy;
+      policy.scheduler = scheduler;
+      auto const report = meter(forest, policy, regime, CacheConfig{});
+      CHECK(report.scheduler == scheduler);
+      CHECK(report.builds_total >= 2);
+      // the Hadamard product and the power each touch every element once
+      CHECK(report.flops_persistent + report.flops_volatile ==
+            Catch::Approx(2 * nelem));
+    }
+  }
+}
+
+// A broadcast Sum binarizes to Broadcast nodes over its short summands; the
+// dry-run backend shapes each from the array-ops (the operand's modes from the
+// operand), so the result is sized by the union of the head's indices.
+TEST_CASE("dryrun-broadcast-sum", "[dryrun][broadcast]") {
+  using namespace sequant;
+  using sequant::eval::dryrun::CostModel;
+  using sequant::eval::dryrun::DryRunLeafEvaluator;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+
+  auto const cm = std::make_shared<CostModel const>(backend_test_regime());
+  DryRunLeafEvaluator const yield{cm};
+  auto const aops = eval::dryrun::make_dryrun_array_ops(cm);
+
+  // D{i_1;a_1} = ε{;a_1} − ε{i_1;}
+  ResultExpr const res(Tensor(L"D", bra{L"i_1"}, ket{L"a_1"}),
+                       ex<Tensor>(L"ε", bra{}, ket{L"a_1"}) -
+                           ex<Tensor>(L"ε", bra{L"i_1"}, ket{}));
+  auto const node = binarize<EvalExprDryRun>(res);
+  REQUIRE(node->op_type() == EvalOp::Sum);
+  REQUIRE(node.left()->is_broadcast());
+  REQUIRE(node.right()->is_broadcast());
+  container::svector<Index> const head_idx{Index{L"i_1"}, Index{L"a_1"}};
+  auto const head_bytes = cm->memsize(head_idx);
+
+  SECTION("tree evaluator") {
+    auto cache = CacheManager<EvalNodeDryRun>::empty();
+    cache.set_array_ops(&aops);
+    auto const got = evaluate<Trace::On>(node, yield, cache);
+    REQUIRE(got);
+    CHECK(got->size_in_bytes() == head_bytes);
+  }
+
+  SECTION("a Broadcast node is sized from the array-ops") {
+    auto cache = CacheManager<EvalNodeDryRun>::empty();
+    cache.set_array_ops(&aops);
+    auto const got = evaluate<Trace::On>(node.left(), yield, cache);
+    REQUIRE(got);
+    CHECK(got->size_in_bytes() == head_bytes);
+  }
+
+  SECTION("a scalar summand is broadcast over every head mode") {
+    ResultExpr const scalar(
+        Tensor(L"D", bra{L"i_1"}, ket{L"a_1"}),
+        ex<Tensor>(L"ε", bra{}, ket{L"a_1"}) - ex<Variable>(L"E"));
+    auto const snode = binarize<EvalExprDryRun>(scalar);
+    REQUIRE(snode.right()->is_broadcast());
+    REQUIRE(snode.right().left()->is_scalar());
+    auto cache = CacheManager<EvalNodeDryRun>::empty();
+    cache.set_array_ops(&aops);
+    auto const got = evaluate<Trace::On>(snode, yield, cache);
+    REQUIRE(got);
+    CHECK(got->size_in_bytes() == head_bytes);
+  }
+
+  SECTION("a Broadcast node needs array-ops") {
+    REQUIRE_THROWS_WITH(
+        evaluate<Trace::On>(node, yield),
+        Catch::Matchers::ContainsSubstring("needs BackendArrayOps"));
+  }
+
+  SECTION("ordered executor") {
+    std::vector<EvalNodeDryRun> const forest{node};
+    BatchPolicy policy;
+    policy.scheduler = BatchScheduler::ordered;
+    auto cache = CacheManager<EvalNodeDryRun>::empty();
+    cache.set_array_ops(&aops);
+    auto const got =
+        evaluate<Trace::On>(forest, policy, std::wstring{}, yield, cache);
+    REQUIRE(got);
+    CHECK(got->size_in_bytes() == head_bytes);
+  }
+}
+
+// E{i_2;i_3} = L · (M ⊙ pow(D,-1)), batched over the occupied i_1 the root
+// contracts:
+// the loop opened at the root slices the Hadamard product and the power
+// below it, so both schedulers replay a batched loop through the Power node.
+TEST_CASE("meter-batch-through-power", "[meter][tensor-power]") {
+  // a real-basis registry: the tensors here pin BraKetSymmetry::Symm, which
+  // over the (default) complex basis no trait derives
+  [[maybe_unused]] auto const real_basis_scope = scoped_real_field_context();
+  using namespace sequant;
+  using namespace sequant::tests::tensor_power;
+  using sequant::eval::dryrun::CacheConfig;
+  using sequant::eval::dryrun::CostModel;
+  using sequant::eval::dryrun::DryRunLeafEvaluator;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  using sequant::eval::dryrun::meter;
+  using sequant::eval::dryrun::SizeRegime;
+
+  auto _ = set_scoped_default_context(lax_braket_context());
+
+  SizeRegime regime;
+  regime.space_extent = {
+      {L"i", 10},
+      {L"a", 20},
+  };
+  double const nelem = 10. * 10. * 20. * 20.;
+
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  auto const plain = binarize<EvalExprDryRun>(hadamard_power_term());
+  auto batched = binarize<EvalExprDryRun>(hadamard_power_term());
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  REQUIRE(plain->op_type() == EvalOp::Product);
+  REQUIRE(plain.right()->op_type() == EvalOp::Product);
+  REQUIRE(plain.right().right()->op_type() == EvalOp::Power);
+  stamp_occ_loop(batched);
+  auto policy = occ_contracted_policy();
+
+  // the unbatched reference
+  std::vector<EvalNodeDryRun> const plain_forest{plain};
+  auto const ref = meter(plain_forest, BatchPolicy{}, regime, CacheConfig{});
+  auto const ref_flops = ref.flops_persistent + ref.flops_volatile;
+  auto const cm = std::make_shared<CostModel const>(regime);
+  auto const ref_bytes =
+      evaluate<Trace::On>(plain, DryRunLeafEvaluator{cm})->size_in_bytes();
+  REQUIRE(ref_bytes == 10 * 10 * 8);
+
+  std::vector<EvalNodeDryRun> const forest{batched};
+  for (auto const scheduler :
+       {BatchScheduler::ordered, BatchScheduler::forest_descent}) {
+    CAPTURE(static_cast<int>(scheduler));
+    policy.scheduler = scheduler;
+    eval::dryrun::MeterReport report;
+    REQUIRE_NOTHROW(report = meter(forest, policy, regime, CacheConfig{}));
+    CHECK(report.scheduler == scheduler);
+    auto const flops = report.flops_persistent + report.flops_volatile;
+    if (scheduler == BatchScheduler::ordered) {
+      // one build of the power, the Hadamard product and the contraction per
+      // batch of i_1 (extent 10, batches of 1), each on its slice: the same
+      // flops as the unbatched run, in which the power and the Hadamard
+      // product each touch D's 10·10·20·20 elements once and the contraction
+      // costs i_1·i_2·i_3·a_1·a_2 = 10 times as much
+      CHECK(report.builds_total == 30);
+      CHECK(flops == Catch::Approx(ref_flops));
+      CHECK(ref_flops == Catch::Approx(12 * nelem));
+    } else {
+      // Pre-existing forest_descent metering blind spot (issue #755): the loop
+      // the root opens over a contracted mode is replayed (the result below
+      // assembles) but the meter tallies no builds or flops; the control L·D,
+      // with no power, reports the same zeros. When #755 is fixed these
+      // CHECKs should flip to the ordered scheduler's numbers above.
+      CHECK(report.builds_total == 0);
+      CHECK(flops == 0);
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+      auto control = binarize<EvalExprDryRun>(base_term());
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+      stamp_occ_loop(control);
+      auto const control_report = meter(std::vector<EvalNodeDryRun>{control},
+                                        policy, regime, CacheConfig{});
+      CHECK(control_report.builds_total == 0);
+      CHECK(control_report.flops_persistent + control_report.flops_volatile ==
+            0);
+    }
+
+    // the batched result assembles to the unbatched one's size (10·10)
+    DryRunLeafEvaluator const yield{cm};
+    auto cache = CacheManager<EvalNodeDryRun>::empty();
+    auto const aops = eval::dryrun::make_dryrun_array_ops(cm);
+    cache.set_array_ops(&aops);
+    if (scheduler == BatchScheduler::forest_descent)
+      cache.set_custom_evaluator(
+          make_evaluator<Trace::On>(policy, yield, make_no_scope_guard{}));
+    auto const res =
+        evaluate<Trace::On>(forest, policy, std::wstring{}, yield, cache);
+    REQUIRE(res);
+    CHECK(res->size_in_bytes() == ref_bytes);
+  }
+}
+
+// E{i_2;i_3} = L · ℓ with ℓ = M ⊙ pow(D,-1) inlined from its own equation:
+// the loop over i_1 opened at the root slices the inlined head and the power
+// below it as it slices the Hadamard product of the direct term, so the meter
+// sees the direct term's builds, flops and peak. Binarizing the system needs
+// no lax bra-ket context.
+TEST_CASE("meter-batch-through-inlined-head", "[meter][tensor-power][inline]") {
+  // a real-basis registry: the tensors here pin BraKetSymmetry::Symm, which
+  // over the (default) complex basis no trait derives
+  [[maybe_unused]] auto const real_basis_scope = scoped_real_field_context();
+  using namespace sequant;
+  using namespace sequant::tests::tensor_power;
+  using sequant::eval::dryrun::CacheConfig;
+  using sequant::eval::dryrun::CostModel;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  using sequant::eval::dryrun::meter;
+  using sequant::eval::dryrun::MeterReport;
+  using sequant::eval::dryrun::SizeRegime;
+  using Forest = std::vector<EvalNodeDryRun>;
+
+  SizeRegime regime;
+  regime.space_extent = {
+      {L"i", 10},
+      {L"a", 20},
+  };
+  double const nelem = 10. * 10. * 20. * 20.;
+  auto const flops_of = [](MeterReport const& r) {
+    return r.flops_persistent + r.flops_volatile;
+  };
+  auto policy = occ_contracted_policy();
+
+  SECTION("the meter sees the direct Hadamard term") {
+    auto const sys = binarize<EvalExprDryRun>(
+        std::vector<ResultExpr>{ell_definition(), consumer_E()});
+    REQUIRE(sys.roots().size() == 1);
+    auto const roots = sys.roots();
+    EvalNodeDryRun const& plain = roots[0].get();
+    REQUIRE(plain.right()->is_equation_boundary());
+    EvalNodeDryRun batched = plain;
+    stamp_occ_loop(batched);
+
+    auto direct = [] {
+      auto _ = set_scoped_default_context(lax_braket_context());
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+      return binarize<EvalExprDryRun>(hadamard_power_term());
+      SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+    }();
+    auto const direct_ref =
+        meter(Forest{direct}, BatchPolicy{}, regime, CacheConfig{});
+    stamp_occ_loop(direct);
+
+    // the unbatched reference
+    auto const ref = meter(Forest{plain}, BatchPolicy{}, regime, CacheConfig{});
+    CHECK(flops_of(ref) == Catch::Approx(12 * nelem));
+    CHECK(ref.peak_bytes == direct_ref.peak_bytes);
+
+    for (auto const scheduler :
+         {BatchScheduler::ordered, BatchScheduler::forest_descent}) {
+      CAPTURE(static_cast<int>(scheduler));
+      policy.scheduler = scheduler;
+      MeterReport report;
+      REQUIRE_NOTHROW(
+          report = meter(Forest{batched}, policy, regime, CacheConfig{}));
+      CHECK(report.scheduler == scheduler);
+      if (scheduler == BatchScheduler::ordered) {
+        // the numbers of "meter batches a loop through an element-wise
+        // power": one build of the power, ℓ and the contraction per batch of
+        // i_1 (extent 10, batches of 1)
+        CHECK(report.builds_total == 30);
+        CHECK(flops_of(report) == Catch::Approx(12 * nelem));
+        // the leaves L, M and D are each as large as ℓ and resident whole, so
+        // batching does not lower this peak; it matches the direct term's
+        auto const direct_report =
+            meter(Forest{direct}, policy, regime, CacheConfig{});
+        CHECK(report.builds_total == direct_report.builds_total);
+        CHECK(report.peak_bytes == direct_report.peak_bytes);
+      } else {
+        // the forest_descent blind spot of issue #755, as for the direct term
+        CHECK(report.builds_total == 0);
+        CHECK(flops_of(report) == 0);
+      }
+    }
+  }
+
+  SECTION("three levels of inlining") {
+    auto const sys = binarize<EvalExprDryRun>(
+        std::vector<ResultExpr>{D_broadcast(), ell_definition(), consumer_E()});
+    REQUIRE(sys.roots().size() == 1);
+    EvalNodeDryRun batched = sys.roots()[0].get();
+    stamp_occ_loop(batched);
+    policy.scheduler = BatchScheduler::ordered;
+    MeterReport report;
+    REQUIRE_NOTHROW(report =
+                        meter(Forest{batched}, policy, regime, CacheConfig{}));
+    // per batch of i_1 (extent 10, batches of 1), 7 builds: the
+    // contraction, ℓ and the power, as in the two-level system, and the four
+    // Broadcast nodes of D, each sliced to the batch along i_1. The three
+    // in-place Sum steps and the two -1 scalings tally no build.
+    CHECK(report.builds_total == 10 * (3 + 4));
+  }
+
+  SECTION("an inlined intermediate larger than every leaf is never whole") {
+    // X{i_2,i_3;a_2,a_3} = t{a_1;i_1} · pow(D3,-1), D3 the o³v³ broadcast Sum
+    // of rank-1 orbital energies, read through its head
+    Tensor const d3 = D3_broadcast().result_as_tensor();
+    auto const x = ResultExpr(
+        Tensor(L"X", bra{L"i_2", L"i_3"}, ket{L"a_2", L"a_3"},
+               TensorSymmetries{.perm = Symmetry::Nonsymm}),
+        ex<Tensor>(L"t", bra{L"a_1"}, ket{L"i_1"}) *
+            pow(ex<Tensor>(relabelled(d3, d3.bra(), d3.ket())), rational{-1}));
+    auto const sys =
+        binarize<EvalExprDryRun>(std::vector<ResultExpr>{D3_broadcast(), x});
+    REQUIRE(sys.roots().size() == 1);
+    auto const roots = sys.roots();
+    EvalNodeDryRun const& plain = roots[0].get();
+    EvalNodeDryRun batched = plain;
+    stamp_occ_loop(batched);
+
+    auto const cm = std::make_shared<CostModel const>(regime);
+    auto const d3_bytes = static_cast<double>(
+        cm->memsize({Index{L"i_1"}, Index{L"i_2"}, Index{L"i_3"}, Index{L"a_1"},
+                     Index{L"a_2"}, Index{L"a_3"}}));
+    policy.scheduler = BatchScheduler::ordered;
+    auto const ref = meter(Forest{plain}, BatchPolicy{}, regime, CacheConfig{});
+    MeterReport report;
+    REQUIRE_NOTHROW(report =
+                        meter(Forest{batched}, policy, regime, CacheConfig{}));
+    CAPTURE(ref.peak_bytes, report.peak_bytes, d3_bytes);
+    CHECK(ref.peak_bytes >= d3_bytes);
+    CHECK(report.peak_bytes < d3_bytes);
+
+    // the batch loop over i_1 slices the Broadcast nodes of D3 along i_1,
+    // which some of them add and the others' operands carry: the batched
+    // result assembles to the unbatched one's size on either scheduler
+    DryRunLeafEvaluator const yield{cm};
+    auto const aops = eval::dryrun::make_dryrun_array_ops(cm);
+    auto const x_bytes = cm->memsize(
+        {Index{L"i_2"}, Index{L"i_3"}, Index{L"a_2"}, Index{L"a_3"}});
+    for (auto const scheduler :
+         {BatchScheduler::ordered, BatchScheduler::forest_descent}) {
+      CAPTURE(static_cast<int>(scheduler));
+      policy.scheduler = scheduler;
+      auto cache = CacheManager<EvalNodeDryRun>::empty();
+      cache.set_array_ops(&aops);
+      if (scheduler == BatchScheduler::forest_descent)
+        cache.set_custom_evaluator(
+            make_evaluator<Trace::On>(policy, yield, make_no_scope_guard{}));
+      ResultPtr res;
+      REQUIRE_NOTHROW(res = evaluate<Trace::On>(Forest{batched}, policy,
+                                                std::wstring{}, yield, cache));
+      REQUIRE(res);
+      CHECK(res->size_in_bytes() == x_bytes);
+    }
+  }
+}
+
+// A scalar head inlined into a tensor-tensor contraction:
+// E = L{a_1,a_2;i_1,i_2} ℓ{i_1,i_2;a_1,a_2}, H{i_1;a_1} = E t{i_1;a_2}
+// u{a_2;a_1}; the inlined E is a boundary below the product contracting a_2.
+TEST_CASE("dryrun-inlined-scalar-head", "[dryrun][inline]") {
+  // a real-basis registry: the tensors here pin BraKetSymmetry::Symm, which
+  // over the (default) complex basis no trait derives
+  [[maybe_unused]] auto const real_basis_scope = scoped_real_field_context();
+  using namespace sequant;
+  using namespace sequant::tests::tensor_power;
+  using sequant::eval::dryrun::CostModel;
+  using sequant::eval::dryrun::DryRunLeafEvaluator;
+  using sequant::eval::dryrun::EvalExprDryRun;
+
+  auto const e = ResultExpr(
+      Variable(L"E"),
+      antisymm(L"L", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"}) *
+          ex<Tensor>(relabelled(ell_definition().result_as_tensor(),
+                                bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"})));
+  auto const h = ResultExpr(Tensor(L"H", bra{L"i_1"}, ket{L"a_1"}),
+                            ex<Variable>(L"E") *
+                                ex<Tensor>(L"t", bra{L"i_1"}, ket{L"a_2"}) *
+                                ex<Tensor>(L"u", bra{L"a_2"}, ket{L"a_1"}));
+  auto const sys = binarize<EvalExprDryRun>(std::vector<ResultExpr>{e, h});
+  REQUIRE(sys.roots().size() == 1);
+  auto const cm = std::make_shared<CostModel const>(backend_test_regime());
+  ResultPtr res;
+  REQUIRE_NOTHROW(
+      res = evaluate<Trace::On>(sys.roots()[0].get(), DryRunLeafEvaluator{cm}));
+  REQUIRE(res);
+  CHECK(res->size_in_bytes() ==
+        cm->memsize(container::svector<Index>{Index{L"i_1"}, Index{L"a_1"}}));
+}
+
+// the system {D, ℓ, E}: pow(D,-1) inside ℓ raises the inlined broadcast D,
+// whose trace spelling must read D as its head
+TEST_CASE("meter-inlined-three-level", "[meter][inline]") {
+  // a real-basis registry: the tensors here pin BraKetSymmetry::Symm, which
+  // over the (default) complex basis no trait derives
+  [[maybe_unused]] auto const real_basis_scope = scoped_real_field_context();
+  using namespace sequant;
+  using namespace sequant::tests::tensor_power;
+  using sequant::eval::dryrun::CacheConfig;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  using sequant::eval::dryrun::meter;
+  using sequant::eval::dryrun::SizeRegime;
+
+  SizeRegime regime;
+  regime.space_extent = {
+      {L"i", 10},
+      {L"a", 20},
+  };
+  container::svector<ResultExpr> const sys{D_broadcast(), ell_definition(),
+                                           consumer_E()};
+  auto res = binarize<EvalExprDryRun>(sys);
+  REQUIRE(res.roots().size() == 1);
+  EvalNodeDryRun e = res.trees[2];
+  std::vector<EvalNodeDryRun> const plain{e};
+  REQUIRE_NOTHROW(meter(plain, BatchPolicy{}, regime, CacheConfig{}));
+
+  stamp_occ_loop(e);
+  std::vector<EvalNodeDryRun> const batched{e};
+  auto policy = occ_contracted_policy();
+  policy.scheduler = BatchScheduler::ordered;
+  REQUIRE_NOTHROW(meter(batched, policy, regime, CacheConfig{}));
+}
+
+// The contract the fixtures share with mpqc's CSVSizeMoments::extent: a group
+// of k composites on one cluster, each sized by the occupancy-adjusted M_k,
+// has the per-member product p * M_k^k, so nocc^rank times it is the
+// block-sparse volume sum_{nonnull clusters} d^k. Occupancy 1 is the identity.
+TEST_CASE("occupancy-adjusted moments satisfy the group-volume identity",
+          "[dryrun][sizing]") {
+  auto const& w20 = kWater20_pVDZF12;
+  for (double p : {1.0, w20.pno_occupancy, 0.01}) {
+    auto const adj = occupancy_adjusted_moments(w20.pno_M, p);
+    CHECK(adj[0] == 1.0);
+    for (std::size_t k = 1; k <= kMaxCompositeGroup; ++k) {
+      double prod = 1.0;
+      for (std::size_t member = 0; member < k; ++member) prod *= adj[k];
+      CHECK(prod == Catch::Approx(p * std::pow(w20.pno_M[k], double(k))));
+    }
+  }
+  // The regime builder applies it to both tables, and an occupancy of 1
+  // leaves the moments untouched.
+  auto const r = df_regime(w20);
+  CHECK(r.csv_pno_moment[1] == Catch::Approx(w20.pno_occupancy * w20.pno_M[1]));
+  CHECK(r.csv_osv_moment[2] == Catch::Approx(w20.osv_M[2]));
+}
+
+// E{i_2;i_3} = L{a_1,a_2;i_1,i_3} ℓ{i_1,i_2;a_1,a_2} batched over i_1 and
+// E2{i_1;i_3} = L{a_1,a_2;i_2,i_3} ℓ{i_1,i_2;a_1,a_2} batched over i_2, both
+// reading the inlined broadcast D through ℓ: the Broadcast values of D are
+// sliced at a different position under each loop, which the ordered
+// executor's canonical loop axis does not spell
+TEST_CASE("meter-broadcast-sliced-per-consumer", "[meter][broadcast][inline]") {
+  // a real-basis registry: the tensors here pin BraKetSymmetry::Symm, which
+  // over the (default) complex basis no trait derives
+  [[maybe_unused]] auto const real_basis_scope = scoped_real_field_context();
+  using namespace sequant;
+  using namespace sequant::tests::tensor_power;
+  using sequant::eval::dryrun::CacheConfig;
+  using sequant::eval::dryrun::CostModel;
+  using sequant::eval::dryrun::DryRunLeafEvaluator;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  using sequant::eval::dryrun::meter;
+  using sequant::eval::dryrun::SizeRegime;
+  using Forest = std::vector<EvalNodeDryRun>;
+  SizeRegime regime;
+  regime.space_extent = {{L"i", 10}, {L"a", 20}};
+  auto e2 = ex<Product>(ExprPtrList{});
+  e2->as<Product>().append(
+      1, antisymm(L"L", bra{L"a_1", L"a_2"}, ket{L"i_2", L"i_3"}),
+      Product::Flatten::No);
+  e2->as<Product>().append(
+      1,
+      ex<Tensor>(relabelled(ell_definition().result_as_tensor(),
+                            bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"})),
+      Product::Flatten::No);
+  auto const E2 =
+      ResultExpr(Tensor(L"E2", bra{L"i_1"}, ket{L"i_3"},
+                        TensorSymmetries{.perm = Symmetry::Nonsymm}),
+                 e2);
+  auto const sys = binarize<EvalExprDryRun>(std::vector<ResultExpr>{
+      D_broadcast(), ell_definition(), consumer_E(), E2});
+  REQUIRE(sys.roots().size() == 2);
+  EvalNodeDryRun a = sys.roots()[0].get();
+  EvalNodeDryRun b = sys.roots()[1].get();
+  stamp_occ_loop(a);
+  Index const i2{L"i_2"};
+  b->set_node_slice_mask({{i2, BatchModeType::Contracted}});
+  b->set_batch_loops_opened_here({{i2, BatchModeType::Contracted}});
+  auto policy = occ_contracted_policy();
+  for (auto const scheduler :
+       {BatchScheduler::ordered, BatchScheduler::forest_descent}) {
+    CAPTURE(static_cast<int>(scheduler));
+    policy.scheduler = scheduler;
+    REQUIRE_NOTHROW(meter(Forest{a, b}, policy, regime, CacheConfig{}));
+    auto const cm = std::make_shared<CostModel const>(regime);
+    DryRunLeafEvaluator const yield{cm};
+    auto const aops = eval::dryrun::make_dryrun_array_ops(cm);
+    auto cache = CacheManager<EvalNodeDryRun>::empty();
+    cache.set_array_ops(&aops);
+    if (scheduler == BatchScheduler::forest_descent)
+      cache.set_custom_evaluator(
+          make_evaluator<Trace::On>(policy, yield, make_no_scope_guard{}));
+    REQUIRE_NOTHROW(evaluate<Trace::On>(Forest{a, b}, policy, std::wstring{},
+                                        yield, cache));
+  }
+}
+
+namespace {
+
+/// meters and evaluates \p forest batched by \p policy on \p schedulers,
+/// requiring each to succeed with a result of \p result_bytes
+void require_batched_run(
+    std::vector<sequant::eval::dryrun::EvalNodeDryRun> const& forest,
+    sequant::BatchPolicy policy,
+    sequant::eval::dryrun::SizeRegime const& regime, std::size_t result_bytes,
+    std::initializer_list<sequant::BatchScheduler> schedulers = {
+        sequant::BatchScheduler::ordered,
+        sequant::BatchScheduler::forest_descent}) {
+  using namespace sequant;
+  using sequant::eval::dryrun::CacheConfig;
+  using sequant::eval::dryrun::CostModel;
+  using sequant::eval::dryrun::DryRunLeafEvaluator;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  auto const cm = std::make_shared<CostModel const>(regime);
+  DryRunLeafEvaluator const yield{cm};
+  auto const aops = eval::dryrun::make_dryrun_array_ops(cm);
+  for (auto const scheduler : schedulers) {
+    CAPTURE(static_cast<int>(scheduler));
+    policy.scheduler = scheduler;
+    REQUIRE_NOTHROW(eval::dryrun::meter(forest, policy, regime, CacheConfig{}));
+    auto cache = CacheManager<EvalNodeDryRun>::empty();
+    cache.set_array_ops(&aops);
+    if (scheduler == BatchScheduler::forest_descent)
+      cache.set_custom_evaluator(
+          make_evaluator<Trace::On>(policy, yield, make_no_scope_guard{}));
+    ResultPtr res;
+    REQUIRE_NOTHROW(res = evaluate<Trace::On>(forest, policy, std::wstring{},
+                                              yield, cache));
+    REQUIRE(res);
+    CHECK(res->size_in_bytes() == result_bytes);
+  }
+}
+
+/// contracted occupied and virtual modes batchable, in batches of 3 and 7
+sequant::BatchPolicy nested_contracted_policy() {
+  using namespace sequant;
+  BatchPolicy policy;
+  policy.is_batchable_contracted_index = [](Index const&) { return true; };
+  policy.is_batchable_external_index = [](Index const&) { return true; };
+  policy.batch_target_size = [](Index const& ix) -> std::size_t {
+    return ix.space().base_key() == L"i" ? 3 : 7;
+  };
+  policy.peak_threshold = 1;
+  policy.infeasible_is_error = false;  // may be over budget
+  return policy;
+}
+
+}  // namespace
+
+// Two canonically equal nodes binding different occupied indices, e.g. the
+// Broadcast operands −1·ε{i_1;} and −1·ε{i_2;} of the inlined D, under two
+// nested loops: the inner loop's scratch must not serve the value sliced
+// along the outer loop's i_1 to the occurrence that binds i_2.
+TEST_CASE("meter-nested-loops-distinct-slices", "[meter][broadcast][inline]") {
+  using namespace sequant;
+  using namespace sequant::tests::tensor_power;
+  using sequant::eval::dryrun::CostModel;
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  using sequant::eval::dryrun::SizeRegime;
+
+  SizeRegime regime;
+  regime.space_extent = {{L"i", 10}, {L"a", 20}};
+  auto const cm = std::make_shared<CostModel const>(regime);
+  Index const i1{L"i_1"}, a1{L"a_1"}, a2{L"a_2"};
+
+  SECTION("two loops at the root of E, inlined D") {
+    // a real-basis registry: the tensors here pin BraKetSymmetry::Symm, which
+    // over the (default) complex basis no trait derives
+    [[maybe_unused]] auto const real_basis_scope = scoped_real_field_context();
+    auto const sys = binarize<EvalExprDryRun>(
+        std::vector<ResultExpr>{D_broadcast(), ell_definition(), consumer_E()});
+    EvalNodeDryRun e = sys.roots()[0].get();
+    e->set_node_slice_mask(
+        {{i1, BatchModeType::Contracted}, {a1, BatchModeType::Contracted}});
+    e->set_batch_loops_opened_here(
+        {{i1, BatchModeType::Contracted}, {a1, BatchModeType::Contracted}});
+    require_batched_run(
+        {e}, nested_contracted_policy(), regime,
+        cm->memsize(container::svector<Index>{Index{L"i_2"}, Index{L"i_3"}}));
+  }
+
+  SECTION("an outer loop at E, an inner one at the inlined ℓ") {
+    // a real-basis registry: the tensors here pin BraKetSymmetry::Symm, which
+    // over the (default) complex basis no trait derives
+    [[maybe_unused]] auto const real_basis_scope = scoped_real_field_context();
+    auto const sys = binarize<EvalExprDryRun>(
+        std::vector<ResultExpr>{D_broadcast(), ell_definition(), consumer_E()});
+    EvalNodeDryRun e = sys.roots()[0].get();
+    e->set_node_slice_mask({{i1, BatchModeType::Contracted}});
+    e->set_batch_loops_opened_here({{i1, BatchModeType::Contracted}});
+    auto& ell = e.right();
+    ell->set_node_slice_mask(
+        {{i1, BatchModeType::Contracted}, {a2, BatchModeType::External}});
+    ell->set_batch_loops_opened_here({{a2, BatchModeType::External}});
+    // ordered only: forest_descent does not slice the destination of an
+    // External loop opened below an enclosing loop by that loop, whether or
+    // not the tree holds a Broadcast node (the same system with D a leaf
+    // fails the same way)
+    require_batched_run(
+        {e}, nested_contracted_policy(), regime,
+        cm->memsize(container::svector<Index>{Index{L"i_2"}, Index{L"i_3"}}),
+        {BatchScheduler::ordered});
+  }
+
+  SECTION("without a broadcast: two equal sums over i_1 and i_2") {
+    // R{;i_3} = L{a_1;i_1,i_2,i_3} · ((x{i_1;} + y{i_1;}) (x{i_2;} + y{i_2;})
+    // g{;a_1}), the root contracting i_1, i_2 and a_1
+    auto s = [](wchar_t const* i) {
+      return ex<Tensor>(L"x", bra{i}, ket{}) + ex<Tensor>(L"y", bra{i}, ket{});
+    };
+    auto inner = ex<Product>(ExprPtrList{});
+    inner->as<Product>().append(1, s(L"i_1"), Product::Flatten::No);
+    inner->as<Product>().append(1, s(L"i_2"), Product::Flatten::No);
+    inner->as<Product>().append(1, ex<Tensor>(L"g", bra{}, ket{L"a_1"}),
+                                Product::Flatten::No);
+    auto rhs = ex<Product>(ExprPtrList{});
+    rhs->as<Product>().append(
+        1, ex<Tensor>(L"L", bra{L"a_1"}, ket{L"i_1", L"i_2", L"i_3"}),
+        Product::Flatten::No);
+    rhs->as<Product>().append(1, inner, Product::Flatten::No);
+    ResultExpr const r(Tensor(L"R", bra{}, ket{L"i_3"}), rhs);
+    EvalNodeDryRun root = binarize<EvalExprDryRun>(r);
+    REQUIRE(contracted_indices(root).size() == 3);
+    root->set_node_slice_mask(
+        {{i1, BatchModeType::Contracted}, {a1, BatchModeType::Contracted}});
+    root->set_batch_loops_opened_here(
+        {{i1, BatchModeType::Contracted}, {a1, BatchModeType::Contracted}});
+    require_batched_run({root}, nested_contracted_policy(), regime,
+                        cm->memsize(container::svector<Index>{Index{L"i_3"}}));
+  }
+}
+
+// An adjoint leaf (t⁺) binarizes to an Adjoint node over the bare t leaf. A
+// batched ordered schedule that slices the product's operands must slice the
+// adjoint operand too, exactly as the wet executor does (issue #780).
+TEST_CASE("meter-ordered-batched-adjoint-leaf", "[meter][batch]") {
+  using namespace sequant;
+  namespace dr = sequant::eval::dryrun;
+
+  auto ctx = get_default_context_snapshot();
+  auto ibr = mbpt::make_sr_spaces();
+  // real bases: g's bra-ket symmetry is then derivable without a declared
+  // Hermiticity trait (the fork refuses a bare Symm over a complex basis)
+  ibr->extent(L"i", 8).extent(L"a", 16);
+  ibr->field(L"i", Field::Real).field(L"a", Field::Real);
+  ctx.set(Vacuum::SingleProduct).set(SPBasis::Spinor).set(ibr);
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx));
+
+  auto const is_a = [](Index const& ix) {
+    return ix.basis().base_key() == L"a";
+  };
+  dr::SizeRegime regime;
+  regime.space_extent = {{L"i", 8}, {L"a", 16}};
+  regime.space_slice_extents[L"a"] =
+      dr::batch_slice_extents_from_tiles({4, 4, 4, 4}, 4);
+
+  // `leaf` is t⁺, whose bare operand t is the same value as the t{a_3;i_3}
+  // leaf, or the plain leaf u in its place as a control.
+  // the fork reads an adjointed leaf's slots swapped (the adjoint is the
+  // conjugating bra-ket swap), so t⁺ is spelled with the slots of the t it is
+  // the adjoint of: its effective bra i_2 meets R's ket, its ket a_2 g's bra
+  auto run = [&](std::wstring_view leaf, BatchScheduler scheduler) {
+    auto const res = deserialize<ResultExpr>(
+        L"R{a_1;i_1}:A-N-S = R{a_1;i_2}:A-N-S * g{i_3,a_2;i_1,a_3}:A-S-S * "
+        L"t{a_3;i_3}:A-N-S * " +
+        std::wstring(leaf) +
+        (leaf == L"t⁺" ? L"{a_2;i_2}:A-N-S" : L"{i_2;a_2}:A-N-S"));
+    BatchPolicy policy;
+    policy.is_batchable_contracted_index = is_a;
+    policy.batch_target_size = [is_a](Index const& ix) {
+      return is_a(ix) ? std::size_t{4} : std::size_t{0};
+    };
+    policy.is_volatile_leaf = [](Tensor const& t) { return t.label() == L"R"; };
+    // below this term's unbatched peak (133120 B), so a node is sliced
+    policy.peak_threshold = 100000;
+    policy.infeasible_is_error = false;  // may be over budget
+    policy.scheduler = scheduler;
+
+    OptimizeOptions opts;
+    opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+    opts.idx_to_extent = [](Index const& ix) { return ix.basis().extent(); };
+    opts.batch_policy = policy;
+    opts.term_batch_axes = std::make_shared<std::unordered_map<
+        Expr const*, container::vector<NodeBatchAnnotation>>>();
+    auto rhs = optimize_result(res.expression(), opts).expr;
+    BinarizationOptions bopts;
+    if (auto it = opts.term_batch_axes->find(rhs.get());
+        it != opts.term_batch_axes->end())
+      bopts.node_batch_axes = it->second;
+    REQUIRE_FALSE(bopts.node_batch_axes.empty());
+    std::vector<dr::EvalNodeDryRun> const forest{binarize<dr::EvalExprDryRun>(
+        ResultExpr{res.result_as_tensor(), std::move(rhs)}, bopts)};
+    return dr::meter(forest, policy, regime, {});
+  };
+
+  for (auto const scheduler :
+       {BatchScheduler::ordered, BatchScheduler::forest_descent}) {
+    CAPTURE(static_cast<int>(scheduler));
+    dr::MeterReport adj, ctl;
+    REQUIRE_NOTHROW(adj = run(L"t⁺", scheduler));
+    REQUIRE_NOTHROW(ctl = run(L"u", scheduler));
+    // the adjoint is metered like a plain leaf of the same shape: same
+    // schedule, same work (only the leaf footprint differs, t being shared)
+    CHECK(adj.builds_total == ctl.builds_total);
+    CHECK(adj.flops_persistent + adj.flops_volatile ==
+          Catch::Approx(ctl.flops_persistent + ctl.flops_volatile));
+  }
+}
+
+// The roots of a metered forest are the results of different equations
+// (a singles and a doubles residual, a de-excitation, an energy): they have
+// nothing to be summed into, and are metered each as its own result, all of
+// them held at once. Every root here is evaluated in batches of a virtual
+// index.
+TEST_CASE("meter-roots-of-different-shapes", "[meter][batch]") {
+  using namespace sequant;
+  namespace dr = sequant::eval::dryrun;
+  using Catch::Matchers::ContainsSubstring;
+
+  auto ctx = get_default_context_snapshot();
+  auto ibr = mbpt::make_sr_spaces();
+  ibr->extent(L"i", 8).extent(L"a", 16).extent(L"g", 24);
+  // the sizes below are of real (8-byte) elements: the cost model takes a
+  // space's field from the registry, and an undeclared space is complex
+  ibr->field(L"i", Field::Real)
+      .field(L"a", Field::Real)
+      .field(L"g", Field::Real);
+  ctx.set(Vacuum::SingleProduct).set(SPBasis::Spinor).set(ibr);
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx));
+
+  // the virtuals, of two spaces of different extents, are batched
+  auto const is_a = [](Index const& ix) {
+    return ix.basis().base_key() == L"a" || ix.basis().base_key() == L"g";
+  };
+  dr::SizeRegime regime;
+  regime.space_extent = {{L"i", 8}, {L"a", 16}, {L"g", 24}};
+  regime.space_slice_extents[L"a"] =
+      dr::batch_slice_extents_from_tiles({4, 4, 4, 4}, 4);
+  regime.space_slice_extents[L"g"] =
+      dr::batch_slice_extents_from_tiles({4, 4, 4, 4, 4, 4}, 4);
+
+  BatchPolicy policy;
+  policy.is_batchable_contracted_index = is_a;
+  policy.is_batchable_external_index = is_a;
+  policy.batch_target_size = [is_a](Index const& ix) {
+    return is_a(ix) ? std::size_t{4} : std::size_t{0};
+  };
+  policy.peak_threshold = 1;           // every term is batched
+  policy.infeasible_is_error = false;  // and is still over budget
+
+  auto root_of = [&](std::wstring_view equation) {
+    auto const res = deserialize<ResultExpr>(equation);
+    OptimizeOptions opts;
+    opts.objective_function = ObjectiveFunction::DenseTimeSpaceBatched;
+    opts.idx_to_extent = [](Index const& ix) { return ix.basis().extent(); };
+    opts.batch_policy = policy;
+    opts.term_batch_axes = std::make_shared<std::unordered_map<
+        Expr const*, container::vector<NodeBatchAnnotation>>>();
+    auto rhs = optimize_result(res.expression(), opts).expr;
+    BinarizationOptions bopts;
+    if (auto it = opts.term_batch_axes->find(rhs.get());
+        it != opts.term_batch_axes->end())
+      bopts.node_batch_axes = it->second;
+    // what this test is about: the root is evaluated in batches
+    REQUIRE_FALSE(bopts.node_batch_axes.empty());
+    if (res.produces_tensor())
+      return binarize<dr::EvalExprDryRun>(
+          ResultExpr{res.result_as_tensor(), std::move(rhs)}, bopts);
+    return binarize<dr::EvalExprDryRun>(
+        ResultExpr{res.result_as_variable(), std::move(rhs)}, bopts);
+  };
+  auto const singles =
+      root_of(L"S{a_1;i_1}:N-N-N = f{a_1;a_2}:N-N-N * t{a_2;i_1}:N-N-N");
+  auto const doubles = root_of(
+      L"D{a_1,a_2;i_1,i_2}:N-N-N = g{a_1,a_2;a_3,a_4}:N-N-N * "
+      L"t{a_3,a_4;i_1,i_2}:N-N-N");
+  // of the rank of the singles, with the batched index at the other mode
+  auto const deexcitation =
+      root_of(L"L{i_1;a_1}:N-N-N = λ{i_1;a_2}:N-N-N * f{a_2;a_1}:N-N-N");
+  auto const energy = root_of(L"E = f{i_1;a_1}:N-N-N * t{a_1;i_1}:N-N-N");
+
+  using Forest = std::vector<dr::EvalNodeDryRun>;
+  auto const cm = std::make_shared<dr::CostModel const>(regime);
+  dr::DryRunLeafEvaluator const yield{cm};
+  auto const aops = dr::make_dryrun_array_ops(cm);
+  // the two driver entries, on a cache set up as the meter sets up its own
+  auto with_cache = [&](auto&& run) {
+    auto cache = CacheManager<dr::EvalNodeDryRun>::empty();
+    cache.set_array_ops(&aops);
+    if (policy.scheduler == BatchScheduler::forest_descent)
+      cache.set_custom_evaluator(sequant::make_evaluator<Trace::On>(
+          policy, yield, sequant::make_no_scope_guard{}));
+    return run(cache);
+  };
+  auto summed = [&](Forest const& forest) {
+    return with_cache([&](auto& cache) {
+      return evaluate<Trace::On>(forest, policy, std::wstring{}, yield, cache);
+    });
+  };
+  auto each = [&](Forest const& forest) {
+    return with_cache([&](auto& cache) {
+      return evaluate_each<Trace::On>(forest, policy, yield, cache);
+    });
+  };
+  auto const flops_of = [](dr::MeterReport const& r) {
+    return r.flops_persistent + r.flops_volatile;
+  };
+  dr::MeterOptions steady;
+  steady.steady_iteration = true;
+
+  for (auto const scheduler :
+       {BatchScheduler::ordered, BatchScheduler::forest_descent}) {
+    CAPTURE(static_cast<int>(scheduler));
+    policy.scheduler = scheduler;
+
+    SECTION(std::format("the summed entry refuses unlike roots ({})",
+                        static_cast<int>(scheduler))) {
+      // roots of different ranks, a scalar next to a tensor
+      REQUIRE_THROWS_WITH(summed(Forest{singles, doubles}),
+                          ContainsSubstring("evaluate_each"));
+      REQUIRE_THROWS_WITH(summed(Forest{energy, doubles}),
+                          ContainsSubstring("evaluate_each"));
+      REQUIRE_THROWS_WITH(summed(Forest{doubles, energy}),
+                          ContainsSubstring("evaluate_each"));
+    }
+
+    SECTION(std::format("one result per root, as built ({})",
+                        static_cast<int>(scheduler))) {
+      Forest const forest{singles, doubles, deexcitation, energy};
+      auto const results = each(forest);
+      REQUIRE(results.size() == forest.size());
+      for (std::size_t i = 0; i != forest.size(); ++i) {
+        CAPTURE(i);
+        REQUIRE(results[i]);
+        auto const alone = each(Forest{forest[i]});
+        REQUIRE(alone.size() == 1);
+        CHECK(results[i]->size_in_bytes() == alone[0]->size_in_bytes());
+        if (forest[i]->is_scalar()) continue;
+        // a tensor root comes back whole, in its own shape
+        container::svector<Index> const idx(forest[i]->canon_indices().begin(),
+                                            forest[i]->canon_indices().end());
+        CHECK(results[i]->size_in_bytes() == cm->memsize(idx));
+      }
+    }
+
+    SECTION(std::format("metered together ({})", static_cast<int>(scheduler))) {
+      double flops_apart = 0;
+      double peak_apart = 0;
+      double held = 0;  // the results, all held at the end
+      for (auto const& root : {singles, doubles, deexcitation, energy}) {
+        auto const alone = dr::meter(Forest{root}, policy, regime, {});
+        flops_apart += flops_of(alone);
+        peak_apart = std::max(peak_apart, alone.peak_bytes);
+        held += static_cast<double>(each(Forest{root})[0]->size_in_bytes());
+      }
+      // the roots share no value, so together they cost what they cost
+      // apart, in any order
+      for (auto const& forest :
+           {Forest{singles, doubles, deexcitation, energy},
+            Forest{energy, deexcitation, doubles, singles},
+            Forest{doubles, energy, singles, deexcitation}}) {
+        dr::MeterReport together;
+        REQUIRE_NOTHROW(
+            together = dr::meter(forest, policy, regime, {}, nullptr, steady));
+        CHECK(flops_of(together) == Catch::Approx(flops_apart));
+        CHECK(together.peak_bytes >= peak_apart);
+        CHECK(together.peak_bytes >= held);
+        // nothing here is volatile: a second evaluation rebuilds nothing,
+        // and still holds every result
+        REQUIRE(together.peak_bytes_steady.has_value());
+        CHECK(*together.peak_bytes_steady >= held);
+        CHECK(*together.peak_bytes_steady <= together.peak_bytes);
+      }
+    }
+  }
+
+  // Two roots of one shape over virtual spaces of different extents (as the
+  // alpha and beta singles of an open shell). Nothing in their shapes tells
+  // the summed entry they are not summands; the meter keeps them apart.
+  SECTION("roots of one shape over spaces of different extents") {
+    auto const singles_g =
+        root_of(L"S{g_1;i_1}:N-N-N = f{g_1;g_2}:N-N-N * t{g_2;i_1}:N-N-N");
+    Forest const forest{singles, singles_g};
+    for (auto const scheduler :
+         {BatchScheduler::ordered, BatchScheduler::forest_descent}) {
+      CAPTURE(static_cast<int>(scheduler));
+      policy.scheduler = scheduler;
+      auto const results = each(forest);
+      REQUIRE(results.size() == 2);
+      CHECK(results[0]->size_in_bytes() == 16 * 8 * 8);
+      CHECK(results[1]->size_in_bytes() == 24 * 8 * 8);
+      dr::MeterReport report;
+      REQUIRE_NOTHROW(
+          report = dr::meter(forest, policy, regime, {}, nullptr, steady));
+      CHECK(report.peak_bytes >= (16 + 24) * 8 * 8);
+      REQUIRE(report.peak_bytes_steady.has_value());
+      CHECK(*report.peak_bytes_steady >= (16 + 24) * 8 * 8);
+    }
+  }
+}
+
+// The ordered executor's half builds of values that are their own
+// time-reversal image (eval::SelfImageHalving) in the dry run, the forest of
+// the TiledArray test ordered_self_image_halving's "the loop's mode
+// carried": R{i_1;a_4} = U y{i_2;a_4}, U = g{i_1;i_3;Κ_1} g{i_3;i_2;Κ_1},
+// both their own images, batched over i_1 (the union occupied space a
+// doublet space, two blocks of two doublets). With the switch on the replay
+// halves the builds the wet run halves, at half their flops; the joined
+// blocks are the full builds', so the values, their sizes and the metered
+// peak are those of the run without the switch; switched off, the replay is
+// that of a run without it.
+TEST_CASE("dryrun: half builds of a value that is its own time-reversal image",
+          "[ordered-executor][doublet][time-reversal]") {
+  auto lax = sequant::tests::scoped_lax_braket_pairing();
+  using sequant::eval::dryrun::EvalExprDryRun;
+  using sequant::eval::dryrun::EvalNodeDryRun;
+  auto ctx0 = get_default_context_snapshot();
+  ctx0.set_first_dummy_index_ordinal(1000000);
+  auto isr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
+  mbpt::add_fermi_spin(*isr);
+  mbpt::add_df_spaces(isr);
+  ctx0.set(isr);
+  ctx0.set(
+      CanonicalizeOptions{.fold_kramers_eval_leaves =
+                              CanonicalizeOptions::FoldKramersEvalLeaves::Yes});
+  auto ctx_resetter = set_scoped_default_context(std::move(ctx0));
+  SizeRegime regime;
+  regime.space_extent = {{L"i\x2191", 4u}, {L"i\x2193", 4u}, {L"i", 8u},
+                         {L"a\x2191", 2u}, {L"a\x2193", 2u}, {L"a", 4u},
+                         {L"\x39a", 4u}};
+  regime.doublet_spaces = {L"i"};
+  auto const T = [](std::wstring_view s) {
+    auto const t = deserialize(s, {.def_perm_symm = Symmetry::Nonsymm,
+                                   .def_braket_symm = BraKetSymmetry::Nonsymm,
+                                   .def_col_symm = ColumnSymmetry::Nonsymm})
+                       ->as<Tensor>();
+    return ex<Tensor>(t.label(), bra(t.bra()), ket(t.ket()), aux(t.aux()),
+                      Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
+                      ColumnSymmetry::Nonsymm, KramersSymmetry::TimeReversal);
+  };
+  Index const i1(L"i_1");
+  auto const e = ex<Product>(ExprPtrList{
+      T(L"g{i_1;i_3;\x39a_1}"), T(L"g{i_3;i_2;\x39a_1}"), T(L"y{i_2;a_4}")});
+  IndexSet const open{Index(L"i_1"), Index(L"a_4")};
+  BinarizationOptions opts{.kramers_fold_intermediates = true};
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  auto const plain = binarize<EvalExprDryRun>(e, open, opts);
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  auto walk = [&](auto&& self, EvalNodeDryRun const& n) -> void {
+    if (n.leaf()) return;
+    self(self, n.left());
+    self(self, n.right());
+    NodeBatchAnnotation a;
+    if (index_position(n, i1)) a.axes.push_back({i1, BatchModeType::External});
+    opts.node_batch_axes.push_back(std::move(a));
+  };
+  walk(walk, plain);
+  REQUIRE(opts.node_batch_axes.size() == 2);
+  opts.node_batch_axes.back().opened_here = opts.node_batch_axes.back().axes;
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+  std::vector<EvalNodeDryRun> const forest{
+      binarize<EvalExprDryRun>(e, open, opts)};
+  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  REQUIRE(forest[0]->self_image_identical());
+  REQUIRE(forest[0].left()->self_image_identical());
+  BatchPolicy policy;
+  policy.scheduler = sequant::BatchScheduler::ordered;
+  policy.is_batchable_external_index = [](Index const& ix) {
+    return ix.space().base_key() == L"i";
+  };
+  policy.is_batchable_contracted_index = [](Index const&) { return false; };
+  policy.batch_target_size = [](Index const&) -> std::size_t { return 4; };
+
+  SECTION("metered") {
+    auto const metered = [&](sequant::eval::SelfImageHalving* h) {
+      sequant::eval::dryrun::MeterOptions o;
+      o.self_image_halving = h;
+      return sequant::eval::dryrun::meter(forest, policy, regime,
+                                          sequant::eval::dryrun::CacheConfig{},
+                                          nullptr, o);
+    };
+    sequant::eval::SelfImageHalving h_on{.enabled = true}, h_off;
+    auto const none = metered(nullptr);
+    auto const off = metered(&h_off);
+    auto const on = metered(&h_on);
+    CHECK(h_off.carried + h_off.contracted + h_off.full == 0);
+    CHECK(off.peak_bytes == none.peak_bytes);
+    CHECK(off.flops_persistent + off.flops_volatile ==
+          none.flops_persistent + none.flops_volatile);
+    CHECK(off.copies_first.bytes == none.copies_first.bytes);
+    // U and R halved in each of the two doublet blocks
+    CHECK(h_on.carried == 4);
+    CHECK(h_on.contracted == 0);
+    CHECK(h_on.full == 0);
+    CHECK(on.builds_total == off.builds_total);
+    // the two products at half their flops (nothing else costs flops)
+    CHECK(2 * (on.flops_persistent + on.flops_volatile) ==
+          off.flops_persistent + off.flops_volatile);
+    // the joined block is the full build's, and the reads of the up halves
+    // are half the reads of the doublet blocks: the peak is not raised
+    CAPTURE(on.peak_bytes, off.peak_bytes, on.copies_first.count,
+            off.copies_first.count, on.copies_first.bytes,
+            off.copies_first.bytes);
+    CHECK(on.peak_bytes > 0);
+    CHECK(on.peak_bytes <= off.peak_bytes);
+    // the image of every up half is copied into its block: over the two
+    // blocks, half of U and half of R
+    auto const cm =
+        std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+    auto const bytes_of = [&cm](EvalNodeDryRun const& n) {
+      auto const& ix = n->canon_indices();
+      return sequant::eval::dryrun::make_dryrun_result(
+                 container::svector<Index>(ix.begin(), ix.end()), cm)
+          ->size_in_bytes();
+    };
+    CHECK(on.copies_first.count == off.copies_first.count + 4);
+    CHECK(on.copies_first.bytes ==
+          off.copies_first.bytes +
+              (bytes_of(forest[0].left()) + bytes_of(forest[0])) / 2);
+  }
+
+  SECTION("recorded") {
+    auto const recorded = [&](sequant::eval::SelfImageHalving* h) {
+      auto const cm =
+          std::make_shared<sequant::eval::dryrun::CostModel const>(regime);
+      auto const rich = sequant::eval::compute_dag_boulevard(
+          forest, *cm, policy.batch_target_size);
+      auto const legality =
+          sequant::eval::analyze_legality(rich, forest, policy);
+      auto const ordered = sequant::eval::build_ordered_schedule(
+          rich, legality, policy, std::initializer_list<std::wstring>{});
+      REQUIRE(sequant::eval::well_formed(ordered));
+      auto aops = sequant::eval::dryrun::make_dryrun_array_ops(cm);
+      auto cache = sequant::CacheManager<EvalNodeDryRun>::empty();
+      cache.set_array_ops(&aops);
+      if (h) cache.set_self_image_halving(h);
+      sequant::eval::dryrun::DryRunLeafEvaluator const yield{cm};
+      sequant::eval::schedule::RunRecord run;
+      auto const r = sequant::eval::evaluate_ordered_schedule(
+          forest, ordered, rich, forest[0]->annot(), yield, cache,
+          policy.batch_target_size, {}, {}, &run, {});
+      return std::pair{run, r->size_in_bytes()};
+    };
+    sequant::eval::SelfImageHalving h_on{.enabled = true};
+    auto const [off, off_bytes] = recorded(nullptr);
+    auto const [on, on_bytes] = recorded(&h_on);
+    CHECK(h_on.carried == 4);
+    // the same builds, of values of the same extents
+    CHECK(on.builds == off.builds);
+    CHECK(on.footprint == off.footprint);
+    CHECK(on.size == off.size);
+    CHECK(on_bytes == off_bytes);
+    CHECK(on_bytes > 0);
+  }
+}
+
+// The halves of a doublet block of a value with a CSV composite
+// (proto-indexed) mode, and the block joined again (Result::doublet_half,
+// Result::join_doublet): a composite mode has no integer extent
+// (SizeRegime::extent refuses it), so the join compares the extents only of
+// the modes the halves override.
+TEST_CASE("dryrun: doublet halves of a value with a composite mode",
+          "[dryrun-nested][doublet]") {
+  auto r = backend_test_regime();
+  auto cm = std::make_shared<CostModel const>(r);
+  Index const i1{L"i_1"}, i2{L"i_2"};
+  Index const a_pno{L"a_1", {i1, i2}};
+  // i: 10 elements, the union of two halves of 5; the block [1, 3) + [6, 8)
+  for (auto const& ix : {container::svector<Index>{i1, i2, a_pno},
+                         container::svector<Index>{i1, i2}}) {
+    INFO("modes " << ix.size());
+    auto const v = make_dryrun_result(ix, cm);
+    auto const block = v->slice_mode_doublet(0, 1, 3, 5);
+    auto const up = block->doublet_half(0, 0);
+    auto const down = block->doublet_half(0, 1);
+    CHECK(2 * up->size_in_bytes() == block->size_in_bytes());
+    ResultPtr joined;
+    REQUIRE_NOTHROW(joined = up->join_doublet(*down, 0));
+    CHECK(joined->size_in_bytes() == block->size_in_bytes());
+  }
+  // halves of different extents along another mode do not join
+  auto const flat = make_dryrun_result({i1, i2}, cm);
+  auto const up = flat->slice_mode_doublet(0, 1, 3, 5)->doublet_half(0, 0);
+  CHECK_THROWS_AS(up->join_doublet(*up->slice_mode(1, 0, 4), 0),
+                  sequant::Exception);
+}
+
+TEST_CASE("slot variances reach a leaf evaluator through nested batching",
+          "[eval][dryrun]") {
+  using namespace sequant::eval::dryrun;
+  SizeRegime regime;
+  regime.space_extent = {{L"i", 10}, {L"a", 20}};
+  const auto cm = std::make_shared<CostModel const>(regime);
+  const auto aops = make_dryrun_array_ops(cm);
+  const DryRunLeafEvaluator dry{cm};
+  const std::wstring_view marked = L"t{a1;˄a2} * f{˅a2;a3} * g{a3;a1}";
+  auto node_of = [](std::wstring_view spec) {
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize<EvalExprDryRun>(deserialize<ExprPtr>(spec));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+
+  // batched over two indices, so that the batched evaluator re-enters itself
+  // with the leaf evaluator behind a std::function
+  auto batched = [&](const auto& leaf_evaluator) {
+    auto node = node_of(marked);
+    container::svector<std::pair<Index, BatchModeType>> modes;
+    modes.push_back({Index(L"a_2"), BatchModeType::Contracted});
+    modes.push_back({Index(L"a_3"), BatchModeType::Contracted});
+    node->set_node_slice_mask(modes);
+    auto cache = CacheManager<EvalNodeDryRun>::empty();
+    cache.set_array_ops(&aops);
+    cache.set_custom_evaluator(make_batched_custom_evaluator(
+        leaf_evaluator, [](Index const&) -> std::size_t { return 5; }));
+    return evaluate(node, leaf_evaluator, cache);
+  };
+  std::size_t nfetched = 0;
+  auto counting = [&](EvalNodeDryRun const& n) -> ResultPtr {
+    ++nfetched;
+    return dry(n);
+  };
+  REQUIRE_NOTHROW(batched(variance_aware(counting)));
+  CHECK(nfetched > 0);
+  // one that does not declare that it reads the variances is never called
+  nfetched = 0;
+  REQUIRE_THROWS_AS(batched(counting), Exception);
+  CHECK(nfetched == 0);
+
+  // the dry-run leaf evaluator makes sizes, which variances do not change
+  std::vector<EvalNodeDryRun> forest{node_of(L"t{a1;˄a2} * f{˅a2;a1}")};
+  BatchPolicy policy;
+  policy.batch_target_size = [](Index const&) -> std::size_t { return 5; };
+  for (const auto scheduler : {BatchScheduler::ordered, BatchScheduler{}}) {
+    policy.scheduler = scheduler;
+    REQUIRE_NOTHROW(meter(forest, policy, regime, CacheConfig{}));
+  }
 }

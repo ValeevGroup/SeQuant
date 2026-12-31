@@ -127,7 +127,8 @@ V1
    IndexGroup      | '{' IndexList? ( ';' IndexList? ( ';' IndexList? )? )? '}'     | Meaning is {<bra>;<ket>;<aux>}
                    | '^{' IndexList? '}_{' IndexList '}'                            | Meaning is ^{<ket>}_{<bra>} (no aux)
                    | '_{' IndexList? '}^{' IndexList '}'                            | Meaning is _{<bra>}^{<ket>} (no aux)
-   IndexList       Index ( ',' Index )?
+   IndexList       SlotIndex ( ',' SlotIndex )?
+   SlotIndex       [˄^˅_]? Index                                                    The mark gives the variance of the slot: ˄ (or ^) contravariant, ˅ (or _) covariant; none if unspecified
    Index           BaseKey '_'? Integer IndexDomain?
    IndexDomain     '<' (ProtoLabel (',' ProtoLabel)*)? (';' Integer)? '>'           ';Integer' (signed, 32-bit) names a non-default index basis instance; absent when BaseKey is itself the label of a registered basis instance
    ProtoLabel      BaseKey '_'? Integer ( '<' ';' Integer '>' )?                    May carry only a domainless instance (no nested protos); same rule for a named basis
@@ -160,6 +161,14 @@ keeps the spelling apart from a tensor or a variable named ``Re``/``Im``: neithe
 tensor, ``Re`` alone is a variable, and only ``Re[`` opens a real part. Deserialization goes through the same eager composition rules
 as the :func:`real_part() <sequant::real_part>` / :func:`imaginary_part() <sequant::imaginary_part>` builders, so ``Re[Re[x]]`` yields
 ``Re[x]``, ``Im[Re[x]]`` yields ``0``, and a real scalar prefactor hoists out of the brackets (``Re[1/2 x]`` yields ``1/2 Re[x]``).
+
+The :enum:`variance <sequant::SlotVariance>` of a slot is written as a mark before the index in it: ``t{˄a_1;˅i_1}`` has a contravariant
+bra slot and a covariant ket slot, and ``B{˄a_1,a_2;i_1}`` specifies the variance of its first bra slot only. The marks are ``˄`` (U+02C4)
+and ``˅`` (U+02C5); ``^`` and ``_`` are read as the same. The indices of a normal operator are marked the
+same way.
+
+A power is written ``base^(exponent)``, e.g. ``D{i_1,i_2;a_1,a_2}^(-1)``; besides a number or a variable, the base may also be a tensor, which yields a
+:class:`sequant::TensorPower`.
 
 :func:`sequant::io::serialization::from_string<ExprPtr>` will start at rule :code:`Expression`, whereas
 :func:`sequant::io::serialization::from_string<ResultExpr>` will start at :code:`Result`.

@@ -18,6 +18,8 @@
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/strong.hpp>
 
+#include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -31,6 +33,7 @@
 #include <utility>
 
 #include <range/v3/algorithm/adjacent_find.hpp>
+#include <range/v3/algorithm/equal.hpp>
 #include <range/v3/algorithm/find_if.hpp>
 #include <range/v3/algorithm/for_each.hpp>
 #include <range/v3/algorithm/sort.hpp>
@@ -38,8 +41,10 @@
 #include <range/v3/iterator/basic_iterator.hpp>
 #include <range/v3/range/access.hpp>
 #include <range/v3/range/primitives.hpp>
+#include <range/v3/range/traits.hpp>
 #include <range/v3/view/concat.hpp>
 #include <range/v3/view/counted.hpp>
+#include <range/v3/view/iota.hpp>
 #include <range/v3/view/reverse.hpp>
 #include <range/v3/view/transform.hpp>
 
@@ -52,7 +57,11 @@ DEFINE_STRONG_TYPE_FOR_RANGE_AND_RANGESIZE(ann);
 
 /// @brief Op is a creator/annihilator operator
 ///
-/// Op = Index + Action
+/// Op = Index + Action + SlotVariance
+///
+/// The variance is that of the single-particle state the operator creates or
+/// annihilates: covariant for a state of the basis, contravariant for a state
+/// of its dual. It only matters if the basis has a general metric.
 /// @tparam S specifies the particle statistics
 template <Statistics S = Statistics::FermiDirac>
 class Op {
@@ -60,12 +69,15 @@ class Op {
   static constexpr Statistics statistics = S;
 
   Op() = default;
-  Op(Index index, Action action) noexcept
-      : index_(std::move(index)), action_(action) {}
+  Op(Index index, Action action,
+     SlotVariance variance = SlotVariance::Unspecified) noexcept
+      : index_(std::move(index)), action_(action), variance_(variance) {}
 
   const Index &index() const { return index_; }
   Index &index() { return index_; }
   const Action &action() const { return action_; }
+  SlotVariance variance() const { return variance_; }
+  void set_variance(SlotVariance variance) { variance_ = variance; }
 
   /// @brief changes this to its (Hermitian) adjoint
   void adjoint() { action_ = sequant::adjoint(action_); }
@@ -82,7 +94,7 @@ class Op {
     result = L"{";
     result += core_label();
     result += (action() == Action::Create ? L"^{\\dagger}_" : L"_");
-    result += index().to_latex();
+    result += to_latex_in_slot(index(), variance());
     result += L"}";
     return result;
   }
@@ -90,12 +102,11 @@ class Op {
   /// compares 2 Op objects while ignoring Index label (see Index::TypeCompare)
   struct TypeCompare {
     bool operator()(const Op<S> &first, const Op<S> &second) {
-      bool result;
-      if (first.action() == second.action()) {
-        result = Index::TypeCompare{}(first.index(), second.index());
-      } else
-        result = first.action() < second.action();
-      return result;
+      if (first.action() != second.action())
+        return first.action() < second.action();
+      if (first.variance() != second.variance())
+        return first.variance() < second.variance();
+      return Index::TypeCompare{}(first.index(), second.index());
     }
   };
 
@@ -104,6 +115,7 @@ class Op {
   struct TypeEquality {
     bool operator()(const Op<S> &first, const Op<S> &second) {
       bool result = (first.action() == second.action()) &&
+                    first.variance() == second.variance() &&
                     Index::TypeEquality{}(first.index(), second.index());
       return result;
     }
@@ -112,22 +124,20 @@ class Op {
  private:
   Index index_;
   Action action_ = Action::Create;
+  SlotVariance variance_ = SlotVariance::Unspecified;
 };
 
 /// @brief The ordering operator
 
 /// @return true if @c op1 preceeds @c op2 in the canonical order; Op objects
 /// are ordered lexicographically, first by statistics (fermions < bosons)
-/// then by action (cre < ann), then by their indices
+/// then by action (cre < ann), then by their indices, then by variance
 template <Statistics S1, Statistics S2>
 inline bool operator<(const Op<S1> &op1, const Op<S2> &op2) {
   if constexpr (S1 == S2) {
     if (op1.action() == op2.action()) {
-      if (op1.index() == op2.index()) {
-        return false;
-      } else {
-        return op1.index() < op2.index();
-      }
+      if (op1.index() == op2.index()) return op1.variance() < op2.variance();
+      return op1.index() < op2.index();
     } else {
       return op1.action() < op2.action();
     }
@@ -145,12 +155,15 @@ inline auto hash_value(const Op<S> &op) {
   auto val = hash_value(op.index());
   hash::combine(val, op.action());
   hash::combine(val, S);
+  if (op.variance() != SlotVariance::Unspecified)
+    hash::combine(val, op.variance());
   return val;
 }
 
 template <Statistics S>
 bool operator==(const Op<S> &op1, const Op<S> &op2) {
-  return op1.index() == op2.index() && op1.action() == op2.action();
+  return op1.index() == op2.index() && op1.action() == op2.action() &&
+         op1.variance() == op2.variance();
 }
 
 template <Statistics S>
@@ -158,25 +171,42 @@ bool operator!=(const Op<S> &op1, const Op<S> &op2) {
   return !(op1 == op2);
 }
 
+/// @return the order of @p op1 relative to @p op2 : by action (cre < ann),
+/// then by index, then by variance
+template <Statistics S>
+std::weak_ordering lexicographic_compare(const Op<S> &op1, const Op<S> &op2) {
+  if (auto cmp = op1.action() <=> op2.action(); cmp != 0) return cmp;
+  if (auto cmp = op1.index() <=> op2.index(); cmp != 0) return cmp;
+  return op1.variance() <=> op2.variance();
+}
+
 using BOp = Op<Statistics::BoseEinstein>;
 using FOp = Op<Statistics::FermiDirac>;
 
-inline BOp bcre(Index i) { return BOp(i, Action::Create); }
+inline BOp bcre(Index i, SlotVariance variance = SlotVariance::Unspecified) {
+  return BOp(i, Action::Create, variance);
+}
 template <typename I>
 inline BOp bcre(Index i, std::initializer_list<I> pi) {
   return BOp(Index(i, pi), Action::Create);
 }
-inline BOp bann(Index i) { return BOp(i, Action::Annihilate); }
+inline BOp bann(Index i, SlotVariance variance = SlotVariance::Unspecified) {
+  return BOp(i, Action::Annihilate, variance);
+}
 template <typename I>
 inline BOp bann(Index i, std::initializer_list<I> pi) {
   return BOp(Index(i, pi), Action::Annihilate);
 }
-inline FOp fcre(Index i) { return FOp(i, Action::Create); }
+inline FOp fcre(Index i, SlotVariance variance = SlotVariance::Unspecified) {
+  return FOp(i, Action::Create, variance);
+}
 template <typename I>
 inline FOp fcre(Index i, std::initializer_list<I> pi) {
   return FOp(Index(i, pi), Action::Create);
 }
-inline FOp fann(Index i) { return FOp(i, Action::Annihilate); }
+inline FOp fann(Index i, SlotVariance variance = SlotVariance::Unspecified) {
+  return FOp(i, Action::Annihilate, variance);
+}
 template <typename I>
 inline FOp fann(Index i, std::initializer_list<I> pi) {
   return FOp(Index(i, pi), Action::Annihilate);
@@ -199,22 +229,22 @@ bool is_annihilator(const Op<S> &op) {
 template <Statistics S>
 bool is_pure_qpcreator(const Op<S> &op,
                        Vacuum vacuum = get_default_context(S).vacuum(),
-                       const std::shared_ptr<const IndexBasisRegistry> &isr =
+                       const std::shared_ptr<const IndexBasisRegistry> &ibr =
                            get_default_context(S).index_basis_registry()) {
   switch (vacuum) {
     case Vacuum::Physical:
       return op.action() == Action::Create;
     case Vacuum::SingleProduct: {
-      return (isr->is_pure_occupied(op.index().space()) &&
+      return (ibr->is_pure_occupied(op.index().space()) &&
               op.action() == Action::Annihilate) ||
-             (isr->is_pure_unoccupied(op.index().space()) &&
+             (ibr->is_pure_unoccupied(op.index().space()) &&
               op.action() == Action::Create);
     }
     case Vacuum::MultiProduct: {
       const auto &sp = op.index().space();
       const auto &target = op.action() == Action::Create
-                               ? isr->vacuum_unoccupied_space(sp.qns())
-                               : isr->reference_occupied_space(sp.qns());
+                               ? ibr->vacuum_unoccupied_space(sp.qns())
+                               : ibr->reference_occupied_space(sp.qns());
       return target.type().includes(sp.type());
     }
   }
@@ -227,22 +257,22 @@ bool is_pure_qpcreator(const Op<S> &op,
 template <Statistics S>
 bool is_qpcreator(const Op<S> &op,
                   Vacuum vacuum = get_default_context(S).vacuum(),
-                  const std::shared_ptr<const IndexBasisRegistry> &isr =
+                  const std::shared_ptr<const IndexBasisRegistry> &ibr =
                       get_default_context(S).index_basis_registry()) {
   switch (vacuum) {
     case Vacuum::Physical:
       return op.action() == Action::Create;
     case Vacuum::SingleProduct: {
-      return (isr->contains_occupied(op.index().space()) &&
+      return (ibr->contains_occupied(op.index().space()) &&
               op.action() == Action::Annihilate) ||
-             (isr->contains_unoccupied(op.index().space()) &&
+             (ibr->contains_unoccupied(op.index().space()) &&
               op.action() == Action::Create);
     }
     case Vacuum::MultiProduct: {
       const auto &sp = op.index().space();
       const auto &target = op.action() == Action::Create
-                               ? isr->vacuum_unoccupied_space(sp.qns())
-                               : isr->reference_occupied_space(sp.qns());
+                               ? ibr->vacuum_unoccupied_space(sp.qns())
+                               : ibr->reference_occupied_space(sp.qns());
       return static_cast<bool>(sp.type().intersection(target.type()));
     }
   }
@@ -253,7 +283,7 @@ bool is_qpcreator(const Op<S> &op,
 template <Statistics S>
 IndexSpace qpcreator_space(
     const Op<S> &op, Vacuum vacuum = get_default_context(S).vacuum(),
-    const std::shared_ptr<const IndexBasisRegistry> &isr =
+    const std::shared_ptr<const IndexBasisRegistry> &ibr =
         get_default_context(S).index_basis_registry()) {
   switch (vacuum) {
     case Vacuum::Physical:
@@ -261,18 +291,18 @@ IndexSpace qpcreator_space(
                                            : IndexSpace::null;
     case Vacuum::SingleProduct:
       return op.action() == Action::Annihilate
-                 ? isr->intersection(
+                 ? ibr->intersection(
                        op.index().space(),
-                       isr->vacuum_occupied_space(op.index().space().qns()))
-                 : isr->intersection(
+                       ibr->vacuum_occupied_space(op.index().space().qns()))
+                 : ibr->intersection(
                        op.index().space(),
-                       isr->vacuum_unoccupied_space(op.index().space().qns()));
+                       ibr->vacuum_unoccupied_space(op.index().space().qns()));
     case Vacuum::MultiProduct: {
       const auto &sp = op.index().space();
       return op.action() == Action::Create
-                 ? isr->intersection(sp, isr->vacuum_unoccupied_space(sp.qns()))
-                 : isr->intersection(sp,
-                                     isr->reference_occupied_space(sp.qns()));
+                 ? ibr->intersection(sp, ibr->vacuum_unoccupied_space(sp.qns()))
+                 : ibr->intersection(sp,
+                                     ibr->reference_occupied_space(sp.qns()));
     }
   }
 
@@ -284,22 +314,22 @@ IndexSpace qpcreator_space(
 template <Statistics S>
 bool is_pure_qpannihilator(
     const Op<S> &op, Vacuum vacuum = get_default_context(S).vacuum(),
-    const std::shared_ptr<const IndexBasisRegistry> &isr =
+    const std::shared_ptr<const IndexBasisRegistry> &ibr =
         get_default_context(S).index_basis_registry()) {
   switch (vacuum) {
     case Vacuum::Physical:
       return op.action() == Action::Annihilate;
     case Vacuum::SingleProduct: {
-      return (isr->is_pure_unoccupied(op.index().space()) &&
+      return (ibr->is_pure_unoccupied(op.index().space()) &&
               op.action() == Action::Annihilate) ||
-             (isr->is_pure_occupied(op.index().space()) &&
+             (ibr->is_pure_occupied(op.index().space()) &&
               op.action() == Action::Create);
     }
     case Vacuum::MultiProduct: {
       const auto &sp = op.index().space();
       const auto &target = op.action() == Action::Annihilate
-                               ? isr->vacuum_unoccupied_space(sp.qns())
-                               : isr->reference_occupied_space(sp.qns());
+                               ? ibr->vacuum_unoccupied_space(sp.qns())
+                               : ibr->reference_occupied_space(sp.qns());
       return target.type().includes(sp.type());
     }
   }
@@ -312,22 +342,22 @@ bool is_pure_qpannihilator(
 template <Statistics S>
 bool is_qpannihilator(const Op<S> &op,
                       Vacuum vacuum = get_default_context(S).vacuum(),
-                      const std::shared_ptr<const IndexBasisRegistry> &isr =
+                      const std::shared_ptr<const IndexBasisRegistry> &ibr =
                           get_default_context(S).index_basis_registry()) {
   switch (vacuum) {
     case Vacuum::Physical:
       return op.action() == Action::Annihilate;
     case Vacuum::SingleProduct: {
-      return (isr->contains_occupied(op.index().space()) &&
+      return (ibr->contains_occupied(op.index().space()) &&
               op.action() == Action::Create) ||
-             (isr->contains_unoccupied(op.index().space()) &&
+             (ibr->contains_unoccupied(op.index().space()) &&
               op.action() == Action::Annihilate);
     }
     case Vacuum::MultiProduct: {
       const auto &sp = op.index().space();
       const auto &target = op.action() == Action::Annihilate
-                               ? isr->vacuum_unoccupied_space(sp.qns())
-                               : isr->reference_occupied_space(sp.qns());
+                               ? ibr->vacuum_unoccupied_space(sp.qns())
+                               : ibr->reference_occupied_space(sp.qns());
       return static_cast<bool>(sp.type().intersection(target.type()));
     }
   }
@@ -338,7 +368,7 @@ bool is_qpannihilator(const Op<S> &op,
 template <Statistics S>
 IndexSpace qpannihilator_space(
     const Op<S> &op, Vacuum vacuum = get_default_context(S).vacuum(),
-    const std::shared_ptr<const IndexBasisRegistry> &isr =
+    const std::shared_ptr<const IndexBasisRegistry> &ibr =
         get_default_context(S).index_basis_registry()) {
   switch (vacuum) {
     case Vacuum::Physical:
@@ -346,18 +376,18 @@ IndexSpace qpannihilator_space(
                                                : IndexSpace::null;
     case Vacuum::SingleProduct:
       return op.action() == Action::Create
-                 ? isr->intersection(
+                 ? ibr->intersection(
                        op.index().space(),
-                       isr->vacuum_occupied_space(op.index().space().qns()))
-                 : isr->intersection(
+                       ibr->vacuum_occupied_space(op.index().space().qns()))
+                 : ibr->intersection(
                        op.index().space(),
-                       isr->vacuum_unoccupied_space(op.index().space().qns()));
+                       ibr->vacuum_unoccupied_space(op.index().space().qns()));
     case Vacuum::MultiProduct: {
       const auto &sp = op.index().space();
       return op.action() == Action::Annihilate
-                 ? isr->intersection(sp, isr->vacuum_unoccupied_space(sp.qns()))
-                 : isr->intersection(sp,
-                                     isr->reference_occupied_space(sp.qns()));
+                 ? ibr->intersection(sp, ibr->vacuum_unoccupied_space(sp.qns()))
+                 : ibr->intersection(sp,
+                                     ibr->reference_occupied_space(sp.qns()));
     }
   }
 
@@ -370,18 +400,18 @@ IndexSpace qpannihilator_space(
 template <Statistics S>
 bool can_contract(const Op<S> &left, const Op<S> &right,
                   Vacuum vacuum = get_default_context(S).vacuum(),
-                  const std::shared_ptr<const IndexBasisRegistry> &isr =
+                  const std::shared_ptr<const IndexBasisRegistry> &ibr =
                       get_default_context(S).index_basis_registry()) {
   // only cre.ann and ann.cre have nonzero reference expectation values; an
   // active op is both a qp creator and a qp annihilator, so the actions must
   // be checked explicitly
   if (vacuum == Vacuum::MultiProduct && left.action() == right.action())
     return false;
-  if (is_qpannihilator<S>(left, vacuum, isr) &&
-      is_qpcreator<S>(right, vacuum, isr)) {
-    const auto qpspace_left = qpannihilator_space<S>(left, vacuum, isr);
-    const auto qpspace_right = qpcreator_space<S>(right, vacuum, isr);
-    const auto qpspace_common = isr->intersection(qpspace_left, qpspace_right);
+  if (is_qpannihilator<S>(left, vacuum, ibr) &&
+      is_qpcreator<S>(right, vacuum, ibr)) {
+    const auto qpspace_left = qpannihilator_space<S>(left, vacuum, ibr);
+    const auto qpspace_right = qpcreator_space<S>(right, vacuum, ibr);
+    const auto qpspace_common = ibr->intersection(qpspace_left, qpspace_right);
     if (qpspace_common) return true;
   }
   return false;
@@ -580,6 +610,12 @@ class Operator
 
   bool static_equal(const Expr &that) const override;
 
+ protected:
+  /// orders by the Op objects (lexicographically)
+  std::weak_ordering static_lexicographic_compare(
+      const Expr &that, const LexicographicCompareOptions &opts) const override;
+
+ private:
   bool is_cnumber() const override { return false; }
 
   bool commutes_with_atom(const Expr &that) const override {
@@ -631,6 +667,19 @@ template <Statistics S>
 bool Operator<S>::static_equal(const Expr &that) const {
   const auto &that_cast = static_cast<const Operator &>(that);
   return *this == that_cast;
+}
+
+template <Statistics S>
+std::weak_ordering Operator<S>::static_lexicographic_compare(
+    const Expr &that, const LexicographicCompareOptions &) const {
+  const auto &this_ops = static_cast<const base_type &>(*this);
+  const auto &that_ops =
+      static_cast<const base_type &>(static_cast<const Operator &>(that));
+  return std::lexicographical_compare_three_way(
+      this_ops.begin(), this_ops.end(), that_ops.begin(), that_ops.end(),
+      [](const Op<S> &a, const Op<S> &b) {
+        return sequant::lexicographic_compare(a, b);
+      });
 }
 
 template <Statistics S, typename T>
@@ -801,7 +850,6 @@ class NormalOperator : public Operator<S>,
 
   std::wstring to_latex() const override {
     const auto &ctx = get_default_context();
-    const auto bkt = ctx.braket_typesetting();
     const auto bkst = ctx.braket_slot_typesetting();
 
     std::wstring core_label;
@@ -820,7 +868,7 @@ class NormalOperator : public Operator<S>,
         const auto ncreators = this->ncreators();
         const auto nannihilators = this->nannihilators();
         if (ncreators > 0) {
-          result += (bkt == BraKetTypesetting::KetSub ? L"_" : L"^");
+          result += L"^";
           result += L"{";
           if (ncreators < nannihilators) {  // if have more annihilators than
                                             // creators pad on
@@ -832,11 +880,12 @@ class NormalOperator : public Operator<S>,
             }
             result += L"\\,";
           }
-          for (const auto &o : creators()) result += o.index().to_latex();
+          for (const auto &o : creators())
+            result += to_latex_in_slot(o.index(), o.variance());
           result += L"}";
         }
         if (nannihilators > 0) {
-          result += (bkt == BraKetTypesetting::BraSub ? L"_" : L"^");
+          result += L"_";
           result += L"{";
           if (ncreators > nannihilators) {  // if have more creators than
                                             // annihilators pad on
@@ -848,7 +897,8 @@ class NormalOperator : public Operator<S>,
             }
             result += L"\\,";
           }
-          for (const auto &o : annihilators()) result += o.index().to_latex();
+          for (const auto &o : annihilators())
+            result += to_latex_in_slot(o.index(), o.variance());
           result += L"}";
         }
         result += L"}";
@@ -857,7 +907,8 @@ class NormalOperator : public Operator<S>,
 
       case BraKetSlotTypesetting::TensorPackage: {
         return to_latex_tensor(core_label, this->_bra(), this->_ket(),
-                               this->_aux(), bkt, /* left_align = */ false);
+                               this->_aux(), /* left_align = */ false,
+                               this->_slot_variances());
       }
     }
 
@@ -915,9 +966,6 @@ class NormalOperator : public Operator<S>,
   /// Replaces indices using the index map
   /// @param index_map maps Index to Index
   /// @return true if one or more indices changed
-  /// @pre indices are not tagged, or (if want to protect them from replacement)
-  /// tagged with (int)0
-  /// @post indices that were replaced will be tagged with (int)0
   template <template <typename, typename, typename... Args> class Map,
             typename... Args>
   bool transform_indices(const Map<Index, Index, Args...> &index_map) {
@@ -988,10 +1036,32 @@ class NormalOperator : public Operator<S>,
     }
   }
 
+  /// orders by label (see LexicographicCompareOptions::cardinal_tensor_labels
+  /// ), then by the numbers of creators and annihilators, then by the Op
+  /// objects (lexicographically), then by vacuum
+  std::weak_ordering static_lexicographic_compare(
+      const Expr &that,
+      const LexicographicCompareOptions &opts) const override {
+    const auto &that_cast = static_cast<const NormalOperator<S> &>(that);
+    if (auto cmp = detail::lexicographic_compare_tensor_labels(
+            this->label(), that_cast.label(), opts);
+        cmp != 0)
+      return cmp;
+    if (auto cmp = this->ncreators() <=> that_cast.ncreators(); cmp != 0)
+      return cmp;
+    if (auto cmp = this->nannihilators() <=> that_cast.nannihilators();
+        cmp != 0)
+      return cmp;
+    if (auto cmp = Operator<S>::static_lexicographic_compare(that, opts);
+        cmp != 0)
+      return cmp;
+    return this->vacuum() <=> that_cast.vacuum();
+  }
+
   template <Statistics>
   friend class Operator;
   bool commutes_with_atom(const Expr &that) const override {
-    const auto &isr = get_default_context(S).index_basis_registry();
+    const auto &ibr = get_default_context(S).index_basis_registry();
 
     bool result = true;
     /// does not commute with Operator<S>
@@ -1002,9 +1072,11 @@ class NormalOperator : public Operator<S>,
       const auto &op_that = that.as<NormalOperator<S>>();
       if (vacuum() ==
           op_that.vacuum()) {  // can only check commutativity for same vacua
+        // the two products differ by the contractions of either order
         for (auto &&op_l : *this) {
           for (auto &&op_r : op_that) {
-            if (sequant::can_contract(op_l, op_r, vacuum_, isr)) {
+            if (sequant::can_contract(op_l, op_r, vacuum_, ibr) ||
+                sequant::can_contract(op_r, op_l, vacuum_, ibr)) {
               return false;
             }
           }
@@ -1039,16 +1111,45 @@ class NormalOperator : public Operator<S>,
            ranges::views::transform(
                [](auto &&op) -> const Index & { return op.index(); });
   }
+  // empty, but not a default-constructed any_view: range-v3's end() of one
+  // dereferences a null pointer
   AbstractTensor::const_any_view_randsz _aux() const override final {
-    return {};
+    return ranges::counted_view<const Index *>(nullptr, 0);
   }
   AbstractTensor::const_any_view_rand _braket() const override final {
     return ranges::views::concat(annihilators(), creators()) |
            ranges::views::transform(
                [](auto &&op) -> const Index & { return op.index(); });
   }
-  AbstractTensor::const_any_view_rand _slots() const override final {
+  AbstractTensor::const_any_view_rand _braketaux() const override final {
     return _braket();
+  }
+  AbstractTensor::const_any_slot_view_randsz _slots() const override final {
+    const std::size_t nbra = nannihilators();
+    // counts in 32 bits for the reason given in detail::index_slots
+    return ranges::views::iota(std::uint32_t{0},
+                               static_cast<std::uint32_t>(this->size())) |
+           ranges::views::transform([this, nbra](std::size_t i) {
+             return i < nbra
+                        ? IndexSlot(annihilators()[i].index(), SlotType::Bra, i,
+                                    annihilators()[i].variance())
+                        : IndexSlot(creators()[i - nbra].index(), SlotType::Ket,
+                                    i - nbra, creators()[i - nbra].variance());
+           });
+  }
+  SlotVariances _slot_variances() const override final {
+    SlotVariances result;
+    auto set = [](SlotVarianceList &list, const auto &ops) {
+      std::size_t slot = 0;
+      for (const auto &op : ops) {
+        if (op.variance() != SlotVariance::Unspecified)
+          list.set(slot, op.variance());
+        ++slot;
+      }
+    };
+    set(result.bra, annihilators());
+    set(result.ket, creators());
+    return result;
   }
   std::size_t _bra_rank() const override final { return nannihilators(); }
   std::size_t _bra_net_rank() const override final {
@@ -1079,13 +1180,28 @@ class NormalOperator : public Operator<S>,
   Hermiticity _hermiticity() const override final {
     if (this->_bra_rank() != this->_ket_rank())
       return Hermiticity::NonHermitian;
-    auto sorted_indices = [](auto &&idx_view) {
-      container::svector<Index> indices;
-      for (const Index &idx : idx_view) indices.push_back(idx);
-      ranges::sort(indices);
-      return indices;
+    // Sort borrowed indices to compare multisets without copying protoindices;
+    // the operator owns the indices throughout this comparison.
+    // an index is in a slot of a variance, which the adjoint keeps
+    auto sorted_ops = [](auto &&ops) {
+      static_assert(
+          std::is_lvalue_reference_v<
+              ranges::range_reference_t<std::remove_cvref_t<decltype(ops)>>>,
+          "the view must yield the operator's own ops, not copies");
+      container::svector<const Op<S> *> result;
+      for (const Op<S> &op : ops) result.push_back(&op);
+      ranges::sort(result, [](const Op<S> *a, const Op<S> *b) {
+        if (a->index() == b->index()) return a->variance() < b->variance();
+        return a->index() < b->index();
+      });
+      return result;
     };
-    return sorted_indices(this->_bra()) == sorted_indices(this->_ket())
+    return ranges::equal(sorted_ops(this->annihilators()),
+                         sorted_ops(this->creators()),
+                         [](const Op<S> *a, const Op<S> *b) {
+                           return a->index() == b->index() &&
+                                  a->variance() == b->variance();
+                         })
                ? Hermiticity::Hermitian
                : Hermiticity::NonHermitian;
   }
@@ -1117,9 +1233,6 @@ class NormalOperator : public Operator<S>,
       const container::map<Index, Index> &index_map) override final {
     return transform_indices(index_map);
   }
-  void _reset_tags() override final {
-    ranges::for_each(*this, [](const auto &op) { op.index().reset_tag(); });
-  }
   bool operator<(const AbstractTensor &other) const override final {
     auto *other_nop = dynamic_cast<const NormalOperator<S> *>(&other);
     if (other_nop) {
@@ -1141,7 +1254,51 @@ class NormalOperator : public Operator<S>,
            ranges::views::transform(
                [](auto &&op) -> Index & { return op.index(); });
   }
-  AbstractTensor::any_view_randsz _aux_mutable() override final { return {}; }
+  AbstractTensor::any_view_randsz _aux_mutable() override final {
+    return ranges::counted_view<Index *>(nullptr, 0);
+  }
+
+  // a permutation of slots moves each Op whole, i.e. its variance with its
+  // index
+  void _permute_bra(std::span<const std::size_t> perm) override final {
+    const auto variances = variances_of(annihilators());
+    AbstractTensor::_permute_bra(perm);
+    permute_variances(ranges::views::counted(this->rbegin(), nannihilators()),
+                      variances, perm);
+  }
+  void _permute_ket(std::span<const std::size_t> perm) override final {
+    const auto variances = variances_of(creators());
+    AbstractTensor::_permute_ket(perm);
+    permute_variances(ranges::views::counted(this->begin(), ncreators()),
+                      variances, perm);
+  }
+  void _permute_columns(std::span<std::size_t> perm) override final {
+    const auto bra_variances = variances_of(annihilators());
+    const auto ket_variances = variances_of(creators());
+    // this makes perm the permutation that was applied
+    AbstractTensor::_permute_columns(perm);
+    permute_variances(ranges::views::counted(this->rbegin(), nannihilators()),
+                      bra_variances, perm.first(nannihilators()));
+    permute_variances(ranges::views::counted(this->begin(), ncreators()),
+                      ket_variances, perm.first(ncreators()));
+  }
+
+  template <typename Ops>
+  static container::svector<SlotVariance> variances_of(Ops &&ops) {
+    container::svector<SlotVariance> result;
+    for (const auto &op : ops) result.push_back(op.variance());
+    return result;
+  }
+
+  /// gives the Op in slot `i` of @p ops the variance `from[perm[i]]`
+  template <typename Ops>
+  static void permute_variances(Ops &&ops,
+                                const container::svector<SlotVariance> &from,
+                                std::span<const std::size_t> perm) {
+    SEQUANT_ASSERT(from.size() == perm.size());
+    for (std::size_t i = 0; i != perm.size(); ++i)
+      ops[i].set_variance(from[perm[i]]);
+  }
 
   void _permute_aux(std::span<const std::size_t> perm) override final {
     if (perm.size() != 0)
@@ -1357,6 +1514,21 @@ class NormalOperatorSequence
   bool static_equal(const Expr &that) const override {
     const auto &that_cast = static_cast<const NormalOperatorSequence &>(that);
     return *this == that_cast;
+  }
+
+  /// orders by vacuum, then by the NormalOperator objects (lexicographically)
+  std::weak_ordering static_lexicographic_compare(
+      const Expr &that,
+      const LexicographicCompareOptions &opts) const override {
+    const auto &that_cast = static_cast<const NormalOperatorSequence &>(that);
+    if (auto cmp = this->vacuum() <=> that_cast.vacuum(); cmp != 0) return cmp;
+    const auto &this_nops = static_cast<const base_type &>(*this);
+    const auto &that_nops = static_cast<const base_type &>(that_cast);
+    return std::lexicographical_compare_three_way(
+        this_nops.begin(), this_nops.end(), that_nops.begin(), that_nops.end(),
+        [&opts](const NormalOperator<S> &a, const NormalOperator<S> &b) {
+          return a.lexicographic_compare(b, opts);
+        });
   }
 };
 

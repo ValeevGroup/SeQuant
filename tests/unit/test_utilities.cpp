@@ -6,6 +6,7 @@
 #include <SeQuant/core/algorithm.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/expressions/result_expr.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/reserved.hpp>
@@ -13,6 +14,7 @@
 #include <SeQuant/core/utility/conversion.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/expr.hpp>
+#include <SeQuant/core/utility/expr_filter.hpp>
 #include <SeQuant/core/utility/expr_matcher.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
@@ -139,30 +141,6 @@ TEST_CASE("permutation_parity", "[utilities]") {
   }
 }
 
-TEST_CASE("reset_tags", "[utilities]") {
-  using namespace sequant;
-
-  ExprPtr expr = ex<Constant>(2) * ex<Tensor>(L"t", bra{L"i_1"}, ket{L"a_1"}) *
-                 ex<Tensor>(L"s", bra{L"a_1"}, ket{L"i_1"});
-  REQUIRE(expr->is<Product>());
-  auto& tensor = expr->as<Product>().factors().at(0)->as<Tensor>();
-  const container::map<Index, Index> replacements{
-      {Index(L"i_1"), Index(L"i_2")}};
-  REQUIRE(tensor.transform_indices(replacements));
-  REQUIRE(tensor.bra().at(0).tag().has_value());
-
-  reset_tags(expr);
-  REQUIRE_FALSE(tensor.bra().at(0).tag().has_value());
-
-  // a tensor that is the whole expression
-  ExprPtr lone = ex<Tensor>(L"t", bra{L"i_1"}, ket{L"a_1"});
-  REQUIRE(lone->as<Tensor>().transform_indices(replacements));
-  REQUIRE(lone->as<Tensor>().bra().at(0).tag().has_value());
-
-  reset_tags(lone);
-  REQUIRE_FALSE(lone->as<Tensor>().bra().at(0).tag().has_value());
-}
-
 TEST_CASE("adjoint_label", "[utilities]") {
   using namespace sequant;
 
@@ -218,6 +196,20 @@ TEST_CASE("join_strings", "[utilities]") {
           }) == "1-2-3");
 }
 
+TEST_CASE("utf-conversion", "[utilities]") {
+  using namespace sequant;
+
+  // BMP and astral-plane (a surrogate pair in UTF-16) characters
+  for (const std::wstring& str : {std::wstring(L"t_1"), std::wstring(L"Âδγ"),
+                                  std::wstring(L"𝟙"), std::wstring(L"a𝟙b")}) {
+    const std::string utf8 = toUtf8(str);
+    REQUIRE(toUtf16(utf8) == str);
+    REQUIRE(toUtf8(toUtf16(utf8)) == utf8);
+  }
+  REQUIRE(toUtf8(std::wstring(L"𝟙")) == "\xF0\x9D\x9F\x99");
+  REQUIRE(toUtf16(std::string("\xF0\x9D\x9F\x99")) == L"𝟙");
+}
+
 TEST_CASE("pop_symmetrizer", "[utilities]") {
   using namespace sequant;
 
@@ -232,6 +224,210 @@ TEST_CASE("pop_symmetrizer", "[utilities]") {
   REQUIRE(has_tensor(expr, L"t"));
 
   REQUIRE_FALSE(pop_symmetrizer(expr).has_value());
+
+  // a TensorPower holds no symmetrizer
+  auto D = ex<Tensor>(L"D", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"});
+  expr = ex<Tensor>(reserved::antisymm_label(), bra{L"i_1", L"i_2"},
+                    ket{L"a_1", L"a_2"}, Symmetry::Antisymm) *
+         t * pow(D, rational{-1});
+  REQUIRE(pop_symmetrizer(expr).has_value());
+  REQUIRE(*expr == *(t * pow(D, rational{-1})));
+}
+
+TEST_CASE("push_symmetrizer", "[utilities]") {
+  using namespace sequant;
+
+  auto t = ex<Tensor>(L"t", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"});
+  ExprPtr expr = ex<Tensor>(reserved::antisymm_label(), bra{L"i_1", L"i_2"},
+                            ket{L"a_1", L"a_2"}, Symmetry::Antisymm) *
+                 t;
+  ResultExpr result(Tensor(L"R", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"}),
+                    expr->clone());
+  ExprPtr original = result.expression()->clone();
+
+  push_symmetrizer(result, std::nullopt);
+  REQUIRE(result.expression() == original);
+
+  std::optional<ExprPtr> symmetrizer = pop_symmetrizer(result);
+  REQUIRE(symmetrizer.has_value());
+  REQUIRE_FALSE(has_tensor(result.expression(), reserved::antisymm_label()));
+
+  push_symmetrizer(result, std::move(symmetrizer));
+  REQUIRE(has_tensor(result.expression(), reserved::antisymm_label()));
+  REQUIRE(has_tensor(result.expression(), L"t"));
+}
+
+TEST_CASE("has_symmetrizer", "[utilities]") {
+  using namespace sequant;
+
+  auto t = ex<Tensor>(L"t", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"});
+  ExprPtr symmetrizer = ex<Tensor>(reserved::symm_label(), bra{L"i_1", L"i_2"},
+                                   ket{L"a_1", L"a_2"});
+
+  REQUIRE_FALSE(has_symmetrizer(t));
+  REQUIRE(has_symmetrizer(symmetrizer * t));
+}
+
+TEST_CASE("drop_terms_with_disjoint_kronecker", "[utilities]") {
+  using namespace sequant;
+
+  const Index a_up(L"a↑_1"), b_up(L"a↑_2"), a_down(L"a↓_1"), b_down(L"a↓_2"),
+      i_up(L"i↑_1"), i_down(L"i↓_1");
+  REQUIRE(disjoint(a_up.space(), a_down.space()));
+  auto const t = ex<Tensor>(L"t", bra{a_up}, ket{i_up});
+  auto const u = ex<Tensor>(L"u", bra{a_down}, ket{i_up});
+  auto const dropped = [](ExprPtr const& expr) {
+    auto result = expr->clone();
+    drop_terms_with_disjoint_kronecker(result);
+    return result;
+  };
+  auto const is_zero = [&](ExprPtr const& expr) {
+    auto const result = dropped(expr);
+    return result->is<Constant>() && result->is_zero();
+  };
+  auto const unchanged = [&](ExprPtr const& expr) {
+    return *dropped(expr) == *expr;
+  };
+
+  // no orbital is of both spins
+  const auto zero_delta = make_kronecker(a_down, a_up);
+  REQUIRE(is_zero(zero_delta));
+  REQUIRE(is_zero(zero_delta * t));
+  REQUIRE(is_zero(ex<Constant>(2) * t * zero_delta));
+  // a delta of indices of one space, or of a space and a subspace, stands
+  REQUIRE(unchanged(make_kronecker(b_up, a_up) * t));
+  REQUIRE(unchanged(make_kronecker(Index(L"p↑_1"), a_up) * t));
+  REQUIRE(unchanged(t));
+  REQUIRE(unchanged(ex<Constant>(2)));
+  ExprPtr null;
+  drop_terms_with_disjoint_kronecker(null);
+  REQUIRE(!null);
+
+  // only the terms that vanish are removed
+  {
+    const auto result = dropped(zero_delta * t + u + zero_delta * t);
+    REQUIRE(result->is<Sum>());
+    REQUIRE(result->size() == 1);
+    REQUIRE(*result->at(0) == *u);
+  }
+  REQUIRE(is_zero(zero_delta * t + zero_delta * t));
+  REQUIRE(unchanged(u + make_kronecker(b_up, a_up) * t));
+  // a term that is zero for another reason is not this function's to remove
+  REQUIRE(unchanged(ex<Product>(
+      ExprPtrList{u, ex<Product>(0, ExprPtrList{t}, Product::Flatten::No)},
+      Product::Flatten::No)));
+  // also in a sum that is a factor of a product
+  {
+    const auto v = ex<Tensor>(L"v", bra{i_up}, ket{a_down});
+    const auto nested = [&](ExprPtr const& sum) {
+      return ex<Product>(ExprPtrList{v, sum}, Product::Flatten::No);
+    };
+    const auto result = dropped(nested(zero_delta * t + u));
+    REQUIRE(result->is<Product>());
+    REQUIRE(*result->at(1) == *ex<Sum>(ExprPtrList{u}));
+    REQUIRE(is_zero(nested(zero_delta * t + zero_delta * t)));
+  }
+
+  // a permutation of the indices of an (anti)symmetrizer or a transposition
+  // operator can put an index of another space into the delta: the product
+  // is not known to vanish
+  for (auto const& op :
+       {ex<Tensor>(reserved::antisymm_label(), bra{a_down, b_up},
+                   ket{i_down, i_up}, Symmetry::Antisymm),
+        ex<Tensor>(reserved::symm_label(), bra{a_down, b_up},
+                   ket{i_down, i_up}),
+        ex<Tensor>(reserved::transposition_label(), bra{a_down, b_up},
+                   ket{i_down, i_up})}) {
+    // δ{a↓_1;a↑_1}: a↓_1 is an index of the operator
+    const auto w = ex<Tensor>(L"w", bra{a_up, b_up}, ket{i_down, i_up});
+    REQUIRE(unchanged(op * zero_delta * w));
+    REQUIRE(unchanged(op * zero_delta * w + u));
+    // also if the delta is in a sum that is a factor of the product
+    REQUIRE(
+        unchanged(ex<Product>(ExprPtrList{op, zero_delta * w + zero_delta * w},
+                              Product::Flatten::No)));
+    // whichever slot of the delta has the index of the operator
+    REQUIRE(unchanged(op * make_kronecker(a_up, a_down) * w));
+    // also if the delta is in a product that is a factor of the product
+    REQUIRE(unchanged(ex<Product>(
+        ExprPtrList{
+            op, ex<Product>(ExprPtrList{zero_delta, w}, Product::Flatten::No)},
+        Product::Flatten::No)));
+    // or the operator is in a factor of the product of the delta
+    REQUIRE(unchanged(ex<Product>(ExprPtrList{zero_delta, op * w + op * w},
+                                  Product::Flatten::No)));
+    // an operator of another term does not matter
+    REQUIRE(*dropped(op * w + zero_delta * w) == *ex<Sum>(ExprPtrList{op * w}));
+    // a delta of indices that the operator does not have vanishes
+    const Index c_up(L"a↑_3"), c_down(L"a↓_3");
+    const auto x =
+        ex<Tensor>(L"x", bra{a_down, b_up, c_up}, ket{i_down, i_up, c_down});
+    REQUIRE(is_zero(op * make_kronecker(c_down, c_up) * x));
+  }
+}
+
+TEST_CASE("result_symmetrization", "[utilities]") {
+  using namespace sequant;
+
+  Tensor result(L"R", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"});
+
+  ExprPtr expected =
+      ex<Constant>(rational(1, 2)) *
+          ex<Tensor>(L"Ru", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"}) +
+      ex<Constant>(rational(1, 2)) *
+          ex<Tensor>(L"Ru", bra{L"a_2", L"a_1"}, ket{L"i_2", L"i_1"});
+
+  REQUIRE(result_symmetrization(result, L"Ru") == expected);
+
+  // the indices bring the variances of their slots with them
+  const SlotVarianceList xc{SlotVariance::Contravariant,
+                            SlotVariance::Covariant};
+  const SlotVarianceList cx{SlotVariance::Covariant,
+                            SlotVariance::Contravariant};
+  auto with_variances = [](const SlotVarianceList& bra_variances, auto... a) {
+    return ex<Tensor>(L"Ru", bra{a...}, ket{L"i_1", L"i_2"},
+                      TensorSymmetries{.variance = {.bra = bra_variances}});
+  };
+  REQUIRE(result_symmetrization(
+              Tensor(L"R", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"},
+                     TensorSymmetries{.variance = {.bra = xc}}),
+              L"Ru") ==
+          ex<Constant>(rational(1, 2)) * with_variances(xc, L"a_1", L"a_2") +
+              ex<Constant>(rational(1, 2)) *
+                  ex<Tensor>(L"Ru", bra{L"a_2", L"a_1"}, ket{L"i_2", L"i_1"},
+                             TensorSymmetries{.variance = {.bra = cx}}));
+  REQUIRE(result_symmetrization(ResultExpr(result, ex<Constant>(0)), L"Ru") ==
+          expected);
+}
+
+TEST_CASE("ExpressionFilter", "[utilities]") {
+  using namespace sequant;
+
+  ExprPtr t = ex<Tensor>(L"t", bra{L"a_1"}, ket{L"i_1"});
+  ExprPtr f = ex<Tensor>(L"f", bra{L"i_1"}, ket{L"a_1"});
+  ExprPtr g = ex<Tensor>(L"g", bra{L"i_1"}, ket{L"a_1"});
+  ExprPtr expr = t * f + g;
+
+  ExpressionFilter filter;
+  filter.add_rule(
+      std::make_unique<LabelRule>(std::vector<std::wregex>{std::wregex(L"t")}));
+  REQUIRE(filter.matches(*expr));
+  REQUIRE_FALSE(filter.matches(*g));
+
+  ExpressionFilter contains;
+  contains.add_rule(std::make_unique<ContainsRule>(ExprMatcher(*g)));
+  REQUIRE(contains.matches(*expr));
+  REQUIRE_FALSE(contains.matches(*t));
+
+  ExpressionFilter any;
+  any.set_require_all(false);
+  any.add_rule(std::make_unique<ContainsRule>(ExprMatcher(*g)));
+  any.add_rule(std::make_unique<ContainsRule>(ExprMatcher(*t)));
+  REQUIRE(any.matches(*g));
+  REQUIRE_FALSE(any.matches(*f));
+
+  // Only the summand containing t is kept
+  REQUIRE(prune_to_matches(*expr, filter) == ex<Sum>(ExprPtrList{t * f}));
 }
 
 TEST_CASE("utilities", "[utilities]") {
@@ -645,6 +841,25 @@ TEST_CASE("utilities", "[utilities]") {
       REQUIRE(less_cmp(both, other));
       REQUIRE_FALSE(less_cmp(other, both));
     }
+
+    SECTION("slot variance") {
+      auto tensor = [](std::wstring_view spec) {
+        return deserialize(spec)->as<Tensor>();
+      };
+      const Tensor overlap = tensor(L"s{˅a1;˅a2}");
+      const Tensor inverse = tensor(L"s{˄a1;˄a2}");
+      const Tensor unmarked = tensor(L"s{a1;a2}");
+      const TensorBlockEqualComparator equal;
+      const TensorBlockLessThanComparator less;
+      CHECK(equal(inverse, tensor(L"s{˄a3;˄a4}")));
+      CHECK_FALSE(less(inverse, tensor(L"s{˄a3;˄a4}")));
+      for (const auto& [lhs, rhs] :
+           {std::pair{overlap, inverse}, std::pair{overlap, unmarked},
+            std::pair{inverse, unmarked}}) {
+        CHECK_FALSE(equal(lhs, rhs));
+        CHECK(less(lhs, rhs) != less(rhs, lhs));
+      }
+    }
   }
 
   SECTION("ExprMatcher") {
@@ -904,6 +1119,102 @@ TEST_CASE("utilities", "[utilities]") {
     }
   }
 
+  SECTION("replace renames the summed indices of the replacement") {
+    const ExprMatcher matcher(
+        *deserialize(L"t{a_1;a_2}"),
+        ExprMatcherOptions{.tensor_cmp = TensorComparison::Block});
+    const ExprPtr replacement = deserialize(L"r{a_1;a_5} u{a_5;a_2}");
+
+    SECTION("in every match") {
+      ExprPtr input = deserialize(L"t{a_1;a_2} t{a_3;a_4}");
+      replace(input, matcher, *replacement);
+      REQUIRE_THAT(input,
+                   EquivalentTo("r{a_1;a_5} u{a_5;a_2} r{a_3;a_6} u{a_6;a_4}"));
+    }
+    SECTION("if the expression has an index of that label") {
+      ExprPtr input = deserialize(L"X{a_5;i_1} t{a_3;a_4}");
+      replace(input, matcher, *replacement);
+      REQUIRE_THAT(input, EquivalentTo("X{a_5;i_1} r{a_3;a_6} u{a_6;a_4}"));
+    }
+    SECTION("in every term") {
+      ExprPtr input =
+          deserialize(L"X{a_5;a_1} t{a_1;a_2} + Var Y{a_6;a_3} t{a_3;a_4}");
+      replace(input, matcher, *replacement);
+      REQUIRE_THAT(input, EquivalentTo("X{a_5;a_1} r{a_1;a_7} u{a_7;a_2} + "
+                                       "Var Y{a_6;a_3} r{a_3;a_8} u{a_8;a_4}"));
+    }
+    SECTION("if the target has no indices") {
+      ExprPtr input = deserialize(L"Var X{a_5;a_1} + Var Var");
+      replace(input, ExprMatcher(*deserialize(L"Var")),
+              *deserialize(L"r{a_3;a_5} u{a_5;a_3}"));
+      REQUIRE_THAT(input,
+                   EquivalentTo("r{a_3;a_6} u{a_6;a_3} X{a_5;a_1} + r{a_3;a_6} "
+                                "u{a_6;a_3} r{a_4;a_7} u{a_7;a_4}"));
+    }
+    SECTION("but not the indices of a symmetrizer") {
+      ResultExpr input = deserialize<ResultExpr>(L"R{a_1,a_2;i_1,i_2} = 2 Var");
+      replace(input, ExprMatcher(*deserialize(L"Var")),
+              *deserialize(L"Â{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
+      REQUIRE_THAT(input.expression(),
+                   EquivalentTo("2 Â{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
+    }
+    SECTION("with its protoindices") {
+      ExprPtr input = deserialize(L"t{i_2;a_1<i_2>} t{i_3;a_4<i_3>}");
+      replace(input,
+              ExprMatcher(
+                  *deserialize(L"t{i_1;a_1<i_1>}"),
+                  ExprMatcherOptions{.tensor_cmp = TensorComparison::Block}),
+              *deserialize(L"r{i_1;a_2<i_1>} u{a_2<i_1>;a_1<i_1>}"));
+      REQUIRE_THAT(input, EquivalentTo("r{i_2;a_2<i_2>} u{a_2<i_2>;a_1<i_2>} "
+                                       "r{i_3;a_3<i_3>} u{a_3<i_3>;a_4<i_3>}"));
+    }
+  }
+
+  SECTION("replace keeps result indices if externals are unaffected") {
+    ResultExpr input = deserialize<ResultExpr>(
+        L"R{a1,p3;p1,p2} = Â{p1,p2;} Y{p3,p4;p1,p2} T{a1;p4}");
+    const ExprPtr target = deserialize(L"T{a1;p4}");
+    const ExprPtr replacement = deserialize(L"S{a1;p4}");
+
+    replace(
+        input,
+        ExprMatcher(*target,
+                    ExprMatcherOptions{.tensor_cmp = TensorComparison::Block}),
+        *replacement);
+
+    const ResultExpr expected = deserialize<ResultExpr>(
+        L"R{a1,p3;p1,p2} = Â{p1,p2;} Y{p3,p4;p1,p2} S{a1;p4}");
+    REQUIRE(std::ranges::equal(input.bra(), expected.bra()));
+    REQUIRE(std::ranges::equal(input.ket(), expected.ket()));
+    REQUIRE(std::ranges::equal(input.aux(), expected.aux()));
+  }
+
+  SECTION("replace keeps the slot variances of the external indices") {
+    constexpr auto C = SlotVariance::Covariant;
+    constexpr auto X = SlotVariance::Contravariant;
+    ResultExpr input(Tensor(L"R", bra{L"a_2", L"a_1"}, ket{L"i_1", L"i_2"},
+                            TensorSymmetries{.variance = {.bra = {X, C}}}),
+                     deserialize(L"t{a_1,a_2;i_1,i_2}:N-N-N"));
+    const ExprPtr target = deserialize(L"t{a_1,a_2;i_1,i_2}:N-N-N");
+    replace(
+        input,
+        ExprMatcher(*target,
+                    ExprMatcherOptions{.tensor_cmp = TensorComparison::Block}),
+        *deserialize(L"u{a_1,a_2;i_1,i_3}:N-N-N"));
+    // whatever the order of the new external indices is
+    std::size_t nchecked = 0;
+    for (const IndexSlot slot : input.slots()) {
+      if (slot.index() == Index{L"a_1"}) {
+        REQUIRE(slot.variance() == C);
+        ++nchecked;
+      } else if (slot.index() == Index{L"a_2"}) {
+        REQUIRE(slot.variance() == X);
+        ++nchecked;
+      }
+    }
+    REQUIRE(nchecked == 2);
+  }
+
   SECTION("is_valid") {
     SECTION("Expr") {
       for (auto [expr_str, msg] :
@@ -918,7 +1229,6 @@ TEST_CASE("utilities", "[utilities]") {
                {L"t{a1} t{a1} t{a1}", "Index a_1 appears more than 2 times"},
                {L"1 + t{a1} t{a1} t{a1}",
                 "Index a_1 appears more than 2 times"},
-               {L"1 + t{a1}", "Inconsistent external indices in sum"},
                // Allow bra/ket inconsistencies in external indices
                {L"t{;a1} + t{a1}", ""},
            }) {
@@ -947,6 +1257,39 @@ TEST_CASE("utilities", "[utilities]") {
         REQUIRE(actual_msg == msg);
         REQUIRE(actual == expected);
       }
+
+      // without a head, a Sum whose summands have different external indices
+      // is invalid even when it could broadcast under one (see ResultExpr)
+      for (const auto& expr_str :
+           {L"1 + t{a1}", L"ε{;a_1} + ε{;a_2} - ε{i_1;} - ε{i_2;}"}) {
+        CAPTURE(toUtf8(expr_str));
+        std::string msg;
+        REQUIRE_FALSE(is_valid(deserialize(expr_str), &msg));
+        REQUIRE(msg == "Inconsistent external indices in sum");
+      }
+    }
+    SECTION("nested sum bracket") {
+      // A CSV projection bracket expanded over two flavors of its expansion
+      // dummy is a nested Sum inside a Product; its externals count ONCE
+      // (the bracket's value fills one summand's slots), so the term matches
+      // its proto-indexed sibling. Summing the occurrences over both flavor
+      // summands made every external even, i.e. absent, and flagged the
+      // residual block "Inconsistent external indices in sum".
+      auto bracket = ex<Sum>(ExprPtrList{
+          deserialize(L"g{i1,i2;a1,a2} C{a1;a3<i1,i2>} C{a2;a4<i1,i2>}"),
+          deserialize(L"g{i1,i2;a5,a2} C{a5;a3<i1,i2>} C{a2;a4<i1,i2>}")});
+      auto term1 = ex<Product>(2, ExprPtrList{bracket}, Product::Flatten::No);
+      auto term2 = deserialize(L"f{i3;i1} t{a3<i1,i2>,a4<i1,i2>;i3,i2}");
+      auto block = ex<Sum>(ExprPtrList{term1, term2});
+      REQUIRE(term1->as<Product>().factor(0)->is<Sum>());
+      std::string actual_msg;
+      REQUIRE(is_valid(block, &actual_msg));
+      REQUIRE(actual_msg.empty());
+      // a genuinely inconsistent sibling is still caught
+      auto bad = ex<Sum>(ExprPtrList{
+          term1, deserialize(L"f{i3;i1} t{a3<i1,i2>,a4<i1,i2>;i3,i1}")});
+      REQUIRE_FALSE(is_valid(bad, &actual_msg));
+      REQUIRE(actual_msg == "Inconsistent external indices in sum");
     }
     SECTION("ResultExpr") {
       for (const auto& [expr_str, msg] :
@@ -954,17 +1297,63 @@ TEST_CASE("utilities", "[utilities]") {
                {L"R{a1;a2} = t{a1;i1} t{i1;a2}", ""},
                {L"R{a1,a2;i1,i2} = Â{i1,i2;a1,a2} t{a1,a2;i1,i2}", ""},
                {L"R{a2,a1;i1,i2} = Ŝ{i1,i2;a1,a2} t{a1,a2;i1,i2}", ""},
-               {L"R{a1} = Var",
-                "Bra indices of result are inconsistent with the rhs "
-                "expression"},
-               {L"R{;a1} = Var",
-                "Ket indices of result are inconsistent with the rhs "
-                "expression"},
-               {L"R{;;a1} = Var",
-                "Aux indices of result are inconsistent with the rhs "
-                "expression"},
+               {L"R{a1} = Var", "Result index a_1 does not appear in the rhs"},
+               {L"R{;a1} = Var", "Result index a_1 does not appear in the rhs"},
+               {L"R{;;a1} = Var", "Rhs does not supply result aux index a_1"},
+               {L"R{a1} = t{a2}",
+                "Rhs index a_2 is not an index of the result"},
                // Allow bra/ket inconsistencies in external indices
                {L"R{a2;a1} = t{a1;i1} t{i1;a2}", ""},
+               // a Sum under a head may broadcast: each summand covers a
+               // subset of the result's indices, all of them together
+               {L"D{i_1,i_2;a_1,a_2} = ε{;a_1} + ε{;a_2} - ε{i_1;} - ε{i_2;}",
+                ""},
+               {L"D{i_1;a_1} = ε{;a_1} - ε{i_1;} - E", ""},
+               {L"R{a1} = 1 + t{a1}", ""},
+               // a Sum nested in a factor does not broadcast
+               {L"R{i_1;} = (f{i_1;} + g{i_1;}) c", ""},
+               // a summand's (anti)symmetrizer does not count
+               {L"R{a1,a2;i1,i2} = Â{i1,i2;a1,a2} t{a1,a2;i1,i2} + ε{a1;}", ""},
+               {L"R{a1,a2;i1,i2} = 1/2 (Â{i1,i2;a1,a2} t{a1,a2;i1,i2} + "
+                L"Â{i1,i2;a1,a2} u{a1,a2;i1,i2})",
+                ""},
+               {L"D{i_1;a_1} = ε{a_1;} - ε{i_1;}", ""},
+               {L"D{i_1;a_1} = ε{;a_1} + ε{;a_2}",
+                "Summand index a_2 is not an index of the result"},
+               {L"D{i_1,i_2;a_1,a_2} = ε{;a_1} + ε{;a_2}",
+                "Result index i_1 appears in no summand"},
+               {L"D{i_1;a_1} = ε{;a_1} - E",
+                "Result index i_1 appears in no summand"},
+               {L"R{} = 1 + t{a1}",
+                "Summand index a_1 is not an index of the result"},
+               // a result index is never contracted: a summand that uses it
+               // in several slots supplies it
+               {L"R{i1} = f{i1;} + g{i1;i2} h{i2;i1}", ""},
+               {L"R{i_1;a_1} = f{i_1;a_1} + M{i_1;a_1} D{a_1;i_1}", ""},
+               // aux modes cannot be broadcast over
+               {L"R{i_1;;a_2} = f{i_1;;a_2} + g{i_1;}",
+                "Summand does not supply result aux index a_2"},
+               {L"R{i_1,i_2;;a_2} = f{i_1;;a_2} + g{i_2;;a_2}", ""},
+               // ... as does a lone term or one of a uniformly indexed Sum
+               {L"R{i1} = g{i1;i2} h{i2;i1}", ""},
+               {L"R{a_1;i_1} = f{a_1;i_1} g{i_1;}", ""},
+               {L"R{a_1;i_1} = f{a_1;i_1} g{i_1;} + k{a_1;}", ""},
+               {L"R{a_1;i_1} = f{a_1;i_1} g{i_1;} + k{a_1;i_2} m{i_2;}", ""},
+               // a broadcast summand is broadcast as is, so a lone tensor in
+               // it cannot trace over an index ...
+               {L"R{i_1;a_1} = f{i_1;a_1} + h{i_2;i_2}",
+                "Summand traces over index i_2 and cannot be broadcast"},
+               {L"R{i_1;a_1} = f{i_1;a_1} + x h{i_2;i_2}^(-1)",
+                "Summand traces over index i_2 and cannot be broadcast"},
+               {L"R{i_1;a_1} = f{a_1;} + h{i_1,i_2;i_2}",
+                "Summand traces over index i_2 and cannot be broadcast"},
+               // ... nor depend on an index that is not the result's
+               {L"R{a_1<i_1>;a_2} = f{;a_2} + g{a_1<i_1>;}",
+                "Summand depends on protoindex i_1 and cannot be broadcast"},
+               // ... but a product is evaluated before it is broadcast
+               {L"R{i_1;a_1} = f{a_1;} + g{i_1;} h{i_2;i_2}", ""},
+               // a summand that is not broadcast may trace
+               {L"R{i_1;a_1} = f{i_1;a_1} + g{i_1;a_1} h{i_2;i_2}", ""},
            }) {
         CAPTURE(toUtf8(expr_str));
 
@@ -1336,6 +1725,32 @@ TEST_CASE("utilities", "[utilities]") {
         }
       }
     }
+  }
+
+  SECTION("strongly_connected_components_indexed") {
+    // 0 -> 1 -> 2 -> 0 is one component; 3 depends on 1 and on 4; 4 -> 5
+    // -> 4 is another; 6 depends on nothing.
+    std::vector<std::vector<std::size_t>> const deps{{1}, {2}, {0}, {1, 4},
+                                                     {5}, {4}, {}};
+    auto const get_deps = [&](std::size_t i) -> const auto& {
+      return deps.at(i);
+    };
+    auto const c = strongly_connected_components_indexed(deps.size(), get_deps);
+    REQUIRE(c.size() == deps.size());
+    CHECK(c[0] == c[1]);
+    CHECK(c[1] == c[2]);
+    CHECK(c[4] == c[5]);
+    CHECK(c[0] != c[4]);
+    CHECK(c[3] != c[0]);
+    CHECK(c[3] != c[4]);
+    CHECK(c[6] != c[3]);
+    // a component completes after the components it depends on
+    CHECK(c[3] > c[0]);
+    CHECK(c[3] > c[4]);
+    std::size_t n_components = 0;
+    for (std::size_t x : c) n_components = std::max(n_components, x + 1);
+    CHECK(n_components == 4);
+    CHECK(strongly_connected_components_indexed(0, get_deps).empty());
   }
 
   SECTION("topological_order_indexed") {

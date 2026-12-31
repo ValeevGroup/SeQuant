@@ -4,6 +4,7 @@
 #include <SeQuant/core/complex.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/complex.hpp>
+#include <SeQuant/core/expressions/tensor_power.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/op.hpp>
 #include <SeQuant/core/utility/macros.hpp>
@@ -27,11 +28,35 @@ std::wstring serialize_indices(Range&& indices,
   });
 }
 
+/// @return the mark of @p variance , empty if it is unspecified
+std::wstring variance_mark(SlotVariance variance) {
+  switch (variance) {
+    case SlotVariance::Contravariant:
+      return L"\u02C4";
+    case SlotVariance::Covariant:
+      return L"\u02C5";
+    case SlotVariance::Unspecified:
+      break;
+  }
+  return {};
+}
+
+/// like serialize_indices(), with each index preceded by the mark of the
+/// variance of its slot, if specified
+template <typename Range>
+std::wstring serialize_slots(Range&& indices, SlotVarianceList variances,
+                             const SerializationOptions& options) {
+  std::size_t slot = 0;
+  return join_strings<std::wstring>(indices, L",", [&](const Index& idx) {
+    return variance_mark(variances[slot++]) + v1::to_string(idx, options);
+  });
+}
+
 template <typename Range>
 std::wstring serialize_ops(const Range& ops,
                            const SerializationOptions& options) {
   return join_strings<std::wstring>(ops, L",", [&](const auto& op) {
-    return v1::to_string(op.index(), options);
+    return variance_mark(op.variance()) + v1::to_string(op.index(), options);
   });
 }
 
@@ -93,6 +118,17 @@ std::wstring serialize_symm(ConjugationParity parity,
     case ConjugationParity::Odd:
       return L"O";
     case ConjugationParity::None:
+      return L"N";
+  }
+
+  SEQUANT_UNREACHABLE;
+}
+
+std::wstring serialize_symm(KramersSymmetry symm, const SerializationOptions&) {
+  switch (symm) {
+    case KramersSymmetry::TimeReversal:
+      return L"T";
+    case KramersSymmetry::Nonsymm:
       return L"N";
   }
 
@@ -191,6 +227,12 @@ std::wstring to_string(const Variable& variable, const SerializationOptions&) {
   return variable.decorated_label();
 }
 
+static std::wstring serialize_exponent(const rational& exponent,
+                                       const SerializationOptions& options) {
+  return L"^(" + serialize_scalar(Constant::scalar_type{exponent}, options) +
+         L")";
+}
+
 std::wstring to_string(const Power& power,
                        const SerializationOptions& options) {
   std::wstring core;
@@ -202,9 +244,7 @@ std::wstring to_string(const Power& power,
   if (parenthesize_base) core += L"(";
   core += v1::to_string(*base, options);
   if (parenthesize_base) core += L")";
-  core += L"^(";
-  core += serialize_scalar(Constant::scalar_type{power.exponent()}, options);
-  core += L")";
+  core += serialize_exponent(power.exponent(), options);
   if (power.conjugated()) return L"(" + std::move(core) + L")^*";
   return core;
 }
@@ -246,6 +286,12 @@ std::wstring to_string(const RealPart& part,
 std::wstring to_string(const ImagPart& part,
                        const SerializationOptions& options) {
   return serialize_wrapper(L"Im", part.inner(), options);
+}
+
+std::wstring to_string(const TensorPower& power,
+                       const SerializationOptions& options) {
+  return v1::to_string(*power.base(), options) +
+         serialize_exponent(power.exponent(), options);
 }
 
 std::wstring to_string(Product const& prod,
@@ -348,6 +394,8 @@ std::wstring to_string(const Expr& expr, const SerializationOptions& options) {
     return detail::to_string(expr.as<RealPart>(), options);
   else if (expr.is<ImagPart>())
     return detail::to_string(expr.as<ImagPart>(), options);
+  else if (expr.is<TensorPower>())
+    return detail::to_string(expr.as<TensorPower>(), options);
   else
     throw Exception(
         expr.type_name() +
@@ -389,16 +437,20 @@ std::wstring to_string(const Index& index, const SerializationOptions&) {
 
 std::wstring to_string(AbstractTensor const& tensor,
                        const SerializationOptions& options) {
+  const SlotVariances variances = tensor._slot_variances();
   std::wstring serialized(tensor._label());
-  serialized += L"{" + detail::serialize_indices(tensor._bra(), options);
+  serialized +=
+      L"{" + detail::serialize_slots(tensor._bra(), variances.bra, options);
   if (tensor._ket_rank() > 0) {
-    serialized += L";" + detail::serialize_indices(tensor._ket(), options);
+    serialized +=
+        L";" + detail::serialize_slots(tensor._ket(), variances.ket, options);
   }
   if (tensor._aux_rank() > 0) {
     if (tensor._ket_rank() == 0) {
       serialized += L";";
     }
-    serialized += L";" + detail::serialize_indices(tensor._aux(), options);
+    serialized +=
+        L";" + detail::serialize_slots(tensor._aux(), variances.aux, options);
   }
   serialized += L"}";
 
@@ -420,9 +472,18 @@ std::wstring to_string(AbstractTensor const& tensor,
         hermiticity == Hermiticity::NonHermitian
             ? to_conjugation_parity(braket_symmetry, tensor._base_field())
             : Tensor::Defaults::conjugation_parity;
-    if (tensor._conjugation_parity() != implied_parity) {
+    // the fifth letter, the Kramers symmetry, is emitted only for a tensor
+    // that has one; the letters are positional, so it brings the parity
+    // letter with it
+    const bool spell_kramers =
+        tensor._kramers_symmetry() != Tensor::Defaults::kramers_symmetry;
+    if (tensor._conjugation_parity() != implied_parity || spell_kramers) {
       serialized +=
           L"-" + detail::serialize_symm(tensor._conjugation_parity(), options);
+    }
+    if (spell_kramers) {
+      serialized +=
+          L"-" + detail::serialize_symm(tensor._kramers_symmetry(), options);
     }
   }
 
