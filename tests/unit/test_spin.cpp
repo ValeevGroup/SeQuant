@@ -2613,3 +2613,22 @@ TEST_CASE("symmetrizers permute labels", "[spin]") {
     }
   }
 }
+
+TEST_CASE("open-shell spintrace with protoindices", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+
+  // a_2<i_1> is summed and depends on the external i_1
+  const auto input =
+      deserialize<ExprPtr>(L"f{a_1<i_1>;a_2<i_1>} t{a_2<i_1>;i_1}",
+                           {.def_perm_symm = Symmetry::Antisymm});
+  const Index i1(L"i_1");
+  const Index a1(L"a_1", {i1});
+  const auto result = open_shell_spintrace(
+      input, container::svector<container::svector<Index>>{{i1, a1}});
+  REQUIRE(result.size() == 2);
+  REQUIRE_THAT(result[0],
+               EquivalentTo("f{a↑_1<i↑_1>;a↑_2<i↑_1>} t{a↑_2<i↑_1>;i↑_1}"));
+  REQUIRE_THAT(result[1],
+               EquivalentTo("f{a↓_1<i↓_1>;a↓_2<i↓_1>} t{a↓_2<i↓_1>;i↓_1}"));
+}

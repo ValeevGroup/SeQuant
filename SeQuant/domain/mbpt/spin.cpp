@@ -1642,14 +1642,17 @@ std::vector<ExprPtr> open_shell_spintrace_impl(
 
   // Loop over external index replacement maps
   for (auto& e : e_rep) {
-    // Add spin labels to external indices
-    auto spin_expr = append_spin(expanded_expr, e);
     Sum e_result{};
 
     // Loop over internal index replacement maps
     for (auto& i : i_rep) {
-      // Add spin labels to internal indices, expand antisymmetric tensors
-      ExprPtr spin_expr_i = append_spin(spin_expr, i);
+      // Add spin labels, expand antisymmetric tensors. The labels of the
+      // external and the internal indices are appended at once: appending
+      // those of an index renames the protoindices of the others, which the
+      // replacements of these would then not match
+      auto replacements = e;
+      replacements.insert(i.begin(), i.end());
+      ExprPtr spin_expr_i = append_spin(expanded_expr, replacements);
       spin_expr_i = expand_antisymm(spin_expr_i, true);
       expand(spin_expr_i);
       Sum i_result{};
