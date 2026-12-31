@@ -395,14 +395,12 @@ void settle_sign(Factored& x) {
       continue;
     Tensor swapped{t};
     bool const in_bra = t.bra_rank() > 1;
-    container::svector<Index, 3> slots;
-    if (in_bra)
-      slots.assign(t.bra().begin(), t.bra().end());
-    else
-      slots.assign(t.ket().begin(), t.ket().end());
-    std::swap(slots[0], slots[1]);
-    in_bra ? swapped.set_bra(std::move(slots))
-           : swapped.set_ket(std::move(slots));
+    // the slots are swapped with their variances
+    container::svector<std::size_t> perm(in_bra ? t.bra_rank() : t.ket_rank());
+    std::iota(perm.begin(), perm.end(), std::size_t{0});
+    std::swap(perm[0], perm[1]);
+    auto& slots = static_cast<AbstractTensor&>(swapped);
+    in_bra ? slots._permute_bra(perm) : slots._permute_ket(perm);
     f = ex<Tensor>(std::move(swapped));
     for (auto& i : x.inners) i.scalar = -i.scalar;
     return;

@@ -187,7 +187,7 @@ class ItfGenerator : public Generator<Context> {
       }
     }
 
-    return name;
+    return name + detail::variance_tag(tensor);
   }
 
   std::string represent(const Tensor &tensor,

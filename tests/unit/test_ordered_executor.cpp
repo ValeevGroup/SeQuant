@@ -6831,7 +6831,7 @@ TEST_CASE(
           [reg = sequant::get_default_context().index_basis_registry()](
               sequant::Tensor const& t, std::size_t slot) {
             if (t.label() != L"C") return false;
-            auto const& ix = *(t.const_slots().begin() + slot);
+            Index const& ix = *(t.const_slots().begin() + slot);
             if (!ix.has_proto_indices())
               return reg->is_pure_occupied(ix.space());
             bool blind = !ix.proto_indices().empty();
@@ -7091,7 +7091,7 @@ TEST_CASE(
           [reg = sequant::get_default_context().index_basis_registry()](
               sequant::Tensor const& t, std::size_t slot) {
             if (t.label() != L"C") return false;
-            auto const& ix = *(t.const_slots().begin() + slot);
+            Index const& ix = *(t.const_slots().begin() + slot);
             if (!ix.has_proto_indices())
               return reg->is_pure_occupied(ix.space());
             bool blind = !ix.proto_indices().empty();
@@ -7372,7 +7372,7 @@ TEST_CASE(
           [reg = sequant::get_default_context().index_basis_registry()](
               sequant::Tensor const& t, std::size_t slot) {
             if (t.label() != L"C") return false;
-            auto const& ix = *(t.const_slots().begin() + slot);
+            Index const& ix = *(t.const_slots().begin() + slot);
             if (!ix.has_proto_indices())
               return reg->is_pure_occupied(ix.space());
             bool blind = !ix.proto_indices().empty();

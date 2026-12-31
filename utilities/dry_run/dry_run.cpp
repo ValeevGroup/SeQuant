@@ -544,7 +544,7 @@ eval::KramersBlindness make_kramers_blindness(const std::wstring& label) {
       .blind_slot =
           [label, isr](const Tensor& t, std::size_t slot) {
             if (t.label() != label) return false;
-            const auto& ix = *(t.const_slots().begin() + slot);
+            Index const& ix = *(t.const_slots().begin() + slot);
             bool blind = false;
             if (ix.has_proto_indices()) {
               blind = !ix.proto_indices().empty();

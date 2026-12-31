@@ -14,6 +14,46 @@ namespace {
 // densities and cumulants are column symmetric too, but their Hermiticity is
 // not a property we can assert, so it stays at the conservative default
 constexpr TensorSymmetries particle_symmetric{.column = ColumnSymmetry::Symm};
+
+/// @return the density tensor @p label over the particles
+/// [ @p first , @p first + @p n ) of @p t , a tensor or a normal operator;
+/// each of its slots has the variance of the slot of @p t that holds its
+/// index
+ExprPtr density_of(std::wstring_view label, const AbstractTensor& t,
+                   std::size_t first, std::size_t n) {
+  auto t_bra = t._bra();
+  auto t_ket = t._ket();
+  const SlotVariances t_variances = t._slot_variances();
+  std::vector<Index> bra_indices, ket_indices;
+  SlotVariances variances;
+  for (std::size_t i = 0; i != n; ++i) {
+    bra_indices.push_back(t_bra[first + i]);
+    ket_indices.push_back(t_ket[first + i]);
+    if (t_variances.bra[first + i] != SlotVariance::Unspecified)
+      variances.bra.set(i, t_variances.bra[first + i]);
+    if (t_variances.ket[first + i] != SlotVariance::Unspecified)
+      variances.ket.set(i, t_variances.ket[first + i]);
+  }
+  return density::make_density(label, bra(std::move(bra_indices)),
+                               ket(std::move(ket_indices)), variances);
+}
+
+/// @return the cumulant over the particles [ @p first , @p first + @p n ) of
+/// @p nop
+ExprPtr cumulant_of(const FNOperator& nop, std::size_t first, std::size_t n) {
+  return density_of(density::cumulant_label(), nop, first, n);
+}
+
+/// @return the normal operator over the particles
+/// [ @p first , @p first + @p n ) of @p nop
+ExprPtr particles_of(const FNOperator& nop, std::size_t first, std::size_t n) {
+  container::svector<FOp> creators, annihilators;
+  for (std::size_t i = first; i != first + n; ++i) {
+    creators.push_back(nop.creators()[i]);
+    annihilators.push_back(nop.annihilators()[i]);
+  }
+  return ex<FNOperator>(cre(std::move(creators)), ann(std::move(annihilators)));
+}
 }  // namespace
 
 ExprPtr cumulant_to_density(ExprPtr ex_) {
@@ -26,13 +66,7 @@ ExprPtr cumulant_to_density(ExprPtr ex_) {
 
   // γ over particles [first, first + n) of κ
   auto gamma = [&kappa](std::size_t first, std::size_t n) -> ExprPtr {
-    if (n == 1)
-      return density::make_rdm(kappa.bra()[first], kappa.ket()[first]);
-    return density::make_rdm(
-        bra(std::vector<Index>(kappa.bra().begin() + first,
-                               kappa.bra().begin() + first + n)),
-        ket(std::vector<Index>(kappa.ket().begin() + first,
-                               kappa.ket().begin() + first + n)));
+    return density_of(density::rdm_label(), kappa, first, n);
   };
 
   // κ_k = Σ_λ (-1)^(m-1) (m-1)! A[γ_λ₁ ⋯ γ_λₘ] over the integer partitions λ
@@ -117,11 +151,10 @@ ExprPtr one_body_sub(ExprPtr ex_) {  // J. Chem. Phys. 132, 234107 (2010);
   // https://doi.org/10.1063/1.3439395 eqn 15 for
   SEQUANT_ASSERT(ex_->is<FNOperator>());
   SEQUANT_ASSERT(ex_->as<FNOperator>().rank() == 1);
-  auto down_0 = ex_->as<FNOperator>().annihilators()[0].index();
-  auto up_0 = ex_->as<FNOperator>().creators()[0].index();
+  const auto& nop = ex_->as<FNOperator>();
 
-  const auto a = ex<FNOperator>(cre({up_0}), ann({down_0}));
-  const auto cumu1 = density::make_cumulant(bra{down_0}, ket{up_0});
+  const auto a = particles_of(nop, 0, 1);
+  const auto cumu1 = cumulant_of(nop, 0, 1);
 
   auto result = a + (ex<Constant>(-1) * cumu1);
   return (result);
@@ -134,18 +167,13 @@ ExprPtr two_body_decomp(
   SEQUANT_ASSERT(ex_->is<FNOperator>());
   SEQUANT_ASSERT(ex_->as<FNOperator>().rank() == 2);
 
-  auto down_0 = ex_->as<FNOperator>().annihilators()[0].index();
-  auto down_1 = ex_->as<FNOperator>().annihilators()[1].index();
+  const auto& nop = ex_->as<FNOperator>();
 
-  auto up_0 = ex_->as<FNOperator>().creators()[0].index();
-  auto up_1 = ex_->as<FNOperator>().creators()[1].index();
-
-  const auto cumu1 = density::make_cumulant(bra{down_0}, ket{up_0});
-  const auto cumu2 = density::make_cumulant(bra{down_1}, ket{up_1});
-  const auto a = ex<FNOperator>(cre{up_1}, ann{down_1});
-  const auto a2 = ex<FNOperator>(cre{up_0, up_1}, ann{down_0, down_1});
-  const auto double_cumu =
-      density::make_cumulant(bra{down_0, down_1}, ket{up_0, up_1});
+  const auto cumu1 = cumulant_of(nop, 0, 1);
+  const auto cumu2 = cumulant_of(nop, 1, 1);
+  const auto a = particles_of(nop, 1, 1);
+  const auto a2 = particles_of(nop, 0, 2);
+  const auto double_cumu = cumulant_of(nop, 0, 2);
 
   auto term1 = cumu1 * a;
   auto term2 = cumu1 * cumu2;
@@ -174,19 +202,19 @@ three_body_decomp(ExprPtr ex_, bool approx) {
 
   std::vector<Index> initial_upper{up_0, up_1, up_2};
 
-  const auto cumulant = density::make_cumulant(bra{down_0}, ket{up_0});
-  const auto a = ex<FNOperator>(cre{up_1, up_2}, ann{down_1, down_2});
+  const auto& nop = ex_->as<FNOperator>();
+  const auto cumulant = cumulant_of(nop, 0, 1);
+  const auto a = particles_of(nop, 1, 2);
   auto a_cumulant = cumulant * a;
 
-  auto cumulant2 = density::make_cumulant(bra{down_1}, ket{up_1});
-  auto cumulant3 = density::make_cumulant(bra{down_2}, ket{up_2});
+  auto cumulant2 = cumulant_of(nop, 1, 1);
+  auto cumulant3 = cumulant_of(nop, 2, 1);
   auto cumulant_3x = cumulant * cumulant2 * cumulant3;
 
-  auto a1 = ex<FNOperator>(cre{up_0}, ann{down_0});
+  auto a1 = particles_of(nop, 0, 1);
   auto a1_cumu1_cumu2 = a1 * cumulant2 * cumulant3;
 
-  auto two_body_cumu =
-      density::make_cumulant(bra{down_1, down_2}, ket{up_1, up_2});
+  auto two_body_cumu = cumulant_of(nop, 1, 2);
   auto a1_cumu2 = a1 * two_body_cumu;
 
   auto cumu1_cumu2 = cumulant * two_body_cumu;
@@ -194,8 +222,7 @@ three_body_decomp(ExprPtr ex_, bool approx) {
                                      a1_cumu2 + cumu1_cumu2);
 
   if (!approx) {
-    auto cumu3 = density::make_cumulant(bra{down_0, down_1, down_2},
-                                        ket{up_0, up_1, up_2});
+    auto cumu3 = cumulant_of(nop, 0, 3);
 
     sum_of_terms.result = cumu3 + sum_of_terms.result;
   }
@@ -291,12 +318,16 @@ three_body_decomposition(ExprPtr ex_, int rank, bool fast) {
       initial_pairing.second = initial_upper;
       // make tensors which can be decomposed into the constituent pieces later
       // in the procedure.
+      // the placeholders stand for products of densities and operators over
+      // the indices of the operator, each in a slot of its variance
+      auto symmetries = particle_symmetric;
+      symmetries.variance = slot_variances(ex_->as<FNOperator>());
       auto DE2 = ex<Tensor>(L"DE2", bra{down_0, down_1, down_2},
-                            ket{up_0, up_1, up_2}, particle_symmetric);
+                            ket{up_0, up_1, up_2}, symmetries);
       auto DDE = ex<Tensor>(L"DDE", bra{down_0, down_1, down_2},
-                            ket{up_0, up_1, up_2}, particle_symmetric);
+                            ket{up_0, up_1, up_2}, symmetries);
       auto D2E = ex<Tensor>(L"D2E", bra{down_0, down_1, down_2},
-                            ket{up_0, up_1, up_2}, particle_symmetric);
+                            ket{up_0, up_1, up_2}, symmetries);
       auto result = DE2 + D2E - ex<Constant>(2) * DDE;
       return {result, initial_pairing};
     }

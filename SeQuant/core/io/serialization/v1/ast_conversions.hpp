@@ -179,6 +179,52 @@ make_indices(const io::serialization::v1::ast::IndexGroups &groups,
   return {std::move(braIndices), std::move(ketIndices), std::move(auxiliaries)};
 }
 
+/// @return the variances of the slots that hold the indices of @p groups ,
+/// as the variance marks of the indices give them
+/// @throw SerializationError if an index is marked in a list of more slots
+/// than a tensor can record the variances of
+template <typename PositionCache, typename Iterator>
+SlotVariances make_variances(
+    const io::serialization::v1::ast::IndexGroups &groups,
+    const PositionCache &position_cache, const Iterator &begin) {
+  using io::serialization::v1::ast::Index;
+  const auto to_list = [&](const std::vector<Index> &indices) {
+    SlotVarianceList list;
+    for (std::size_t slot = 0; slot != indices.size(); ++slot) {
+      if (indices[slot].variance == Index::unmarked) continue;
+      if (indices.size() > SlotVarianceList::max_size) {
+        auto [offset, length] =
+            get_pos(indices[slot].label, position_cache, begin);
+        throw SerializationError(
+            offset, length,
+            "The variance of a slot can be given only if the tensor has at "
+            "most " +
+                std::to_string(SlotVarianceList::max_size) +
+                " bra, ket or aux slots");
+      }
+      list.set(slot, indices[slot].variance == Index::contravariant
+                         ? SlotVariance::Contravariant
+                         : SlotVariance::Covariant);
+    }
+    return list;
+  };
+  return {.bra = to_list(groups.reverse_bra_ket ? groups.ket : groups.bra),
+          .ket = to_list(groups.reverse_bra_ket ? groups.bra : groups.ket),
+          .aux = to_list(groups.auxiliaries)};
+}
+
+/// @return the creators or annihilators (as @p action says) that hold
+/// @p indices , in order, with @p variances
+template <Statistics S, typename Indices>
+container::svector<Op<S>> make_ops(Indices &&indices, Action action,
+                                   const SlotVarianceList &variances) {
+  container::svector<Op<S>> ops;
+  std::size_t slot = 0;
+  for (auto &index : indices)
+    ops.emplace_back(std::move(index), action, variances[slot++]);
+  return ops;
+}
+
 template <typename Iterator>
 Symmetry to_perm_symmetry(char c, std::size_t offset, const Iterator &,
                           Symmetry default_symmetry) {
@@ -480,23 +526,38 @@ struct Transformer {
       // exchanges creators and annihilators
       refuse_marks(tensor, adjointed, kconjugated);
       check_operator_spelling(tensor, auxiliaries, 'A');
+      const SlotVariances variances =
+          make_variances(tensor.indices, position_cache.get(), begin.get());
       Vacuum vac = fit == ranges::begin(FNOperator::labels())
                        ? Vacuum::Physical
                        : tilde_vacuum(Statistics::FermiDirac);
-      return ex<FNOperator>(cre(std::move(ketIndices)),
-                            ann(std::move(braIndices)), vac);
+      return ex<FNOperator>(
+          cre(make_ops<Statistics::FermiDirac>(std::move(ketIndices),
+                                               Action::Create, variances.ket)),
+          ann(make_ops<Statistics::FermiDirac>(
+              std::move(braIndices), Action::Annihilate, variances.bra)),
+          vac);
     }
     decltype(ranges::begin(BNOperator::labels())) bit;
     if ((bit = ranges::find(BNOperator::labels(), name)) !=
         ranges::end(BNOperator::labels())) {
       refuse_marks(tensor, adjointed, kconjugated);
       check_operator_spelling(tensor, auxiliaries, 'S');
+      const SlotVariances variances =
+          make_variances(tensor.indices, position_cache.get(), begin.get());
       Vacuum vac = bit == ranges::begin(BNOperator::labels())
                        ? Vacuum::Physical
                        : tilde_vacuum(Statistics::BoseEinstein);
-      return ex<BNOperator>(cre(std::move(ketIndices)),
-                            ann(std::move(braIndices)), vac);
+      return ex<BNOperator>(
+          cre(make_ops<Statistics::BoseEinstein>(
+              std::move(ketIndices), Action::Create, variances.ket)),
+          ann(make_ops<Statistics::BoseEinstein>(
+              std::move(braIndices), Action::Annihilate, variances.bra)),
+          vac);
     }
+
+    const SlotVariances variances =
+        make_variances(tensor.indices, position_cache.get(), begin.get());
 
     // whether the input spelled a symmetry out, as opposed to inheriting it
     // from the Context/DeserializationOptions defaults. Only a *spelled-out*
@@ -589,6 +650,7 @@ struct Transformer {
           braket_symm);
     if (parity.has_value()) syms.conjugation_parity = *parity;
     if (kramers.has_value()) syms.kramers = *kramers;
+    syms.variance = variances;
 
     ExprPtr t;
     try {

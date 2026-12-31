@@ -1105,7 +1105,7 @@ struct Leaves {
     auto const& m = master(t);
     std::vector<Mode> modes;
     Extents ext;
-    for (auto const& ix : t.const_slots()) {
+    for (Index const& ix : t.const_slots()) {
       modes.push_back(mode_of(ix));
       ext.push_back(modes.back().extent);
     }
@@ -1123,7 +1123,7 @@ struct Leaves {
     auto const d = slice(t);
     auto const tiling = tilings();
     std::vector<TA::TiledRange1> dims;
-    for (auto const& ix : t.const_slots())
+    for (Index const& ix : t.const_slots())
       dims.push_back(tiling.at(std::wstring(ix.space().base_key())));
     TA::TiledRange const tr(dims.begin(), dims.end());
     return TA::make_array<ArrayZ>(

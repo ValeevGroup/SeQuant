@@ -12,9 +12,11 @@
 #include <SeQuant/core/expressions/complex.hpp>
 #include <SeQuant/core/expressions/expr_algorithms.hpp>
 #include <SeQuant/core/index.hpp>
+#include <SeQuant/core/io/serialization/serialization.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/optimize/common_subexpression_elimination.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
+#include <SeQuant/core/optimize/schedule_pin.hpp>
 #include <SeQuant/core/optimize/single_term.hpp>
 #include <SeQuant/core/runtime.hpp>
 #include <SeQuant/core/space.hpp>
@@ -25,6 +27,7 @@
 #include <SeQuant/domain/mbpt/space_qns.hpp>  // mbpt::Spin
 
 #include <range/v3/algorithm/contains.hpp>
+#include <range/v3/algorithm/none_of.hpp>
 
 #include <algorithm>
 #include <array>
@@ -34,6 +37,7 @@
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -510,6 +514,293 @@ TEST_CASE("optimize", "[optimize]") {
                                        L"X{;a4;x2} T{a2,a4;i1,i2} )) X{a3;;x2}")
                                        ->as<Product>();
       REQUIRE(single_term_opt(GT_abij_thc)->as<Product>() == GT_abij_thc_opt);
+    }
+
+    // THC-like products share result indices across factors: the grid indices
+    // a1/a2 and the Laplace index i1 below each occur on several tensors, so
+    // multiplicity alone would deduce them to be summed. Sized so that the
+    // Hadamard-factored tree is far cheaper than a per-grid-point one.
+    auto const thc_extents = [&] {
+      auto sized = std::make_shared<IndexBasisRegistry>(*reg);
+      sized->extent(L"a", 1000);  // grid
+      sized->extent(L"i", 100);   // Laplace weight
+      sized->extent(L"x", 10);    // contracted legs
+      return sized;
+    };
+    io::serialization::DeserializationOptions const nonsymm{
+        .def_perm_symm = Symmetry::Nonsymm,
+        .def_braket_symm = BraKetSymmetry::Nonsymm,
+        .def_col_symm = ColumnSymmetry::Nonsymm};
+    auto const E2_thc =
+        L"E2{;;a1,a2,i1} = t{;;x1,i1} X{;;a1,x1} X{;;a2,x1} t{;;x2,i1} "
+        L"X{;;a1,x2} X{;;a2,x2}";
+    auto const E2_thc_opt =
+        L"E2{;;a1,a2,i1} = ((t{;;x1,i1} X{;;a1,x1}) X{;;a2,x1}) "
+        L"((t{;;x2,i1} X{;;a1,x2}) X{;;a2,x2})";
+
+    SECTION("ResultExpr keeps its repeated result indices open") {
+      // the declaration must reach every statistics' context
+      auto const sized = get_default_context_snapshot().set(thc_extents());
+      auto resetter =
+          set_scoped_default_context(container::map<Statistics, Context>{
+              {Statistics::FermiDirac, sized}, {Statistics::Arbitrary, sized}});
+      auto E2 = deserialize<ResultExpr>(E2_thc, nonsymm);
+      optimize(E2);
+      auto const E2_opt = deserialize<ResultExpr>(E2_thc_opt, nonsymm);
+      REQUIRE(E2.expression()->as<Product>() ==
+              E2_opt.expression()->as<Product>());
+    }
+
+    SECTION("every summand of a ResultExpr keeps the result indices open") {
+      // the summands of a Sum are optimized on worker threads, which must
+      // see the declaration too
+      auto resetter = set_scoped_default_context(
+          get_default_context_snapshot().set(thc_extents()));
+      auto E2 = deserialize<ResultExpr>(
+          std::wstring(E2_thc) +
+              L" + u{;;x1,i1} Z{;;a1,x1} Z{;;a2,x1} u{;;x2,i1} Z{;;a1,x2} "
+              L"Z{;;a2,x2}",
+          nonsymm);
+      optimize(E2);
+      auto const E2_opt = deserialize<ResultExpr>(
+          std::wstring(E2_thc_opt) +
+              L" + ((u{;;x1,i1} Z{;;a1,x1}) Z{;;a2,x1}) "
+              L"((u{;;x2,i1} Z{;;a1,x2}) Z{;;a2,x2})",
+          nonsymm);
+      REQUIRE(E2.expression()->is<Sum>());
+      REQUIRE(E2.expression()->size() == 2);
+      for (auto const& term : *E2.expression())
+        REQUIRE(ranges::contains(*E2_opt.expression(), term));
+    }
+
+    SECTION("ResultExpr result indices survive schedule recording") {
+      auto resetter = set_scoped_default_context(
+          get_default_context_snapshot().set(thc_extents()));
+      // the extra summed virtual a3 would, if the result indices were deduced
+      // from multiplicity, be relabeled past a1/a2 when the recorded term is
+      // canonicalized
+      auto const src =
+          L"E2{;;a1,a2,i1} = t{;;x1,i1} X{;;a2,x1} X{;;a1,x1} t{;;x2,i1} "
+          L"X{;;a2,x2} X{;;a1,x2} Y{;;a3,x1} Y{;;a3,x2}";
+      // flops of evaluating the nested product of \p res with its result
+      // indices open: a node keeps an index open if the rest of the term or
+      // the result carries it, and costs the volume of all indices it touches
+      using Counts = container::map<Index, int, Index::FullLabelCompare>;
+      auto count_leaves = [](auto const& self, ExprPtr const& e,
+                             Counts& counts) -> void {
+        if (e->is<Tensor>())
+          for (auto const& idx : e->as<Tensor>().const_indices()) ++counts[idx];
+        else
+          for (auto const& f : e->as<Product>()) self(self, f, counts);
+      };
+      auto term_flops = [&](ResultExpr const& res) {
+        IndexSet const result_idxs(res.indices().begin(), res.indices().end());
+        Counts term_counts;
+        count_leaves(count_leaves, res.expression(), term_counts);
+        double flops = 0;
+        auto open = [&](auto const& self, ExprPtr const& e) -> IndexSet {
+          if (e->is<Tensor>()) {
+            auto const& t = e->as<Tensor>();
+            return IndexSet(t.const_indices().begin(), t.const_indices().end());
+          }
+          IndexSet touched;
+          for (auto const& f : e->as<Product>()) touched.merge(self(self, f));
+          double volume = 1;
+          for (auto const& idx : touched) volume *= idx.basis().extent();
+          flops += volume;
+          Counts inner;
+          count_leaves(count_leaves, e, inner);
+          IndexSet result;
+          for (auto const& idx : touched)
+            if (result_idxs.contains(idx) ||
+                inner.at(idx) < term_counts.at(idx))
+              result.insert(idx);
+          return result;
+        };
+        open(open, res.expression());
+        return flops;
+      };
+      // inferring the result indices from multiplicity sums them away
+      // mid-term, which looks cheap to the search but is not
+      auto deduced = deserialize<ResultExpr>(src, nonsymm);
+      deduced.expression() = optimize(deduced.expression());
+      auto plain = deserialize<ResultExpr>(src, nonsymm);
+      optimize(plain);
+      REQUIRE(term_flops(plain) < term_flops(deduced));
+      auto recorded = deserialize<ResultExpr>(src, nonsymm);
+      opt::schedule::RecordSession recording("E2");
+      OptimizeOptions opts;
+      opts.recording = &recording;
+      optimize(recorded, opts);
+      REQUIRE(term_flops(recorded) == term_flops(plain));
+      // the record names the result indices as the caller does: only the two
+      // Y factors carry a3
+      auto const record = recording.finish();
+      REQUIRE(record.terms.size() == 1);
+      auto const& factors = record.terms[0].factors;
+      REQUIRE(factors.size() == 8);
+      for (auto const& f : factors)
+        REQUIRE((f.find("a_3") != std::string::npos) == (f.rfind("Y", 0) == 0));
+    }
+
+    SECTION("result indices keep their proto indices under recording") {
+      auto resetter = set_scoped_default_context(
+          get_default_context_snapshot().set(thc_extents()));
+      // the proto index of the result indices occurs in no slot; when the
+      // recorded term is canonicalized neither the result indices may be
+      // relabeled nor a summed index (i3, i4; i3 of a3<i3>) take its label
+      // the flag: an index (i3 of a3<i3>) occurs only as a protoindex of a
+      // summed index
+      for (auto const& [src, summed_pure_proto] :
+           {std::pair{L"I{a1<i1>;a2<i1>} = f{a1<i1>;i3} t{i3;a4<i1>} "
+                      L"g{a4<i1>;a2<i1>}",
+                      false},
+            std::pair{L"I{a1<i2>;a2<i2>} = f{a1<i2>;i3} t{i3;i4} g{i4;a2<i2>}",
+                      false},
+            std::pair{L"I{a1<i7>;a2<i7>} = f{a1<i7>;a3<i3>} t{a3<i3>;a4<i7>} "
+                      L"g{a4<i7>;a2<i7>}",
+                      true}}) {
+        // optimizes under recording; returns the term key and the result
+        auto record = [&](bool as_result) {
+          auto I = deserialize<ResultExpr>(src, nonsymm);
+          opt::schedule::RecordSession recording("I");
+          OptimizeOptions opts;
+          opts.recording = &recording;
+          opts.inner_pow = [](Index const&, std::size_t) { return 10.; };
+          if (as_result)
+            optimize(I, opts);
+          else
+            I.expression() = optimize(I.expression(), opts);
+          auto const root = recording.finish();
+          REQUIRE(root.terms.size() == 1);
+          return std::pair{root.terms[0].key, I};
+        };
+        auto const [key, I] = record(/*as_result=*/true);
+        IndexSet leaf_idxs;
+        auto collect = [&leaf_idxs](auto const& self,
+                                    ExprPtr const& e) -> void {
+          if (e->is<Tensor>()) {
+            auto const& t = e->as<Tensor>();
+            leaf_idxs.insert(t.const_indices().begin(),
+                             t.const_indices().end());
+          } else
+            for (auto const& f : e->as<Product>()) self(self, f);
+        };
+        collect(collect, I.expression());
+        for (auto const& idx : I.indices()) {
+          REQUIRE(leaf_idxs.contains(idx));
+          for (auto const& proto : idx.proto_indices())
+            REQUIRE(!leaf_idxs.contains(proto));
+        }
+        // the deduced external indices include the result indices and their
+        // proto indices, so declaring them changes neither key nor schedule,
+        // unless an index occurs only as a protoindex of a summed index: it
+        // is external when deduced, summed (and relabeled) when not declared
+        auto const [deduced_key, deduced] = record(/*as_result=*/false);
+        REQUIRE((key == deduced_key) == !summed_pure_proto);
+        REQUIRE((I.expression() == deduced.expression()) == !summed_pure_proto);
+      }
+    }
+
+    SECTION("set_scoped_result_indices covers piecewise handling") {
+      auto resetter = set_scoped_default_context(
+          get_default_context_snapshot().set(thc_extents()));
+      // as in the recording section: a3 is summed, a1 and a2 are not
+      auto const src =
+          L"E2{;;a1,a2,i1} = t{;;x1,i1} X{;;a2,x1} X{;;a1,x1} t{;;x2,i1} "
+          L"X{;;a2,x2} X{;;a1,x2} Y{;;a3,x1} Y{;;a3,x2}";
+      auto const E2 = deserialize<ResultExpr>(src, nonsymm);
+      auto whole = E2;
+      opt::schedule::RecordSession whole_recording("E2");
+      OptimizeOptions whole_opts;
+      whole_opts.recording = &whole_recording;
+      optimize(whole, whole_opts);
+      auto const whole_record = whole_recording.finish();
+      REQUIRE(whole_record.terms.size() == 1);
+      auto key = [&] {
+        return opt::schedule::term_key(
+            opt::schedule::canonical_term(E2.expression()));
+      };
+      // without the declaration a1/a2 are deduced to be summed and relabeled
+      REQUIRE(key() != whole_record.terms[0].key);
+      {
+        auto scope = set_scoped_result_indices(E2);
+        REQUIRE(key() == whole_record.terms[0].key);
+        opt::schedule::RecordSession recording("E2");
+        OptimizeOptions opts;
+        opts.recording = &recording;
+        auto const optimized = optimize(E2.expression(), opts);
+        REQUIRE(optimized == whole.expression());
+        auto const record = recording.finish();
+        REQUIRE(record.terms.size() == 1);
+        REQUIRE(record.terms[0].key == whole_record.terms[0].key);
+        REQUIRE(record.terms[0].factors == whole_record.terms[0].factors);
+      }
+      REQUIRE(key() != whole_record.terms[0].key);
+    }
+
+    SECTION("set_scoped_result_indices covers a sum handled in pieces") {
+      auto resetter = set_scoped_default_context(
+          get_default_context_snapshot().set(thc_extents()));
+      // the third summand is that of the previous section
+      auto const E2 = deserialize<ResultExpr>(
+          std::wstring(E2_thc) +
+              L" + u{;;x1,i1} Z{;;a1,x1} Z{;;a2,x1} u{;;x2,i1} Z{;;a1,x2} "
+              L"Z{;;a2,x2}"
+              L" + t{;;x1,i1} X{;;a2,x1} X{;;a1,x1} t{;;x2,i1} X{;;a2,x2} "
+              L"X{;;a1,x2} Y{;;a3,x1} Y{;;a3,x2}",
+          nonsymm);
+      auto const& summands = E2.expression()->as<Sum>().summands();
+      REQUIRE(summands.size() == 3);
+      // term key -> recorded factors
+      using Records = std::map<std::string, std::vector<std::string>>;
+      auto records_of = [](opt::schedule::RecordSession& recording) {
+        Records result;
+        for (auto const& term : recording.finish().terms)
+          result.emplace(term.key, term.factors);
+        return result;
+      };
+      auto whole = E2;
+      opt::schedule::RecordSession whole_recording("E2");
+      OptimizeOptions whole_opts;
+      whole_opts.recording = &whole_recording;
+      optimize(whole, whole_opts);
+      auto const whole_records = records_of(whole_recording);
+      REQUIRE(whole_records.size() == 3);
+      auto n_recorded = [&] {
+        return std::ranges::count_if(summands, [&](ExprPtr const& summand) {
+          return whole_records.contains(
+              opt::schedule::term_key(opt::schedule::canonical_term(summand)));
+        });
+      };
+      REQUIRE(n_recorded() < 3);
+      auto scope = set_scoped_result_indices(E2);
+      REQUIRE(n_recorded() == 3);
+      // one summand alone, the others as one Sum
+      opt::schedule::RecordSession recording("E2");
+      OptimizeOptions opts;
+      opts.recording = &recording;
+      optimize(summands[2], opts);
+      optimize(ex<Sum>(ExprPtrList{summands[0], summands[1]}), opts);
+      REQUIRE(records_of(recording) == whole_records);
+    }
+
+    SECTION("plain expression keeps the context's named indices open") {
+      auto resetter = set_scoped_default_context(
+          get_default_context_snapshot().set(thc_extents()));
+      auto E2 = deserialize<ResultExpr>(E2_thc, nonsymm);
+      auto const E2_opt = deserialize<ResultExpr>(E2_thc_opt, nonsymm);
+      // without the declaration the result indices are deduced to be summed
+      REQUIRE(optimize(E2.expression())->as<Product>() !=
+              E2_opt.expression()->as<Product>());
+      container::set<Index> named(E2.indices().begin(), E2.indices().end());
+      auto named_resetter =
+          set_scoped_modified_default_context([&named](Context& ctx) {
+            ctx.set(CanonicalizeOptions::default_options().copy_and_set(
+                std::optional{named}));
+          });
+      REQUIRE(optimize(E2.expression())->as<Product>() ==
+              E2_opt.expression()->as<Product>());
     }
 
     SECTION("OptimizeOptions: cost metric and reorder knobs") {
@@ -1182,9 +1473,9 @@ TEST_CASE("optimize", "[optimize]") {
                    L"R{i1;i2} = 2 CSE1{;;i1,i2} - CSE1{;;i2,i1}"}},
                  // ToT CSE: the intermediate itself has proto-indexed
                  // indices (tensor-of-tensor)
-                 {{L"R1{i1;i2} = (g{i1;a1} C{a1;a1<i1>}) h{a1<i1>;i2}",
-                   L"R2{i1;i2} = (g{i1;a1} C{a1;a1<i1>}) k{a1<i1>;i2}"},
-                  {L"CSE1{;;a1<i1>,i1} = g{i1;a1} C{a1;a1<i1>}",
+                 {{L"R1{i1;i2} = (g{i1;a2} C{a2;a1<i1>}) h{a1<i1>;i2}",
+                   L"R2{i1;i2} = (g{i1;a2} C{a2;a1<i1>}) k{a1<i1>;i2}"},
+                  {L"CSE1{;;a1<i1>,i1} = g{i1;a2} C{a2;a1<i1>}",
                    L"R1{i1;i2} = CSE1{;;a1<i1>,i1} h{a1<i1>;i2}",
                    L"R2{i1;i2} = CSE1{;;a1<i1>,i1} k{a1<i1>;i2}"}},
                  // In this case it is important that the computation of the
@@ -2624,11 +2915,11 @@ TEST_CASE("quadratic bubble: early-K integral vs late-K t·(gC)",
   // share/contract Κ_1, i_3, i_4.
   auto nested = deserialize(
       L"( g{i_4;μ̃_1;Κ_1} * C{μ̃_1;a_3<i_1,i_3>}"
-      L"  * t{a_1<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
-      L"  * C{a_1<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
+      L"  * t{a_5<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
+      L"  * C{a_5<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
       L"* ( g{i_3;μ̃_4;Κ_1} * C{μ̃_4;a_4<i_2,i_4>}"
-      L"  * t{a_2<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
-      L"  * C{a_2<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
+      L"  * t{a_6<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
+      L"  * C{a_6<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
       {.def_perm_symm = Symmetry::Nonsymm});
   Product flatp{};
   for (auto const& half : nested->as<Product>().factors())
@@ -2846,11 +3137,11 @@ TEST_CASE("peak-threshold-gating", "[optimize][threshold]") {
 
   auto nested = deserialize(
       L"( g{i_4;μ̃_1;Κ_1} * C{μ̃_1;a_3<i_1,i_3>}"
-      L"  * t{a_1<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
-      L"  * C{a_1<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
+      L"  * t{a_5<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
+      L"  * C{a_5<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
       L"* ( g{i_3;μ̃_4;Κ_1} * C{μ̃_4;a_4<i_2,i_4>}"
-      L"  * t{a_2<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
-      L"  * C{a_2<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
+      L"  * t{a_6<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
+      L"  * C{a_6<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
       {.def_perm_symm = Symmetry::Nonsymm});
   Product flatp{};
   for (auto const& half : nested->as<Product>().factors())
@@ -4060,11 +4351,11 @@ TEST_CASE("select_root_perf_first_ceiling", "[optimize][batch]") {
   // contracts Κ immediately). Flatten to a single 12-tensor product.
   auto nested = deserialize(
       L"( g{i_4;μ̃_1;Κ_1} * C{μ̃_1;a_3<i_1,i_3>}"
-      L"  * t{a_1<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
-      L"  * C{a_1<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
+      L"  * t{a_5<i_1,i_3>,a_3<i_1,i_3>;i_1,i_3}"
+      L"  * C{a_5<i_1,i_3>;μ̃_2} * s{μ̃_2;μ̃_3} * C{μ̃_3;a_1<i_1,i_2>} )"
       L"* ( g{i_3;μ̃_4;Κ_1} * C{μ̃_4;a_4<i_2,i_4>}"
-      L"  * t{a_2<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
-      L"  * C{a_2<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
+      L"  * t{a_6<i_2,i_4>,a_4<i_2,i_4>;i_2,i_4}"
+      L"  * C{a_6<i_2,i_4>;μ̃_5} * s{μ̃_5;μ̃_6} * C{μ̃_6;a_2<i_1,i_2>} )",
       {.def_perm_symm = Symmetry::Nonsymm});
   Product flatp{};
   for (auto const& half : nested->as<Product>().factors())
@@ -5465,7 +5756,7 @@ TEST_CASE("single-term-tensor-power-base", "[optimize][tensor-power]") {
       for (auto lbl : {L"i_1", L"i_2", L"i_3", L"i_4"}) {
         std::size_t i = 0;
         for (auto&& v : net.tensors()) {
-          if (ranges::contains(slots(*v), Index{lbl})) break;
+          if (ranges::contains(slots(*v), Index{lbl}, &IndexSlot::index)) break;
           ++i;
         }
         REQUIRE(i < ts.size());

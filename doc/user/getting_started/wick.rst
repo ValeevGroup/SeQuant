@@ -77,6 +77,9 @@ Same algebra can be performed for `bosons <https://en.wikipedia.org/wiki/Boson>`
 
 where :math:`b` denotes normal bosonic operators constructed analogously with the normal fermionic operators :math:`a`.
 
+An expression with operators of both kinds is handled by ``WickTheorem<Statistics::Arbitrary>``, which contracts the fermionic and the
+bosonic operators, each relative to the vacuum of the :class:`sequant::Context` for its statistics.
+
 Extended Wick's theorem
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 

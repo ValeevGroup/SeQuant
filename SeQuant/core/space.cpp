@@ -11,7 +11,7 @@ namespace sequant {
 // resulting in a circular include issue.
 template <typename StrView>
 IndexSpace retrieve_space(StrView label) {
-  auto registry_ptr = get_default_context().index_basis_registry();
+  auto registry_ptr = get_default_index_basis_registry();
 
   if (!registry_ptr) {
     throw Exception(

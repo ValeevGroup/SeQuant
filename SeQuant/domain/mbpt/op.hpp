@@ -546,8 +546,8 @@ struct EVOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
   /// Pairs of operators that must be connected. Operator-level calls use
   /// labels: `{opL,opR}` applies to every matching pair with `opL` to the
-  /// left of `opR`. Tensor-level calls use zero-based normal-operator
-  /// positions.
+  /// left of `opR`. Tensor-level calls use zero-based positions among the
+  /// fermionic normal operators of a term; bosonic operators are not counted.
   OpConnections<T> connect = {};
   /// Pairs of operators that must not be connected, using the same label or
   /// position convention as connect.
@@ -804,6 +804,16 @@ class OpMaker {
     }
   }
 
+  /// @param[in] t the tensor (or the expression of tensors) that the normal
+  /// operator is summed with
+  /// @param[in] creidxs,annidxs the indices of the creators and annihilators
+  /// @return the normal operator with respect to the default vacuum; each of
+  /// its operators has the variance opposite to that of the slot of @p t that
+  /// holds its index, unless @p t is an (anti)symmetrizer, whose operators
+  /// are covariant if their index is in a basis with a general metric
+  static ExprPtr make_nop(const ExprPtr& t, const IndexContainer& creidxs,
+                          const IndexContainer& annidxs);
+
   /// @tparam TensorGenerator callable with signature
   /// `TensorGenerator(range<Index>, range<Index>, Symmetry)` that returns a
   /// Tensor with the respective bra/cre and ket/ann indices and of the given
@@ -824,9 +834,7 @@ class OpMaker {
 
     const auto t =
         tensor_generator(op_info.creidxs, op_info.annidxs, op_info.opsymm);
-    auto result =
-        t * ex<NormalOperator<S>>(cre(op_info.creidxs), ann(op_info.annidxs),
-                                  get_default_context().vacuum());
+    auto result = t * make_nop(t, op_info.creidxs, op_info.annidxs);
     return apply_normalization(result, normalization, op_info.mult);
   }
 
@@ -861,9 +869,7 @@ class OpMaker {
     const auto t = tensor_generator(op_info.creidxs, op_info.annidxs,
                                     batch_indices, op_info.opsymm);
 
-    auto result =
-        t * ex<NormalOperator<S>>(cre(op_info.creidxs), ann(op_info.annidxs),
-                                  get_default_context().vacuum());
+    auto result = t * make_nop(t, op_info.creidxs, op_info.annidxs);
     return apply_normalization(result, normalization, op_info.mult);
   }
 
@@ -1375,11 +1381,27 @@ bool lowers_rank_to_vacuum(const ExprPtr& op_or_op_product,
 }  // namespace op
 
 namespace detail {
-/// @return true if the reference occupied space is the Wick vacuum's
+/// @return the space occupied in the Wick vacuum, for any quantum numbers:
+/// null for Vacuum::Physical, which has no occupied states whether or not the
+/// registry declares a vacuum-occupied space, else the vacuum-occupied space
+/// of the registry
+/// @throw Exception if the vacuum is not Vacuum::Physical and the registry
+///        does not declare a vacuum-occupied space
+inline IndexSpace::Type vacuum_occupied_type() {
+  const auto& ctx = get_default_context();
+  if (ctx.vacuum() == Vacuum::Physical) return IndexSpace::Type::null;
+  const auto ibr = ctx.index_basis_registry();
+  SEQUANT_ASSERT(ibr, "the default context has no IndexBasisRegistry");
+  return ibr->vacuum_occupied_space();
+}
+
+/// @return true if the reference occupied space is the Wick vacuum's; a
+/// registry that declares no reference-occupied space has an empty one
 inline bool reference_is_vacuum() {
   const auto ibr = get_default_context().index_basis_registry();
   SEQUANT_ASSERT(ibr, "the default context has no IndexBasisRegistry");
-  return ibr->reference_occupied_space() == ibr->vacuum_occupied_space();
+  return ibr->reference_occupied_space(/* nulltype_ok = */ true) ==
+         vacuum_occupied_type();
 }
 
 /// @brief Enforces that the reference is the Wick vacuum

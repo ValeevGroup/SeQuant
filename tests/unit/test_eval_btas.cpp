@@ -42,6 +42,7 @@
 #include <range/v3/view/split.hpp>
 #include <range/v3/view/transform.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>
@@ -269,8 +270,7 @@ container::svector<long> tidxs(Iterable const& indices) noexcept {
 }
 
 container::svector<long> tidxs(Tensor const& tnsr) noexcept {
-  return sequant::EvalExprBTAS::index_hash(tnsr.const_braket_indices()) |
-         ranges::to<container::svector<long>>;
+  return sequant::EvalExprBTAS::layout(tnsr);
 }
 
 container::svector<long> tidxs(
@@ -441,6 +441,22 @@ TEST_CASE("eval_with_btas", "[eval_btas]") {
     btas::contract(-0.25, temp, {71, 74}, t2, {72, 74, 11, 12}, 0.0, man2,
                    {11, 12, 71, 72});
     REQUIRE(norm(eval2) == Catch::Approx(norm(man2)));
+
+    // the layout of a head: its indices as written, sorted or not
+    const Tensor head =
+        deserialize<sequant::ExprPtr>(L"X{i1,a4;a1,i4}")->as<Tensor>();
+    REQUIRE(EvalExprBTAS::layout(head) == tidxs(L"i1,a4,a1,i4"));
+    const auto node_of_head =
+        binarize<EvalExprBTAS>(sequant::ResultExpr(head, expr1));
+    const auto in_head =
+        evaluate(node_of_head, EvalExprBTAS::layout(head), yield_)
+            ->get<BTensorD>();
+    const auto expected = eval(expr1, tidxs(L"i1,a4,a1,i4"));
+    REQUIRE(in_head.range().extent(0) == nocc);
+    REQUIRE(in_head.range().extent(1) == nvirt);
+    REQUIRE(in_head.range().extent(2) == nvirt);
+    REQUIRE(in_head.range().extent(3) == nocc);
+    REQUIRE(std::equal(in_head.begin(), in_head.end(), expected.begin()));
   }
 
   SECTION("Antisymmetrization of a scalar-wrapped adjointed root") {
@@ -3030,7 +3046,7 @@ struct Leaves {
     auto const mext = extents_of(m);
     std::vector<Mode> modes;
     Extents ext;
-    for (auto const& ix : t.const_slots()) {
+    for (Index const& ix : t.const_slots()) {
       modes.push_back(mode_of(ix));
       ext.push_back(modes.back().extent);
     }
@@ -5365,4 +5381,33 @@ TEST_CASE("eval_ordered_time_reversal_btas",
   auto const wrong_total =
       combined(ref, combined(bad->get<BT>(), right->get<BT>(), 1, -1), 1, 1);
   CHECK(max_diff(got, wrong_total) > 0.1 * max_abs(ref));
+}
+
+TEST_CASE("a leaf evaluator declares that it reads slot variances",
+          "[eval_btas]") {
+  using namespace sequant;
+  using BTensorD = btas::Tensor<double>;
+  using Catch::Matchers::ContainsSubstring;
+
+  std::srand(2023);
+  auto yield = rand_tensor_yield<BTensorD>{2, 4};
+  const auto layout =
+      EvalExprBTAS::layout(deserialize<ExprPtr>(L"X{a1;i1}")->as<Tensor>());
+
+  // leaves without variances are fetched from any leaf evaluator
+  const auto plain = eval_node(deserialize(L"t{a1;a2} * f{a2;i1}"));
+  REQUIRE_NOTHROW(evaluate(plain, layout, yield));
+  REQUIRE_NOTHROW(evaluate(plain, layout, variance_aware(std::ref(yield))));
+
+  // a leaf with a variance only from one that declares that it reads them
+  const auto marked = eval_node(deserialize(L"t{a1;˄a2} * f{˅a2;i1}"));
+  REQUIRE_THROWS_WITH(evaluate(marked, layout, yield),
+                      ContainsSubstring("variance_aware"));
+  const auto aware = variance_aware(std::ref(yield));
+  REQUIRE_NOTHROW(evaluate(marked, layout, aware));
+  // a reference to an evaluator declares what the evaluator does
+  REQUIRE_NOTHROW(evaluate(marked, layout, std::ref(aware)));
+  static_assert(sequant::meta::variance_aware_leaf_evaluator<decltype(aware)&>);
+  static_assert(!sequant::meta::variance_aware_leaf_evaluator<
+                std::reference_wrapper<rand_tensor_yield<BTensorD>>>);
 }

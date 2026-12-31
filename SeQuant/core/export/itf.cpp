@@ -1,3 +1,4 @@
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/export/itf.hpp>
 #include <SeQuant/core/export/marked_name.hpp>
 #include <SeQuant/core/expr.hpp>
@@ -209,9 +210,12 @@ bool ItfContext::rewrite(Tensor &tensor) const {
       }
     }
 
-    tensor =
-        Tensor(std::move(label), sequant::bra(std::move(bra)),
-               sequant::ket(std::move(ket)), tensor.aux(), tensor.symmetries());
+    // the marks are in the label by now, so the traits and the variances of the
+    // slots, which follow their indices, are all there is to carry
+    auto symmetries = tensor.symmetries();
+    symmetries.variance = tensor.slot_variances_of(bra, ket, tensor.aux());
+    tensor = Tensor(std::move(label), sequant::bra(std::move(bra)),
+                    sequant::ket(std::move(ket)), tensor.aux(), symmetries);
 
     modified = true;
   }

@@ -3,9 +3,12 @@
 #include <SeQuant/core/density.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
+#include <SeQuant/core/index_projection.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/math.hpp>
 #include <SeQuant/core/op.hpp>
+#include <SeQuant/core/reserved.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
@@ -522,6 +525,79 @@ OpMaker<S>::OpMaker(const std::wstring& label, ncre nc, nann na,
 }
 
 template <Statistics S>
+ExprPtr OpMaker<S>::make_nop(const ExprPtr& t, const IndexContainer& creidxs,
+                             const IndexContainer& annidxs) {
+  const auto vacuum = get_default_context().vacuum();
+  container::svector<IndexSlot> slots;
+  bool permutes_labels = false;
+  t->visit(
+      [&](const ExprPtr& e) {
+        if (!e->is<Tensor>()) return;
+        const auto& tensor = e->as<Tensor>();
+        if (tensor.label() == reserved::antisymm_label() ||
+            tensor.label() == reserved::symm_label())
+          permutes_labels = true;
+        if (tensor.slot_variances().specified())
+          for (const IndexSlot slot : tensor.slots()) slots.push_back(slot);
+      },
+      /* atoms_only = */ true);
+  if (slots.empty() && !permutes_labels)
+    return ex<NormalOperator<S>>(cre(creidxs), ann(annidxs), vacuum);
+
+  // t holds creidxs in its bra and annidxs in its ket
+  const SlotVariances summed_with =
+      variances_of_indices(slots, creidxs, annidxs, IndexContainer{});
+  auto make_ops = [permutes_labels](const IndexContainer& idxs, Action action,
+                                    const SlotVarianceList& variances) {
+    container::svector<Op<S>> ops;
+    std::size_t slot = 0;
+    for (const auto& idx : idxs) {
+      // the slots of an (anti)symmetrizer have no variances; its operators
+      // create and annihilate functions of the basis, as those of an
+      // amplitude operator do
+      const SlotVariance variance =
+          permutes_labels ? (idx.basis().metric() == IndexBasisMetric::General
+                                 ? SlotVariance::Covariant
+                                 : SlotVariance::Unspecified)
+                          : opposite(variances[slot]);
+      ops.emplace_back(idx, action, variance);
+      ++slot;
+    }
+    return ops;
+  };
+  return ex<NormalOperator<S>>(
+      cre(make_ops(creidxs, Action::Create, summed_with.bra)),
+      ann(make_ops(annidxs, Action::Annihilate, summed_with.ket)), vacuum);
+}
+
+namespace {
+
+/// @return the variances of the slots of the tensor of an operator of class
+/// @p opclass that hold @p idxs : a slot whose index is in a basis with a
+/// general metric is covariant if the tensor holds matrix elements of the
+/// operator (OpClass::Gen) and contravariant if it holds the amplitudes of an
+/// expansion (OpClass::Ex, OpClass::Deex); the slots of the (anti)symmetrizers
+/// and all other slots have no variance
+template <typename Indices>
+SlotVarianceList tensor_slot_variances(const std::wstring& label,
+                                       OpClass opclass, const Indices& idxs) {
+  SlotVarianceList variances;
+  if (label == reserved::antisymm_label() || label == reserved::symm_label())
+    return variances;
+  const auto variance = opclass == OpClass::Gen ? SlotVariance::Covariant
+                                                : SlotVariance::Contravariant;
+  std::size_t slot = 0;
+  for (const Index& idx : idxs) {
+    if (idx.basis().metric() == IndexBasisMetric::General)
+      variances.set(slot, variance);
+    ++slot;
+  }
+  return variances;
+}
+
+}  // namespace
+
+template <Statistics S>
 ExprPtr OpMaker<S>::operator()(std::optional<UseDepIdx> dep,
                                std::optional<Symmetry> opsymm_opt,
                                std::optional<std::wstring> grants_of) const {
@@ -581,15 +657,22 @@ ExprPtr OpMaker<S>::operator()(std::optional<UseDepIdx> dep,
   // throws when the mark's normalization would consume a sign (an
   // anti-Hermitian operator's adjoint), which no Tensor can hold but the
   // Product this returns instead can.
-  auto make_tensor = [op_herm](std::wstring_view lbl, auto&& b, auto&& k,
-                               auto&& a, Symmetry symm,
-                               ColumnSymmetry column) -> ExprPtr {
+  auto make_tensor = [op_herm, opclass, this](
+                         std::wstring_view lbl, auto&& b, auto&& k, auto&& a,
+                         Symmetry symm, ColumnSymmetry column) -> ExprPtr {
     std::wstring base_label(lbl);
     const auto [adjointed, kconjugated] =
         sequant::split_state_marks(base_label);
+    const SlotVariances variances{
+        .bra = tensor_slot_variances(label_, opclass, b.value()),
+        .ket = tensor_slot_variances(label_, opclass, k.value()),
+        .aux = {}};
     Tensor t(std::move(base_label), std::forward<decltype(b)>(b),
-             std::forward<decltype(k)>(k), std::forward<decltype(a)>(a), symm,
-             op_herm, column);
+             std::forward<decltype(k)>(k), std::forward<decltype(a)>(a),
+             TensorSymmetries{.perm = symm,
+                              .hermiticity = op_herm,
+                              .column = column,
+                              .variance = variances});
     if (!adjointed && !kconjugated) return ex<Tensor>(std::move(t));
     const auto sign = t.set_states(adjointed, kconjugated);
     return sign == 1 ? ex<Tensor>(std::move(t))
@@ -691,7 +774,7 @@ ExprPtr F(bool use_tensor, const IndexSpace& reference_occupied) {
               ketidxs.push_back(m2);
               return ex<Tensor>(L"g", bra(std::move(braidxs)),
                                 ket(std::move(ketidxs)), Symmetry::Antisymm) *
-                     make_kronecker(m2, m1);
+                     make_identity(m2, m1);
             } else {  // opsymm == Symmetry::Nonsymm
               auto braidx_J = braidxs;
               braidx_J.push_back(m1);
@@ -711,7 +794,7 @@ ExprPtr F(bool use_tensor, const IndexSpace& reference_occupied) {
                       ex<Tensor>(L"g", bra(std::move(braidx_K)),
                                  ket(std::move(ketidxs_K)), Symmetry::Nonsymm,
                                  std::nullopt, ColumnSymmetry::Symm)) *
-                     make_kronecker(m2, m1);
+                     make_identity(m2, m1);
             }
           });
     };
@@ -1285,8 +1368,19 @@ namespace tensor {
 
 namespace {
 
-/// @return the Index comparer that moves active indices to the front and
-/// otherwise defers to @p base ; one object per @p base , so that the
+/// @return the space that the RDMs of ref_av are restricted to, for the
+/// context in effect: the part of the reference-occupied space that the Wick
+/// vacuum does not occupy, i.e. all of it relative to Vacuum::Physical
+const IndexSpace& rdm_space() {
+  const auto& ctx = get_default_context();
+  const auto ibr = ctx.index_basis_registry();
+  return ctx.vacuum() == Vacuum::Physical
+             ? ibr->reference_occupied_space(Spin::any)
+             : ibr->active_space(Spin::any);
+}
+
+/// @return the Index comparer that moves the indices of rdm_space() to the
+/// front and otherwise defers to @p base ; one object per @p base , so that the
 /// scopes of successive calls have the same canonicalization configuration,
 /// hence the same Context::version()
 std::shared_ptr<const tensor_index_comparer_t> active_first_index_comparer(
@@ -1301,13 +1395,11 @@ std::shared_ptr<const tensor_index_comparer_t> active_first_index_comparer(
   if (!result)
     result = std::make_shared<const tensor_index_comparer_t>(
         [base](const Index& idx1, const Index& idx2) -> bool {
-          // the registry of the context in effect, i.e. of the scope that
-          // installs this comparer
-          const auto ibr = get_default_context().index_basis_registry();
-          auto active_space = ibr->intersection(ibr->particle_space(Spin::any),
-                                                ibr->hole_space(Spin::any));
-          const auto idx1_active = idx1.space().type() == active_space.type();
-          const auto idx2_active = idx2.space().type() == active_space.type();
+          // for the context in effect, i.e. of the scope that installs this
+          // comparer
+          const auto active_type = rdm_space().type();
+          const auto idx1_active = idx1.space().type() == active_type;
+          const auto idx2_active = idx2.space().type() == active_type;
           if (idx1_active) {
             if (idx2_active)
               return (*base)(idx1, idx2);
@@ -1361,18 +1453,25 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
       spinor ? density::rdm_label() : density::spinfree_rdm_label();
 
   // N.B. reference < vacuum is not yet supported
-  if (ibr->reference_occupied_space().intersection(
-          ibr->vacuum_occupied_space()) != ibr->vacuum_occupied_space()) {
+  const auto vacuum_occupied = detail::vacuum_occupied_type();
+  const auto reference_occupied =
+      ibr->reference_occupied_space(/* nulltype_ok = */ true);
+  if (reference_occupied.intersection(vacuum_occupied) != vacuum_occupied) {
     throw Exception(
         "mbpt::tensor::expectation_value_impl: vacuum occupied orbitals must "
         "be same as or "
         "subset of the reference orbital set.");
   }
 
-  FWickTheorem wick{expr};
-  wick.use_topology(use_top).set_nop_connections(connect);
-  if (!avoid.empty()) wick.set_nop_avoided_connections(avoid);
-  wick.full_contractions(full_contractions);
+  // the operators that connect and avoid name are fermionic
+  WickTheorem<Statistics::Arbitrary> wick{expr};
+  wick.use_topology(use_top).set_nop_connections(connect,
+                                                 Statistics::FermiDirac);
+  if (!avoid.empty())
+    wick.set_nop_avoided_connections(avoid, Statistics::FermiDirac);
+  // the bosonic reference is the bosonic vacuum, so the bosonic operators are
+  // fully contracted
+  wick.full_contractions(full_contractions, Statistics::FermiDirac);
   auto result = wick.compute(/* count_only = */ false,
                              /* skip_input_canonicalization? true since already
                                 did simplification above */
@@ -1390,21 +1489,20 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
   // including a density occupied partition using a "single-reference" method
   // will replace FNOPs with RDMs. i.e. "multi-reference" RDM replacement rules
   // work in the limit of one reference.
-  if (multiproduct || ibr->reference_occupied_space() == IndexSpace::Type{} ||
-      ibr->reference_occupied_space(Spin::any) ==
-          ibr->vacuum_occupied_space(Spin::any)) {
+  const bool physical = get_default_context().vacuum() == Vacuum::Physical;
+  if (multiproduct || !reference_occupied ||
+      (!physical && ibr->reference_occupied_space(Spin::any) ==
+                        ibr->vacuum_occupied_space(Spin::any))) {
     restore_scalars(result);
     return result;
   } else {
-    const auto target_rdm_space_type =
-        get_default_context().vacuum() == Vacuum::SingleProduct
-            ? ibr->intersection(ibr->particle_space(Spin::any),
-                                ibr->hole_space(Spin::any))
-            : ibr->reference_occupied_space(Spin::any);
+    const auto target_rdm_space_type = rdm_space();
 
     // STEP1. replace NOPs by RDM
     auto replace_nop_with_rdm = [&rdm_label](ExprPtr& exptr) {
       auto replace = [&rdm_label](const auto& nop) -> ExprPtr {
+        // the reference has a definite number of particles
+        if (nop.ncreators() != nop.nannihilators()) return ex<Constant>(0);
         return density::rdm_from_nop(nop, rdm_label);
       };
 
@@ -1425,40 +1523,44 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
     auto project_rdm_indices_to_target = [&](ExprPtr& exptr) {
       const auto named_indices =
           CanonicalizeOptions::default_options().named_indices;
-      auto impl_for_single_tn = [&](const ExprPtr& term) {
+      auto impl_for_single_tn = [&](const ExprPtr& term) -> ExprPtr {
         auto product_ptr =
             term.is<Product>()
                 ? term.as<Product>().clone().as_shared_ptr<Product>()
                 : std::make_shared<Product>(ExprPtrList{term->clone()});
-        // visit every bra and ket index of every tensor in the TN
-        auto for_each_index_in_tn = [](const auto& product_ptr,
-                                       const auto& op) {
+        // visit every bra and ket slot of every tensor in the TN
+        auto for_each_slot_in_tn = [](const auto& product_ptr, const auto& op) {
           ranges::for_each(product_ptr->factors(), [&](auto& factor) {
             auto tensor_ptr = std::dynamic_pointer_cast<AbstractTensor>(factor);
             if (tensor_ptr) {
-              ranges::for_each(tensor_ptr->_bra(), [&](auto& idx) {
-                op(idx, *tensor_ptr, /* in_bra = */ true);
-              });
-              ranges::for_each(tensor_ptr->_ket(), [&](auto& idx) {
-                op(idx, *tensor_ptr, /* in_bra = */ false);
-              });
+              for (const IndexSlot slot : tensor_ptr->_slots())
+                if (slot.type() != SlotType::Aux) op(slot, *tensor_ptr);
             }
           });
         };
 
         // extract RDM-only (with their slot) and all indices
-        container::map<Index, bool> rdm_index_in_bra;
+        struct RDMSlot {
+          bool in_bra;
+          SlotVariance variance;
+        };
+        container::map<Index, RDMSlot> rdm_slots;
+        container::set<Index> rdm_indices_in_bra_and_ket;
         std::set<Index, Index::LabelCompare> all_indices;
         auto retrieve_rdm_and_all_indices =
-            [&rdm_index_in_bra, &all_indices, &rdm_label](
-                const auto& idx, const auto& tensor, bool in_bra) {
-              all_indices.insert(idx);
+            [&rdm_slots, &rdm_indices_in_bra_and_ket, &all_indices, &rdm_label](
+                const IndexSlot& slot, const auto& tensor) {
+              all_indices.insert(slot.index());
               if (tensor._label() == rdm_label) {
-                rdm_index_in_bra.emplace(idx, in_bra);
+                const bool in_bra = slot.type() == SlotType::Bra;
+                const auto [it, inserted] = rdm_slots.emplace(
+                    slot.index(), RDMSlot{in_bra, slot.variance()});
+                if (!inserted && it->second.in_bra != in_bra)
+                  rdm_indices_in_bra_and_ket.insert(slot.index());
               }
             };
-        for_each_index_in_tn(product_ptr, retrieve_rdm_and_all_indices);
-        if (rdm_index_in_bra.empty()) return product_ptr;
+        for_each_slot_in_tn(product_ptr, retrieve_rdm_and_all_indices);
+        if (rdm_slots.empty()) return product_ptr;
 
         // compute RDM->target replacement rules. An RDM index is external if
         // it is named in the context or, without named indices, occurs in a
@@ -1467,7 +1569,12 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
         // index keeps its label: the RDM vanishes outside the target space, so
         // if the index's space extends beyond it the RDM gets a target-space
         // index instead and a Kronecker delta ties the two (bra/ket placement
-        // as in WickTheorem's contractions)
+        // as in WickTheorem's contractions). The target-space index is in the
+        // basis of the index it replaces. An index in a named basis that has
+        // no registered part in the target space is projected on the target
+        // space's own basis instead (see detail::projected_on()): dummy or
+        // not, it keeps its label outside the RDM, to which its overlap with
+        // the target-space index ties it
         const auto index_counts = get_used_indices_with_counts(product_ptr);
         // an index in a single bra or ket slot cannot be summed over, so the
         // named indices must include it; aux slots carry no such constraint
@@ -1492,25 +1599,45 @@ ExprPtr expectation_value_impl(ExprPtr expr, OpConnections<int> connect,
         container::map<Index, Index> replacement_rules;
         container::map<Index, Index> rdm_replacement_rules;
         container::svector<ExprPtr> restrictions;
-        for (const auto& [idx, in_bra] : rdm_index_in_bra) {
+        for (const auto& [idx, rdm_slot] : rdm_slots) {
           const auto target_type =
               ibr->intersection(idx.space(), target_rdm_space_type);
-          if (!target_type) continue;
+          // the RDM vanishes outside the target space
+          if (!target_type) return ex<Constant>(0);
           const bool external = is_external(idx);
           if (external && target_type == idx.space()) continue;
-          Index target = Index::make_tmp_index(target_type);
-          (external ? rdm_replacement_rules : replacement_rules)
+          using sequant::detail::projection_relation;
+          const Index target =
+              sequant::detail::tmp_projected_on(*ibr, target_type, idx);
+          const bool projected =
+              ibr->is_projection_on_own_basis(idx.basis(), target.basis());
+          if (projected && rdm_indices_in_bra_and_ket.contains(idx))
+            throw Exception(
+                "ref_av: index " + toUtf8(idx.full_label()) +
+                " is in the bra and the ket of an RDM, in a basis that has "
+                "no registered part in the space the RDM is restricted to");
+          const bool keeps_label = external || projected;
+          (keeps_label ? rdm_replacement_rules : replacement_rules)
               .emplace(idx, target);
-          if (external)
-            restrictions.emplace_back(in_bra ? make_kronecker(idx, target)
-                                             : make_kronecker(target, idx));
+          // the slot of idx stands for the RDM's slot, that of target is
+          // summed with it
+          if (keeps_label) {
+            const SlotVariance variance = rdm_slot.variance;
+            restrictions.emplace_back(
+                rdm_slot.in_bra
+                    ? projection_relation(*ibr, idx, target, variance,
+                                          opposite(variance))
+                    : projection_relation(*ibr, target, idx, opposite(variance),
+                                          variance));
+          }
         }
 
         if (!replacement_rules.empty()) {
           sequant::detail::apply_index_replacement_rules(
               product_ptr, replacement_rules, all_indices);
         }
-        // an external index keeps its label in any other slot, e.g. an aux one
+        // an external or a projected index keeps its label in any other
+        // slot, e.g. an aux one
         if (!rdm_replacement_rules.empty()) {
           for (auto& factor : product_ptr->factors()) {
             if (!factor->is<AbstractTensor>()) continue;

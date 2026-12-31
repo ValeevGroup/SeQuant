@@ -1,6 +1,7 @@
 #ifndef SEQUANT_EXPR_UTILITIES_HPP
 #define SEQUANT_EXPR_UTILITIES_HPP
 
+#include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/index.hpp>
@@ -79,6 +80,63 @@ bool is_valid(const ResultExpr &expr, std::string *msg = nullptr);
     const Expr &expr, const container::map<Index, Index> &index_replacements,
     Constant::scalar_type scaling_factor = 1);
 
+/// Finds the sums of @p expr whose value depends on the basis of the summed
+/// index being orthonormal, e.g. to let a leaf evaluator verify that the
+/// tensors it supplies are given in such bases.
+///
+/// A sum over an index is invariant to the choice of the basis only if it
+/// pairs a covariant slot with a contravariant slot and, unless the basis is
+/// real (IndexBasis::field()), one of the two is a bra slot and the other is
+/// a ket slot, so that one transforms as the complex conjugate of the other;
+/// over a real basis the types of the slots do not matter. An aux slot is
+/// array-like and does not tell whether it is conjugated, so a pair with an
+/// aux slot is only held to the variances. Any other sum,
+/// e.g. over a pair of slots at least one of which has no variance
+/// (SlotVariance::Unspecified), is correct in an orthonormal basis at most:
+/// a sum over 2 bra slots or 2 ket slots of a complex basis is
+/// not invariant to a unitary change of that basis either. The
+/// slots of the (anti)symmetrizers are not summed with their indices and are
+/// skipped.
+/// @param expr an expression; only the slots of its tensors (normal-ordered
+/// operators included) are examined, so an operator of another kind, e.g. one
+/// that Wick's theorem has not been applied to yet, is not accounted for
+/// @param external_indices the indices that @p expr does not sum over even
+/// where one occurs in more than one slot of the tensors of a product; any
+/// other index that does is taken to be summed over; must include the
+/// protoindices of its members (see enforce_protoindices_named())
+/// @return the bases of the indices of such sums; for an index without a
+/// basis instance (IndexBasis::has_basis_instance()) this is the unnamed
+/// basis of its space, and for one with protoindices the basis does not tell
+/// their values. A basis with a general metric (IndexBasis::metric()) among
+/// them is one that the registry says is not orthonormal: the sum over it is
+/// wrong as written, not merely an assumption to verify.
+container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
+    const ExprPtr &expr, const container::set<Index> &external_indices = {});
+
+/// @overload
+/// @param result a result, whose indices and their protoindices are the
+/// external indices of its expression
+container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
+    const ResultExpr &result);
+
+/// Removes the terms of @p expression that vanish because they have, as a
+/// factor, a Kronecker delta of two indices over disjoint spaces (see
+/// disjoint()), e.g. of orbitals of different spin.
+///
+/// A product that has an (anti)symmetrizer or a transposition operator
+/// (reserved::antisymm_label(), reserved::symm_label(),
+/// reserved::transposition_label()) stands for the sum of its images under
+/// the permutations of the indices of that operator, and such a permutation
+/// can replace an index of a Kronecker delta by an index over another space.
+/// Hence a Kronecker delta that shares an index with such an operator found
+/// anywhere in its product (within a factor that is a sum or a product, too),
+/// or in a product that product is nested in, is not taken to make the
+/// product vanish, and is left alone: expand the operators first.
+///
+/// @param[in,out] expression the expression to modify; unchanged if no term
+/// vanishes, and the zero Constant if every term does
+void drop_terms_with_disjoint_kronecker(ExprPtr &expression);
+
 /// @brief Searches for tensors with the given label and removes them from the
 /// given expression Note: The function assumes that there don't exist multiple
 /// tensors of that name that differ in their indexing.
@@ -155,6 +213,12 @@ ExprPtr result_symmetrization(const ResultExpr &result,
 /// matched to t{a3;a4}, the replacement will be adapted via a1 -> a3, whereas
 /// the index a5 will be left as is. Overall, this would lead to var * r{a3;a5}.
 ///
+/// An index that is summed within the replacement (it is in two slots of a
+/// product, or of one tensor) is renamed for each match, to an index whose
+/// label no index of expr or of the replacement has. The indices of an
+/// (anti)symmetrizer are not summed, and are left as they are. A replacement
+/// of the whole of expr is inserted unchanged.
+///
 /// @param expr The expression to perform the replacements in
 /// @param target The target expression to be replaced
 /// @param replacement The expression to replace the target with
@@ -196,6 +260,12 @@ replace(ExprPtr &expr, const ExprPtr &target, const ExprPtr &replacement,
 /// the replacement shares the index a1 with the target. If the target gets
 /// matched to t{a3;a4}, the replacement will be adapted via a1 -> a3, whereas
 /// the index a5 will be left as is. Overall, this would lead to var * r{a3;a5}.
+///
+/// An index that is summed within the replacement (it is in two slots of a
+/// product, or of one tensor) is renamed for each match, to an index whose
+/// label no index of expr or of the replacement has. The indices of an
+/// (anti)symmetrizer are not summed, and are left as they are. A replacement
+/// of the whole of expr is inserted unchanged.
 ///
 /// @param expr The expression to perform the replacements in
 /// @param target The target expression to be replaced

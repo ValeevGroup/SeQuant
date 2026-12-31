@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <format>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -1850,6 +1851,63 @@ inline void to_stored_order(container::svector<std::string>& toks,
   return TA::TiledRange(dims.begin(), dims.end());
 }
 
+/// \return whether the matrix \p arr is a Kronecker delta: ones where the
+///         element coordinates of its two modes are equal, zeros elsewhere.
+///         Collective.
+template <typename ArrayT>
+[[nodiscard]] bool is_kronecker_delta(ArrayT const& arr) {
+  using numeric_type = typename ArrayT::numeric_type;
+  // the elements that differ from those of a delta, and the ones found on
+  // the diagonal: a tile that the array does not hold is zero
+  std::array<std::size_t, 2> count{0, 0};
+  for (auto const ord : *arr.pmap()) {
+    if (arr.is_zero(ord)) continue;
+    auto const tile = arr.find(ord).get();
+    auto const& range = tile.range();
+    std::size_t k = 0;
+    for (auto i = range.lobound(0); i != range.upbound(0); ++i)
+      for (auto j = range.lobound(1); j != range.upbound(1); ++j, ++k) {
+        auto const value = tile.data()[k];
+        if (value != numeric_type(i == j ? 1 : 0)) ++count[0];
+        if (i == j) ++count[1];
+      }
+  }
+  // every rank holds all tiles of a replicated array
+  if (!arr.pmap()->is_replicated()) arr.world().gop.sum(count.data(), 2);
+  auto const& rows = arr.trange().dim(0).elements_range();
+  auto const& cols = arr.trange().dim(1).elements_range();
+  auto const lo = std::max(rows.first, cols.first);
+  auto const hi = std::min(rows.second, cols.second);
+  return count[0] == 0 &&
+         count[1] == static_cast<std::size_t>(hi > lo ? hi - lo : 0);
+}
+
+/// \return is_kronecker_delta(\p arr), whose elements are read once for each
+///         array: what was found is kept until the array is destroyed, for
+///         every handle to it, so the tiles of an array that has been asked
+///         about must not be written to in place. Collective where the
+///         elements are read, which is on every rank or on none; for the
+///         driver thread.
+template <typename ArrayT>
+[[nodiscard]] bool is_kronecker_delta_once(ArrayT const& arr) {
+  using impl_type = typename ArrayT::impl_type;
+  struct Found {
+    std::weak_ptr<const impl_type> array;
+    bool is_delta;
+  };
+  static std::map<const impl_type*, Found> found;
+  auto const key = arr.pimpl().get();
+  if (auto const it = found.find(key);
+      it != found.end() && !it->second.array.expired())
+    return it->second.is_delta;
+  // the arrays that are no more, one of which may have had this address
+  std::erase_if(found,
+                [](auto const& entry) { return entry.second.array.expired(); });
+  auto const is_delta = is_kronecker_delta(arr);
+  found.emplace(key, Found{arr.weak_pimpl(), is_delta});
+  return is_delta;
+}
+
 /// the outer part of a possibly nested annotation
 [[nodiscard]] inline std::string outer_part(std::string const& annot) {
   auto const semi = annot.find(';');
@@ -3275,6 +3333,91 @@ class ResultTensorTA final : public Result {
   }
 
  private:
+  /// The contraction of this tensor with a Kronecker delta over exactly one
+  /// mode, the other mode of the delta left in the result, is this tensor
+  /// with that mode renamed and its elements moved to the range of the other
+  /// mode: a pending view if that mode is tiled as the contracted one is,
+  /// else this tensor retiled (TA::retile). The delta need not be tiled as
+  /// this tensor is. Everything else is prod(), for which the contracted
+  /// mode of the delta must be tiled as that mode of this tensor is:
+  /// - a delta that is not a flat array, or that carries a factor;
+  /// - a contraction over both modes of the delta, or over none;
+  /// - a product that keeps the contracted mode, or sums over another one;
+  /// - a delta whose contracted mode does not cover the elements that the
+  ///   mode of this tensor does;
+  /// - a delta that is not ones where the element coordinates of its modes
+  ///   are equal and zeros elsewhere (detail::is_kronecker_delta_once()).
+  [[nodiscard]] ResultPtr prod_with_kronecker(
+      Result const& delta, std::array<std::any, 3> const& annot,
+      DeNest DeNestFlag) const override {
+    auto const a = annot_wrap{annot};
+    if (!delta.is<this_type>()) return prod(delta, annot, DeNestFlag);
+    auto const t_labels = detail::outer_annot_labels(a.lannot);
+    auto const delta_labels = detail::outer_annot_labels(a.rannot);
+    auto const result_labels = detail::outer_annot_labels(a.this_annot);
+    SEQUANT_ASSERT(delta_labels.size() == 2);
+    auto const has = [](auto const& labels, auto const& label) {
+      return ranges::find(labels, label) != ranges::end(labels);
+    };
+    // the mode of the delta that this tensor has, and the one it has not
+    std::size_t const shared = has(t_labels, delta_labels[0]) ? 0 : 1;
+    auto const& from = delta_labels[shared];
+    auto const& to = delta_labels[1 - shared];
+    if (!has(t_labels, from) || has(t_labels, to) ||
+        result_labels.size() != t_labels.size() || has(result_labels, from) ||
+        !has(result_labels, to))
+      return prod(delta, annot, DeNestFlag);
+    auto const mode = static_cast<std::size_t>(ranges::find(t_labels, from) -
+                                               ranges::begin(t_labels));
+
+    // the delta must be the array of ones on the diagonal, over the elements
+    // of the contracted mode
+    auto const& d = delta.as<this_type>();
+    auto const delta_trange = d.logical_trange();
+    if (d.scale() != numeric_type(1) ||
+        delta_trange.dim(shared).elements_range() !=
+            logical_trange().dim(mode).elements_range())
+      return prod(delta, annot, DeNestFlag);
+    // a matrix that selects the elements of a subspace numbered apart from
+    // its space has these ranges too, so the values are read as well
+    if (!detail::is_kronecker_delta_once(d.applied_value())) {
+      detail::log_ta("the Kronecker delta ", a.rannot,
+                     " is not ones where the element coordinates of its "
+                     "modes are equal: contracted as any matrix\n");
+      return prod(delta, annot, DeNestFlag);
+    }
+
+    detail::log_ta(a.lannot, " * ", a.rannot, " = ", a.this_annot, "\n");
+
+    std::string renamed;
+    for (std::size_t m = 0; m != t_labels.size(); ++m) {
+      if (m) renamed += ',';
+      renamed += m == mode ? to : t_labels[m];
+    }
+    // nothing moves if the other mode of the delta is tiled as the
+    // contracted mode is: a pending view, as a permutation is
+    if (delta_trange.dim(1 - shared) == logical_trange().dim(mode))
+      return with_view(relabeled(renamed, a.this_annot));
+
+    auto const value = applied_value();
+    // TA::retile reads the tiles of its source as they are: none may be
+    // pending
+    value.world().gop.fence();
+    ::sequant::detail::note_fence();
+    std::vector<TA::TiledRange1> dims(value.trange().begin(),
+                                      value.trange().end());
+    dims[mode] = delta_trange.dim(1 - shared);
+    TA::TiledRange const target(dims.begin(), dims.end());
+    ArrayT retiled = TA::retile(value, target);
+    ::sequant::detail::wait_for_lazy_cleanup(retiled);
+    log_ta_tensor_host_memory_use();
+
+    auto result = eval_result<this_type>(std::move(retiled));
+    return renamed == a.this_annot
+               ? result
+               : result->permute({std::any{renamed}, std::any{a.this_annot}});
+  }
+
   /// A phase is a pending view: the factor rides on the view; a consumer
   /// folds it in through with_expr() or hoists it (with_unscaled_expr()).
   [[nodiscard]] ResultPtr mult_by_phase(std::int8_t factor) const override {

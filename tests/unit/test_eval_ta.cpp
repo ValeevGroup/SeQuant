@@ -657,6 +657,23 @@ TEST_CASE("eval_with_tiledarray", "[eval]") {
 
       REQUIRE(equal_tarrays(prod1_eval, prod1_man));
 
+      // the layout of a head: its indices as written, sorted or not
+      const auto head =
+          sequant::deserialize<sequant::ExprPtr>(L"X{i4,a1;a4,i1}")
+              ->as<sequant::Tensor>();
+      const auto in_head = evaluate(sequant::binarize<sequant::EvalExprTA>(
+                                        sequant::ResultExpr(head, expr1)),
+                                    sequant::EvalExprTA::layout(head), yield_)
+                               ->get<TA::TSpArrayD>();
+      REQUIRE(equal_tarrays(in_head, prod1_man));
+
+      // the indices with protoindices are the modes of the inner tensors
+      REQUIRE(
+          sequant::EvalExprTA::layout(sequant::deserialize<sequant::ExprPtr>(
+                                          L"X{a4<i2,i3>,i2;a1<i1,i2>,i1}")
+                                          ->as<sequant::Tensor>()) ==
+          "i_2,i_1;a_4i_2i_3,a_1i_1i_2");
+
       auto expr2 = parse_antisymm(
           L"-1/4 * g_{i3,i4}^{a3,a4} * t_{a2,a4}^{i1,i2} * t_{a1,a3}^{ i3, "
           L"i4}");
@@ -1376,6 +1393,27 @@ TEST_CASE("eval_with_tiledarray", "[eval]") {
         ref(target_layout) = 3 * ref(target_layout);
       }
       REQUIRE(approx_equal("i,j,k;a,b", result, ref));
+
+      // into the layout of a head: the indices with protoindices are the
+      // modes of the inner tensors, the others those of the outer ones
+      auto const head =
+          deserialize<sequant::ExprPtr>(L"X{a4<i2,i3>,i3;a3<i2,i3>,i1,i2}")
+              ->as<sequant::Tensor>();
+      auto const head_layout = EvalExprTA::layout(head);
+      REQUIRE(head_layout == "i_3,i_1,i_2;a_4i_2i_3,a_3i_2i_3");
+      auto const in_head =
+          evaluate(binarize<EvalExprTA>(ResultExpr(
+                       head, deserialize<sequant::ExprPtr>(expr_str))),
+                   head_layout, yield)
+              ->get<ArrayToT>();
+      ArrayToT ref_in_head;
+      ref_in_head(head_layout) = ref(target_layout);
+      // a dot product does not tell layouts apart: that of the difference,
+      // with positional annotations, does
+      ArrayToT diff;
+      diff("i,j,k;a,b") = in_head("i,j,k;a,b") - ref_in_head("i,j,k;a,b");
+      REQUIRE(diff("i,j,k;a,b").dot(diff("i,j,k;a,b")) ==
+              Catch::Approx(0).margin(1e-12));
     }
 
     SECTION("ToT_times_ToT_to_ToT") {
@@ -2492,4 +2530,503 @@ TEST_CASE("eval_sum_in_place_shared_operand_ta", "[eval]") {
     CHECK(evaluate(nodes, std::string{}, yield_, cache)->get<double>() ==
           Catch::Approx(sum).margin(1e-10));
   }
+}
+
+TEMPLATE_TEST_CASE("ta_product_with_kronecker_delta", "[eval][ta]",
+                   TA::TSpArrayD, TA::TArrayD, TA::TSpArrayZ) {
+  using namespace sequant;
+  using TArrayD = TestType;
+  using ResultD = ResultTensorTA<TArrayD>;
+  using numeric_type = typename TArrayD::numeric_type;
+  auto& world = TA::get_default_world();
+  auto annot3 = [](std::string l, std::string r, std::string c) {
+    return std::array<std::any, 3>{std::move(l), std::move(r), std::move(c)};
+  };
+  // the product with the delta as a delta, and as any matrix; a retile
+  // fences once, an ordinary product and a renamed mode do not
+  std::size_t n_retiles = 0;
+  auto const same = [&](ResultPtr const& t, ResultPtr const& delta,
+                        std::string const& t_annot,
+                        std::string const& delta_annot,
+                        std::string const& result_annot) {
+    auto const annot = annot3(t_annot, delta_annot, result_annot);
+    auto const fences = sequant::detail::fence_counter().load();
+    auto const product = t->prod_with_kronecker(*delta, annot, DeNest::False);
+    n_retiles += sequant::detail::fence_counter().load() - fences;
+    return equal_tarrays(
+        product->template get<TArrayD>(),
+        t->prod(*delta, annot, DeNest::False)->template get<TArrayD>(),
+        result_annot);
+  };
+
+  // T(a,b,u), u over the elements [3, 9)
+  TA::TiledRange1 const tr_u{3, 6, 9};
+  TA::TiledRange const tr_T{TA::TiledRange1{0, 3, 5}, TA::TiledRange1{0, 2, 4},
+                            tr_u};
+  TArrayD T(world, tr_T);
+  T.fill_random();
+  world.gop.fence();
+  auto const rT = eval_result<ResultD>(T);
+  // a view of T: scaled, its modes relabelled
+  auto const view =
+      rT->prod(*eval_result<ResultScalar<numeric_type>>(numeric_type(2)),
+               annot3("a,b,u", "", "b,u,a"), DeNest::False);
+  REQUIRE(view->is_buffer_alias());
+
+  SECTION("a contraction over one mode moves the elements") {
+    // the other index of the delta over more elements, over fewer, and over
+    // a range that overlaps that of u
+    for (auto const& tr_p : {TA::TiledRange1{0, 5, 12}, TA::TiledRange1{4, 7},
+                             TA::TiledRange1{7, 10, 13}}) {
+      ResultPtr const delta =
+          eval_result<ResultD>(TA::diagonal_array<TArrayD, numeric_type>(
+              world, TA::TiledRange{tr_u, tr_p}));
+      REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+      REQUIRE(same(rT, delta, "a,b,u", "u,p", "p,a,b"));
+      REQUIRE(same(view, delta, "b,u,a", "u,p", "p,a,b"));
+      auto const moved = rT->prod_with_kronecker(
+          *delta, annot3("a,b,u", "u,p", "a,b,p"), DeNest::False);
+      REQUIRE(moved->template get<TArrayD>().trange().dim(2) == tr_p);
+    }
+    REQUIRE(n_retiles == 9);
+  }
+
+  SECTION("a delta over the tiles of the mode only renames it") {
+    ResultPtr const delta =
+        eval_result<ResultD>(TA::diagonal_array<TArrayD, numeric_type>(
+            world, TA::TiledRange{tr_u, tr_u}));
+    for (auto const& t : {rT, view}) {
+      auto const t_annot = t == rT ? "a,b,u" : "b,u,a";
+      REQUIRE(same(t, delta, t_annot, "u,v", "a,b,v"));
+      REQUIRE(same(t, delta, t_annot, "v,u", "v,b,a"));
+      // no tile is copied
+      REQUIRE(t->prod_with_kronecker(*delta, annot3(t_annot, "u,v", "v,b,a"),
+                                     DeNest::False)
+                  ->is_buffer_alias());
+    }
+    REQUIRE(n_retiles == 0);
+  }
+
+  SECTION("any other product is an ordinary one") {
+    ResultPtr const delta =
+        eval_result<ResultD>(TA::diagonal_array<TArrayD, numeric_type>(
+            world, TA::TiledRange{tr_u, tr_u}));
+    // a contraction over both modes of the delta
+    TArrayD G(world, TA::TiledRange{TA::TiledRange1{0, 3, 5}, tr_u, tr_u});
+    G.fill_random();
+    world.gop.fence();
+    auto const rG = eval_result<ResultD>(G);
+    REQUIRE(same(rG, delta, "a,u,v", "u,v", "a"));
+    REQUIRE(same(rG, delta, "a,u,v", "v,u", "a"));
+    auto const annot = annot3("u,v", "u,v", "");
+    REQUIRE(std::abs(delta->prod_with_kronecker(*delta, annot, DeNest::False)
+                         ->template get<numeric_type>() -
+                     delta->prod(*delta, annot, DeNest::False)
+                         ->template get<numeric_type>()) < 1e-12);
+    // a delta with a factor is not one
+    auto const scaled =
+        delta->prod(*eval_result<ResultScalar<numeric_type>>(numeric_type(3)),
+                    annot3("u,v", "", "u,v"), DeNest::False);
+    REQUIRE(same(rT, scaled, "a,b,u", "u,v", "a,b,v"));
+    // the mode of the tensor stays in the result
+    REQUIRE(same(rT, delta, "a,b,u", "u,v", "a,b,u,v"));
+    REQUIRE(n_retiles == 0);
+    // two deltas contracted over one mode: either is a tensor to the other
+    ResultPtr const wider =
+        eval_result<ResultD>(TA::diagonal_array<TArrayD, numeric_type>(
+            world, TA::TiledRange{tr_u, TA::TiledRange1{0, 5, 12}}));
+    REQUIRE(same(delta, wider, "v,u", "u,p", "v,p"));
+    REQUIRE(n_retiles == 1);
+    REQUIRE(same(wider, delta, "u,p", "v,u", "v,p"));
+    REQUIRE(n_retiles == 1);
+    // no mode in common
+    REQUIRE(same(rG, delta, "a,u,v", "w,x", "a,u,v,w,x"));
+    REQUIRE(n_retiles == 1);
+  }
+
+  SECTION("a replicated delta is counted once") {
+    auto delta = TA::diagonal_array<TArrayD, numeric_type>(
+        world, TA::TiledRange{tr_u, TA::TiledRange1{0, 5, 12}});
+    delta.make_replicated();
+    world.gop.fence();
+    REQUIRE(sequant::detail::is_kronecker_delta(delta));
+  }
+
+  SECTION("a delta of another form is contracted as any matrix") {
+    using tile_type = typename TArrayD::value_type;
+    auto const contracted = [&](ResultPtr const& t, ResultPtr const& delta) {
+      return t
+          ->prod_with_kronecker(*delta, annot3("u,i", "p,u", "p,i"),
+                                DeNest::False)
+          ->template get<TArrayD>();
+    };
+    // u numbered from zero, and the matrix that selects its elements [2, 5)
+    // of p: the ranges of a delta, not its values
+    TA::TiledRange1 const tr_u0{0, 3}, tr_p{0, 5};
+    TArrayD T0(world, TA::TiledRange{tr_u0, TA::TiledRange1{0, 2}});
+    T0.fill_random();
+    TArrayD selection(world, TA::TiledRange{tr_p, tr_u0});
+    if (selection.is_local(0)) {
+      typename TArrayD::value_type tile(selection.trange().make_tile_range(0),
+                                        numeric_type(0));
+      for (long k = 0; k != 3; ++k) tile(2 + k, k) = numeric_type(1);
+      selection.set(0, tile);
+    }
+    world.gop.fence();
+    auto const rT0 = eval_result<ResultD>(T0);
+    ResultPtr const rS = eval_result<ResultD>(selection);
+    REQUIRE(same(rT0, rS, "u,i", "p,u", "p,i"));
+    REQUIRE(n_retiles == 0);
+    // element k of u is element 2 + k of p
+    TArrayD moved0(world, TA::TiledRange{tr_p, TA::TiledRange1{0, 2}});
+    if (moved0.is_local(0)) {
+      tile_type const from = T0.find(0).get();
+      tile_type tile(moved0.trange().make_tile_range(0), numeric_type(0));
+      for (long k = 0; k != 3; ++k)
+        for (long i = 0; i != 2; ++i) tile(2 + k, i) = from(k, i);
+      moved0.set(0, tile);
+    }
+    world.gop.fence();
+    REQUIRE(equal_tarrays(contracted(rT0, rS), moved0, "p,i"));
+
+    // the orbitals of spin up, then those of spin down, in u (2 + 2) and in
+    // p (3 + 3): an orbital of spin down has another coordinate in each
+    TA::TiledRange1 const tr_us{0, 2, 4}, tr_ps{0, 3, 6};
+    TArrayD Ts(world, TA::TiledRange{tr_us, TA::TiledRange1{0, 2}});
+    Ts.fill_random();
+    TArrayD spins(world, TA::TiledRange{tr_ps, tr_us});
+    for (std::size_t s = 0; s != 2; ++s) {
+      auto const ord = 3 * s;  // the tile of either spin with itself
+      if (!spins.is_local(ord)) continue;
+      typename TArrayD::value_type tile(spins.trange().make_tile_range(ord),
+                                        numeric_type(0));
+      for (long k = 0; k != 2; ++k)
+        tile(3 * s + k, 2 * s + k) = numeric_type(1);
+      spins.set(ord, tile);
+    }
+    for (std::size_t ord : {1, 2})
+      if (spins.is_local(ord))
+        spins.set(ord,
+                  typename TArrayD::value_type(
+                      spins.trange().make_tile_range(ord), numeric_type(0)));
+    world.gop.fence();
+    ResultPtr const rSpins = eval_result<ResultD>(spins);
+    ResultPtr const rTs = eval_result<ResultD>(Ts);
+    REQUIRE(same(rTs, rSpins, "u,i", "p,u", "p,i"));
+    REQUIRE(n_retiles == 0);
+    // orbital k of spin s is element 2 s + k of u and element 3 s + k of p
+    TArrayD moved(world, TA::TiledRange{tr_ps, TA::TiledRange1{0, 2}});
+    for (std::size_t s = 0; s != 2; ++s) {
+      if (!moved.is_local(s)) continue;
+      tile_type const from = Ts.find(s).get();
+      tile_type tile(moved.trange().make_tile_range(s), numeric_type(0));
+      for (long k = 0; k != 2; ++k)
+        for (long i = 0; i != 2; ++i) tile(3 * s + k, i) = from(2 * s + k, i);
+      moved.set(s, tile);
+    }
+    world.gop.fence();
+    REQUIRE(equal_tarrays(contracted(rTs, rSpins), moved, "p,i"));
+  }
+
+  SECTION("a write to a delta is seen") {
+    TA::TiledRange const tr{tr_u, TA::TiledRange1{0, 5, 12}};
+    auto const diagonal = [&]() {
+      return eval_result<ResultD>(
+          TA::diagonal_array<TArrayD, numeric_type>(world, tr));
+    };
+    ResultPtr delta = diagonal();
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 1);
+    delta->add_inplace(*diagonal());
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 1);
+
+    delta = diagonal();
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 2);
+    TArrayD block(world, TA::TiledRange{tr_u, TA::TiledRange1{5, 12}});
+    block.fill(numeric_type(1));
+    world.gop.fence();
+    delta->write_into_slice(*eval_result<ResultD>(block), 1, 5, 12);
+    REQUIRE(same(rT, delta, "a,b,u", "u,p", "a,b,p"));
+    REQUIRE(n_retiles == 2);
+  }
+
+  SECTION("what is found of a delta is kept while its array exists") {
+    using sequant::detail::is_kronecker_delta;
+    using sequant::detail::is_kronecker_delta_once;
+    TA::TiledRange const tr{tr_u, tr_u};
+    {
+      auto delta = TA::diagonal_array<TArrayD, numeric_type>(world, tr);
+      world.gop.fence();
+      REQUIRE(is_kronecker_delta_once(delta));
+      // changed in place, which a supplier must not do: it tells an answer
+      // that was kept from one that is read again
+      for (auto const ord : *delta.pmap()) {
+        if (delta.is_zero(ord)) continue;
+        typename TArrayD::value_type tile = delta.find(ord).get();
+        tile.data()[0] = numeric_type(7);
+      }
+      REQUIRE(!is_kronecker_delta(delta));
+      REQUIRE(is_kronecker_delta_once(delta));
+      // by any handle to the array
+      auto const handle = delta;
+      REQUIRE(is_kronecker_delta_once(handle));
+    }
+    // not for an array that takes the place of one that is no more
+    for (auto n = 0; n != 4; ++n) {
+      world.gop.fence();
+      TArrayD other(world, tr);
+      other.fill(numeric_type(1));
+      world.gop.fence();
+      REQUIRE(!is_kronecker_delta_once(other));
+    }
+  }
+}
+
+TEST_CASE("eval_kronecker_delta_ta", "[eval][ta]") {
+  using namespace sequant;
+  using TArrayD = TA::TSpArrayD;
+  using ResultD = ResultTensorTA<TArrayD>;
+  auto& world = TA::get_default_world();
+
+  // the occupied orbitals are the first of all orbitals, the unoccupied ones
+  // the rest: an index of each space covers its elements of p
+  const std::size_t nocc = 2, nvirt = 3;
+  auto const range_of = [&](Index const& ix) {
+    auto const key = ix.space().base_key();
+    if (key == L"i") return TA::TiledRange1{0, nocc};
+    if (key == L"a") return TA::TiledRange1{nocc, nocc + 2, nocc + nvirt};
+    REQUIRE(key == L"p");
+    return TA::TiledRange1{0, 1, nocc + 1, nocc + nvirt};
+  };
+  std::map<std::wstring, TArrayD> tensors;
+  // the unoccupied orbitals as the tensors have them, and as the deltas do,
+  // in other tiles
+  bool retiled_deltas = false;
+  std::size_t n_deltas = 0;
+  auto const yield = [&](EvalNode<EvalExprTA> const& node) -> ResultPtr {
+    auto const& t = node->as_tensor();
+    container::svector<TA::TiledRange1> dims;
+    for (auto const& ix : node->canon_indices())
+      dims.push_back(retiled_deltas && ix.space().base_key() == L"a" &&
+                             t.label() == reserved::kronecker_label()
+                         ? TA::TiledRange1{nocc, nocc + 1, nocc + nvirt}
+                         : range_of(ix));
+    TA::TiledRange const trange(dims.begin(), dims.end());
+    if (t.label() == reserved::kronecker_label()) {
+      ++n_deltas;
+      return eval_result<ResultD>(
+          TA::diagonal_array<TArrayD, double>(world, trange));
+    }
+    auto [it, fresh] = tensors.try_emplace(std::wstring(t.label()));
+    if (fresh) {
+      it->second = TArrayD(world, trange);
+      it->second.fill_random();
+      world.gop.fence();
+    }
+    return eval_result<ResultD>(it->second);
+  };
+  auto const eval = [&](ExprPtr const& expr, std::string const& layout) {
+    return evaluate(eval_node(expr), layout, yield)->get<TArrayD>();
+  };
+  const Index a(L"a_1"), i(L"i_1"), p(L"p_1"), q(L"p_2");
+  auto const t = ex<Tensor>(L"t", bra{a}, ket{i});
+  auto const w = ex<Tensor>(L"w", bra{q}, ket{p});
+  eval(t, "a_1,i_1");
+  eval(w, "p_2,p_1");
+  auto const& T = tensors.at(L"t");
+  auto const& W = tensors.at(L"w");
+
+  auto const delta = TA::diagonal_array<TArrayD, double>(
+      world, TA::TiledRange{range_of(p), range_of(a)});
+
+  // the tensor moved to the unoccupied block of p
+  TArrayD moved;
+  moved("p,i") = delta("p,a") * T("a,i");
+  REQUIRE(
+      equal_tarrays(eval(make_kronecker(p, a) * t, "p_1,i_1"), moved, "p,i"));
+  REQUIRE(TA::norm2(moved) == Catch::Approx(TA::norm2(T)));
+
+  // the product does not multiply by the delta: one that is not tiled as the
+  // tensor is, which an ordinary product would reject, does as well
+  retiled_deltas = true;
+  n_deltas = 0;
+  // the delta is the left factor of one product and the right one of the
+  // other
+  std::size_t n_left = 0;
+  for (auto const& product :
+       {make_kronecker(p, a) * t, t * make_kronecker(p, a)}) {
+    auto const node = eval_node(product);
+    REQUIRE(node->op_type() == EvalOp::Product);
+    if (node.left()->is_tensor() &&
+        node.left()->as_tensor().label() == reserved::kronecker_label())
+      ++n_left;
+    REQUIRE(equal_tarrays(
+        evaluate(node, std::string("p_1,i_1"), yield)->get<TArrayD>(), moved,
+        "p,i"));
+    // the same through the ordered executor
+    BatchPolicy policy;
+    policy.scheduler = BatchScheduler::ordered;
+    auto cache = CacheManager<std::remove_cvref_t<decltype(node)>>::empty();
+    auto const aops = make_ta_array_ops<TArrayD>(
+        {{std::wstring(i.space().base_key()), range_of(i)},
+         {std::wstring(a.space().base_key()), range_of(a)},
+         {std::wstring(p.space().base_key()), range_of(p)}},
+        world);
+    cache.set_array_ops(&aops);
+    auto const ordered = evaluate_each(std::vector{node}, policy, yield, cache);
+    REQUIRE(ordered.size() == 1);
+    REQUIRE(equal_tarrays(ordered[0]->get<TArrayD>(), moved,
+                          node->annot() == "p_1,i_1" ? "p,i" : "i,p", "p,i"));
+  }
+  REQUIRE(n_left == 1);
+  REQUIRE(n_deltas == 4);
+  retiled_deltas = false;
+
+  // the unoccupied block of a tensor over p
+  TArrayD block;
+  block("q,a") = W("q,p") * delta("p,a");
+  REQUIRE(
+      equal_tarrays(eval(w * make_kronecker(p, a), "p_2,a_1"), block, "q,a"));
+
+  // two deltas that share an index: one is moved as a tensor is
+  TArrayD blocks;
+  blocks("p,q") = delta("p,a") * delta("q,a");
+  REQUIRE(equal_tarrays(
+      eval(make_kronecker(p, a) * make_kronecker(q, a), "p_1,p_2"), blocks,
+      "p,q"));
+  REQUIRE(TA::norm2(blocks) == Catch::Approx(std::sqrt(double(nvirt))));
+
+  // a delta of two indices tiled alike renames the index: the product is a
+  // view of the tensor, which a sum may still accumulate into
+  const Index b(L"a_2");
+  auto const renamed = make_kronecker(b, a) * t;
+  REQUIRE(equal_tarrays(eval(renamed, "a_2,i_1"), T, "a,i"));
+  TArrayD twice;
+  twice("a,i") = 2 * T("a,i");
+  REQUIRE(
+      equal_tarrays(eval(renamed + ex<Tensor>(L"t", bra{b}, ket{i}), "a_2,i_1"),
+                    twice, "a,i"));
+  REQUIRE(equal_tarrays(eval(t, "a_1,i_1"), T, "a,i"));
+
+  // a contraction over both indices of the delta
+  auto const trace =
+      evaluate(eval_node(w * make_kronecker(p, q)), yield)->get<double>();
+  auto const identity = TA::diagonal_array<TArrayD, double>(
+      world, TA::TiledRange{range_of(q), range_of(p)});
+  REQUIRE(trace == Catch::Approx(W("q,p").dot(identity("q,p")).get()));
+}
+
+TEST_CASE("eval_kronecker_delta_disjoint_spaces_ta", "[eval][ta]") {
+  using namespace sequant;
+  using TArrayD = TA::TSpArrayD;
+  using ResultD = ResultTensorTA<TArrayD>;
+  auto& world = TA::get_default_world();
+
+  // the orbitals of either spin are numbered alike: equal element coordinates
+  // of an index of each do not make them the same orbital
+  const TA::TiledRange1 unoccupied{0, 2, 3}, occupied{0, 2};
+  auto const range_of = [&](Index const& ix) {
+    return ix.space().base_key().starts_with(L"a") ? unoccupied : occupied;
+  };
+  TArrayD T;
+  std::size_t n_zero_deltas = 0, n_deltas = 0;
+  auto const yield = [&](EvalNode<EvalExprTA> const& node) -> ResultPtr {
+    auto const& t = node->as_tensor();
+    container::svector<TA::TiledRange1> dims;
+    for (auto const& ix : node->canon_indices()) dims.push_back(range_of(ix));
+    TA::TiledRange const trange(dims.begin(), dims.end());
+    if (t.label() == reserved::kronecker_label()) {
+      ++n_deltas;
+      if (!disjoint(t.bra()[0].space(), t.ket()[0].space()))
+        return eval_result<ResultD>(
+            TA::diagonal_array<TArrayD, double>(world, trange));
+      // no orbital is of both spins: the delta is zero
+      ++n_zero_deltas;
+      return eval_result<ResultD>(
+          TArrayD(world, trange,
+                  TA::SparseShape<float>(
+                      TA::Tensor<float>(trange.tiles_range(), 0.0f), trange)));
+    }
+    if (!T.is_initialized()) {
+      T = TArrayD(world, trange);
+      T.fill_random();
+      world.gop.fence();
+    }
+    return eval_result<ResultD>(T);
+  };
+  const Index a_up(L"a↑_1"), b_up(L"a↑_2"), a_down(L"a↓_1"), i_up(L"i↑_1");
+  REQUIRE(disjoint(a_up.space(), a_down.space()));
+  REQUIRE(!disjoint(a_up.space(), a_up.space()));
+  REQUIRE(disjoint(a_up.space(), i_up.space()));
+
+  // the product is zero over the ranges of \p first and \p second, by the
+  // recursive evaluator and by the ordered executor
+  auto const is_zero = [&](EvalNode<EvalExprTA> const& node, Index const& first,
+                           Index const& second) {
+    auto const layout =
+        toUtf8(first.full_label()) + "," + toUtf8(second.full_label());
+    auto const result = evaluate(node, layout, yield)->get<TArrayD>();
+    REQUIRE(result.trange() ==
+            TA::TiledRange{range_of(first), range_of(second)});
+    REQUIRE(TA::norm2(result) == 0);
+
+    BatchPolicy policy;
+    policy.scheduler = BatchScheduler::ordered;
+    auto cache = CacheManager<std::remove_cvref_t<decltype(node)>>::empty();
+    std::map<std::wstring, TA::TiledRange1> ranges;
+    for (auto const& ix : {a_up, b_up, a_down, i_up})
+      ranges.emplace(std::wstring(ix.space().base_key()), range_of(ix));
+    auto const aops = make_ta_array_ops<TArrayD>(ranges, world);
+    cache.set_array_ops(&aops);
+    auto const ordered = evaluate_each(std::vector{node}, policy, yield, cache);
+    REQUIRE(ordered.size() == 1);
+    auto const& value = ordered[0]->get<TArrayD>();
+    REQUIRE(value.trange() ==
+            (node->annot() == layout
+                 ? TA::TiledRange{range_of(first), range_of(second)}
+                 : TA::TiledRange{range_of(second), range_of(first)}));
+    REQUIRE(TA::norm2(value) == 0);
+  };
+  // \return whether the left factor of the product is a delta of indices of
+  // spaces that are disjoint, or are not
+  auto const left_is_delta = [](EvalNode<EvalExprTA> const& node,
+                                bool of_disjoint_spaces) {
+    REQUIRE(node->op_type() == EvalOp::Product);
+    if (!node.left()->is_tensor()) return false;
+    auto const& t = node.left()->as_tensor();
+    return t.label() == reserved::kronecker_label() &&
+           disjoint(t.bra()[0].space(), t.ket()[0].space()) ==
+               of_disjoint_spaces;
+  };
+
+  // the delta is the left factor of one product and the right one of the
+  // other
+  auto const t = ex<Tensor>(L"t", bra{a_up}, ket{i_up});
+  std::size_t n_left = 0;
+  for (auto const& product :
+       {make_kronecker(a_down, a_up) * t, t * make_kronecker(a_down, a_up)}) {
+    auto const node = eval_node(product);
+    if (left_is_delta(node, true)) ++n_left;
+    is_zero(node, a_down, i_up);
+  }
+  REQUIRE(n_left == 1);
+  REQUIRE(n_deltas == 4);
+  REQUIRE(n_zero_deltas == 4);
+  REQUIRE(TA::norm2(T) > 0);
+
+  // with a delta of indices of one space, which renames an index of the
+  // other factor: that factor is then the zero delta, on either side
+  n_left = 0;
+  for (auto const& product :
+       {make_kronecker(a_down, a_up) * make_kronecker(a_up, b_up),
+        make_kronecker(a_up, b_up) * make_kronecker(a_down, a_up)}) {
+    auto const node = eval_node(product);
+    if (left_is_delta(node, false)) ++n_left;
+    is_zero(node, a_down, b_up);
+  }
+  REQUIRE(n_left == 1);
+  REQUIRE(n_deltas == 12);
+  REQUIRE(n_zero_deltas == 8);
 }

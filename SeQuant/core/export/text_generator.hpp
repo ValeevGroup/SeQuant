@@ -91,7 +91,8 @@ class TextGenerator : public Generator<Context> {
 
   std::string represent(const Tensor &tensor,
                         const Context &ctx) const override {
-    std::string representation = export_name(tensor) + "[";
+    std::string representation =
+        export_name(tensor) + detail::variance_tag(tensor) + "[";
 
     using namespace std::literals;
     representation += tensor.const_indices() |

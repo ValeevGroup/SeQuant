@@ -4302,8 +4302,8 @@ TEST_CASE("canon_indices preserves distinct composite proto pairs",
 
   Index const i1{L"i_1"}, i2{L"i_2"}, i3{L"i_3"};
   auto const a_space = Index{L"a_1"}.space();
-  Index const a1{a_space, container::vector<Index>{i1, i2}};  // pair (i_1,i_2)
-  Index const a2{a_space, container::vector<Index>{i2, i3}};  // pair (i_2,i_3)
+  Index const a1{a_space, 1, {i1, i2}};  // pair (i_1,i_2)
+  Index const a2{a_space, 2, {i2, i3}};  // pair (i_2,i_3)
   Tensor const t(L"I", bra{a1}, ket{a2}, Symmetry::Nonsymm);
   REQUIRE(a1.has_proto_indices());
   REQUIRE(a2.has_proto_indices());
@@ -6839,4 +6839,55 @@ TEST_CASE("dryrun: doublet halves of a value with a composite mode",
   auto const up = flat->slice_mode_doublet(0, 1, 3, 5)->doublet_half(0, 0);
   CHECK_THROWS_AS(up->join_doublet(*up->slice_mode(1, 0, 4), 0),
                   sequant::Exception);
+}
+
+TEST_CASE("slot variances reach a leaf evaluator through nested batching",
+          "[eval][dryrun]") {
+  using namespace sequant::eval::dryrun;
+  SizeRegime regime;
+  regime.space_extent = {{L"i", 10}, {L"a", 20}};
+  const auto cm = std::make_shared<CostModel const>(regime);
+  const auto aops = make_dryrun_array_ops(cm);
+  const DryRunLeafEvaluator dry{cm};
+  const std::wstring_view marked = L"t{a1;˄a2} * f{˅a2;a3} * g{a3;a1}";
+  auto node_of = [](std::wstring_view spec) {
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
+    return binarize<EvalExprDryRun>(deserialize<ExprPtr>(spec));
+    SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+  };
+
+  // batched over two indices, so that the batched evaluator re-enters itself
+  // with the leaf evaluator behind a std::function
+  auto batched = [&](const auto& leaf_evaluator) {
+    auto node = node_of(marked);
+    container::svector<std::pair<Index, BatchModeType>> modes;
+    modes.push_back({Index(L"a_2"), BatchModeType::Contracted});
+    modes.push_back({Index(L"a_3"), BatchModeType::Contracted});
+    node->set_node_slice_mask(modes);
+    auto cache = CacheManager<EvalNodeDryRun>::empty();
+    cache.set_array_ops(&aops);
+    cache.set_custom_evaluator(make_batched_custom_evaluator(
+        leaf_evaluator, [](Index const&) -> std::size_t { return 5; }));
+    return evaluate(node, leaf_evaluator, cache);
+  };
+  std::size_t nfetched = 0;
+  auto counting = [&](EvalNodeDryRun const& n) -> ResultPtr {
+    ++nfetched;
+    return dry(n);
+  };
+  REQUIRE_NOTHROW(batched(variance_aware(counting)));
+  CHECK(nfetched > 0);
+  // one that does not declare that it reads the variances is never called
+  nfetched = 0;
+  REQUIRE_THROWS_AS(batched(counting), Exception);
+  CHECK(nfetched == 0);
+
+  // the dry-run leaf evaluator makes sizes, which variances do not change
+  std::vector<EvalNodeDryRun> forest{node_of(L"t{a1;˄a2} * f{˅a2;a1}")};
+  BatchPolicy policy;
+  policy.batch_target_size = [](Index const&) -> std::size_t { return 5; };
+  for (const auto scheduler : {BatchScheduler::ordered, BatchScheduler{}}) {
+    policy.scheduler = scheduler;
+    REQUIRE_NOTHROW(meter(forest, policy, regime, CacheConfig{}));
+  }
 }

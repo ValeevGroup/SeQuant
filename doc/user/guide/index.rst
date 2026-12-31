@@ -9,6 +9,7 @@ generation, canonicalization, cost-based optimization, batching, code generation
    :maxdepth: 2
 
    expressions
+   tensors
    context
    operator
    cc

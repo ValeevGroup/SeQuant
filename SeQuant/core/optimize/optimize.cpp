@@ -1,3 +1,4 @@
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/binary_node.hpp>
 #include <SeQuant/core/complex.hpp>
 #include <SeQuant/core/container.hpp>
@@ -14,6 +15,7 @@
 #include <SeQuant/core/optimize/single_term.hpp>
 #include <SeQuant/core/optimize/sum.hpp>
 #include <SeQuant/core/runtime.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/tensor_network.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -362,9 +364,26 @@ ExprPtr opt_mixed_product(Product const& prod, OptimizeOptions const& opts) {
       non_tensors[i] = optimize_impl(f, inner, /*reorder=*/false,
                                      /*parallel_outer=*/false);
       auto target_idxs = get_unique_indices(f);
+      // the indices of the placeholder bring the variances of their slots in
+      // the tensors of the factor
+      container::svector<IndexSlot> slots;
+      f->visit(
+          [&slots](const ExprPtr& expr) {
+            if (expr.is<Tensor>() &&
+                expr.as<Tensor>().slot_variances().specified())
+              for (const IndexSlot slot : expr.as<Tensor>().slots())
+                slots.push_back(slot);
+          },
+          /*only_atoms*/ true);
+      const SlotVariances variances =
+          slots.empty()
+              ? SlotVariances{}
+              : variances_of_indices(slots, target_idxs.bra, target_idxs.ket,
+                                     target_idxs.aux);
       new_factors.emplace_back(ex<Tensor>(
           std::wstring(placeholder_label_prefix) + std::to_wstring(i),
-          bra(target_idxs.bra), ket(target_idxs.ket), aux(target_idxs.aux)));
+          bra(target_idxs.bra), ket(target_idxs.ket), aux(target_idxs.aux),
+          TensorSymmetries{.variance = variances}));
     }
   }
 
@@ -788,7 +807,26 @@ OptimizeResult optimize_result(ExprPtr const& expr, OptimizeOptions opts) {
   return res;
 }
 
+detail::ImplicitContextResetter<container::map<Statistics, Context>>
+set_scoped_result_indices(ResultExpr const& expr) {
+  // The protoindices of the result indices are named with them, else a summed
+  // index could be relabeled to one that occurs in no slot.
+  container::set<Index> named;
+  carried_atoms(named, expr.indices());
+  // applied to the context of every statistics, so do not move from `named`
+  return set_scoped_modified_default_context([&named](Context& ctx) {
+    ctx.set(ctx.canonicalization_options()
+                .value_or(CanonicalizeOptions{})
+                .copy_and_set(std::optional{named}));
+  });
+}
+
 ResultExpr& optimize(ResultExpr& expr, OptimizeOptions opts) {
+  // The result indices are the named indices of every term: canonicalization
+  // must not relabel them and the contraction search must keep them open, even
+  // where one occurs on several factors (grid or Laplace indices shared by the
+  // factors of a THC-like product) and so looks summed by multiplicity.
+  auto resetter = set_scoped_result_indices(expr);
   expr.expression() = optimize(expr.expression(), std::move(opts));
   return expr;
 }

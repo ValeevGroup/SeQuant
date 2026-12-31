@@ -82,13 +82,21 @@ ExprPtr fold_product(ExprPtr const& x, PairBasisFoldOptions const& opts,
     Index const& xidx = tensor_at(factors, *conj_pos)->bra().at(0);
     Index const& yidx = tensor_at(factors, *stored_pos)->ket().at(0);
     if (!ranges::equal(xidx.proto_indices(), yidx.proto_indices())) continue;
+    // each index brings the variance of its slot with it
+    SlotVariances variances;
+    variances.bra.set(0,
+                      tensor_at(factors, *conj_pos)->slot_variances().bra[0]);
+    variances.ket.set(0,
+                      tensor_at(factors, *stored_pos)->slot_variances().ket[0]);
+    variances.aux.set(0, g->slot_variances().aux[0]);
     Tensor leaf(opts.integral_label, bra({xidx}), ket({yidx}),
                 aux({g->aux().at(0)}),
                 TensorSymmetries{.perm = Symmetry::Nonsymm,
                                  .hermiticity = Hermiticity::NonHermitian,
                                  .conjugation_parity = g->conjugation_parity(),
                                  .column = ColumnSymmetry::Nonsymm,
-                                 .kramers = g->kramers_symmetry()});
+                                 .kramers = g->kramers_symmetry(),
+                                 .variance = variances});
     factors[gi] = ex<Tensor>(std::move(leaf));
     consumed[*conj_pos] = consumed[*stored_pos] = true;
     ++report.folded;

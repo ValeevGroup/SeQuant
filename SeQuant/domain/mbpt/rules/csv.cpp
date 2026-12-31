@@ -8,6 +8,7 @@
 #include <SeQuant/domain/mbpt/space_qns.hpp>
 #include <SeQuant/domain/mbpt/spin.hpp>
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/utility/exception.hpp>
@@ -54,13 +55,17 @@ Index make_flavored_csv_index(const IndexBasis& csv_basis, Spin s) {
 /// @param tnsr a Tensor object
 /// @param csv_basis the basis in terms of which the CSVs are expanded
 /// @param orthonormal whether @p csv_basis is orthonormal
+/// @param basis_variance the variance of the slots of the result that hold
+/// the indices of @p csv_basis (in Kramers mode also of its spin-flavored
+/// counterparts), unless it is orthonormal
 /// @param kramers if true, spin(Kramers)-labeled CSV indices expand over BOTH
 ///        spin flavors of the expansion dummy (see csv_transform)
 /// @param kramers_union (Kramers mode only) if true, a spin-labeled CSV index
 ///        expands over ONE spin-free dummy spanning both flavors
 ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
                            bool orthonormal,
-                           std::wstring_view coeff_tensor_label, bool kramers,
+                           std::wstring_view coeff_tensor_label,
+                           SlotVariance basis_variance, bool kramers,
                            bool kramers_union) {
   using ranges::views::transform;
   using sequant::reserved::overlap_label;
@@ -84,13 +89,19 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
   };
 
   // a CSV coefficient tensor: the bra-leg coefficients of an expansion are the
-  // adjoint of its ket-leg ones, so C is Hermitian (C{μ;a} = C{a;μ}^*); like
-  // the overlap (make_overlap) it is particle (column) symmetric
-  auto make_C = [&coeff_tensor_label](const Index& bra_idx,
-                                      const Index& ket_idx) {
-    return ex<Tensor>(coeff_tensor_label, bra({bra_idx}), ket({ket_idx}),
-                      aux({}), Symmetry::Nonsymm, Hermiticity::Hermitian,
-                      ColumnSymmetry::Symm);
+  // adjoint of its ket-leg ones, so C is Hermitian (C{μ;a} = C{a;μ}^*, each
+  // slot with its variance); like the overlap (make_overlap) it is particle
+  // (column) symmetric
+  auto make_C = [&coeff_tensor_label](
+                    const Index& bra_idx, const Index& ket_idx,
+                    SlotVariance bra_variance, SlotVariance ket_variance) {
+    return ex<Tensor>(
+        coeff_tensor_label, bra({bra_idx}), ket({ket_idx}), aux({}),
+        TensorSymmetries{.perm = Symmetry::Nonsymm,
+                         .hermiticity = Hermiticity::Hermitian,
+                         .column = ColumnSymmetry::Symm,
+                         .variance = sequant::detail::metric_variances(
+                             bra_variance, ket_variance)});
   };
 
   // The expansion dummy of one CSV-projected leg in the default
@@ -133,6 +144,10 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
     [[maybe_unused]] const auto ket_has_proto_indices =
         ket_idx.has_proto_indices();
     SEQUANT_ASSERT(bra_has_proto_indices || ket_has_proto_indices);
+    // the slots of the coefficient tensors that stand for those of the overlap
+    // have their variances
+    const SlotVariance bra_variance = tnsr.slot_variances().bra[0];
+    const SlotVariance ket_variance = tnsr.slot_variances().ket[0];
 
     if (bra_has_proto_indices && ket_has_proto_indices) {
       // the contracted index of the C†C expansion is a FRESH dummy (another
@@ -142,7 +157,10 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
       const Index& end = ordinal_compare(bra_idx, ket_idx) ? bra_idx : ket_idx;
       auto cc = [&](const Index& dummy) {
         return ex<Product>(
-            1, ExprPtrList{make_C(bra_idx, dummy), make_C(dummy, ket_idx)});
+            1, ExprPtrList{make_C(bra_idx, dummy, bra_variance,
+                                  SlotVariance::Unspecified),
+                           make_C(dummy, ket_idx, SlotVariance::Unspecified,
+                                  ket_variance)});
       };
       if (kramers && spin_labeled(end)) {
         Sum out;
@@ -158,7 +176,8 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
     } else if ((bra_has_proto_indices ? ket_idx : bra_idx).basis() ==
                csv_basis) {
       // the other leg is in the target basis
-      return ex<Product>(1, ExprPtrList{make_C(bra_idx, ket_idx)});
+      return ex<Product>(
+          1, ExprPtrList{make_C(bra_idx, ket_idx, bra_variance, ket_variance)});
     }
   }
 
@@ -184,6 +203,36 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
   gather(bras, true);
   gather(kets, false);
 
+  // a slot of the tensor that holds an index of csv_basis has the variance
+  // xvariance, also one that held such an index already and had no variance;
+  // a new one is summed with a slot of C of the opposite variance, and the
+  // slot of C that holds the CSV stands for the slot the tensor had
+  const SlotVariance xvariance =
+      orthonormal ? SlotVariance::Unspecified : basis_variance;
+  // whether idx is in csv_basis or, if spin-labeled, in its counterpart of
+  // that flavor
+  auto in_csv_basis = [&csv_basis](const Index& idx) {
+    if (!idx.nonnull() || idx.has_proto_indices()) return false;
+    if (idx.basis() == csv_basis) return true;
+    return spin_labeled(idx) && csv_basis.has_basis_instance() &&
+           idx.basis().basis_instance() == csv_basis.basis_instance() &&
+           idx.space().type() == csv_basis.space().type();
+  };
+  const SlotVariances source_variances = tnsr.slot_variances();
+  SlotVariances variances = source_variances;
+  if (xvariance != SlotVariance::Unspecified) {
+    auto complete = [&](container::svector<Index> const& idxs,
+                        SlotVarianceList& list) {
+      for (std::size_t p = 0; p < idxs.size(); ++p)
+        if (in_csv_basis(idxs[p]) && list[p] == SlotVariance::Unspecified)
+          list.set(p, xvariance);
+    };
+    complete(bras, variances.bra);
+    complete(kets, variances.ket);
+  }
+  for (const auto& slot : slots)
+    (slot.in_bra ? variances.bra : variances.ket).set(slot.pos, xvariance);
+
   std::size_t ncombo = 1;
   for (auto const& c : cands) ncombo *= c.size();
 
@@ -198,15 +247,19 @@ ExprPtr csv_transform_impl(Tensor const& tnsr, const IndexBasis& csv_basis,
       const auto& orig =
           slots[sl].in_bra ? bras[slots[sl].pos] : kets[slots[sl].pos];
       if (slots[sl].in_bra) {
-        result.append(1, make_C(orig, x));
+        result.append(1, make_C(orig, x, source_variances.bra[slots[sl].pos],
+                                opposite(xvariance)));
         rbra[slots[sl].pos] = x;
       } else {
-        result.append(1, make_C(x, orig));
+        result.append(1, make_C(x, orig, opposite(xvariance),
+                                source_variances.ket[slots[sl].pos]));
         rket[slots[sl].pos] = x;
       }
     }
-    auto xtnsr = ex<Tensor>(tnsr.label(), bra(rbra), ket(rket), tnsr.aux(),
-                            tnsr.symmetries());
+    auto syms = tnsr.symmetries();
+    syms.variance = variances;
+    auto xtnsr =
+        ex<Tensor>(tnsr.label(), bra(rbra), ket(rket), tnsr.aux(), syms);
     // the source's traits and its two core states ride onto the csv slots.
     // Where those slots are over a different field the normalization can
     // trade the adjointed state for the K-conjugated one -- exchanging the
@@ -231,23 +284,26 @@ ExprPtr csv_transform_rec(ExprPtr const& expr, const IndexBasis& csv_basis,
                           bool orthonormal,
                           std::wstring const& coeff_tensor_label,
                           container::svector<std::wstring> const& tensor_labels,
-                          bool kramers, bool kramers_union) {
+                          SlotVariance basis_variance, bool kramers,
+                          bool kramers_union) {
   using ranges::views::transform;
   if (expr->is<Sum>())
-    return ex<Sum>(
-        *expr                                                       //
-        | transform([&csv_basis, orthonormal, &coeff_tensor_label,  //
-                     &tensor_labels, kramers, kramers_union](auto&& x) {
-            return csv_transform_rec(x, csv_basis, orthonormal,
-                                     coeff_tensor_label, tensor_labels, kramers,
-                                     kramers_union);
-          }));
+    return ex<Sum>(*expr  //
+                   |
+                   transform([&csv_basis, orthonormal, &coeff_tensor_label,  //
+                              &tensor_labels, basis_variance, kramers,
+                              kramers_union](auto&& x) {
+                     return csv_transform_rec(
+                         x, csv_basis, orthonormal, coeff_tensor_label,
+                         tensor_labels, basis_variance, kramers, kramers_union);
+                   }));
   else if (expr->is<Tensor>()) {
     auto const& tnsr = expr->as<Tensor>();
     if (!ranges::contains(tensor_labels, tnsr.label())) return expr;
     if (ranges::none_of(tnsr.indices(), &Index::has_proto_indices)) return expr;
-    auto out = csv_transform_impl(tnsr, csv_basis, orthonormal,
-                                  coeff_tensor_label, kramers, kramers_union);
+    auto out =
+        csv_transform_impl(tnsr, csv_basis, orthonormal, coeff_tensor_label,
+                           basis_variance, kramers, kramers_union);
     // the CSV coefficients (and the rebuilt tensor) inherit the source
     // tensor's Kramers symmetry: C_μ^{a↓<..>} and C_μ^{a↑<..>} are
     // time-reversal partners exactly when the tensor they expand is
@@ -261,9 +317,9 @@ ExprPtr csv_transform_rec(ExprPtr const& expr, const IndexBasis& csv_basis,
     result.scale(prod.scalar());
 
     for (auto&& f : prod.factors()) {
-      auto trans =
-          csv_transform_rec(f, csv_basis, orthonormal, coeff_tensor_label,
-                            tensor_labels, kramers, kramers_union);
+      auto trans = csv_transform_rec(f, csv_basis, orthonormal,
+                                     coeff_tensor_label, tensor_labels,
+                                     basis_variance, kramers, kramers_union);
       // N.B. do not flatten the product to ensure that CSV transform of
       // each factor is performed before assembling the final product
       // this way for DF-factorized integrals each DF factor is transformed
@@ -282,11 +338,12 @@ ExprPtr csv_transform_rec(ExprPtr const& expr, const IndexBasis& csv_basis,
 ExprPtr csv_transform(ExprPtr const& expr, const IndexBasis& csv_basis,
                       std::wstring const& coeff_tensor_label,
                       container::svector<std::wstring> const& tensor_labels,
-                      bool kramers, bool kramers_union) {
+                      SlotVariance basis_variance, bool kramers,
+                      bool kramers_union) {
   if (!csv_basis.has_basis_instance())
     return csv_transform_rec(expr, csv_basis, /*orthonormal=*/true,
-                             coeff_tensor_label, tensor_labels, kramers,
-                             kramers_union);
+                             coeff_tensor_label, tensor_labels, basis_variance,
+                             kramers, kramers_union);
   const auto& registry = get_default_context().index_basis_registry();
   if (!registry || !registry->basis_label(csv_basis))
     throw Exception(
@@ -296,9 +353,10 @@ ExprPtr csv_transform(ExprPtr const& expr, const IndexBasis& csv_basis,
         " is not registered under a name; indices minted in it would print "
         "and be keyed as the space's own basis");
   const auto resolved = registry->resolve(csv_basis);
-  return csv_transform_rec(
-      expr, resolved, resolved.metric() == IndexBasisMetric::Unit,
-      coeff_tensor_label, tensor_labels, kramers, kramers_union);
+  return csv_transform_rec(expr, resolved,
+                           resolved.metric() == IndexBasisMetric::Unit,
+                           coeff_tensor_label, tensor_labels, basis_variance,
+                           kramers, kramers_union);
 }
 
 }  // namespace sequant::mbpt

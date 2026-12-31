@@ -393,16 +393,23 @@ ExprPtr restrict_antisymmetrizer(const ExprPtr& expr, bool keep_bra,
       if (f->is<Tensor>() &&
           f->as<Tensor>().label() == reserved::antisymm_label()) {
         const auto& A = f->as<Tensor>();
+        const SlotVarianceList variances =
+            keep_bra ? A.slot_variances().bra : A.slot_variances().ket;
         container::svector<Index> sel;
         if (keep_bra)
           for (const auto& idx : A.bra()) sel.push_back(idx);
         else
           for (const auto& idx : A.ket()) sel.push_back(idx);
-        out->append(1,
-                    ex<Tensor>(A.label(), bra(std::move(sel)),
-                               ket(container::svector<Index>{}), A.aux(),
-                               A.symmetry(), A.braket_symmetry()),
-                    Product::Flatten::No);
+        out->append(
+            1,
+            ex<Tensor>(
+                A.label(), bra(std::move(sel)),
+                ket(container::svector<Index>{}), A.aux(),
+                TensorSymmetries{.perm = A.symmetry(),
+                                 .braket = A.braket_symmetry(),
+                                 .variance = {.bra = variances,
+                                              .aux = A.slot_variances().aux}}),
+            Product::Flatten::No);
       } else {
         out->append(1, f, Product::Flatten::No);
       }

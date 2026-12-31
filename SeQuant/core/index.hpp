@@ -70,6 +70,8 @@ concept range_of_castables_to_index =
 /// Unlike SeQuant1's ParticleIndex, Index supports dependencies
 /// between indices to be able to express e.g. hierarchical partitioning of
 /// index spaces or hierarchical nesting of spaces.
+/// In a term a label names one index: indices that have one label and different protoindices
+/// (`a_1<i_1>` and `a_1<i_2>`, or `a_1` and `a_1<i_1>`) do not occur together, see enforce_one_index_per_label().
 ///
 /// Since Index objects are most of the time created from string representation,
 /// Index will use default Context's index basis registry to map base labels to index spaces.
@@ -214,18 +216,21 @@ class Index {
 
   // clang-format off
   /// @name constructors from an IndexBasis
+  /// The basis is taken as the registry of the default Context knows its
+  /// space and instance, so it must be known there if it has a name: these
+  /// throw Exception for a named basis of another registry
   /// @{
   // clang-format on
 
   /// @param basis the IndexBasis
-  explicit Index(const IndexBasis &basis) : basis_(&intern(basis)) {
+  explicit Index(const IndexBasis &basis) : basis_(&normalized(basis)) {
     check_nonreserved();
   }
 
   /// @param basis the IndexBasis
   /// @param ord the index ordinal
   Index(const IndexBasis &basis, meta::integral auto ord)
-      : basis_(&intern(basis)), ordinal_(pack_ordinal(to_ordinal(ord))) {
+      : basis_(&normalized(basis)), ordinal_(pack_ordinal(to_ordinal(ord))) {
     check_nonreserved();
   }
 
@@ -233,7 +238,7 @@ class Index {
   /// @param ord the index ordinal
   template <meta::integral I>
   Index(const IndexBasis &basis, std::optional<I> ord)
-      : basis_(&intern(basis)), ordinal_(pack_ordinal(ord)) {
+      : basis_(&normalized(basis)), ordinal_(pack_ordinal(ord)) {
     check_nonreserved();
   }
 
@@ -777,7 +782,6 @@ class Index {
     for (const Index &idx : protoindex_range)
       if (idx.basis().has_basis_instance()) {
         hash::combine(result, int64_t(*idx.basis().basis_instance()));
-        if (idx.basis().has_name()) hash::combine(result, idx.basis().name());
       }
     return result;
   }
@@ -797,7 +801,6 @@ class Index {
     if (has_proto_indices()) hash::combine(result, int64_t(space().attr()));
     if (basis_->has_basis_instance()) {
       hash::combine(result, int64_t(*basis_->basis_instance()));
-      if (basis_->has_name()) hash::combine(result, basis_->name());
     }
     return result;
   }
@@ -1029,7 +1032,7 @@ class Index {
   // this ctor is only used by make_tmp_index and IndexFactory and bypasses
   // check for nontmp index
   Index(const IndexBasis &basis, ordinal_type ordinal, IndexFactoryTag)
-      : basis_(&intern(basis)), ordinal_(ordinal), proto_indices_() {}
+      : basis_(&normalized(basis)), ordinal_(ordinal), proto_indices_() {}
 
   /// @param interned_basis a basis returned by intern()
   Index(const IndexBasis *interned_basis, std::optional<ordinal_type> ordinal,
@@ -1040,7 +1043,7 @@ class Index {
 
   /// @return true if @c index1 is identical to @c index2 , i.e. they belong to
   /// the same space, they have the same label, the same proto-indices (if
-  /// any), and the same basis (instance and name, or none)
+  /// any), and the same basis (instance, or none)
   friend bool operator==(const Index &i1, const Index &i2) noexcept {
     return (i1.basis_ == i2.basis_ || i1.basis() == i2.basis()) &&
            (i1.space().attr() != default_space_attr ||
@@ -1060,7 +1063,7 @@ class Index {
 
   /// The canonical order of Index objects is
   /// lexicographical, first by qns, then by space, then by ordinal, then by
-  /// protoindices (if any), then by basis (instance, then name, if any)
+  /// protoindices (if any), then by basis instance (if any)
   friend std::strong_ordering operator<=>(const Index &i1,
                                           const Index &i2) noexcept {
     using SO = std::strong_ordering;
@@ -1082,6 +1085,15 @@ class Index {
   static std::shared_ptr<const IndexBasisRegistry>
   obtain_default_index_registry();
 
+  /// @return the interned basis that the default registry knows the space
+  /// and instance of @p basis as (see IndexBasisRegistry::resolve()), so that
+  /// an Index never holds a basis without the name and the metadata they are
+  /// registered with, nor with another's
+  /// @throw Exception if @p basis has a name but the default registry does
+  /// not name its space and instance, or if IndexBasisRegistry::resolve()
+  /// throws
+  static const IndexBasis &normalized(const IndexBasis &basis);
+
   /// moves this index into @p space, keeping its basis instance; resets the
   /// memoized labels
   void rebase(IndexSpace space);
@@ -1089,6 +1101,63 @@ class Index {
 };  // class Index
 
 using IndexSet = container::set<Index, Index::FullLabelCompare>;
+
+/// Checks a set of named (external) indices, i.e. indices that are not summed
+/// over: an index depends on its protoindices, so a named index is valid only
+/// if its protoindices are named as well.
+/// @param named_indices a set of Index objects
+/// @throw Exception (see SEQUANT_ENFORCE) if a protoindex of an index of
+/// @p named_indices is not in @p named_indices
+template <typename Indices>
+void enforce_protoindices_named(const Indices &named_indices) {
+  for (const Index &idx : named_indices)
+    for (const Index &proto : idx.proto_indices())
+      SEQUANT_ENFORCE(named_indices.contains(proto),
+                      "named index " + toUtf8(idx.full_label()) +
+                          " has the protoindex " + toUtf8(proto.full_label()) +
+                          ", which is not named");
+}
+
+/// Checks the indices of a term: a label names one index, i.e. indices that
+/// have one label must have the same protoindices (and so `a_1` and
+/// `a_1<i_1>` do not occur together either). Indices are replaced by renaming
+/// their protoindices too (see Index::transform), so `a_1<i_1>` and `a_1<i_2>`
+/// would become one index where `i_2` is replaced by `i_1`.
+/// The label is Index::label(), so it tells a named basis from the own basis
+/// of its space (`a_1<i_1>` and `μ̃_1<i_2>` are two labels) and not an unnamed
+/// basis instance.
+/// @param indices a range of Index objects, by reference
+/// @throw Exception (see SEQUANT_ENFORCE) if two indices of @p indices have
+/// the same label and different protoindices
+template <typename Indices>
+void enforce_one_index_per_label(const Indices &indices) {
+  static_assert(
+      std::is_lvalue_reference_v<decltype(*ranges::begin(indices))>,
+      "enforce_one_index_per_label: the range must refer to its indices");
+  bool have_proto_indices = false;
+  for (const Index &idx : indices)
+    if ((have_proto_indices = idx.has_proto_indices())) break;
+  if (!have_proto_indices) return;
+  container::svector<const Index *> sorted;
+  for (const Index &idx : indices) sorted.push_back(&idx);
+  // the label is made of the key of the basis and the ordinal, see
+  // Index::label()
+  std::ranges::sort(sorted, [](const Index *first, const Index *second) {
+    if (first->ordinal() != second->ordinal())
+      return first->ordinal() < second->ordinal();
+    return first->basis().base_key() < second->basis().base_key();
+  });
+  for (std::size_t i = 1; i < sorted.size(); ++i) {
+    const Index &first = *sorted[i - 1];
+    const Index &second = *sorted[i];
+    SEQUANT_ENFORCE(first.ordinal() != second.ordinal() ||
+                        first.basis().base_key() != second.basis().base_key() ||
+                        first.proto_indices() == second.proto_indices(),
+                    "indices " + toUtf8(first.full_label()) + " and " +
+                        toUtf8(second.full_label()) +
+                        " have one label and different protoindices");
+  }
+}
 using IndexVec = Index::index_vector;
 
 inline const IndexSpace::Attr Index::default_space_attr{
@@ -1251,7 +1320,6 @@ inline auto hash_value(const Index &idx) {
   if (idx.ordinal()) hash::combine(val, idx.ordinal().value());
   if (idx.basis().has_basis_instance()) {
     hash::combine(val, *idx.basis().basis_instance());
-    if (idx.basis().has_name()) hash::combine(val, idx.basis().name());
   }
   return val;
 }

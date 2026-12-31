@@ -8,6 +8,7 @@
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/op.hpp>
 #include <SeQuant/core/utility/macros.hpp>
+#include <SeQuant/core/wick_extended.hpp>
 
 #include <range/v3/algorithm/any_of.hpp>
 #include <range/v3/algorithm/for_each.hpp>
@@ -92,11 +93,12 @@ ExprPtr expectation_value_impl(ExprPtr expr,
             it->second.emplace_back(pos);
           }
           ++pos;
-        } else if (factor.is<FNOperator>() || factor.is<BNOperator>()) {
-          ++pos;  // skip FNOperator and BNOperator
+        } else if (factor.is<FNOperator>()) {
+          ++pos;  // skip FNOperator
           ops_only = false;
         } else {
-          // any other type
+          // any other type; a BNOperator is among them since the positions
+          // are those of the fermionic operators
           ops_only = false;
         }
       }
@@ -144,6 +146,9 @@ ExprPtr expectation_value_impl(ExprPtr expr,
               op_product, connect, avoid, use_topology, screen,
               /* skip_clone = */ true, full_contractions);
         });
+    // each product went through Wick's theorem on its own, and the terms of
+    // all of them share the indices of the (anti)symmetrizers
+    pin_symmetrizer_bases(result);
     simplify(result);  // combine possible equivalent summands
     return result;
   } else if (expr.is<op_t>()) {

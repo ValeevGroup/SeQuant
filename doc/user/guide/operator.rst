@@ -284,10 +284,14 @@ when no named indices are set, if it occurs in a single bra or ket slot of its t
 slot cannot be summed over, so when named indices are set they must include every such index of a term that contains
 an RDM; ``ref_av`` fails otherwise. A dummy RDM index is summed over the active space and is relabeled into it; an
 external one keeps its label, and if its space extends beyond the active space the RDM takes an active-space index tied
-to the external one by a Kronecker delta. The active-space index carries no basis instance or protoindices of the index
-it replaces. An RDM index whose space does not overlap the active space, one lying entirely in the vacuum-occupied
-space or entirely outside the reference-occupied space, is left as is, although the normal-ordered expectation value
-it stands for vanishes there.
+to the external one by a Kronecker delta. The active-space index is in the basis instance of the index
+it replaces, and has its protoindices. An index in a named basis that has no registered part in the active space (an AO index) is
+instead projected on the active space's own basis: dummy or not, it keeps its label outside the RDM, and its overlap with the
+active-space index ties the two; ``ref_av`` fails if such an index is in both the bra and the ket of the RDM, which would take two
+projections. A term with an RDM index whose space does not overlap the active space, one lying entirely in the
+vacuum-occupied space or entirely outside the reference-occupied space, vanishes, as does a term whose residual operator
+does not conserve the number of particles. Relative to ``Vacuum::Physical``, which occupies no states whether or not the
+registry declares a vacuum-occupied space, the reference-occupied space takes the place of the active space.
 ``vac_av`` always computes full contractions and honors these options, but it computes the Wick vacuum average, which
 may differ from the reference average. Under ``Vacuum::MultiProduct`` (see below) ``ref_av`` takes full contractions and
 honors the lists too.
@@ -295,11 +299,15 @@ honors the lists too.
 Two operators are connected in a term if a factor that Wick's theorem produces carries indices of both: a contraction
 or, under ``Vacuum::MultiProduct``, also a density or a cumulant. Operator-level connection pairs use labels and apply
 to every matching pair with the first operator to the left of the second. Tensor-level pairs use zero-based
-normal-operator positions. Both conventions apply to ``connect`` and ``do_not_connect`` in
+positions among the fermionic normal operators of a term. Both conventions apply to ``connect`` and ``do_not_connect`` in
 :class:`EVOptions <sequant::mbpt::op::EVOptions>`.
 
 Both fermions genuine (``Vacuum::Physical``), single-determinant (``Vacuum::SingleProduct``), and multiconfigurational (``Vacuum::MultiProduct``)
-states can be used as the vacuum state; for bosons only the genuine vacuum is currently supported. When the vacuum is ``Vacuum::MultiProduct``,
+states can be used as the vacuum state; for bosons only the genuine vacuum is currently supported. Bosonic operators are contracted
+relative to the vacuum of the :class:`sequant::Context` for ``Statistics::BoseEinstein``, so if the fermionic vacuum is not the genuine
+one that context must be set separately. That vacuum is the bosonic reference, so ``ref_av`` always takes full contractions of the
+bosonic operators.
+When the vacuum is ``Vacuum::MultiProduct``,
 ``ref_av`` (and ``vac_av``) apply the extended Wick theorem instead, as :class:`sequant::WickTheorem` does under that vacuum; the operators
 are then normal-ordered relative to the reference itself (generalized normal order), and the result is expressed in densities and density cumulants.
 
