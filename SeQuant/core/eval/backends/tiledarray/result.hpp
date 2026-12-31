@@ -1045,6 +1045,37 @@ void assign_on(ArrayT& out, std::string const& annot, E&& expr,
   out(annot) = expr;
 }
 
+/// \brief \p arr kept by key, for an application that hands its arrays to
+///        the evaluator.
+/// \param annot the annotation of \p arr's modes (`outer,...[;inner,...]`, the
+///        inner labels followed by those of their proto-indices), which gives
+///        the key modes
+/// \return \p arr itself if placement by key is disabled
+///         (keyed_product_placement_enabled()), \p arr has no key modes, or
+///         it is already on a KeyedPmap that owns every tile as one of its key
+///         modes does; else a copy on such a map. Collective.
+template <typename ArrayT>
+[[nodiscard]] ArrayT to_keyed_pmap(ArrayT const& arr,
+                                   std::string const& annot) {
+  if (!arr.is_initialized()) return arr;
+  auto const pmap = keyed_pmap_of(arr.world(), arr.trange(), annot);
+  if (!pmap) return arr;
+  if (is_keyed(arr)) {
+    // on a KeyedPmap: of these key modes, or of others (an array assigned
+    // from a relabeled one keeps the map made for the other mode order)?
+    bool same = true;
+    for (std::size_t ord = 0; same && ord != pmap->size(); ++ord)
+      same = pmap->owner(ord) == arr.pmap()->owner(ord);
+    if (same) return arr;
+  }
+  ArrayT out;
+  auto e = arr(annot);
+  e.set_world(arr.world());
+  assign_on(out, annot, e, pmap);
+  ::sequant::detail::drain_lazy_cleanup(out);
+  return out;
+}
+
 /// The cases keyed_product_decision() tells apart
 enum class KeyedProductCase {
   /// the result has no key modes

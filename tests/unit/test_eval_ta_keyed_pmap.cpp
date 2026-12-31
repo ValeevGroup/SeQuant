@@ -1221,6 +1221,38 @@ TEST_CASE("ta_keyed_views_and_sums", "[eval][ta][keyed_pmap]") {
   world.gop.fence();
 }
 
+TEST_CASE("ta_keyed_copy", "[eval][ta][keyed_pmap]") {
+  using sequant::detail::is_keyed;
+  using sequant::detail::to_keyed_pmap;
+  auto& world = TA::get_default_world();
+  TA::TiledRange const tr{t_i, t_j, t_k};
+  TA::Range const inner{2, 3};
+  std::string const ann = "i_1,j_1,k_1;a_1i_1j_1,b_1i_1j_1";
+  labels_t const labels{"i_1", "j_1", "k_1"};
+  bools const ij{true, true, false};
+
+  auto const N = make_nested(world, tr, inner, nullptr);
+  auto const K = to_keyed_pmap(N, ann);
+  CHECK(is_keyed(K) == switch_on());
+  CHECK((K.id() == N.id()) == !switch_on());
+  if (switch_on()) CHECK(owned_by_key(K, ij, labels));
+  CHECK(diff_norm(K, N, ann) == 0.0);
+  // already kept by key
+  CHECK(to_keyed_pmap(K, ann).id() == K.id());
+  // kept by key, but not of the key modes the annotation gives
+  auto const I =
+      make_nested(world, tr, inner,
+                  std::make_shared<KeyedPmap const>(
+                      world, dims_of(tr), bools{true, false, false}, labels));
+  if (switch_on()) CHECK(owned_by_key(to_keyed_pmap(I, ann), ij, labels));
+  // no key modes: inner modes that depend on none of the outer ones, a flat
+  // array
+  CHECK(to_keyed_pmap(N, "i_1,j_1,k_1;a_1,b_1").id() == N.id());
+  auto const F = make_valued<FlatArray>(world, tr, nullptr);
+  CHECK(to_keyed_pmap(F, "i_1,j_1,k_1").id() == F.id());
+  world.gop.fence();
+}
+
 TEST_CASE("ta_keyed_products", "[eval][ta][keyed_pmap]") {
   // C(i,j,x;a<i,j>) = L(i,j;a<i,j>,b<i,j>) * R(i,j,x;b<i,j>)
   using sequant::DeNest;
