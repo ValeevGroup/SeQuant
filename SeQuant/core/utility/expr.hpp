@@ -213,6 +213,12 @@ ExprPtr result_symmetrization(const ResultExpr &result,
 /// matched to t{a3;a4}, the replacement will be adapted via a1 -> a3, whereas
 /// the index a5 will be left as is. Overall, this would lead to var * r{a3;a5}.
 ///
+/// An index that is summed within the replacement (it is in two slots of a
+/// product, or of one tensor) is renamed for each match, to an index whose
+/// label no index of expr or of the replacement has. The indices of an
+/// (anti)symmetrizer are not summed, and are left as they are. A replacement
+/// of the whole of expr is inserted unchanged.
+///
 /// @param expr The expression to perform the replacements in
 /// @param target The target expression to be replaced
 /// @param replacement The expression to replace the target with
@@ -254,6 +260,12 @@ replace(ExprPtr &expr, const ExprPtr &target, const ExprPtr &replacement,
 /// the replacement shares the index a1 with the target. If the target gets
 /// matched to t{a3;a4}, the replacement will be adapted via a1 -> a3, whereas
 /// the index a5 will be left as is. Overall, this would lead to var * r{a3;a5}.
+///
+/// An index that is summed within the replacement (it is in two slots of a
+/// product, or of one tensor) is renamed for each match, to an index whose
+/// label no index of expr or of the replacement has. The indices of an
+/// (anti)symmetrizer are not summed, and are left as they are. A replacement
+/// of the whole of expr is inserted unchanged.
 ///
 /// @param expr The expression to perform the replacements in
 /// @param target The target expression to be replaced

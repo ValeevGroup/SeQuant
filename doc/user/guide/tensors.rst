@@ -283,6 +283,12 @@ The antisymmetrizer ``Â`` and the symmetrizer ``Ŝ`` are written as tensors but
 the rest of the product to permute, and are not summed with them. The library gives them no variances, and the strict check (see `Variance`_)
 leaves them out.
 
+A permutation renames indices everywhere in the product, the protoindices included: under the swap of ``i_1`` and ``i_2`` the index
+``a_1<i_1>`` becomes ``a_1<i_2>``. It must therefore map the indices of the (anti)symmetrizer onto themselves, and expanding one that does
+not is an error. ``Ŝ{i_1,i_2;a_1<i_1>,a_2<i_2>}`` permutes its columns and is valid, and so is ``Â{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>}``;
+``Â{i_1,i_2;a_1<i_1>,a_2<i_2>}`` is not, since ``Â`` permutes the two bundles independently and ``a_1<i_1>`` and ``a_2<i_2>`` span
+different ranges.
+
 Normal operators
 ----------------
 

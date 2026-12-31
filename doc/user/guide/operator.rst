@@ -267,11 +267,15 @@ honors the lists too.
 Two operators are connected in a term if a factor that Wick's theorem produces carries indices of both: a contraction
 or, under ``Vacuum::MultiProduct``, also a density or a cumulant. Operator-level connection pairs use labels and apply
 to every matching pair with the first operator to the left of the second. Tensor-level pairs use zero-based
-normal-operator positions. Both conventions apply to ``connect`` and ``do_not_connect`` in
+positions among the fermionic normal operators of a term. Both conventions apply to ``connect`` and ``do_not_connect`` in
 :class:`EVOptions <sequant::mbpt::op::EVOptions>`.
 
 Both fermions genuine (``Vacuum::Physical``), single-determinant (``Vacuum::SingleProduct``), and multiconfigurational (``Vacuum::MultiProduct``)
-states can be used as the vacuum state; for bosons only the genuine vacuum is currently supported. When the vacuum is ``Vacuum::MultiProduct``,
+states can be used as the vacuum state; for bosons only the genuine vacuum is currently supported. Bosonic operators are contracted
+relative to the vacuum of the :class:`sequant::Context` for ``Statistics::BoseEinstein``, so if the fermionic vacuum is not the genuine
+one that context must be set separately. That vacuum is the bosonic reference, so ``ref_av`` always takes full contractions of the
+bosonic operators.
+When the vacuum is ``Vacuum::MultiProduct``,
 ``ref_av`` (and ``vac_av``) apply the extended Wick theorem instead, as :class:`sequant::WickTheorem` does under that vacuum; the operators
 are then normal-ordered relative to the reference itself (generalized normal order), and the result is expressed in densities and density cumulants.
 

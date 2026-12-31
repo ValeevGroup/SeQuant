@@ -3,6 +3,7 @@
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/abstract_tensor.hpp>
+#include <SeQuant/core/index.hpp>
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/space.hpp>
@@ -24,6 +25,7 @@
 #include <climits>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -949,6 +951,59 @@ ExprPtr detail::without_symmetrizers(const ExprPtr &expression) {
   return result;
 }
 
+namespace {
+
+/// @param expr an expression
+/// @param[in,out] summed the indices that are summed within @p expr are
+/// appended: those in two slots of a product, or of one tensor
+/// @return the indices in the slots of @p expr that are not summed within it
+container::svector<Index> free_indices(const Expr &expr,
+                                       container::svector<Index> &summed) {
+  container::svector<Index> free;
+  auto add = [&free, &summed](const Index &idx) {
+    if (ranges::contains(summed, idx)) return;
+    if (auto it = std::ranges::find(free, idx); it != free.end()) {
+      free.erase(it);
+      summed.push_back(idx);
+    } else {
+      free.push_back(idx);
+    }
+  };
+  if (expr.is<AbstractTensor>()) {
+    for (const Index &idx : slots(expr.as<AbstractTensor>()))
+      if (idx.nonnull()) add(idx);
+  } else if (expr.is<Sum>()) {
+    for (const ExprPtr &summand : expr.as<Sum>().summands())
+      for (const Index &idx : free_indices(*summand, summed))
+        if (!ranges::contains(free, idx)) free.push_back(idx);
+  } else if (expr.is<Product>()) {
+    for (const ExprPtr &factor : expr.as<Product>().factors())
+      for (const Index &idx : free_indices(*factor, summed)) add(idx);
+  }
+  return free;
+}
+
+/// @param dummies indices to rename
+/// @param replacements replacements of other indices
+/// @param idxfac makes the fresh indices
+/// @return @p replacements plus a fresh index for each of @p dummies, whose
+/// protoindices are replaced as the result says
+container::map<Index, Index> fresh_dummies(
+    const container::svector<Index> &dummies,
+    container::map<Index, Index> replacements, IndexFactory &idxfac) {
+  for (const Index &dummy : dummies)
+    replacements.emplace(dummy, idxfac.make(dummy));
+  for (const Index &dummy : dummies) {
+    if (!dummy.has_proto_indices()) continue;
+    Index image = replacements.at(dummy);
+    image.transform_proto_indices(replacements);
+    replacements.at(dummy) = std::move(image);
+  }
+  return replacements;
+}
+
+}  // namespace
+
 ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
                  const Expr &replacement) {
   if (!target.expr().is_atom()) {
@@ -979,13 +1034,44 @@ ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
   if (*expr == target) {
     expr = replacement.clone();
   } else {
+    // the indices that are summed within the replacement: every match needs
+    // its own, different from the indices of the expression. Those of an
+    // (anti)symmetrizer are not summed with the rest
+    container::svector<Index> replacement_dummies;
+    std::set<Index, Index::LabelCompare> used_indices;
+    {
+      container::svector<Index> summed;
+      free_indices(*detail::without_symmetrizers(replacement.clone()), summed);
+      container::svector<Index> target_indices;
+      if (target.expr().is<AbstractTensor>())
+        for (const Index &idx : slots(target.expr().as<AbstractTensor>()))
+          target_indices.push_back(idx);
+      for (const Index &idx : summed)
+        if (!ranges::contains(target_indices, idx))
+          replacement_dummies.push_back(idx);
+      if (!replacement_dummies.empty()) {
+        for (const Index &idx : get_used_indices(replacement))
+          used_indices.insert(idx);
+        for (const Index &idx : get_used_indices(*expr))
+          used_indices.insert(idx);
+      }
+    }
+    IndexFactory idxfac(
+        [&used_indices](const Index &idx) {
+          return !used_indices.contains(idx);
+        },
+        1);
+
     expr->visit(
         [&](ExprPtr &current) {
           if (*current == target) {
             ExprPtr repl;
 
-            if (index_mapping.empty()) {
+            if (index_mapping.empty() && replacement_dummies.empty()) {
               repl = replacement.clone();
+            } else if (index_mapping.empty()) {
+              repl = transform_expr(
+                  replacement, fresh_dummies(replacement_dummies, {}, idxfac));
             } else {
               // Ensure that all indices shared between target and replacement
               // will also be shared with current and the actual replacement we
@@ -1012,7 +1098,9 @@ ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
                 }
               }
 
-              repl = transform_expr(replacement, replacements);
+              repl = transform_expr(
+                  replacement, fresh_dummies(replacement_dummies,
+                                             std::move(replacements), idxfac));
             }
 
             current = std::move(repl);

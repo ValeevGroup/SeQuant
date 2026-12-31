@@ -1565,24 +1565,7 @@ ExprPtr WickTheorem<S>::compute_contractions(
   // current context already does that, as in the per-summand WickTheorems,
   // whose parallel workers see the scope of the top-level one
   auto disable_nop_canonicalization = []() {
-    const auto nop_labels = NormalOperator<S>::labels();
-    SEQUANT_ASSERT(nop_labels.size() == 2);
-    // the canonicalizers are looked up in the context for arbitrary statistics
-    const auto current_ctx = get_default_context_snapshot();
-    if (ranges::all_of(nop_labels, [&current_ctx](const auto &label) {
-          return std::dynamic_pointer_cast<NullTensorCanonicalizer>(
-                     current_ctx.nondefault_tensor_canonicalizer_ptr(label)) !=
-                 nullptr;
-        }))
-      return detail::ImplicitContextResetter<
-          container::map<Statistics, Context>>{};
-    // the shared instance, so that the scopes of successive calls have the
-    // same canonicalization configuration, hence the same Context::version()
-    return set_scoped_modified_default_context([&nop_labels](Context &ctx) {
-      for (const auto &label : nop_labels)
-        ctx.set_tensor_canonicalizer(label,
-                                     NullTensorCanonicalizer::instance());
-    });
+    return detail::disable_tensor_canonicalization(NormalOperator<S>::labels());
   };
 
   // have an Expr as input? Apply recursively ...
@@ -1670,15 +1653,26 @@ ExprPtr WickTheorem<S>::compute_contractions(
           [](const ExprPtr &expr) { return expr->is<NormalOperator<S>>(); });
       // if have ops, split into nop sequence and cnumber "prefactor"
       if (first_nop_it != ranges::end(*expr_input_)) {
-        // extract into prefactor and op sequence
-        ExprPtr prefactor =
-            ex<CProduct>(expr_input_->as<Product>().scalar(), ExprPtrList{});
+        // extract into prefactor and op sequence; the normal operators of
+        // the other statistics commute with the sequence but not with each
+        // other, so a prefactor that holds them is not commutative
+        using OtherNormalOperator =
+            NormalOperator<S == Statistics::FermiDirac
+                               ? Statistics::BoseEinstein
+                               : Statistics::FermiDirac>;
+        auto is_other_nop = [](const ExprPtr &factor) {
+          return factor->template is<OtherNormalOperator>();
+        };
+        const auto scalar = expr_input_->as<Product>().scalar();
+        ExprPtr prefactor = ranges::any_of(*expr_input_, is_other_nop)
+                                ? ex<Product>(scalar, ExprPtrList{})
+                                : ex<CProduct>(scalar, ExprPtrList{});
         auto nopseq = std::make_shared<NormalOperatorSequence<S>>();
         for (const auto &factor : *expr_input_) {
           if (factor->template is<NormalOperator<S>>()) {
             nopseq->push_back(factor->template as<NormalOperator<S>>());
           } else {
-            SEQUANT_ASSERT(factor->is_cnumber());
+            SEQUANT_ASSERT(factor->is_cnumber() || is_other_nop(factor));
             prefactor.as<Product>() *= *factor;
           }
         }

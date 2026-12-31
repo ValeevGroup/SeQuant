@@ -188,12 +188,20 @@ container::svector<container::map<Index, Index>> A_maps(const Tensor& A);
 /// @param product a Product that may or may not include the antisymmetrizer
 /// @return an ExprPtr containing sum of expanded terms if A is present
 /// @throw Exception if @p product has several antisymmetrizers
+/// @throw Exception if a term has indices with protoindices and a permutation
+/// does not map the indices of the antisymmetrizer onto themselves (an
+/// index takes the images of its protoindices), or the term has two indices of
+/// one label (see enforce_one_index_per_label())
 ExprPtr expand_A_op(const ProductPtr& product);
 
 /// @brief Write expression in terms of Symmetrizer (S operator)
 /// @param product
 /// @return expression pointer with Symmstrizer operator
 /// @throw Exception if @p product has several antisymmetrizers
+/// @throw Exception if a term has indices with protoindices and a permutation
+/// does not map the indices of the antisymmetrizer onto themselves (an
+/// index takes the images of its protoindices), or the term has two indices of
+/// one label (see enforce_one_index_per_label())
 ExprPtr symmetrize_expr(const ProductPtr& product);
 
 /// @brief Writes the antisymmetrizer (A) of each term in terms of the
@@ -235,6 +243,10 @@ container::svector<container::map<Index, Index>> P_maps(const Tensor& P);
 /// @brief Expand a product containing the particle permutation (P) tensor
 /// @param product a Product that may or may not contain P tensor
 /// @return an ExprPtr containing sum of expanded terms if P is present
+/// @throw Exception if a term has indices with protoindices and a permutation
+/// does not map the indices of the operator onto themselves (an
+/// index takes the images of its protoindices), or the term has two indices of
+/// one label (see enforce_one_index_per_label())
 ExprPtr expand_P_op(const ProductPtr& product);
 
 /// @brief Expand an expression containing the particle permutation (P) tensor
@@ -246,6 +258,10 @@ container::svector<container::map<Index, Index>> S_replacement_maps(
     const Tensor& S);
 
 /// @brief Expand S operator
+/// @throw Exception if a term has indices with protoindices and a permutation
+/// does not map the indices of the symmetrizer onto themselves (an
+/// index takes the images of its protoindices), or the term has two indices of
+/// one label (see enforce_one_index_per_label())
 ExprPtr S_maps(const ExprPtr& expr);
 
 // clang-format off

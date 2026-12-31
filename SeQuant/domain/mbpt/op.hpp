@@ -546,8 +546,8 @@ struct EVOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
   /// Pairs of operators that must be connected. Operator-level calls use
   /// labels: `{opL,opR}` applies to every matching pair with `opL` to the
-  /// left of `opR`. Tensor-level calls use zero-based normal-operator
-  /// positions.
+  /// left of `opR`. Tensor-level calls use zero-based positions among the
+  /// fermionic normal operators of a term; bosonic operators are not counted.
   OpConnections<T> connect = {};
   /// Pairs of operators that must not be connected, using the same label or
   /// position convention as connect.

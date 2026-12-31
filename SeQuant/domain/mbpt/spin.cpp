@@ -605,6 +605,66 @@ void require_common_antisymmetrizer(const Sum& sum, const std::string& caller) {
   }
 }
 
+/// A (anti)symmetrizer permutes labels, in every index of its term, the
+/// protoindices included: an index takes the label of its image and the images
+/// of its protoindices. The replacement maps of a symmetrizer are that
+/// permutation only if it maps the indices of the symmetrizer onto themselves,
+/// e.g. `i_1 <-> i_2` turns `a_1<i_1>` into `a_1<i_2>`, so `a_1<i_1>` and
+/// `a_2<i_2>` can be permuted together with `i_1` and `i_2`, and not without
+/// them.
+/// @param product a term
+/// @param symmetrizer a (anti)symmetrizer among the factors of @p product
+/// @param make_maps makes the replacement maps of the permutations of
+/// @p symmetrizer; not called if @p product has no index with protoindices
+/// @throw Exception (see SEQUANT_ENFORCE) if @p product has two indices of one
+/// label (see enforce_one_index_per_label()) or if a map takes an index of
+/// @p symmetrizer to an index that is not one of its indices
+template <typename MakeMaps>
+void enforce_label_permutations(const Product& product,
+                                const Tensor& symmetrizer,
+                                MakeMaps&& make_maps) {
+  auto for_each_index = [&](auto&& visit) {
+    for (const auto& factor : product.factors()) {
+      if (!factor->template is<AbstractTensor>()) continue;
+      for (const IndexSlot slot :
+           factor->template as<AbstractTensor>()._slots())
+        if (slot.index().nonnull() && !visit(slot.index())) return;
+    }
+  };
+  bool have_proto_indices = false;
+  for_each_index([&](const Index& idx) {
+    have_proto_indices = idx.has_proto_indices();
+    return !have_proto_indices;
+  });
+  if (!have_proto_indices) return;
+
+  container::svector<Index> indices;
+  for_each_index([&](const Index& idx) {
+    indices.push_back(idx);
+    return true;
+  });
+  enforce_one_index_per_label(indices);
+
+  const container::svector<container::map<Index, Index>> maps = make_maps();
+  const auto symmetrizer_indices =
+      symmetrizer.const_braket_indices() | ranges::to<container::set<Index>>;
+  for (const auto& map : maps) {
+    for (const Index& idx : symmetrizer_indices) {
+      Index renamed = idx;
+      renamed.transform_proto_indices(map);
+      const auto it = map.find(idx);
+      SEQUANT_ENFORCE(
+          it != map.end()
+              ? renamed.proto_indices() == it->second.proto_indices()
+              : symmetrizer_indices.contains(renamed),
+          "a permutation of " + toUtf8(serialize(symmetrizer)) + " takes " +
+              toUtf8(idx.full_label()) +
+              " to an index that is not among its indices: its protoindices "
+              "are permuted without it, or it without them");
+    }
+  }
+}
+
 }  // namespace
 
 ExprPtr expand_A_op(const ProductPtr& product) {
@@ -615,6 +675,7 @@ ExprPtr expand_A_op(const ProductPtr& product) {
 
   const Tensor& A_tensor = *A;
   const auto map_list = A_maps(A_tensor);
+  enforce_label_permutations(*product, A_tensor, [&] { return map_list; });
 
   const auto nf = rational{
       1, (factorial(A_tensor.bra_rank()) * factorial(A_tensor.ket_rank()))};
@@ -727,6 +788,9 @@ ExprPtr symmetrize_expr(const ProductPtr& product) {
   }
 
   SEQUANT_ASSERT(!maps.empty());
+  // the symmetrizer stands for the permutations that are not in maps
+  enforce_label_permutations(*product, A_tensor,
+                             [&] { return A_maps(A_tensor); });
 
   for (auto&& map : maps) {
     Product new_product{};
@@ -837,6 +901,7 @@ ExprPtr expand_P_op(const ProductPtr& product) {
           (P.bra_rank() > 1 || (P.ket_rank() > 1))) {
         has_P_operator = true;
         auto map = P_maps(P);
+        enforce_label_permutations(*product, P, [&] { return map; });
         map_list.insert(map_list.end(), map.begin(), map.end());
       } else if ((P.label() == reserved::transposition_label()) &&
                  (P.bra_rank() == 1 && (P.ket_rank() == 1))) {
@@ -921,6 +986,8 @@ ExprPtr S_maps(const ExprPtr& expr) {
         auto factor_as_tensor = factor.as<Tensor>();
         S_tensor_rank = factor_as_tensor.ket_rank();
         maps = S_replacement_maps(factor_as_tensor);
+        enforce_label_permutations(*product, factor_as_tensor,
+                                   [&] { return maps; });
         break;
       }
     }
@@ -1575,14 +1642,17 @@ std::vector<ExprPtr> open_shell_spintrace_impl(
 
   // Loop over external index replacement maps
   for (auto& e : e_rep) {
-    // Add spin labels to external indices
-    auto spin_expr = append_spin(expanded_expr, e);
     Sum e_result{};
 
     // Loop over internal index replacement maps
     for (auto& i : i_rep) {
-      // Add spin labels to internal indices, expand antisymmetric tensors
-      ExprPtr spin_expr_i = append_spin(spin_expr, i);
+      // Add spin labels, expand antisymmetric tensors. The labels of the
+      // external and the internal indices are appended at once: appending
+      // those of an index renames the protoindices of the others, which the
+      // replacements of these would then not match
+      auto replacements = e;
+      replacements.insert(i.begin(), i.end());
+      ExprPtr spin_expr_i = append_spin(expanded_expr, replacements);
       spin_expr_i = expand_antisymm(spin_expr_i, true);
       expand(spin_expr_i);
       Sum i_result{};

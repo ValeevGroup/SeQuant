@@ -1062,6 +1062,57 @@ TEST_CASE("utilities", "[utilities]") {
     }
   }
 
+  SECTION("replace renames the summed indices of the replacement") {
+    const ExprMatcher matcher(
+        *deserialize(L"t{a_1;a_2}"),
+        ExprMatcherOptions{.tensor_cmp = TensorComparison::Block});
+    const ExprPtr replacement = deserialize(L"r{a_1;a_5} u{a_5;a_2}");
+
+    SECTION("in every match") {
+      ExprPtr input = deserialize(L"t{a_1;a_2} t{a_3;a_4}");
+      replace(input, matcher, *replacement);
+      REQUIRE_THAT(input,
+                   EquivalentTo("r{a_1;a_5} u{a_5;a_2} r{a_3;a_6} u{a_6;a_4}"));
+    }
+    SECTION("if the expression has an index of that label") {
+      ExprPtr input = deserialize(L"X{a_5;i_1} t{a_3;a_4}");
+      replace(input, matcher, *replacement);
+      REQUIRE_THAT(input, EquivalentTo("X{a_5;i_1} r{a_3;a_6} u{a_6;a_4}"));
+    }
+    SECTION("in every term") {
+      ExprPtr input =
+          deserialize(L"X{a_5;a_1} t{a_1;a_2} + Var Y{a_6;a_3} t{a_3;a_4}");
+      replace(input, matcher, *replacement);
+      REQUIRE_THAT(input, EquivalentTo("X{a_5;a_1} r{a_1;a_7} u{a_7;a_2} + "
+                                       "Var Y{a_6;a_3} r{a_3;a_8} u{a_8;a_4}"));
+    }
+    SECTION("if the target has no indices") {
+      ExprPtr input = deserialize(L"Var X{a_5;a_1} + Var Var");
+      replace(input, ExprMatcher(*deserialize(L"Var")),
+              *deserialize(L"r{a_3;a_5} u{a_5;a_3}"));
+      REQUIRE_THAT(input,
+                   EquivalentTo("r{a_3;a_6} u{a_6;a_3} X{a_5;a_1} + r{a_3;a_6} "
+                                "u{a_6;a_3} r{a_4;a_7} u{a_7;a_4}"));
+    }
+    SECTION("but not the indices of a symmetrizer") {
+      ResultExpr input = deserialize<ResultExpr>(L"R{a_1,a_2;i_1,i_2} = 2 Var");
+      replace(input, ExprMatcher(*deserialize(L"Var")),
+              *deserialize(L"Â{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
+      REQUIRE_THAT(input.expression(),
+                   EquivalentTo("2 Â{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
+    }
+    SECTION("with its protoindices") {
+      ExprPtr input = deserialize(L"t{i_2;a_1<i_2>} t{i_3;a_4<i_3>}");
+      replace(input,
+              ExprMatcher(
+                  *deserialize(L"t{i_1;a_1<i_1>}"),
+                  ExprMatcherOptions{.tensor_cmp = TensorComparison::Block}),
+              *deserialize(L"r{i_1;a_2<i_1>} u{a_2<i_1>;a_1<i_1>}"));
+      REQUIRE_THAT(input, EquivalentTo("r{i_2;a_2<i_2>} u{a_2<i_2>;a_1<i_2>} "
+                                       "r{i_3;a_3<i_3>} u{a_3<i_3>;a_4<i_3>}"));
+    }
+  }
+
   SECTION("replace keeps result indices if externals are unaffected") {
     ResultExpr input = deserialize<ResultExpr>(
         L"R{a1,p3;p1,p2} = Â{p1,p2;} Y{p3,p4;p1,p2} T{a1;p4}");
