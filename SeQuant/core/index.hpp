@@ -955,8 +955,8 @@ class Index {
   /// indices among protoindices
   inline void validate_proto_indices() const;
 
-  /// throws std::invalid_argument if the ordinal is among reserved for
-  /// generated Index objects
+  /// @throw Exception if the ordinal is among those reserved for generated
+  /// Index objects
   inline void check_nonreserved() const {
     if (has_ordinal() && ordinal_ >= min_tmp_index()) {
       throw Exception(
