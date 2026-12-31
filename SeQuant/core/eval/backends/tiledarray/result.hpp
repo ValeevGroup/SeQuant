@@ -1087,8 +1087,13 @@ template <typename ArrayT>
 enum class KeyedProductCase {
   /// the result has no key modes
   NoKeyModes,
-  /// an equal-key product of operands kept by key: computed by key
+  /// an equal-key product of operands kept by key, both operands and the
+  /// result with the same key modes: computed by key
   EqualKey,
+  /// an equal-key product of operands kept by key, an operand with a further
+  /// key mode, contracted away: computed by key too, but the tiles of that
+  /// operand are owned by a key the result does not have, so they are fetched
+  EqualOperandKeysResultFewer,
   /// an equal-key product an operand of which is not kept by key: only the
   /// result is put on its key map
   EqualKeyOperandNotKeyed,
@@ -1103,14 +1108,15 @@ enum class KeyedProductCase {
 struct KeyedProductCounts {
   std::size_t no_key_modes = 0;
   std::size_t equal_key = 0;
+  std::size_t equal_operand_keys_result_fewer = 0;
   std::size_t equal_key_operand_not_keyed = 0;
   std::size_t other_keyed_result = 0;
 };
 
 /// the counters behind keyed_product_counts(), one per KeyedProductCase
-[[nodiscard]] inline std::array<std::atomic<std::size_t>, 4>&
+[[nodiscard]] inline std::array<std::atomic<std::size_t>, 5>&
 keyed_product_counters() {
-  static std::array<std::atomic<std::size_t>, 4> counters{};
+  static std::array<std::atomic<std::size_t>, 5> counters{};
   return counters;
 }
 
@@ -1131,6 +1137,8 @@ inline KeyedProductCounts keyed_product_counts(bool reset = false) {
   };
   return {.no_key_modes = take(KeyedProductCase::NoKeyModes),
           .equal_key = take(KeyedProductCase::EqualKey),
+          .equal_operand_keys_result_fewer =
+              take(KeyedProductCase::EqualOperandKeysResultFewer),
           .equal_key_operand_not_keyed =
               take(KeyedProductCase::EqualKeyOperandNotKeyed),
           .other_keyed_result = take(KeyedProductCase::OtherKeyedResult)};
@@ -1213,9 +1221,19 @@ struct KeyedProductDecision {
   }
   d.result_by_key = true;
   d.slabs_by_key = equal_key && left_keyed && right_keyed;
-  d.kind = !equal_key       ? KeyedProductCase::OtherKeyedResult
-           : d.slabs_by_key ? KeyedProductCase::EqualKey
-                            : KeyedProductCase::EqualKeyOperandNotKeyed;
+  // whether an operand has a key mode that is no mode of the result
+  auto const contracts_key = [&co](container::svector<std::string> const& outer,
+                                   std::string const& annot) {
+    auto const is_key = key_modes(outer, inner_annot_labels(annot));
+    for (std::size_t m = 0; m != outer.size(); ++m)
+      if (is_key[m] && !find_position(co, outer[m])) return true;
+    return false;
+  };
+  d.kind = !equal_key        ? KeyedProductCase::OtherKeyedResult
+           : !d.slabs_by_key ? KeyedProductCase::EqualKeyOperandNotKeyed
+           : contracts_key(lo, lannot) || contracts_key(ro, rannot)
+               ? KeyedProductCase::EqualOperandKeysResultFewer
+               : KeyedProductCase::EqualKey;
   return d;
 }
 

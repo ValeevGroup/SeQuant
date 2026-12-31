@@ -430,9 +430,23 @@ TEST_CASE("ta_keyed_product_decision", "[eval][ta][keyed_pmap]") {
     CHECK((d.result_key == bools{true}));
     CHECK((d.fused == bools{true}));
     CHECK((d.any_key == bools{true}));
-    CHECK(d.kind == Case::EqualKey);
+    CHECK(d.kind == Case::EqualOperandKeysResultFewer);
     CHECK(d.slabs_by_key);
     CHECK(d.result_by_key);
+    // a further key mode in one operand only
+    auto const e = keyed_product_decision(
+        "i_1,i_2;a_1i_1,a_2i_1i_2", "i_1,i_2;a_2i_1", "i_1;a_1i_1", true, true);
+    CHECK(e.kind == Case::EqualOperandKeysResultFewer);
+    CHECK(e.slabs_by_key);
+    // and with an operand not kept by key
+    auto const n =
+        keyed_product_decision("i_1,i_2;a_1i_1,a_2i_1i_2", "i_1,i_2;a_2i_1i_2",
+                               "i_1;a_1i_1", true, false);
+    CHECK(n.kind == Case::EqualKeyOperandNotKeyed);
+    // the same key modes, a contracted mode that is no key: equal keys
+    auto const q = keyed_product_decision(
+        "i_1,x_1;a_1i_1,a_2i_1", "i_1,x_1;a_2i_1", "i_1;a_1i_1", true, true);
+    CHECK(q.kind == Case::EqualKey);
   }
 
   SECTION("an operand lacks a key mode of the result") {
@@ -1336,6 +1350,7 @@ TEST_CASE("ta_keyed_products", "[eval][ta][keyed_pmap]") {
     }
     auto const counts = keyed_product_counts();
     CHECK(counts.equal_key == (placed ? 1 : 0));
+    CHECK(counts.equal_operand_keys_result_fewer == 0);
     CHECK(counts.equal_key_operand_not_keyed == 0);
     CHECK(counts.other_keyed_result == 0);
     CHECK(counts.no_key_modes == 0);
