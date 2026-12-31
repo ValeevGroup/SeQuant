@@ -664,6 +664,12 @@ inline constexpr TA::DeNest to_ta_denest(DeNest d) noexcept {
   return TA::TiledRange(dims.begin(), dims.end());
 }
 
+// defined below; the process maps of blocks need it before
+[[nodiscard]] inline TA::TiledRange logical_trange(
+    TA::TiledRange const& stored, container::svector<std::size_t> const& perm,
+    container::svector<std::size_t> const& blk_lo,
+    container::svector<std::size_t> const& blk_hi);
+
 /// \brief The rule for the coordinates of the tiles of a key mode of a
 ///        KeyedPmap: from the mode's label (as an annotation spells it) and
 ///        its tiling, one coordinate per tile. A KeyedPmap owns alike the
@@ -1760,7 +1766,10 @@ tile_block(TA::TiledRange const& tr, std::size_t mode, std::size_t t_lo,
 /// of its own (the map is given to the block expression with set_pmap()):
 /// each tile is then read, or evaluated, where it is kept and stays there.
 /// Without it the new array gets the default map for its tiles, and a tile
-/// read on one rank is in general sent to another.
+/// read on one rank is in general sent to another. With placement by key
+/// enabled (keyed_product_placement_enabled()) the block of a \p parent kept
+/// on a KeyedPmap is kept on one as well, of its own modes, if that map gives
+/// every tile the key and the owner of its source tile (keyed_alias_pmap()).
 /// \return the map; null if the block cannot follow \p parent, whose map is
 ///         replicated (each tile of the block must have one owner) or belongs
 ///         to another World than the one a new array is made in. The block is
@@ -1780,6 +1789,19 @@ template <typename ArrayT>
   for (std::size_t m = 0; m != rank; ++m) {
     extents[m] = hi[m] - lo[m];
     lobound[m] = static_cast<TA::Range::index1_type>(lo[m]);
+  }
+  if (keyed_product_placement_enabled() && is_keyed(parent)) {
+    auto const tr = logical_trange(parent.trange(), {}, lo, hi);
+    auto const& tiles = tr.tiles_range();
+    auto const& parent_tiles = parent.trange().tiles_range();
+    std::array<std::shared_ptr<TA::Pmap const>, 1> const src{parent_pmap};
+    auto const source = [&](std::size_t ord) {
+      auto idx = tiles.idx(ord);
+      for (std::size_t m = 0; m != rank; ++m) idx[m] += lobound[m];
+      return std::pair{std::size_t{0},
+                       static_cast<std::size_t>(parent_tiles.ordinal(idx))};
+    };
+    if (auto keyed = keyed_alias_pmap(world, tr, src, source)) return keyed;
   }
   return std::make_shared<TA::detail::BlockPmap const>(
       world, parent_pmap, parent.trange().tiles_range(), TA::Range(extents),
@@ -1819,9 +1841,12 @@ struct TileAlias {
 /// backend's views guarantee (a view is materialized into an array of its own
 /// before it is written to). Along every mode but \c map.join the two sources
 /// are tiled alike.
+/// \param pmap the process map of the alias, if the caller knows one that owns
+///        every tile where its source tile is; null: made as described above
 template <typename ArrayT>
 [[nodiscard]] ArrayT alias_tiles(std::array<ArrayT const*, 2> const& srcs,
-                                 TileAlias map) {
+                                 TileAlias map,
+                                 std::shared_ptr<TA::Pmap const> pmap = {}) {
   using value_type = typename ArrayT::value_type;
   using shape_type = typename ArrayT::shape_type;
   using index1_type = typename TA::Range::index1_type;
@@ -1879,8 +1904,7 @@ template <typename ArrayT>
   // every tile lives where its source tile lives: on a map of the alias's own
   // modes keyed as the sources are, if they are kept by key and the keys
   // agree (keyed_alias_pmap()), else on a map that asks the sources' maps
-  std::shared_ptr<TA::Pmap const> pmap =
-      keyed_alias_pmap(world, tr, src_pmaps, locate);
+  if (!pmap) pmap = keyed_alias_pmap(world, tr, src_pmaps, locate);
   if (!pmap) {
     auto const owner = [src_pmaps, locate](std::size_t ord) {
       auto const [k, so] = locate(ord);
@@ -1925,7 +1949,11 @@ template <typename ArrayT>
 ///
 /// The reads release what the reads before them left behind
 /// (release_earlier_reads). Every tile of the result lives on the rank that
-/// holds its source tile in \p src (block_source_pmap).
+/// holds its source tile in \p src (block_source_pmap). With placement by key
+/// enabled (keyed_product_placement_enabled()) the result of reading a \p src
+/// kept on a KeyedPmap is kept on one, of the doublet block's modes, if the
+/// keys agree (keyed_alias_pmap()): asked of the block as a whole, whose
+/// layout the rule for the coordinates of the tiles knows, not of its halves.
 /// \param annot an annotation of \p src's modes (nested for a tensor of
 ///        tensors)
 template <typename ArrayT, typename SourceT>
@@ -1956,7 +1984,24 @@ template <typename ArrayT, typename SourceT>
   map.tiles[mode].insert(map.tiles[mode].end(), up.begin(), up.end());
   map.source.assign(2 * n, 0);
   std::fill(map.source.begin() + n, map.source.end(), std::size_t{1});
-  return alias_tiles<ArrayT>({&half[0], &half[1]}, std::move(map));
+  std::shared_ptr<TA::Pmap const> pmap;
+  if (keyed_product_placement_enabled() && is_keyed(src) &&
+      &src.world() == &TA::get_default_world()) {
+    auto const joined = doublet_trange(tr, mode, t);
+    auto const& tiles = joined.tiles_range();
+    std::array<std::shared_ptr<TA::Pmap const>, 1> const src_pmap{src.pmap()};
+    pmap =
+        keyed_alias_pmap(src.world(), joined, src_pmap, [&](std::size_t ord) {
+          auto idx = tiles.idx(ord);
+          auto const x = static_cast<std::size_t>(idx[mode]);
+          idx[mode] = static_cast<TA::Range::index1_type>(
+              x < n ? t[0] + x : t[2] + (x - n));
+          return std::pair{std::size_t{0}, static_cast<std::size_t>(
+                                               tr.tiles_range().ordinal(idx))};
+        });
+  }
+  return alias_tiles<ArrayT>({&half[0], &half[1]}, std::move(map),
+                             std::move(pmap));
 }
 
 /// A copy of @p arr with a pending transform applied: @p factor times (the

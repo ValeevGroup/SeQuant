@@ -204,6 +204,64 @@ std::uint64_t key_of(std::vector<std::uint64_t> const& c) {
 using FlatArray = TA::TSpArrayD;
 using FlatResult = sequant::ResultTensorTA<FlatArray>;
 
+/// whether placement by key is enabled (in this process: the environment
+/// variable is read once)
+bool switch_on() { return sequant::detail::keyed_product_placement_enabled(); }
+
+/// a nested array and its results
+using NestedArray = TA::DistArray<tot_tile_t<double>, TA::SparsePolicy>;
+using NestedResult = sequant::ResultTensorOfTensorTA<NestedArray>;
+
+/// a nested array over \p tr on the process map \p pmap (TiledArray's default
+/// if null), its cells spanning \p inner, every tile nonzero, its elements
+/// all different
+NestedArray make_nested(TA::World& world, TA::TiledRange const& tr,
+                        TA::Range const& inner,
+                        std::shared_ptr<TA::Pmap const> const& pmap) {
+  TA::Tensor<float> const norms(tr.tiles_range(), 1.0f);
+  NestedArray a(world, tr, TA::SparseShape<float>(norms, tr), pmap);
+  for (auto it = a.begin(); it != a.end(); ++it) {
+    auto const r = it.make_range();
+    *it = make_tot_tile<double>(
+        r, [&](std::size_t) { return inner; },
+        [&](std::size_t o, std::size_t k) {
+          double v = 1.0;
+          for (auto const x : r.idx(o))
+            v = 0.37 * v + static_cast<double>(x) + 1.0;
+          return v + 0.01 * static_cast<double>(k);
+        });
+  }
+  world.gop.fence();
+  return a;
+}
+
+/// the norm of \p a - \p b, two arrays of one layout (collective)
+template <typename ArrayT>
+double diff_norm(ArrayT const& a, ArrayT const& b, std::string const& annot) {
+  REQUIRE(a.trange() == b.trange());
+  ArrayT d;
+  d(annot) = a(annot) - b(annot);
+  a.world().gop.fence();
+  return static_cast<double>(TA::norm2(d));
+}
+
+/// whether every tile of \p block, the tiles from \p lo on of \p src, is owned
+/// where its source tile is
+template <typename BlockT, typename SourceT>
+bool owned_as_source(BlockT const& block, SourceT const& src,
+                     std::vector<std::size_t> const& lo) {
+  auto const& bt = block.trange().tiles_range();
+  auto const& st = src.trange().tiles_range();
+  for (std::size_t o = 0; o != bt.volume(); ++o) {
+    auto idx = bt.idx(o);
+    for (std::size_t m = 0; m != lo.size(); ++m)
+      idx[m] += static_cast<TA::Range::index1_type>(lo[m]);
+    if (block.pmap()->owner(o) != src.pmap()->owner(st.ordinal(idx)))
+      return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 TEST_CASE("ta_keyed_pmap", "[eval][ta][keyed_pmap]") {
@@ -805,4 +863,109 @@ TEST_CASE("ta_keyed_owner_table", "[eval][ta][keyed_pmap]") {
     }
     world.gop.fence();
   }
+}
+
+TEST_CASE("ta_keyed_block_reads", "[eval][ta][keyed_pmap]") {
+  using sequant::eval_result;
+  using sequant::ResultPtr;
+  using sequant::detail::is_keyed;
+  auto& world = TA::get_default_world();
+  TA::TiledRange const tr{t_i, t_j, t_k};
+  labels_t const labels{"i_1", "j_1", "k_1"};
+  bools const ij{true, true, false};
+  std::string const ann = "p,q,r";
+  using DiskArrayT = TA::DiskArray<TA::Tensor<double>, TA::SparsePolicy>;
+  using OnDisk = sequant::ResultOnDiskTA<FlatResult, FlatArray>;
+  using Lazy = sequant::ResultLazyTA<FlatResult, FlatArray, DiskArrayT>;
+
+  for (auto const& [keyed, fold] :
+       {std::pair{true, false}, std::pair{true, true},
+        std::pair{false, false}}) {
+    // the element lower bounds are the rule under which a block of a key mode
+    // keeps its keys, fold_i the one under which a doublet block does
+    std::optional<TileCoordinatesGuard> g;
+    if (fold) g.emplace(fold_i);
+    auto const A = make_valued<FlatArray>(
+        world, tr,
+        keyed
+            ? std::make_shared<KeyedPmap const>(world, dims_of(tr), ij, labels)
+            : nullptr);
+    DiskArrayT D;
+    D(ann) = A(ann);
+    world.gop.fence();
+    REQUIRE(is_keyed(D) == keyed);
+    // TiledArray's disk tiles evaluate when read: an array of them is a lazy
+    // array too
+    for (ResultPtr const& v :
+         {eval_result<OnDisk>(D, ann), eval_result<Lazy>(D, ann)}) {
+      INFO((v->is_lazy() ? "lazy" : "on disk")
+           << ", keyed = " << keyed << ", fold = " << fold);
+      // tiles [1, 3) of the key mode i, tile 1 of the other mode k
+      auto const si = v->slice_mode(0, 2, 7);
+      auto const sk = v->slice_mode(2, 4, 8);
+      CHECK(si->as<FlatResult>().on_keyed_pmap() ==
+            (keyed && !fold && switch_on()));
+      CHECK(sk->as<FlatResult>().on_keyed_pmap() == (keyed && switch_on()));
+      CHECK(owned_as_source(si->get<FlatArray>(), D, {1, 0, 0}));
+      CHECK(owned_as_source(sk->get<FlatArray>(), D, {0, 0, 1}));
+      CHECK(
+          diff_norm(
+              si->get<FlatArray>(),
+              eval_result<FlatResult>(A)->slice_mode(0, 2, 7)->get<FlatArray>(),
+              ann) == 0.0);
+      // doublet slices: the tiles 1 and 3 of i joined, and all of them (the
+      // rule misreads the halves, read as blocks of their own, not the whole)
+      for (auto const& [lo, hi] : {std::pair{2, 5}, std::pair{0, 5}}) {
+        auto const sd = v->slice_mode_doublet(0, lo, hi, 5);
+        CHECK(sd->as<FlatResult>().on_keyed_pmap() ==
+              (keyed && (fold || lo == 0) && switch_on()));
+        if (keyed && fold && switch_on())
+          CHECK(owned_by_key(sd->get<FlatArray>(), ij, labels));
+        auto const ref =
+            eval_result<FlatResult>(A)->slice_mode_doublet(0, lo, hi, 5);
+        CHECK(diff_norm(sd->get<FlatArray>(), ref->get<FlatArray>(), ann) ==
+              0.0);
+      }
+      // the whole value stays where it is stored
+      CHECK(v->in_memory()->as<FlatResult>().on_keyed_pmap() == keyed);
+    }
+  }
+
+  SECTION("nested") {
+    using NestedDisk = TA::DiskArray<tot_tile_t<double>, TA::SparsePolicy>;
+    auto const A = make_nested(
+        world, tr, TA::Range{2, 3},
+        std::make_shared<KeyedPmap const>(world, dims_of(tr), ij, labels));
+    std::string const nann = "p,q,r;a,b";
+    NestedDisk D;
+    D(nann) = A(nann);
+    world.gop.fence();
+    ResultPtr const v =
+        eval_result<sequant::ResultOnDiskTA<NestedResult, NestedArray>>(D,
+                                                                        nann);
+    auto const s = v->slice_mode(0, 2, 7);
+    CHECK(s->as<NestedResult>().on_keyed_pmap() == switch_on());
+    CHECK(owned_as_source(s->get<NestedArray>(), D, {1, 0, 0}));
+  }
+
+  SECTION("under a rule that moves the block's keys: on the source's ranks") {
+    // a rule that is not consistent for blocks: the tile index, not the
+    // element coordinates
+    TileCoordinatesGuard const bad(
+        [](std::string_view, TA::TiledRange1 const& d) {
+          std::vector<std::uint64_t> c(ext(d));
+          for (std::size_t t = 0; t != c.size(); ++t) c[t] = t;
+          return c;
+        });
+    auto const A = make_valued<FlatArray>(
+        world, tr,
+        std::make_shared<KeyedPmap const>(world, dims_of(tr), ij, labels));
+    DiskArrayT D;
+    D(ann) = A(ann);
+    world.gop.fence();
+    auto const s = eval_result<OnDisk>(D, ann)->slice_mode(0, 2, 7);
+    CHECK_FALSE(s->as<FlatResult>().on_keyed_pmap());
+    CHECK(owned_as_source(s->get<FlatArray>(), D, {1, 0, 0}));
+  }
+  world.gop.fence();
 }
