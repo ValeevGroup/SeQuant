@@ -14,6 +14,7 @@
 
 #include <TiledArray/disk/disk_array.h>
 #include <TiledArray/einsum/tiledarray.h>
+#include <TiledArray/pmap/block_pmap.h>
 #include <TiledArray/pmap/user_pmap.h>
 #include <tiledarray.h>
 
@@ -1288,6 +1289,40 @@ tile_block(TA::TiledRange const& tr, std::size_t mode, std::size_t t_lo,
   return {std::move(lo), std::move(hi)};
 }
 
+/// \brief The process map of the block of \p parent's tiles between the tile
+///        bounds \p lo and \p hi under which every tile of the block is owned
+///        by the rank that owns its source tile in \p parent.
+///
+/// For reading a block of an array on disk, or of lazy tiles, into an array
+/// of its own (the map is given to the block expression with set_pmap()):
+/// each tile is then read, or evaluated, where it is kept and stays there.
+/// Without it the new array gets the default map for its tiles, and a tile
+/// read on one rank is in general sent to another.
+/// \return the map; null if the block cannot follow \p parent, whose map is
+///         replicated (each tile of the block must have one owner) or belongs
+///         to another World than the one a new array is made in. The block is
+///         then to be read without a map of its own.
+template <typename ArrayT>
+[[nodiscard]] std::shared_ptr<TA::Pmap const> block_source_pmap(
+    ArrayT const& parent, container::svector<std::size_t> const& lo,
+    container::svector<std::size_t> const& hi) {
+  auto& world = parent.world();
+  auto const& parent_pmap = parent.pmap();
+  if (parent_pmap->is_replicated() || &world != &TA::get_default_world())
+    return nullptr;
+  auto const rank = parent.trange().rank();
+  SEQUANT_ASSERT(lo.size() == rank && hi.size() == rank);
+  container::svector<std::size_t> extents(rank);
+  TA::Range::index_type lobound(rank);
+  for (std::size_t m = 0; m != rank; ++m) {
+    extents[m] = hi[m] - lo[m];
+    lobound[m] = static_cast<TA::Range::index1_type>(lo[m]);
+  }
+  return std::make_shared<TA::detail::BlockPmap const>(
+      world, parent_pmap, parent.trange().tiles_range(), TA::Range(extents),
+      std::move(lobound), TA::Permutation{});
+}
+
 /// The tiles an alias array takes from its source arrays (alias_tiles).
 struct TileAlias {
   /// per mode: the tile index of the source along that mode of every tile
@@ -1419,7 +1454,7 @@ template <typename ArrayT>
 ///
 /// The reads release what the reads before them left behind
 /// (release_earlier_reads). Every tile of the result lives on the rank that
-/// holds the tile it was read into.
+/// holds its source tile in \p src (block_source_pmap).
 /// \param annot an annotation of \p src's modes (nested for a tensor of
 ///        tensors)
 template <typename ArrayT, typename SourceT>
@@ -1430,7 +1465,9 @@ template <typename ArrayT, typename SourceT>
   std::array<ArrayT, 2> half;
   for (std::size_t h = 0; h != 2; ++h) {
     auto const [lo, hi] = tile_block(tr, mode, t[2 * h], t[2 * h + 1]);
-    half[h](annot) = src(annot).block(lo, hi, TA::preserve_lobound);
+    auto block = src(annot).block(lo, hi, TA::preserve_lobound);
+    if (auto const pmap = block_source_pmap(src, lo, hi)) block.set_pmap(pmap);
+    half[h](annot) = block;
   }
   ::sequant::detail::release_earlier_reads(half[1]);
   TileAlias map;
@@ -4592,7 +4629,8 @@ class ResultOnDiskTA final : public Result {
   }
 
   /// Loads the tile block of \p mode covering elements
-  /// [\p elem_lo, \p elem_hi); only the block's tiles are read.
+  /// [\p elem_lo, \p elem_hi); only the block's tiles are read, each by the
+  /// rank that keeps it on disk, which then holds it.
   [[nodiscard]] ResultPtr slice_mode(std::size_t mode, std::size_t elem_lo,
                                      std::size_t elem_hi) const override {
     auto const& d = get<disk_array_type>();
@@ -4602,7 +4640,10 @@ class ResultOnDiskTA final : public Result {
                  detail::make_zero_array<ArrayT>(d.world(), d.trange()))
           ->slice_mode(mode, elem_lo, elem_hi);
     ArrayT out;
-    out(annot_) = d(annot_).block(lo, hi, TA::preserve_lobound);
+    auto block = d(annot_).block(lo, hi, TA::preserve_lobound);
+    if (auto const pmap = detail::block_source_pmap(d, lo, hi))
+      block.set_pmap(pmap);
+    out(annot_) = block;
     ::sequant::detail::release_earlier_reads(out);
     return eval_result<InMemoryResult>(std::move(out));
   }
@@ -4812,7 +4853,8 @@ class ResultLazyTA final : public Result {
   }
 
   /// Evaluates the tile block of \p mode covering elements
-  /// [\p elem_lo, \p elem_hi); only the block's tiles are evaluated.
+  /// [\p elem_lo, \p elem_hi); only the block's tiles are evaluated, each by
+  /// the rank that owns its lazy tile, which then holds it.
   [[nodiscard]] ResultPtr slice_mode(std::size_t mode, std::size_t elem_lo,
                                      std::size_t elem_hi) const override {
     auto const& d = get<LazyArrayT>();
@@ -4826,7 +4868,10 @@ class ResultLazyTA final : public Result {
     lo[mode] = tile_lo;
     hi[mode] = tile_hi;
     InMemoryArrayT out;
-    out(annot_) = d(annot_).block(lo, hi, TA::preserve_lobound);
+    auto block = d(annot_).block(lo, hi, TA::preserve_lobound);
+    if (auto const pmap = detail::block_source_pmap(d, lo, hi))
+      block.set_pmap(pmap);
+    out(annot_) = block;
     ::sequant::detail::release_earlier_reads(out);
     return finish(eval_result<InMemoryResult>(std::move(out)));
   }
