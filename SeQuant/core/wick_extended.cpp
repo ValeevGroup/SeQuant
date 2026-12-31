@@ -781,7 +781,7 @@ ExprPtr extended_wick(ExprPtr input, const ExtendedWickOptions &opts,
         }
         prefactor = prefactor * f;
         if (f->is<Tensor>())
-          for (const auto &idx : f->as<Tensor>().const_braket()) fix(idx);
+          for (const auto &idx : f->as<Tensor>().const_braketaux()) fix(idx);
         // the operators of the other statistics multiply the result too
         using OtherNormalOperator =
             NormalOperator<S == Statistics::FermiDirac
