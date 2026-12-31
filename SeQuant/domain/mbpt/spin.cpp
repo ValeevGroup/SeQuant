@@ -1301,35 +1301,30 @@ ExprPtr closed_shell_CC_spintrace(ExprPtr const& expr,
 }
 
 Tensor swap_spin(const Tensor& t) {
-  auto is_any_spin = [](const Index& i) {
-    return mbpt::to_spin(i.space().qns()) == mbpt::Spin::any;
-  };
-
-  // Return tensor if there are no spin labels
-  if (std::all_of(t.const_braket_indices().begin(),
-                  t.const_braket_indices().end(), is_any_spin)) {
-    return t;
-  }
-
-  // Return new index where the spin-label is flipped, and so are those of its
-  // protoindices
+  // the index in the opposite spin state, with the spin of each protoindex
+  // flipped; an index (or protoindex) without a spin is left as is
   auto spin_flipped_idx = [](const Index& idx) {
+    if (!idx.nonnull()) return idx;
     return detail::spincase_with_proto_indices(idx, [](const Index& i) {
-      SEQUANT_ASSERT(mbpt::to_spin(i.space().qns()) != mbpt::Spin::any);
-      return mbpt::to_spin(i.space().qns()) == mbpt::Spin::alpha
-                 ? make_spinbeta(i)
-                 : make_spinalpha(i);
+      // N.B. not to_spin, which rejects a space without spin bits
+      switch (static_cast<mbpt::Spin>(i.space().qns().to_int32() &
+                                      mask_v<mbpt::Spin>)) {
+        case mbpt::Spin::alpha:
+          return make_spinbeta(i);
+        case mbpt::Spin::beta:
+          return make_spinalpha(i);
+        default:
+          return i;
+      }
     });
   };
+  auto spin_flipped = [&](const auto& indices) {
+    return indices | ranges::views::transform(spin_flipped_idx) |
+           ranges::to<container::svector<Index>>;
+  };
 
-  container::svector<Index> b(t.rank()), k(t.rank());
-
-  for (std::size_t i = 0; i < t.rank(); ++i) {
-    b.at(i) = spin_flipped_idx(t.bra().at(i));
-    k.at(i) = spin_flipped_idx(t.ket().at(i));
-  }
-
-  return {t.label(), bra(std::move(b)), ket(std::move(k)), t.aux(),
+  return {t.label(), bra(spin_flipped(t.bra())), ket(spin_flipped(t.ket())),
+          aux(spin_flipped(t.aux())),
           TensorSymmetries{.perm = t.symmetry(),
                            .braket = t.braket_symmetry(),
                            .column = t.column_symmetry(),

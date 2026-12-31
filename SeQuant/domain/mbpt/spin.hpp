@@ -364,6 +364,9 @@ ExprPtr closed_shell_CC_spintrace_v2(
         .method = BiorthogonalizationMethod::V2, .naive_spintrace = false});
 
 /// @brief Swap spin labels in a tensor
+/// @details flips the spin of every index of the tensor (aux indices
+/// included) and of each of their protoindices; an index or a protoindex
+/// without a spin is left as is
 Tensor swap_spin(const Tensor& t);
 
 /// @brief Swap spin labels in an expression
