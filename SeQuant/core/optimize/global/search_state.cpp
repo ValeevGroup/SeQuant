@@ -1,3 +1,4 @@
+#include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/factorize/recombine.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
@@ -848,7 +849,12 @@ std::vector<std::wstring> factor_kinds(const ExprPtr& replacement) {
 
 }  // namespace
 
-std::size_t SearchState::joint_factor_moves() {
+std::size_t SearchState::retry_joint_factor_moves() {
+  if (!allow_factor_moves_ || !allows_factor_moves(opts_)) return 0;
+  return joint_factor_moves(/*retry=*/true);
+}
+
+std::size_t SearchState::joint_factor_moves(bool retry) {
   // an alternative that a sum has already, or one that is proposed for it
   struct Candidate {
     Discovery found;
@@ -941,6 +947,31 @@ std::size_t SearchState::joint_factor_moves() {
     }
     // one alone has been tried already
     if (chosen.size() < 2) continue;
+    // most of what did not pay before does not pay now, and trying it takes
+    // long, hence the heuristic to leave it until the search has settled
+    std::vector<FactorOut> move;
+    for (const Candidate* c : chosen)
+      move.push_back({.sum = c->found.sum,
+                      .summands = c->found.alternative.summands,
+                      .replacement = c->id == Alternative::npos
+                                         ? c->found.alternative.replacement
+                                         : s_.alternatives[c->id].expr});
+    const auto hash_of = [](const FactorOut& f) {
+      std::size_t h = f.replacement->hash_value();
+      hash::combine(h, f.sum);
+      hash::range(h, f.summands.begin(), f.summands.end());
+      return h;
+    };
+    // the group is ordered by chance where the acceptor() explores
+    std::ranges::stable_sort(move, {}, hash_of);
+    std::size_t signature = 0;
+    for (const FactorOut& f : move) hash::combine(signature, hash_of(f));
+    auto [rejected, last] = rejected_moves_.equal_range(signature);
+    while (rejected != last && rejected->second.move != move) ++rejected;
+    const bool known = rejected != last;
+    if (retry ? !known || rejected->second.total == total()
+              : known && !acceptor_.explore())
+      continue;
     const Checkpoint start = checkpoint();
     std::vector<std::size_t> as, new_ids;
     std::vector<Candidate*> new_ones;
@@ -994,6 +1025,11 @@ std::size_t SearchState::joint_factor_moves() {
       if (acceptor_.annealing()) save_if_best();
     } else {
       rollback(start);
+      if (known)
+        rejected->second.total = total();
+      else
+        rejected_moves_.emplace(
+            signature, RejectedMove{.move = std::move(move), .total = total()});
     }
   }
   return kept;

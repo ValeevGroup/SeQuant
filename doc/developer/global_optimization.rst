@@ -280,6 +280,12 @@ group that is rejected is therefore applied once more, its sums are factored aga
 proposes for whole sums, its cost grows quadratically with their size (see `Scaling`_). It is restricted to groups whose sums have few summands,
 unless an annealing sweep gets past that, which it does the more rarely the larger they are.
 
+*Rejected groups*: most groups that did not pay do not pay when they come up again, and each takes a repair to find that out. A group that has been
+rejected is therefore left out of the following sweeps and tried again once the search has settled, unless the total is what it was at the rejection
+(``retry_joint_factor_moves``). Groups are told apart by what they take out of which sums. A hot annealing sweep tries rejected groups right away
+with probability ``Annealing::exploration``. On coupled-cluster residuals about 70% of the groups had been rejected before, took most of the time of
+the joint moves and brought at most 0.02% of their gain.
+
 *Switch moves*: going from one choice of factors to a better one can take several switches, none of which pays alone: two factors have to take the
 place of one, or the one taken first has to make way for a factor of more summands, which it then sits inside. ``SearchState::switch_moves``
 selects an alternative although others are in its way, offers the alternatives that replace what those leave over, repairs the sums inside the new

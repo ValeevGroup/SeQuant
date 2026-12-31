@@ -540,6 +540,12 @@ class SearchState {
   /// is set (see GlobalOptimizationOptions::factored_first). Where the
   /// acceptor() explores, all are tried, in a random order
   std::size_t factor_moves(bool all);
+  /// Tries the joint factor moves again that were rejected, unless the state is
+  /// what it was then. factor_moves() leaves them out, as a heuristic which an
+  /// acceptor() that explores gets past. \returns the number kept
+  std::size_t retry_joint_factor_moves();
+  /// Every descent starts without, whichever ran before on this state
+  void forget_rejected_moves() { rejected_moves_.clear(); }
   /// A sum that takes part, with what factor_proposals() needs for it
   struct SumSite {
     std::size_t sum = 0, owner = Alternative::npos;
@@ -548,8 +554,24 @@ class SearchState {
   };
   /// Takes the same factor in several sums at once: what is shared between
   /// them may only pay off to give up once all its users have. \returns the
-  /// number of alternatives that are kept
-  std::size_t joint_factor_moves();
+  /// number of alternatives that are kept. With \p retry, the moves that were
+  /// rejected are tried again, see retry_joint_factor_moves()
+  std::size_t joint_factor_moves(bool retry = false);
+  /// What a joint factor move takes out of one sum
+  struct FactorOut {
+    std::size_t sum;
+    std::vector<std::size_t> summands;
+    ExprPtr replacement;
+    bool operator==(const FactorOut& other) const {
+      return sum == other.sum && summands == other.summands &&
+             *replacement == *other.replacement;
+    }
+  };
+  struct RejectedMove {
+    std::vector<FactorOut> move;
+    /// the total() when it was rejected last
+    cost_t total;
+  };
   /// Factors the sum \p site and selects its alternatives where that pays,
   /// given what a move has just changed in it
   void repair_sum(const SumSite& site, const IndexSet& added);
@@ -774,6 +796,10 @@ class SearchState {
   // state (instead of re-deriving it) makes undoing exact
   std::vector<Change> log_;
   std::size_t n_checkpoints_ = 0;
+
+  // The joint factor moves that did not pay, by a hash of what they take out.
+  // Not part of the state: a rollback() keeps them
+  std::unordered_multimap<std::size_t, RejectedMove> rejected_moves_;
 
   cost_t best_total_ = 0;
   bool has_best_ = false;

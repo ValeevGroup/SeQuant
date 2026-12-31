@@ -163,6 +163,7 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
   GlobalOptimizationReport& report = state.report();
   Acceptor& acceptor = state.acceptor();
   const bool annealing = acceptor.annealing();
+  state.forget_rejected_moves();
   // saturating, as both numbers are the caller's
   const std::size_t n_sweeps =
       method.max_iterations +
@@ -216,6 +217,11 @@ void coordinate_descent(SearchState& state, const CoordinateDescent& method) {
       // annealing gets past. The last sweep tries them in any case
       const bool settled =
           (changed == 0 && all == staged) || it + 1 == n_sweeps;
+      if (settled && all) {
+        const std::size_t retried = state.retry_joint_factor_moves();
+        changed += retried;
+        report.n_fusion_moves += retried;
+      }
       if (settled || acceptor.explore()) changed += state.switch_moves();
       if (settled || (state.may_move_tables() && acceptor.explore())) {
         const std::size_t tables = state.table_moves();

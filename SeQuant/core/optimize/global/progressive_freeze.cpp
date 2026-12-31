@@ -183,6 +183,7 @@ void progressive_freeze(SearchState& state, const ProgressiveFreeze& method) {
   GlobalOptimizationReport& report = state.report();
   Acceptor& acceptor = state.acceptor();
   const std::vector<Alternative>& alternatives = state.structure().alternatives;
+  state.forget_rejected_moves();
   for (const bool all : {false, true}) {
     std::size_t round = 0;
     // factor moves may find something even without any alternative up front
@@ -204,6 +205,12 @@ void progressive_freeze(SearchState& state, const ProgressiveFreeze& method) {
       report.n_fusion_moves += factored;
       again = changed || factored > 0;
       // see coordinate_descent()
+      if (!again && all) {
+        const std::size_t retried = state.retry_joint_factor_moves();
+        report.n_changed += retried;
+        report.n_fusion_moves += retried;
+        again = retried > 0;
+      }
       if ((!again && all) || (state.may_move_tables() && acceptor.explore())) {
         const std::size_t tables = state.table_moves();
         report.n_changed += tables;
