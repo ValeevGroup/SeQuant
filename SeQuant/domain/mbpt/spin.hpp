@@ -110,6 +110,9 @@ std::wstring spinannotation_replacе(WS&& label, Spin s) {
 /// that instance in the spin-cased space, which carries that basis's own
 /// metadata (e.g. the extents of the α and β bases differ in a spin-polarized
 /// state); the entry is not derived from the index's own basis.
+/// Only the index itself is spin-cased: its protoindices are indices of their
+/// own and keep their spins, e.g. `make_spinbeta` takes `a_1<i↑_1,i_2>` to
+/// `a↓_1<i↑_1,i_2>`.
 /// @throw Exception if the index is in a named basis instance that the default
 ///        registry does not name in the spin-cased space
 /// @{
@@ -361,6 +364,9 @@ ExprPtr closed_shell_CC_spintrace_v2(
         .method = BiorthogonalizationMethod::V2, .naive_spintrace = false});
 
 /// @brief Swap spin labels in a tensor
+/// @details flips the spin of every index of the tensor (aux indices
+/// included) and of each of their protoindices; an index or a protoindex
+/// without a spin is left as is
 Tensor swap_spin(const Tensor& t);
 
 /// @brief Swap spin labels in an expression
