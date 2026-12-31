@@ -82,6 +82,12 @@ struct FactorizationStats {
     FactorizationStats *stats = nullptr);
 
 namespace detail {
+/// Takes the symmetrizer off @p result, which must own its expression, and
+/// moves a number that multiplies it as a whole into the summands
+/// @returns the symmetrizer, if there is one
+/// @throw FactorizeUnsupported if a symmetrizer multiplies only some summands
+[[nodiscard]] std::optional<ExprPtr> take_symmetrizer(ResultExpr &result);
+
 /// @returns the roofline cost of evaluating @p results as written, every
 /// distinct intermediate once and symmetrizers not counted
 [[nodiscard]] double factorized_cost(const std::vector<ResultExpr> &results,

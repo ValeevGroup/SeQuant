@@ -83,8 +83,9 @@ ExprPtr unscaled(ExprPtr expr) {
   return ex<Sum>(summands.begin(), summands.end());
 }
 
-/// takes the symmetrizer off @p result, which must own its expression
-std::optional<ExprPtr> take_symmetrizer(ResultExpr &result) {
+}  // namespace
+
+std::optional<ExprPtr> detail::take_symmetrizer(ResultExpr &result) {
   result.expression() = unscaled(result.expression());
   // a symmetrizer on only some of the summands can not be put back
   if (result.expression()->is<Sum>()) {
@@ -103,8 +104,6 @@ std::optional<ExprPtr> take_symmetrizer(ResultExpr &result) {
   result.expression() = unscaled(result.expression());
   return symmetrizer;
 }
-
-}  // namespace
 
 double detail::factorized_cost(const std::vector<ResultExpr> &results,
                                const OptimizeOptions &opts) {
@@ -141,7 +140,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
   for (ResultExpr &result : results) {
     // popping the symmetrizer changes the expression, which the caller shares
     Work &w = work.emplace_back(Work{.input = result.clone()});
-    w.symmetrizer = take_symmetrizer(w.input);
+    w.symmetrizer = detail::take_symmetrizer(w.input);
   }
 
   std::mutex mutex;
