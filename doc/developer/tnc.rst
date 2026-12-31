@@ -22,6 +22,8 @@ to a permutation the network's declared symmetries allow. Concretely:
   this coloring, not any special-cased logic, is what lets bliss's automorphism search permute bra (or ket) indices among themselves
   freely, and is therefore how permutational symmetry actually gets exploited. Column-symmetric (particle-symmetric) asymmetric tensors
   get matching colors across their braket-bundle vertices instead.
+- What a slot is includes its variance (:enum:`sequant::SlotVariance`), so the variance is part of the color of the slot's vertex: only
+  slots of the same variance are swapped, and a permutation of slots found by the search moves their variances with their indices.
 - ``Index`` vertices are added last and connected to whichever slot vertices reference them: an internal (contracted) index connects to
   exactly two slot vertices, an external one to a single slot vertex, and a shared auxiliary index (e.g. a Laplace-transform or
   density-fitting index) can connect to more than two. Indices are colored by their basis and the bases of their protoindices, via
@@ -50,7 +52,12 @@ Translating that permutation back into an actual relabeling is the job of the (d
 reordering is an odd permutation) for the tensor that vertex belongs to. It then:
 
 - relabels anonymous (dummy) indices via an ``IndexFactory``, in canonical-rank order, so isomorphic networks get identical dummy-index
-  names;
+  names. An index that occurs only as a protoindex has an index vertex but is not an edge; unless it is named it is a dummy as well,
+  relabeled after the edges, also in canonical-rank order (the named indices include the protoindices of their members, which
+  :func:`sequant::enforce_protoindices_named` checks where a set of them is given, so a named index keeps its protoindices).
+  A label names one index of a network: replacing an index renames the protoindices of the others too, so indices of one label that
+  differ by their protoindices could become one index. The indices of a network are checked for this when its edges are made
+  (:func:`sequant::enforce_one_index_per_label`), and a fresh index takes the label of no named index, whatever its protoindices;
 - physically permutes each tensor's bra/ket/column slots per the recorded canonical order, accumulating a sign for antisymmetric
   permutations;
 - sorts the tensors themselves by their core vertex's canonical rank, subject to a "do these tensors commute" relation, since a

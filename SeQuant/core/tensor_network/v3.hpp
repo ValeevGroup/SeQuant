@@ -481,7 +481,8 @@ class TensorNetworkV3 {
   struct CreateGraphOptions {
     SEQUANT_DESIGNATED_INIT_ONLY;
     /// pointer to the set of named indices (ordinarily,
-    /// this includes all external indices);
+    /// this includes all external indices), which must include the
+    /// protoindices of its members (see enforce_protoindices_named());
     /// default is nullptr, which means use all external indices for
     /// named indices
     const NamedIndexSet *named_indices = nullptr;

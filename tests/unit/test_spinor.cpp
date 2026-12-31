@@ -975,7 +975,8 @@ TEST_CASE("csv_df_commute", "[spinor][kramers]") {
       L"f", L"g", std::wstring(reserved::overlap_label())};
 
   auto csv = [&](ExprPtr const& e, bool kramers) {
-    return csv_transform(e, csv_basis, L"C", csv_labels, kramers);
+    return csv_transform(e, csv_basis, L"C", csv_labels,
+                         SlotVariance::Covariant, kramers);
   };
   auto df = [&](ExprPtr const& e) {
     return density_fit(e, df_basis, L"g", L"g");
@@ -1136,7 +1137,7 @@ TEST_CASE("kramers_symmetry_propagation", "[spinor][kramers]") {
   auto csv =
       csv_transform(E_kr, isr->retrieve(L"μ̃"), L"C",
                     {L"f", L"g", std::wstring(reserved::overlap_label())},
-                    /*kramers=*/true);
+                    SlotVariance::Covariant, /*kramers=*/true);
   expand(csv);
   flatten(csv);
   REQUIRE(n_tensors(csv, [](const Tensor& t) { return t.label() == L"C"; }) >
@@ -1705,7 +1706,7 @@ TEST_CASE("kramers_CC_trace_keeps_composite_basis_instance",
     b->visit(
         [&](const ExprPtr& node) {
           if (!node->is<Tensor>()) return;
-          for (const auto& idx : node->as<Tensor>().const_slots()) {
+          for (const Index& idx : node->as<Tensor>().const_slots()) {
             if (!idx.has_proto_indices()) continue;
             ++n_composites;
             if (idx.basis().basis_instance() != 1) ++n_without_instance;

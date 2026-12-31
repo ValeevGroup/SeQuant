@@ -29,9 +29,7 @@ ExprPtr density_fit_impl(Tensor const& tnsr, Index const& aux_idx,
                          std::wstring_view factor_label,
                          std::wstring_view metric_label = {},
                          Index const& aux_idx2 = {}) {
-  SEQUANT_ASSERT(tnsr.bra_rank() == 2     //
-                 && tnsr.ket_rank() == 2  //
-                 && tnsr.aux_rank() == 0);
+  SEQUANT_ASSERT(detail::has_two_particle_slots(tnsr));
   // the factors below are built from tnsr's slots, so a tensor carrying a core
   // state is factorized as the bare array and the factorization conjugated
   if (tnsr.adjointed() || tnsr.kconjugated())
@@ -61,30 +59,34 @@ ExprPtr density_fit_impl(Tensor const& tnsr, Index const& aux_idx,
     return with_metric ? a * metric() * b : a * b;
   };
 
-  auto t1 = ex<Tensor>(factor_label, bra({ranges::front(tnsr.bra())}),
-                       ket({ranges::front(tnsr.ket())}), aux({aux_idx}),
-                       Symmetry::Nonsymm, Hermiticity::Hermitian,
-                       ColumnSymmetry::Symm, tnsr.kramers_symmetry());
+  // Each index brings the variance of its slot with it. The fitting indices are
+  // new and summed over the factors (and the metric) only; their slots get no
+  // variance.
+  const SlotVariances variances = tnsr.slot_variances();
+  auto factor = [&](std::size_t bra_slot, std::size_t ket_slot,
+                    const Index& aux) {
+    return ex<Tensor>(
+        factor_label, bra({tnsr.bra()[bra_slot]}), ket({tnsr.ket()[ket_slot]}),
+        sequant::aux({aux}),
+        TensorSymmetries{.perm = Symmetry::Nonsymm,
+                         .hermiticity = Hermiticity::Hermitian,
+                         .column = ColumnSymmetry::Symm,
+                         .kramers = tnsr.kramers_symmetry(),
+                         .variance = {.bra = variances.bra[bra_slot],
+                                      .ket = variances.ket[ket_slot]}});
+  };
 
-  auto t2 = ex<Tensor>(factor_label, bra({ranges::back(tnsr.bra())}),
-                       ket({ranges::back(tnsr.ket())}), aux({aux_idx_2nd}),
-                       Symmetry::Nonsymm, Hermiticity::Hermitian,
-                       ColumnSymmetry::Symm, tnsr.kramers_symmetry());
+  if (tnsr.symmetry() == Symmetry::Antisymm)
+    return join(factor(0, 0, aux_idx), factor(1, 1, aux_idx_2nd)) -
+           join(factor(1, 0, aux_idx), factor(0, 1, aux_idx_2nd));
 
-  if (tnsr.symmetry() == Symmetry::Antisymm) {
-    auto t3 = ex<Tensor>(factor_label, bra({ranges::back(tnsr.bra())}),
-                         ket({ranges::front(tnsr.ket())}), aux({aux_idx}),
-                         Symmetry::Nonsymm, Hermiticity::Hermitian,
-                         ColumnSymmetry::Symm, tnsr.kramers_symmetry());
+  return join(factor(0, 0, aux_idx), factor(1, 1, aux_idx_2nd));
+}
 
-    auto t4 = ex<Tensor>(factor_label, bra({ranges::front(tnsr.bra())}),
-                         ket({ranges::back(tnsr.ket())}), aux({aux_idx_2nd}),
-                         Symmetry::Nonsymm, Hermiticity::Hermitian,
-                         ColumnSymmetry::Symm, tnsr.kramers_symmetry());
-    return join(t1, t2) - join(t3, t4);
-  }
-
-  return join(t1, t2);
+bool detail::has_two_particle_slots(const Tensor& tensor) {
+  return tensor.bra_rank() == 2 && tensor.ket_rank() == 2 &&
+         tensor.bra_net_rank() == 2 && tensor.ket_net_rank() == 2 &&
+         tensor.aux_rank() == 0;
 }
 
 namespace {
@@ -107,8 +109,8 @@ ExprPtr density_fit_rec(ExprPtr const& expr, IndexSpace const& aux_space,
   const std::size_t n_aux = metric_label.empty() ? 1 : 2;
   auto process_tensor = [&](const Tensor& tensor,
                             std::size_t idx_ordinal) -> ExprPtr {
-    if (tensor.label() == tensor_label && tensor.bra_net_rank() == 2 &&
-        tensor.ket_net_rank() == 2 && tensor.aux_rank() == 0 &&
+    if (tensor.label() == tensor_label &&
+        detail::has_two_particle_slots(tensor) &&
         (!should_split || should_split(tensor))) {
       return density_fit_impl(tensor, Index(aux_space, idx_ordinal),
                               factor_label, metric_label,

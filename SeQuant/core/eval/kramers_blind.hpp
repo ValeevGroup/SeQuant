@@ -97,10 +97,10 @@ container::set<Index> blind_walk(Rng const& tensors, KramersBlindness const& kb,
     if (!leaf_flags.empty() && !leaf_flags[pos]) continue;  // neutral
     auto const& t = e->as<Tensor>();
     container::set<Index> blind_here, pinned_here, plain_slots;
-    for (auto const& ix : t.const_slots())
+    for (Index const& ix : t.const_slots())
       if (!ix.has_proto_indices()) plain_slots.emplace(ix);
     std::size_t slot = 0;
-    for (auto const& ix : t.const_slots()) {
+    for (Index const& ix : t.const_slots()) {
       bool const blind = kb.blind_slot(t, slot++);
       auto note = [&](Index const& p) {
         if (!flavoured(p)) return;
@@ -191,7 +191,7 @@ ErasureMap erasure_map(Rng const& tensors, KramersBlindness const& kb,
   };
   for (ExprPtr const& e : tensors) {
     if (!e->is<Tensor>()) continue;
-    for (auto const& ix : e->as<Tensor>().const_slots()) {
+    for (Index const& ix : e->as<Tensor>().const_slots()) {
       if (ix.has_proto_indices())
         for (auto const& p : ix.proto_indices()) place(p);
       else

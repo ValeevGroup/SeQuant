@@ -2,6 +2,7 @@
 // Created by Eduard Valeyev on 2019-03-24.
 //
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
@@ -12,11 +13,14 @@
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 
+#include <algorithm>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <type_traits>
 #include <typeinfo>
+#include <utility>
 #include <vector>
 
 #include <range/v3/algorithm/for_each.hpp>
@@ -182,18 +186,6 @@ struct TensorIndexComparer {
     return res != 0 ? res < 0 : IndexTieBreakLess{}(lhs, rhs);
   }
 };
-
-/// @return a comparer that orders by @p block_cmp first, and by @p fallback
-/// if @p block_cmp considers its arguments equivalent
-template <typename Fallback>
-auto block_cmp_first(const TensorBlockIndexComparer& block_cmp,
-                     Fallback fallback) {
-  return [&block_cmp, fallback = std::move(fallback)](const auto& lhs,
-                                                      const auto& rhs) {
-    const int res = block_cmp.compare(lhs, rhs);
-    return res != 0 ? res < 0 : fallback(lhs, rhs);
-  };
-}
 
 TensorCanonicalizer::~TensorCanonicalizer() = default;
 
@@ -506,38 +498,45 @@ std::int8_t DefaultTensorCanonicalizer::canonicalize_braket(AbstractTensor& t,
 
   // bra<->ket exchange is a symmetry for Symm/Antisymm tensors, so pick a
   // canonical orientation, a plain respelling. The choice is governed by the
-  // canonical "colors" of the bra and ket bundles -- i.e. their index spaces,
-  // not the index labels -- so the result is label-independent. Bundles with
-  // identical spaces (e.g. g{p,q;r,s}) compare equal and are left untouched.
+  // canonical "colors" of the bra and ket bundles -- i.e. their index spaces
+  // and slot variances, not the index labels -- so the result is
+  // label-independent. Bundles with identical slots (e.g. g{p,q;r,s}) compare
+  // equal and are left untouched; only differing-color bundles are reoriented
+  // (so e.g. a half-tensor X{;a;x} folds into X{a;;x}).
+  // a slot is identified by the space of its index and its variance
+  using slot_t = std::pair<Index, SlotVariance>;
   const TensorBlockIndexComparer cmp;
-  auto space_less = [&cmp](const Index& a, const Index& b) {
-    return cmp.compare_spaces(a, b) < 0;
+  auto slot_less = [&cmp](const slot_t& a, const slot_t& b) {
+    const int res = cmp.compare_spaces(a.first, b.first);
+    return res != 0 ? res < 0 : a.second < b.second;
   };
 
-  auto bra = mutable_bra_range(t);
-  auto ket = mutable_ket_range(t);
-
-  // Compare the bundles by their space sequences *sorted by color*, so the
-  // decision is independent of the within-bundle index order. Column/perm
+  // Compare the bundles by their slot sequences *sorted by color*, so the
+  // decision is independent of the within-bundle slot order. Column/perm
   // symmetry can permute the bra (and ket) order without changing the tensor,
   // and a comparison over the as-given order could otherwise pick different
   // orientations for equivalent inputs.
-  std::vector<Index> bra_spaces, ket_spaces;
-  for (auto&& idx : bra) bra_spaces.push_back(idx);
-  for (auto&& idx : ket) ket_spaces.push_back(idx);
+  const SlotVariances variances = t._slot_variances();
+  auto sorted_slots = [&slot_less](auto&& indices, SlotVarianceList vars) {
+    std::vector<slot_t> slots;
+    std::size_t i = 0;
+    for (auto&& idx : indices) slots.emplace_back(idx, vars[i++]);
+    ranges::sort(slots, slot_less);
+    return slots;
+  };
+  const auto bra_slots = sorted_slots(t._bra(), variances.bra);
+  const auto ket_slots = sorted_slots(t._ket(), variances.ket);
 
-  ranges::sort(bra_spaces, space_less);
-  ranges::sort(ket_spaces, space_less);
-
-  // canonical orientation: the bundle whose spaces are lexicographically
+  // canonical orientation: the bundle whose slots are lexicographically
   // larger goes to bra (three-way compare, so a full tie is detected without
   // re-comparing in reverse)
-  const auto space_order = std::lexicographical_compare_three_way(
-      bra_spaces.begin(), bra_spaces.end(), ket_spaces.begin(),
-      ket_spaces.end(), [&cmp](const Index& a, const Index& b) {
-        return cmp.compare_spaces(a, b) <=> 0;
+  const auto slot_order = std::lexicographical_compare_three_way(
+      bra_slots.begin(), bra_slots.end(), ket_slots.begin(), ket_slots.end(),
+      [&cmp](const slot_t& a, const slot_t& b) {
+        const auto order = cmp.compare_spaces(a.first, b.first) <=> 0;
+        return order != 0 ? order : a.second <=> b.second;
       });
-  bool swap = space_order < 0;
+  bool swap = slot_order < 0;
 
   // Kramers (time-reversal) tensors: prefer the orientation whose bra
   // carries fewer down-flavored indices, so the up-row spelling is reached
@@ -545,15 +544,15 @@ std::int8_t DefaultTensorCanonicalizer::canonicalize_braket(AbstractTensor& t,
   // notion for the Kramers fold. Ties fall through to the space criterion.
   if (t._kramers_symmetry() == KramersSymmetry::TimeReversal) {
     if (const auto isr = get_default_context().index_basis_registry()) {
-      auto n_down = [&isr](const std::vector<Index>& v) {
+      auto n_down = [&isr](const std::vector<slot_t>& v) {
         std::size_t n = 0;
-        for (const auto& idx : v)
+        for (const auto& [idx, variance] : v)
           if (isr->kramers_partner(idx.space()) &&
               !isr->kramers_canonical(idx.space()))
             ++n;
         return n;
       };
-      const auto nb = n_down(bra_spaces), nk = n_down(ket_spaces);
+      const auto nb = n_down(bra_slots), nk = n_down(ket_slots);
       if (nb != nk) swap = nb > nk;
     }
   }
@@ -588,8 +587,11 @@ ExprPtr DefaultTensorCanonicalizer::apply(AbstractTensor& t) const {
   };
 
   const TensorBlockIndexComparer block_cmp(external_indices_of(t));
-  auto result = this->apply(t, block_cmp_first(block_cmp, idx_fallback),
-                            block_cmp_first(block_cmp, pair_fallback));
+  auto block_order = [&block_cmp](const auto& lhs, const auto& rhs) {
+    return block_cmp.compare(lhs, rhs);
+  };
+  auto result =
+      this->apply(t, block_order, block_order, idx_fallback, pair_fallback);
   return multiply_phase(std::move(result), braket_sign);
 }
 
@@ -603,7 +605,12 @@ ExprPtr TensorBlockCanonicalizer::apply(AbstractTensor& t) const {
 
   // the external indices of the (possibly flipped) spelling go first
   const TensorBlockIndexComparer block_cmp(external_indices_of(t));
-  auto result = DefaultTensorCanonicalizer::apply(t, block_cmp, block_cmp);
+  auto block_order = [&block_cmp](const auto& lhs, const auto& rhs) {
+    return block_cmp.compare(lhs, rhs);
+  };
+  auto no_tie_break = [](const auto&, const auto&) { return false; };
+  auto result = DefaultTensorCanonicalizer::apply(t, block_order, block_order,
+                                                  no_tie_break, no_tie_break);
 
   // combine the braket respelling sign with the Kramers fold phase
   return multiply_phase(std::move(result),

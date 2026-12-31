@@ -287,6 +287,40 @@ class Result {
                                        DeNest DeNestFlag) const = 0;
 
   ///
+  /// \brief prod() with \p delta the value of a Kronecker delta of two
+  ///        indices that can refer to the same state. A delta of indices of
+  ///        disjoint spaces (sequant::disjoint()) is zero, and is given to
+  ///        prod() instead.
+  ///
+  /// The result is that of prod(), whatever the form of \p delta.
+  ///
+  /// For the supplier of \p delta: a backend may give the product to prod(),
+  /// so \p delta must be an operand that prod() takes, and its elements are
+  /// read in every build. The array is held by reference, and a backend may
+  /// keep what it read of it for as long as the array exists: its elements
+  /// must not be changed in place once it has been given.
+  ///
+  /// For a backend that overrides this: where \p delta is the matrix whose
+  /// element (i, j), in the element coordinates of its two modes (which may
+  /// cover different element ranges), is 1 if i == j and 0 otherwise, its
+  /// contraction with a tensor over one mode renames the mode and moves the
+  /// tensor's elements to the element range of the other mode of the delta:
+  /// those outside it are dropped, and the rest of the range is zero. That
+  /// needs no arithmetic. The override must find out whether \p delta has
+  /// that form: the same state need not have the same element coordinate in
+  /// two spaces (a subspace numbered from zero, a space that holds the
+  /// orbitals of one spin after those of the other), and the matrix is then
+  /// of another form, whose product is that of prod().
+  ///
+  /// @note The annotations are [this, delta, result].
+  ///
+  [[nodiscard]] virtual ResultPtr prod_with_kronecker(
+      Result const& delta, std::array<std::any, 3> const& annot,
+      DeNest DeNestFlag) const {
+    return prod(delta, annot, DeNestFlag);
+  }
+
+  ///
   /// \brief Permute this object according to the annotations in the argument.
   ///
   /// @note In std::array<std::any, 2> is expected to be [pre,post] where

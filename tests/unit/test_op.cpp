@@ -12,7 +12,11 @@
 #include <type_traits>
 #include <utility>
 
+#include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/op.hpp>
+
+#include <range/v3/range/conversion.hpp>
+#include <range/v3/view/filter.hpp>
 
 TEST_CASE("op", "[elements]") {
   using namespace sequant;
@@ -197,6 +201,34 @@ TEST_CASE("op", "[elements]") {
     CHECK(nopseq_empty_from_ops.vacuum() == nopseq_empty.vacuum());
     CHECK(nopseq_empty == nopseq_empty_from_nops);
     CHECK(nopseq_empty == nopseq_empty_from_ops);
+  }
+
+  SECTION("variance") {
+    constexpr auto C = SlotVariance::Covariant;
+    constexpr auto X = SlotVariance::Contravariant;
+    const Index i1(L"i_1");
+    REQUIRE(fcre(i1).variance() == SlotVariance::Unspecified);
+    REQUIRE(fcre(i1, C).variance() == C);
+    REQUIRE(bann(i1, X).variance() == X);
+
+    // the variance is part of the operator's identity
+    REQUIRE(fcre(i1, C) == fcre(i1, C));
+    REQUIRE(fcre(i1, C) != fcre(i1, X));
+    REQUIRE(fcre(i1, C) != fcre(i1));
+    REQUIRE(hash_value(fcre(i1, C)) == hash_value(fcre(i1, C)));
+    REQUIRE(hash_value(fcre(i1, C)) != hash_value(fcre(i1, X)));
+    REQUIRE(hash_value(fcre(i1, C)) != hash_value(fcre(i1)));
+    // and the last key of the order
+    REQUIRE(fcre(i1) < fcre(i1, C));
+    REQUIRE(fcre(i1, C) < fcre(i1, X));
+    REQUIRE(!(fcre(i1, X) < fcre(i1, C)));
+    REQUIRE(fcre(i1, X) < fcre(Index(L"i_2"), C));
+    REQUIRE(fcre(i1, X) < fann(i1, C));
+
+    // the adjoint keeps it
+    auto op = fcre(i1, X);
+    op.adjoint();
+    REQUIRE(op == fann(i1, X));
   }
 
   SECTION("hermiticity") {
@@ -633,41 +665,12 @@ TEST_CASE("op", "[elements]") {
           L"{a_1^{{i_1}{i_2}}}{a_2^{{i_1}{i_2}}}}}}");
     }
 
-    SECTION("ketsub naive typesetting") {
+    SECTION("tensor typesetting") {
       Context ctx = get_default_context();
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::KetSuper);
-      ctx.set(BraKetTypesetting::KetSub);
-      auto resetter = set_scoped_default_context(ctx);
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::KetSub);
-
-      REQUIRE(to_latex(nop1) == L"{\\tilde{a}_{{i_1}{i_2}}^{{a_1}{a_2}}}");
-      REQUIRE(
-          to_latex(nop2) ==
-          L"{\\tilde{a}_{{i_1}{i_2}}^{{a_1^{{i_1}{i_2}}}{a_2^{{i_1}{i_2}}}}}");
-      REQUIRE(to_latex(nop3) ==
-              L"{\\tilde{a}_{{i_1}{i_2}}^{\\textvisiblespace\\,{a_2}}}");
-      REQUIRE(to_latex(nop4) ==
-              L"{\\tilde{a}_{\\textvisiblespace\\,{i_2}}^{{a_1}{a_2}}}");
-      REQUIRE(to_latex(nop5) == L"{\\tilde{a}_{{i_1}}}");
-      REQUIRE(to_latex(nop6) == L"{\\tilde{a}^{{a_1}}}");
-      REQUIRE(
-          to_latex(nopseq1) ==
-          L"{{\\tilde{a}_{{i_1}{i_2}}^{{a_1}{a_2}}}{\\tilde{a}_{{i_1}{i_2}}^{"
-          L"{a_1^{{i_1}{i_2}}}{a_2^{{i_1}{i_2}}}}}}");
-    }
-
-    SECTION("brasub tensor typesetting") {
-      Context ctx = get_default_context();
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::BraSub);
       REQUIRE(get_default_context().braket_slot_typesetting() ==
               BraKetSlotTypesetting::Naive);
       ctx.set(BraKetSlotTypesetting::TensorPackage);
       auto resetter = set_scoped_default_context(ctx);
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::BraSub);
       REQUIRE(get_default_context().braket_slot_typesetting() ==
               BraKetSlotTypesetting::TensorPackage);
 
@@ -718,5 +721,37 @@ TEST_CASE("op", "[elements]") {
     REQUIRE(!ip.commutes_with(ip));
     REQUIRE(adjoint(FNOperator(nop1)).commutes_with(ip));
     REQUIRE(ip.commutes_with(adjoint(FNOperator(nop1))));
+
+    // two operators commute or not whichever is on the left
+    {
+      // quasiparticle creators only, and their adjoints
+      const auto excitation = FNOperator(cre({L"a_1"}), ann({L"i_1"}));
+      const auto deexcitation = FNOperator(cre({L"i_2"}), ann({L"a_2"}));
+      REQUIRE(!deexcitation.commutes_with(excitation));
+      REQUIRE(!excitation.commutes_with(deexcitation));
+
+      const auto number = ex<FNOperator>(cre({L"a_1"}), ann({L"a_2"}));
+      const auto creators = ex<FNOperator>(cre({L"a_3", L"a_4"}), ann());
+      REQUIRE(!number->commutes_with(*creators));
+      REQUIRE(!creators->commutes_with(*number));
+      // so canonicalization keeps their order; the Sum makes the Product
+      // sort its factors rather than canonicalize a tensor network
+      auto sum = ex<Tensor>(L"x", bra{L"a_5"}, ket{L"a_6"}) +
+                 ex<Tensor>(L"y", bra{L"a_5"}, ket{L"a_6"});
+      for (const bool number_first : {true, false}) {
+        const auto &left = number_first ? number : creators;
+        const auto &right = number_first ? creators : number;
+        ExprPtr product = left->clone() * right->clone() * sum->clone();
+        canonicalize(product);
+        auto nops = product->as<Product>().factors() |
+                    ranges::views::filter([](const ExprPtr &factor) {
+                      return factor->is<FNOperator>();
+                    }) |
+                    ranges::to_vector;
+        REQUIRE(nops.size() == 2);
+        REQUIRE(*nops[0] == *left);
+        REQUIRE(*nops[1] == *right);
+      }
+    }
   }
 }

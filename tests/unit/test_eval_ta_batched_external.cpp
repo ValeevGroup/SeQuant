@@ -1493,3 +1493,132 @@ TEST_CASE("make_evaluator BatchPolicy adapter", "[eval]") {
     REQUIRE(equal_tarrays<Loose>(res_me, res_hb));
   }
 }
+
+// The process map of a scatter destination is the caller's to choose
+// (make_ta_array_ops' zero_pmap): the destination is made on it, in memory and
+// on disk, and is still on it after the blocks of a loop were written.
+// Meaningful on two ranks or more, where the map differs from the default.
+TEMPLATE_TEST_CASE("ta_array_ops_zero_pmap", "[eval][batched-external][disk]",
+                   TA::SparsePolicy, TA::DensePolicy) {
+  using Policy = TestType;
+  using TArrayD = TA::DistArray<TA::Tensor<double>, Policy>;
+  using ToTArray = TA::DistArray<tot_tile_t<double>, Policy>;
+  using sequant::Index;
+  using sequant::ResultPtr;
+  auto& world = TA::get_default_world();
+  std::size_t const nproc = world.size();
+  std::map<std::wstring, TA::TiledRange1> const tr1{
+      {std::wstring(Index{L"i_1"}.basis().base_key()),
+       TA::TiledRange1{0, 2, 4, 6}},
+      {std::wstring(Index{L"x_1"}.basis().base_key()),
+       TA::TiledRange1{0, 4, 8, 12, 16}}};
+
+  auto const owner = [nproc](std::size_t ord) {
+    return nproc - 1 - ord % nproc;
+  };
+  std::size_t n_asked = 0;
+  auto const aops = sequant::make_ta_array_ops<TArrayD, ToTArray>(
+      tr1, world, {},
+      [&](TA::World& w, TA::TiledRange const& outer,
+          sequant::container::vector<Index> const& descriptor)
+          -> std::shared_ptr<TA::Pmap const> {
+        ++n_asked;
+        // a destination without an aux mode stays on the default map
+        if (descriptor.size() < 2) return nullptr;
+        std::size_t const n = outer.tiles_range().volume();
+        std::size_t n_local = 0;
+        for (std::size_t ord = 0; ord != n; ++ord)
+          if (owner(ord) == static_cast<std::size_t>(w.rank())) ++n_local;
+        return std::make_shared<TA::detail::UserPmap const>(w, n, n_local,
+                                                            owner);
+      });
+
+  auto const n_misplaced = [&](auto const& arr) {
+    std::size_t n = 0;
+    for (std::size_t ord = 0; ord != arr.trange().tiles_range().volume(); ++ord)
+      if (static_cast<std::size_t>(arr.pmap()->owner(ord)) != owner(ord)) ++n;
+    return n;
+  };
+  // the tiles themselves are where the map says
+  auto const check_local = [&](auto const& arr) {
+    for (std::size_t ord = 0; ord != arr.trange().tiles_range().volume(); ++ord)
+      CHECK(arr.is_local(ord) ==
+            (owner(ord) == static_cast<std::size_t>(world.rank())));
+  };
+
+  // assembles src in zeros, three batches of mode 0
+  auto const assemble = [&](ResultPtr const& zeros, ResultPtr const& src) {
+    for (std::size_t lo : {0, 2, 4})
+      zeros->write_into_slice(*src->slice_mode(0, lo, lo + 2), 0, lo, lo + 2);
+    world.gop.fence();
+  };
+  auto const check = [&]<typename ArrayT, typename InMemory>(
+                         std::type_identity<ArrayT>,
+                         std::type_identity<InMemory>,
+                         sequant::container::vector<Index> const& descriptor,
+                         auto fill) {
+    auto const zeros = aops.make_zeros(descriptor);
+    CHECK(n_asked == 1);
+    auto const& dest = zeros->template get<ArrayT>();
+    CHECK(n_misplaced(dest) == 0);
+    ArrayT src(world, dest.trange());
+    fill(src);
+    world.gop.fence();
+    auto const src_res = sequant::eval_result<InMemory>(src);
+    double const norm = TA::norm2(src);
+    REQUIRE(norm > 0.0);
+
+    assemble(zeros, src_res);
+    CHECK(n_misplaced(zeros->template get<ArrayT>()) == 0);
+    check_local(zeros->template get<ArrayT>());
+    CHECK(TA::norm2(zeros->template get<ArrayT>()) == Catch::Approx(norm));
+
+    if constexpr (std::is_same_v<Policy, TA::SparsePolicy>) {
+      using OnDisk = sequant::ResultOnDiskTA<InMemory, ArrayT>;
+      // moved to disk once complete, the value keeps the map
+      auto const moved = zeros->on_disk();
+      REQUIRE(moved);
+      CHECK(n_misplaced(
+                moved->template get<typename OnDisk::disk_array_type>()) == 0);
+      auto const on_disk = aops.make_zeros_on_disk(descriptor);
+      CHECK(n_asked == 2);
+      auto const disk_array = [&]() -> auto const& {
+        return on_disk->template get<typename OnDisk::disk_array_type>();
+      };
+      CHECK(n_misplaced(disk_array()) == 0);
+      assemble(on_disk, src_res);
+      CHECK(n_misplaced(disk_array()) == 0);
+      check_local(disk_array());
+      CHECK(TA::norm2(on_disk->in_memory()->template get<ArrayT>()) ==
+            Catch::Approx(norm));
+    } else {
+      CHECK_FALSE(static_cast<bool>(aops.make_zeros_on_disk));
+    }
+  };
+
+  SECTION("flat") {
+    check(std::type_identity<TArrayD>{},
+          std::type_identity<sequant::ResultTensorTA<TArrayD>>{},
+          {Index{L"i_1"}, Index{L"x_1"}}, [](TArrayD& a) { a.fill_random(); });
+  }
+  SECTION("nested") {
+    check(std::type_identity<ToTArray>{},
+          std::type_identity<sequant::ResultTensorOfTensorTA<ToTArray>>{},
+          {Index{L"i_1"}, Index{L"x_1"}, Index(L"a_1", {L"i_1"})},
+          [](ToTArray& a) {
+            for (auto it = a.begin(); it != a.end(); ++it)
+              if (a.is_local(it.index()))
+                *it = random_tensor_of_tensor<double>(it.make_range(),
+                                                      TA::Range{4});
+          });
+  }
+  SECTION("the factory declines") {
+    auto const zeros = aops.make_zeros({Index{L"i_1"}});
+    CHECK(n_asked == 1);
+    auto const& dest = zeros->template get<TArrayD>();
+    TArrayD const plain(world, dest.trange());
+    for (std::size_t ord = 0; ord != dest.trange().tiles_range().volume();
+         ++ord)
+      CHECK(dest.pmap()->owner(ord) == plain.pmap()->owner(ord));
+  }
+}

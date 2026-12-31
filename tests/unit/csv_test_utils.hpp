@@ -79,7 +79,7 @@ void for_each_index(ExprPtr const& expr, F&& f) {
   expr->visit(
       [&f](ExprPtr const& x) {
         if (!x->is<AbstractTensor>()) return;
-        for (auto const& idx : x->as<AbstractTensor>()._slots()) f(idx);
+        for (Index const& idx : x->as<AbstractTensor>()._slots()) f(idx);
       },
       /* atoms_only = */ true);
 }

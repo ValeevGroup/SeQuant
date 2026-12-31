@@ -1,7 +1,13 @@
+#include <SeQuant/core/attr.hpp>
+#include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/expressions/abstract_tensor.hpp>
 #include <SeQuant/core/expressions/complex.hpp>
+#include <SeQuant/core/index.hpp>
 #include <SeQuant/core/reserved.hpp>
+#include <SeQuant/core/slotted_index.hpp>
+#include <SeQuant/core/space.hpp>
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/expr_matcher.hpp>
 #include <SeQuant/core/utility/indices.hpp>
@@ -10,16 +16,22 @@
 
 #include <range/v3/algorithm/all_of.hpp>
 #include <range/v3/algorithm/contains.hpp>
+#include <range/v3/algorithm/copy.hpp>
+#include <range/v3/range/conversion.hpp>
 #include <range/v3/view/concat.hpp>
 #include <range/v3/view/zip.hpp>
 
 #include <algorithm>
 #include <bitset>
 #include <climits>
+#include <iterator>
 #include <optional>
+#include <set>
 #include <span>
 #include <sstream>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 namespace sequant {
 
@@ -173,9 +185,9 @@ std::string toplevel_diff(const Tensor &lhs, const Tensor &rhs) {
            toUtf8(rhs.label());
   }
 
-  if (lhs.slots().size() != rhs.slots().size()) {
-    return std::to_string(lhs.slots().size()) + " indices vs. " +
-           std::to_string(rhs.slots().size()) + " indices";
+  if (lhs.num_slots() != rhs.num_slots()) {
+    return std::to_string(lhs.num_slots()) + " indices vs. " +
+           std::to_string(rhs.num_slots()) + " indices";
   }
 
   if (lhs.symmetry() != rhs.symmetry()) {
@@ -201,6 +213,10 @@ std::string toplevel_diff(const Tensor &lhs, const Tensor &rhs) {
   }
   if (lhs.aux() != rhs.aux()) {
     return "Aux indices differ: " + diff_indices(lhs.ket(), rhs.ket());
+  }
+
+  if (lhs.slot_variances() != rhs.slot_variances()) {
+    return "Slot variances differ";
   }
 
   // Really, this shouldn't produce an empty diff as the objects compare as
@@ -648,7 +664,8 @@ ExprPtr transform_expr(const Expr &expr,
         result->append(1, transform_expr(term, index_replacements),
                        Product::Flatten::No);
       } else {
-        throw Exception("Invalid Expr type in transform_product");
+        throw Exception("Invalid Expr type in transform_product: " +
+                        term->type_name());
       }
     }
     result->scale(scaling_factor);
@@ -671,11 +688,75 @@ ExprPtr transform_expr(const Expr &expr,
     }
     return result;
   } else {
-    throw Exception("Invalid Expr type in transform_expr");
+    throw Exception("Invalid Expr type in transform_expr: " + expr.type_name());
   }
 }
 
 namespace {
+
+/// drop_terms_with_disjoint_kronecker() for a subexpression
+/// @param permuted the indices of the index-permuting operators of the
+/// products that @p expression is nested in
+/// @return true if @p expression was changed
+bool drop_terms_with_disjoint_kronecker(
+    ExprPtr &expression, const container::svector<Index> &permuted) {
+  auto const vanishing_delta = [](const Expr &e, auto const &permuted) {
+    if (!e.is<Tensor>()) return false;
+    const auto &t = e.as<Tensor>();
+    return t.label() == reserved::kronecker_label() &&
+           disjoint(t.bra()[0].space(), t.ket()[0].space()) &&
+           !ranges::contains(permuted, t.bra()[0]) &&
+           !ranges::contains(permuted, t.ket()[0]);
+  };
+  auto const set_to_zero = [&expression]() {
+    expression = ex<Constant>(0);
+    return true;
+  };
+
+  if (expression->is<Sum>()) {
+    bool changed = false;
+    Sum result{};
+    for (ExprPtr &term : expression.as<Sum>()) {
+      const bool term_changed =
+          drop_terms_with_disjoint_kronecker(term, permuted);
+      changed |= term_changed;
+      if (!term_changed || !term->is_zero()) result.append(term);
+    }
+    if (!changed) return false;
+    if (result.empty()) return set_to_zero();
+    // a new Sum: another expression may hold this one
+    expression = ex<Sum>(std::move(result));
+    return true;
+  }
+
+  if (expression->is<Product>()) {
+    // an operator anywhere in this product, its nested factors included, is
+    // taken to permute the indices of all of it
+    auto permuted_here = permuted;
+    expression->visit(
+        [&permuted_here](const ExprPtr &e) {
+          if (!e.is<Tensor>()) return;
+          const auto &t = e.as<Tensor>();
+          if (reserved::is_symmetrizer_label(t.label()) ||
+              t.label() == reserved::transposition_label())
+            ranges::copy(t.const_braketaux(),
+                         std::back_inserter(permuted_here));
+        },
+        true);
+    bool changed = false;
+    for (ExprPtr &factor : expression.as<Product>().factors()) {
+      if (vanishing_delta(*factor, permuted_here)) return set_to_zero();
+      if ((factor->is<Sum>() || factor->is<Product>()) &&
+          drop_terms_with_disjoint_kronecker(factor, permuted_here)) {
+        if (factor->is_zero()) return set_to_zero();
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  return vanishing_delta(*expression, permuted) && set_to_zero();
+}
 
 /// @return true if pop_tensor(@p expression, @p label) would find a tensor,
 /// i.e. one labeled @p label is reached through Sums and Products
@@ -690,6 +771,10 @@ bool has_poppable_tensor(const Expr &expression, std::wstring_view label) {
 }
 
 }  // namespace
+
+void drop_terms_with_disjoint_kronecker(ExprPtr &expression) {
+  if (expression) drop_terms_with_disjoint_kronecker(expression, {});
+}
 
 std::optional<ExprPtr> pop_tensor(ExprPtr &expression,
                                   std::wstring_view label) {
@@ -816,11 +901,16 @@ ExprPtr result_symmetrization(
       sym_ket.push_back(externals.ket[(i + j) % externals.ket.size()]);
     }
 
+    const SlotVariances variances =
+        ref.slot_variances_of(sym_bra, sym_ket, externals.aux);
     symmetrization +=
         rational(1, externals.bra.size()) *
         ex<Tensor>(precursor_name, bra(std::move(sym_bra)),
-                   ket(std::move(sym_ket)), aux(externals.aux), ref.symmetry(),
-                   ref.braket_symmetry(), ref.column_symmetry());
+                   ket(std::move(sym_ket)), aux(externals.aux),
+                   TensorSymmetries{.perm = ref.symmetry(),
+                                    .braket = ref.braket_symmetry(),
+                                    .column = ref.column_symmetry(),
+                                    .variance = variances});
   }
 
   return symmetrization;
@@ -877,6 +967,59 @@ ExprPtr detail::without_symmetrizers(const ExprPtr &expression) {
   return result;
 }
 
+namespace {
+
+/// @param expr an expression
+/// @param[in,out] summed the indices that are summed within @p expr are
+/// appended: those in two slots of a product, or of one tensor
+/// @return the indices in the slots of @p expr that are not summed within it
+container::svector<Index> free_indices(const Expr &expr,
+                                       container::svector<Index> &summed) {
+  container::svector<Index> free;
+  auto add = [&free, &summed](const Index &idx) {
+    if (ranges::contains(summed, idx)) return;
+    if (auto it = std::ranges::find(free, idx); it != free.end()) {
+      free.erase(it);
+      summed.push_back(idx);
+    } else {
+      free.push_back(idx);
+    }
+  };
+  if (expr.is<AbstractTensor>()) {
+    for (const Index &idx : slots(expr.as<AbstractTensor>()))
+      if (idx.nonnull()) add(idx);
+  } else if (expr.is<Sum>()) {
+    for (const ExprPtr &summand : expr.as<Sum>().summands())
+      for (const Index &idx : free_indices(*summand, summed))
+        if (!ranges::contains(free, idx)) free.push_back(idx);
+  } else if (expr.is<Product>()) {
+    for (const ExprPtr &factor : expr.as<Product>().factors())
+      for (const Index &idx : free_indices(*factor, summed)) add(idx);
+  }
+  return free;
+}
+
+/// @param dummies indices to rename
+/// @param replacements replacements of other indices
+/// @param idxfac makes the fresh indices
+/// @return @p replacements plus a fresh index for each of @p dummies, whose
+/// protoindices are replaced as the result says
+container::map<Index, Index> fresh_dummies(
+    const container::svector<Index> &dummies,
+    container::map<Index, Index> replacements, IndexFactory &idxfac) {
+  for (const Index &dummy : dummies)
+    replacements.emplace(dummy, idxfac.make(dummy));
+  for (const Index &dummy : dummies) {
+    if (!dummy.has_proto_indices()) continue;
+    Index image = replacements.at(dummy);
+    image.transform_proto_indices(replacements);
+    replacements.at(dummy) = std::move(image);
+  }
+  return replacements;
+}
+
+}  // namespace
+
 ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
                  const Expr &replacement) {
   if (!target.expr().is_atom()) {
@@ -891,7 +1034,8 @@ ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
     auto target_slots = slots(target.expr().as<AbstractTensor>());
     auto replacement_indices = get_used_indices(replacement);
 
-    for (const auto &[i, idx] : ranges::views::enumerate(target_slots)) {
+    for (const auto &[i, slot] : ranges::views::enumerate(target_slots)) {
+      const Index &idx = slot;
       if (!idx.nonnull()) {
         continue;
       }
@@ -906,13 +1050,44 @@ ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
   if (*expr == target) {
     expr = replacement.clone();
   } else {
+    // the indices that are summed within the replacement: every match needs
+    // its own, different from the indices of the expression. Those of an
+    // (anti)symmetrizer are not summed with the rest
+    container::svector<Index> replacement_dummies;
+    std::set<Index, Index::LabelCompare> used_indices;
+    {
+      container::svector<Index> summed;
+      free_indices(*detail::without_symmetrizers(replacement.clone()), summed);
+      container::svector<Index> target_indices;
+      if (target.expr().is<AbstractTensor>())
+        for (const Index &idx : slots(target.expr().as<AbstractTensor>()))
+          target_indices.push_back(idx);
+      for (const Index &idx : summed)
+        if (!ranges::contains(target_indices, idx))
+          replacement_dummies.push_back(idx);
+      if (!replacement_dummies.empty()) {
+        for (const Index &idx : get_used_indices(replacement))
+          used_indices.insert(idx);
+        for (const Index &idx : get_used_indices(*expr))
+          used_indices.insert(idx);
+      }
+    }
+    IndexFactory idxfac(
+        [&used_indices](const Index &idx) {
+          return !used_indices.contains(idx);
+        },
+        1);
+
     expr->visit(
         [&](ExprPtr &current) {
           if (*current == target) {
             ExprPtr repl;
 
-            if (index_mapping.empty()) {
+            if (index_mapping.empty() && replacement_dummies.empty()) {
               repl = replacement.clone();
+            } else if (index_mapping.empty()) {
+              repl = transform_expr(
+                  replacement, fresh_dummies(replacement_dummies, {}, idxfac));
             } else {
               // Ensure that all indices shared between target and replacement
               // will also be shared with current and the actual replacement we
@@ -932,12 +1107,16 @@ ExprPtr &replace(ExprPtr &expr, const ExprMatcher &target,
 
               container::map<Index, Index> replacements;
               for (std::size_t i : index_mapping) {
-                if (target_slots[i] != current_slots[i]) {
-                  replacements[target_slots[i]] = current_slots[i];
+                const Index &target_idx = target_slots[i];
+                const Index &current_idx = current_slots[i];
+                if (target_idx != current_idx) {
+                  replacements[target_idx] = current_idx;
                 }
               }
 
-              repl = transform_expr(replacement, replacements);
+              repl = transform_expr(
+                  replacement, fresh_dummies(replacement_dummies,
+                                             std::move(replacements), idxfac));
             }
 
             current = std::move(repl);
@@ -969,6 +1148,30 @@ ResultExpr &replace(ResultExpr &expr, const ExprMatcher &target,
     // TODO: Is retaining result symmetry a reasonable thing to do? Generally
     // speaking, replacements could also change the result symmetry so in
     // principle we'd need a way to deduce result symmetry.
+    // an index that is still external brings the variance of its slot; like
+    // the symmetries, the other slots keep theirs
+    SlotVariances variances;
+    if (const SlotVariances old = expr.slot_variances(); old.specified()) {
+      auto follow = [&expr](const auto &indices, SlotVarianceList kept) {
+        SlotVarianceList result;
+        std::size_t ordinal = 0;
+        for (const Index &index : indices) {
+          SlotVariance variance = kept[ordinal];
+          for (const IndexSlot slot : expr.slots())
+            if (slot.index() == index) {
+              variance = slot.variance();
+              break;
+            }
+          if (variance != SlotVariance::Unspecified)
+            result.set(ordinal, variance);
+          ++ordinal;
+        }
+        return result;
+      };
+      variances = {.bra = follow(externals.bra, old.bra),
+                   .ket = follow(externals.ket, old.ket),
+                   .aux = follow(externals.aux, old.aux)};
+    }
     expr =
         ResultExpr(bra(std::move(externals.bra)), ket(std::move(externals.ket)),
                    aux(std::move(externals.aux)), expr.symmetry(),
@@ -976,9 +1179,139 @@ ResultExpr &replace(ResultExpr &expr, const ExprMatcher &target,
                    expr.has_label() ? std::optional<std::wstring>(expr.label())
                                     : std::nullopt,
                    std::move(expr.expression()));
+    expr.set_slot_variances(variances);
   }
 
   return expr;
+}
+
+namespace {
+
+/// a slot that holds an index that is not summed over
+struct OpenSlot {
+  SlotVariance variance;
+  /// the SlotType of the slot; the union of those of the summands of a Sum
+  std::underlying_type_t<SlotType> types;
+};
+
+/// the slots that hold each index that is not summed over
+using OpenSlots = container::map<Index, container::svector<OpenSlot, 2>>;
+
+/// @return true if the sum over an index of @p field in slots @p a and @p b
+/// does not depend on the basis: the slots have opposite variances and,
+/// unless the field is real, one is a bra slot and the other is a ket slot,
+/// so that one of the two transforms as the complex conjugate of the other.
+/// An aux slot is array-like and does not tell whether it is conjugated, so
+/// a pair with one is only held to the variances
+bool invariant_sum(const OpenSlot &a, const OpenSlot &b, Field field) {
+  if (a.variance == SlotVariance::Unspecified ||
+      b.variance != opposite(a.variance))
+    return false;
+  using types_t = std::underlying_type_t<SlotType>;
+  const auto bra = static_cast<types_t>(SlotType::Bra),
+             ket = static_cast<types_t>(SlotType::Ket),
+             aux = static_cast<types_t>(SlotType::Aux);
+  if (field == Field::Real || ((a.types | b.types) & aux)) return true;
+  return (a.types == bra && b.types == ket) ||
+         (a.types == ket && b.types == bra);
+}
+
+/// @return the slots of the indices that @p expr does not sum over; the bases
+/// of the indices that it sums over slots whose sum depends on the basis
+/// (see invariant_sum()) are added to @p bases
+OpenSlots collect_bases_orthonormal_for_covariance(
+    const ExprPtr &expr, const container::set<Index> &external_indices,
+    container::set<IndexBasis> &bases) {
+  OpenSlots open;
+  if (!expr) return open;
+  if (expr->is<Sum>()) {
+    // the summands have the same open indices; a slot whose variance differs
+    // between them counts as one without a variance, and one whose type
+    // differs as one of each of the types
+    bool first = true;
+    for (const ExprPtr &summand : expr->as<Sum>()) {
+      auto summand_open = collect_bases_orthonormal_for_covariance(
+          summand, external_indices, bases);
+      if (std::exchange(first, false)) {
+        open = std::move(summand_open);
+        continue;
+      }
+      for (auto &[idx, slots] : summand_open) {
+        auto [it, inserted] = open.try_emplace(idx, slots);
+        if (inserted) continue;
+        auto &merged = it->second;
+        if (merged.size() != slots.size()) {
+          merged.assign(std::max(merged.size(), slots.size()),
+                        OpenSlot{SlotVariance::Unspecified, 0});
+          continue;
+        }
+        for (std::size_t s = 0; s != slots.size(); ++s) {
+          if (merged[s].variance != slots[s].variance)
+            merged[s].variance = SlotVariance::Unspecified;
+          merged[s].types |= slots[s].types;
+        }
+      }
+    }
+  } else if (expr->is<Product>()) {
+    for (const ExprPtr &factor : expr->as<Product>())
+      for (auto &[idx, slots] : collect_bases_orthonormal_for_covariance(
+               factor, external_indices, bases)) {
+        auto &all = open[idx];
+        all.insert(all.end(), slots.begin(), slots.end());
+      }
+  } else if (const auto *tensor =
+                 dynamic_cast<const AbstractTensor *>(expr.get())) {
+    if (reserved::is_symmetrizer_label(tensor->_label())) return open;
+    const SlotVariances variances = tensor->_slot_variances();
+    auto add = [&](auto &&indices, SlotVarianceList list, SlotType type) {
+      std::size_t slot = 0;
+      for (const Index &idx : indices) {
+        if (idx.nonnull())
+          open[idx].push_back(
+              {list[slot],
+               static_cast<std::underlying_type_t<SlotType>>(type)});
+        ++slot;
+      }
+    };
+    add(tensor->_bra(), variances.bra, SlotType::Bra);
+    add(tensor->_ket(), variances.ket, SlotType::Ket);
+    add(tensor->_aux(), variances.aux, SlotType::Aux);
+  }
+  // an index in more than one slot is summed over, unless it is external
+  for (auto it = open.begin(); it != open.end();) {
+    const auto &slots = it->second;
+    if (slots.size() < 2 || external_indices.contains(it->first)) {
+      ++it;
+      continue;
+    }
+    const IndexBasis basis = it->first.basis();
+    if (slots.size() != 2 || !invariant_sum(slots[0], slots[1], basis.field()))
+      bases.insert(basis);
+    it = open.erase(it);
+  }
+  return open;
+}
+
+}  // namespace
+
+container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
+    const ExprPtr &expr, const container::set<Index> &external_indices) {
+  enforce_protoindices_named(external_indices);
+  container::set<IndexBasis> bases;
+  collect_bases_orthonormal_for_covariance(expr, external_indices, bases);
+  return bases;
+}
+
+container::set<IndexBasis> extract_bases_orthonormal_for_covariance(
+    const ResultExpr &result) {
+  auto external_indices =
+      result.indices() | ranges::to<container::set<Index>>();
+  // the result depends on the protoindices of its indices as well
+  for (const Index &idx : result.indices())
+    external_indices.insert(idx.proto_indices().begin(),
+                            idx.proto_indices().end());
+  return extract_bases_orthonormal_for_covariance(result.expression(),
+                                                  external_indices);
 }
 
 }  // namespace sequant
