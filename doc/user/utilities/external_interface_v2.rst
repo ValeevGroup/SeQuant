@@ -969,8 +969,13 @@ labels given in :code:`index_spaces`:
      - With :code:`fuse_terms`, contract sums with sums where the contractions of a result are linearly dependent, while searching.
      - :code:`true`
      - No
+   * - :code:`rebuild_moves`
+     - With :code:`fuse_terms`, factorize the summands of a result anew from scratch while searching, and take that where it pays. Slower, but
+       cheaper for large residuals.
+     - :code:`true`
+     - No
    * - :code:`max_summands_for_costly_moves`
-     - The moves that try very many combinations for whole sums (other groupings and orders of the summands for :code:`table_moves`,
+     - The moves that try very many combinations for whole sums (:code:`rebuild_moves`, other groupings and orders of the summands for :code:`table_moves`,
        switching between factorizations, factoring anew after a rejected joint factor move) are restricted to sums with at most this many summands, or :code:`"unlimited"`. Annealing gets past the limit now and
        then.
      - :code:`256`

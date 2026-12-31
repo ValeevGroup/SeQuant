@@ -127,7 +127,8 @@ run is the one without restarts, hence restarts never make that cost worse. ``Gl
 arrived at, which also shows how much the result of a single run is to be trusted.
 
 The runs are independent and done in parallel, ``threads`` at a time (by default ``sequant::num_threads()``). Each needs
-as much memory as a single optimization, so limit ``threads`` on large input. The result does not depend on it: the
+as much memory as a single optimization, so limit ``threads`` on large input. With ``rebuild_moves``, every run starts further threads of its own
+(``sequant::num_threads()``). The result does not depend on ``threads``: the
 ``seed`` of the restarts, together with the seed in the report, reproduces the result. With ``progress``, the calls come
 from all runs, one at a time, and tell which run they are of (``GlobalOptimizationProgress::run``); the cost is the
 lowest of all runs, and ``Done`` is reported once, when all have finished. If a run throws, the runs not yet started
@@ -165,7 +166,9 @@ reproducible.
 The moves are changes of the factorization of one summand, of a block in several summands, and of fusion. With ``fuse``, ``table_moves`` (true)
 lets the search contract sums of operands with each other where the contractions of a result are linearly dependent, and ``factor_moves`` (true)
 also lets the search take factors out of the summands as they currently are, with what has been factored in place of the summands it replaces:
-``t (a + b) + t c`` becomes ``t (a + b + c)``. The moves that try very many combinations for whole sums are restricted to sums with at most
+``t (a + b) + t c`` becomes ``t (a + b + c)``. With ``rebuild_moves`` (true) the search also factorizes the summands of a result anew from scratch
+and takes that where it pays. It lowers the cost of large residuals, such as those of CCSDTQ, at a run time that can be more than twice as long; unset
+it to save that time. The moves that try very many combinations for whole sums are restricted to sums with at most
 ``max_summands_for_costly_moves`` (256) summands, which may be raised or left empty for no limit. Note that the time these moves take grows **quadratically** with the number of summands of a sum, so
 raising the limit can lengthen the search on large sums many times over.
 Which moves are tried first is a heuristic that biases the search, it does not exclude any:

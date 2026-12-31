@@ -560,9 +560,10 @@ class SearchState {
   /// Adds what discover() found, unless it is there already. \returns the
   /// alternative
   std::size_t adopt(const Discovery& found);
-  /// Table moves, if the options ask for them: replaces the summands of a
-  /// result that recombined() writes as fewer contractions, one result after
-  /// the other, and keeps that if the acceptor() does. \returns the number kept
+  /// Table and rebuild moves, as far as the options ask for them: replaces
+  /// summands of a result by what recombined() or factorize() writes instead,
+  /// one result after the other, and keeps that if the acceptor() does.
+  /// \returns the number kept
   std::size_t table_moves();
   /// Selects an alternative although others are in its way, factors anew what
   /// those leave over and what it has inside, and judges only the outcome:
@@ -579,17 +580,23 @@ class SearchState {
   /// \p reserved is in use
   void repair_within(const std::vector<std::size_t>& nodes,
                      const IndexSet& reserved, IndexSet& added);
-  /// What table_move() recombines: the summands as they are now, those of the
-  /// input, or those with the first or the last tensor contracted last
-  enum class TableForm { Current, Input, FirstLast, LastLast };
-  /// Writes the summands of root \p r as fewer contractions, grouped in way
-  /// \p variant, and keeps that if the acceptor() does once the sums in them
+  /// What table_move() writes anew: the summands as they are now, those of the
+  /// input, or those with the first or the last tensor contracted last, each
+  /// recombined; or those of the input, factorized and recombined from scratch
+  enum class TableForm { Current, Input, FirstLast, LastLast, Rebuilt };
+  /// Writes the summands of root \p r in another way, the \p variant of those
+  /// \p form has, and keeps that if the acceptor() does once the sums in it
   /// are factored. \returns whether it was kept
   bool table_move(std::size_t r, TableForm form, std::size_t variant);
   /// \p expr, if a product of more than two tensors, with the first (\p first)
   /// or else the last of them contracted last; otherwise \p expr
   ExprPtr contracted_last(const ExprPtr& expr, bool first,
                           const IndexSet& externals) const;
+  /// \returns \p summands of root \p r as factorize() writes them in one
+  /// round, without the symmetrizer, or nothing if it does not support them
+  std::optional<ExprPtr> factorized_anew(std::size_t r,
+                                         const std::vector<ExprPtr>& summands,
+                                         std::size_t variant) const;
   /// whether table_moves() is to be had at all
   bool may_move_tables() const;
   /// factor_moves() for one sum

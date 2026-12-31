@@ -2429,12 +2429,19 @@ TEST_CASE("global optimization recombines the contractions of a sum",
     return opt::detail::factorized_cost(r, opts);
   };
   opts.global->table_moves = false;
+  opts.global->rebuild_moves = false;
   const auto without = optimize_result(results, opts);
-  opts.global->table_moves = true;
+  CHECK(without.global->n_table_moves == 0);
+
+  // either of the two kinds of move finds it
+  const bool rebuild = GENERATE(false, true);
+  CAPTURE(rebuild);
+  opts.global->table_moves = !rebuild;
+  opts.global->rebuild_moves = rebuild;
   const auto with = optimize_result(results, opts);
 
-  CHECK(without.global->n_table_moves == 0);
   CHECK(with.global->n_table_moves > 0);
+  CHECK((with.global->n_rebuild_moves > 0) == rebuild);
   CHECK(cost(with.results) < cost(without.results));
   CHECK(with.global->cost_global.convert_to<double>() == cost(with.results));
   ExprPtr difference = with.results.front().expression()->clone() -

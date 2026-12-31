@@ -363,7 +363,9 @@ struct Restarts {
   /// GlobalOptimizationReport::seed), reproduces the result
   std::uint64_t seed = 0;
   /// Number of runs at a time, each of which needs the memory of a whole
-  /// optimization; 0: sequant::num_threads(). The result does not depend on it
+  /// optimization; 0: sequant::num_threads(). The result does not depend on it.
+  /// It does not bound the threads that factorize() starts inside every run for
+  /// GlobalOptimizationOptions::rebuild_moves
   std::size_t threads = 0;
 };
 
@@ -428,13 +430,19 @@ struct GlobalOptimizationOptions {
   /// try this once their other moves have settled, and at random while
   /// annealing; Genetic in its polish only
   bool table_moves = true;
+  /// With fuse, whether the search also writes the summands of the input of a
+  /// result anew, factorizing and recombining them from scratch in one round of
+  /// factorize(), and takes that where it pays. This gives up at once what many
+  /// moves have built, which these do not undo one by one. It is tried when
+  /// table_moves are, and takes much longer than these
+  bool rebuild_moves = true;
   /// The moves that try very many combinations for whole sums are restricted
-  /// to sums with at most this many summands: table_moves other than of the
-  /// current summands in one grouping and order, switching from some
-  /// factorizations to others, and factoring anew after a rejected joint factor
-  /// move. Their time and memory grow faster than the sum does. A hot annealing
-  /// sweep tries them on larger sums too, the more rarely the larger these are.
-  /// Empty: no limit
+  /// to sums with at most this many summands: rebuild_moves, table_moves other
+  /// than of the current summands in one grouping and order, switching from
+  /// some factorizations to others, and factoring anew after a rejected joint
+  /// factor move. Their time and memory grow faster than the sum does. A hot
+  /// annealing sweep tries them on larger sums too, the more rarely the larger
+  /// these are. Empty: no limit
   std::optional<std::size_t> max_summands_for_costly_moves = 256;
   /// With fuse, whether the results are optimized a second time starting from
   /// what factorize() makes of them, keeping the cheapest of the two outputs
@@ -494,6 +502,8 @@ struct GlobalOptimizationReport {
   /// Number of table moves that were kept, see
   /// GlobalOptimizationOptions::table_moves (included in n_fusion_moves)
   std::size_t n_table_moves = 0;
+  /// Number of these that GlobalOptimizationOptions::rebuild_moves made
+  std::size_t n_rebuild_moves = 0;
   /// Whether the output is the one that started from factorize(), see
   /// GlobalOptimizationOptions::factorize_start
   bool from_factorize = false;

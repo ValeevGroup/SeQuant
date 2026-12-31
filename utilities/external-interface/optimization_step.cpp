@@ -477,12 +477,13 @@ void OptimizationStep::set_global_options(const nlohmann::json &options) {
         settings.restarts.seed = value.get<std::uint64_t>();
       else
         settings.restarts.threads = value.get<std::size_t>();
-    } else if (key == "table_moves") {
+    } else if (key == "table_moves" || key == "rebuild_moves") {
       if (!value.is_boolean()) {
         throw Exception("Value for option '" + key + "' for " + name +
                         " must be a boolean");
       }
-      settings.table_moves = value.get<bool>();
+      (key == "table_moves" ? settings.table_moves : settings.rebuild_moves) =
+          value.get<bool>();
     } else if (key == "max_summands_for_costly_moves") {
       if (value == "unlimited") {
         settings.max_summands_for_costly_moves = std::nullopt;
@@ -1106,6 +1107,7 @@ void OptimizationStep::apply_global(
       .factor_moves = settings.factor_moves,
       .factored_first = settings.factored_first,
       .table_moves = settings.table_moves,
+      .rebuild_moves = settings.rebuild_moves,
       .max_summands_for_costly_moves = settings.max_summands_for_costly_moves,
       .factorize_start = settings.factorize_start,
       .factorize_start_groupings = settings.factorize_start_groupings};
@@ -1152,7 +1154,8 @@ void OptimizationStep::apply_global(
               << report.n_changed << " changes (" << report.n_block_moves
               << " block moves, " << report.n_release_moves
               << " release moves, " << report.n_fusion_moves
-              << " fusion moves (" << report.n_table_moves << " table moves), "
+              << " fusion moves (" << report.n_table_moves << " table moves, "
+              << report.n_rebuild_moves << " rebuild moves), "
               << report.n_fused_groups << " fused groups), single-term cost "
               << report.cost_single_term << " (" << report.cost_single_term_cse
               << " with reuse), unique cost " << report.cost_standalone

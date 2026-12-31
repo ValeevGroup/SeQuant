@@ -218,9 +218,17 @@ grouping and orders of the summands, as the order decides which entries the othe
 ``(A + B) (C + D) E + A D (F - E)`` for ``A D F + B C E + B D E + A C E``, where a canceling pair of products completes a product. Such a form has as
 few contractions as others that are no cheaper, and pays only once the sums in it are factored, hence a table move is judged after that. As a
 heuristic only the current summands are tried, one way, for results with more summands than ``max_summands_for_costly_moves``, which annealing gets
-past. The same limit holds for switch moves and for the repair of joint factor moves.
+past. The same limit holds for rebuild moves, switch moves and the repair of joint factor moves.
 
-A table move is tried once the other moves have settled (and in the last sweep, and at random while annealing). Tried in every sweep, it locks the
+With ``fuse`` and ``rebuild_moves``, *rebuild moves* go further (``TableForm::Rebuilt``): the summands of the input of a result are factorized and
+recombined from scratch, by one round of :func:`sequant::opt::factorize` without its single-result moves, with several seeds and orders of the
+summands, and the outcome replaces what differs in the current summands, judged like a table move. This is the large neighborhood search of P. Shaw
+(CP 1998, `doi:10.1007/3-540-49481-2_30 <https://doi.org/10.1007/3-540-49481-2_30>`_) with a whole result as the neighborhood: what many moves have
+built is given up at once, where these cannot undo it one by one. Without it, the other moves settle in states from which CCSDTQ residuals come out
+several percent dearer than from ``factorize``. Only results with at most ``max_summands_for_costly_moves`` summands are rebuilt, which annealing gets
+past.
+
+A table or rebuild move is tried once the other moves have settled (and in the last sweep, and at random while annealing). Tried in every sweep, it locks the
 terms into a table before their contraction orders have settled, which gave costlier results for coupled-cluster residuals. This is an order of
 trial, not a restriction.
 

@@ -1,3 +1,4 @@
+#include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/factorize/recombine.hpp>
 #include <SeQuant/core/optimize/global/detail.hpp>
 #include <SeQuant/core/optimize/permutations.hpp>
@@ -7,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <random>
 
@@ -1248,7 +1250,8 @@ std::size_t SearchState::adopt(const Discovery& found) {
 
 bool SearchState::may_move_tables() const {
   // it adds to the structure as factor moves do
-  return allow_factor_moves_ && opts_.global->fuse && opts_.global->table_moves;
+  return allow_factor_moves_ && opts_.global->fuse &&
+         (opts_.global->table_moves || opts_.global->rebuild_moves);
 }
 
 bool SearchState::table_move(std::size_t r, TableForm form,
@@ -1310,10 +1313,12 @@ bool SearchState::table_move(std::size_t r, TableForm form,
   const std::vector<Image> images =
       s_.root_symmetrizers[r] ? images_of(s_.root_symmetrizers[r]->as<Tensor>())
                               : std::vector<Image>{};
-  const auto out =
-      fz::recombined(ex<Sum>(Sum::summands_type(now.begin(), now.end())),
-                     fz::Externals(externals.begin(), externals.end()), prices,
-                     images, around, {.variant = variant});
+  const std::optional<ExprPtr> out =
+      form == TableForm::Rebuilt
+          ? factorized_anew(r, now, variant)
+          : fz::recombined(ex<Sum>(Sum::summands_type(now.begin(), now.end())),
+                           fz::Externals(externals.begin(), externals.end()),
+                           prices, images, around, {.variant = variant});
   if (!out) return false;
 
   // what the two have in common stays
@@ -1385,7 +1390,7 @@ bool SearchState::table_move(std::size_t r, TableForm form,
                                         Alternative::npos);
   const std::vector<std::size_t> nodes(s_.nodes[root].children.begin() + before,
                                        s_.nodes[root].children.end());
-  // fewer contractions need not pay until the sums in them are factored
+  // what is new need not pay until the sums in it are factored
   bool keep = alternatives_move({a}, /*judged=*/false);
   if (keep) {
     IndexSet added_within;
@@ -1399,6 +1404,64 @@ bool SearchState::table_move(std::size_t r, TableForm form,
     rollback(start);
   }
   return keep;
+}
+
+std::optional<ExprPtr> SearchState::factorized_anew(
+    std::size_t r, const std::vector<ExprPtr>& summands,
+    std::size_t variant) const {
+  // the head has every external in the slot the summands have it in, which
+  // tells recombination what can be contracted
+  std::map<Index, SlotType> slots;
+  for (const ExprPtr& summand : summands)
+    summand->visit(
+        [&](const ExprPtr& atom) {
+          if (!atom->is<Tensor>()) return;
+          const Tensor& t = atom->as<Tensor>();
+          // where bra and ket are one slot, another tensor tells better
+          const bool symmetric = t.braket_symmetry() == BraKetSymmetry::Symm;
+          const auto note = [&](const auto& indices, SlotType slot) {
+            for (const Index& i : indices) {
+              if (!i.nonnull() || !s_.root_externals[r].contains(i)) continue;
+              if (symmetric)
+                slots.try_emplace(i, slot);
+              else
+                slots.insert_or_assign(i, slot);
+            }
+          };
+          note(t.bra(), SlotType::Bra);
+          note(t.ket(), SlotType::Ket);
+          note(t.aux(), SlotType::Aux);
+        },
+        /*atoms_only=*/true);
+  container::svector<Index> head_bra, head_ket, head_aux;
+  for (const Index& i : s_.root_externals[r]) {
+    if (i.has_proto_indices()) return std::nullopt;
+    const auto slot = slots.find(i);
+    if (slot == slots.end()) return std::nullopt;
+    (slot->second == SlotType::Bra   ? head_bra
+     : slot->second == SlotType::Ket ? head_ket
+                                     : head_aux)
+        .push_back(i);
+  }
+
+  ExprPtr sum = ex<Sum>(Sum::summands_type(summands.begin(), summands.end()));
+  const ExprPtr& symmetrizer = s_.root_symmetrizers[r];
+  if (symmetrizer)
+    sum = ex<Product>(ExprPtrList{symmetrizer, std::move(sum)},
+                      Product::Flatten::No);
+  const ResultExpr result(
+      Tensor(L"R", bra(std::move(head_bra)), ket(std::move(head_ket)),
+             aux(std::move(head_aux))),
+      std::move(sum));
+  try {
+    // the search itself takes the results together and goes on from here
+    std::vector<ResultExpr> out = opt::factorize(
+        {result}, opts_, {.rounds = 1, .moves = 0, .seed = variant});
+    (void)opt::detail::take_symmetrizer(out.front());
+    return out.front().expression();
+  } catch (const opt::FactorizeUnsupported&) {
+    return std::nullopt;
+  }
 }
 
 ExprPtr SearchState::contracted_last(const ExprPtr& expr, bool first,
@@ -1451,6 +1514,17 @@ std::size_t SearchState::table_moves() {
     // a heuristic tries the summands as they are only, one way, where there
     // are many, which annealing gets past
     const bool thorough = affordable(summand_count(root));
+    // factorize() takes too long and too much memory for large sums
+    if (opts_.global->rebuild_moves && thorough)
+      for (std::size_t variant = 0; variant < n_variants; ++variant) {
+        // each of these takes long on a large sum
+        progress(/*complete=*/true, /*counts=*/false);
+        if (table_move(r, TableForm::Rebuilt, variant)) {
+          ++kept;
+          ++report_.n_rebuild_moves;
+        }
+      }
+    if (!opts_.global->table_moves) continue;
     for (const TableForm form : {TableForm::Current, TableForm::Input,
                                  TableForm::FirstLast, TableForm::LastLast}) {
       for (std::size_t variant = 0; variant < n_variants; ++variant) {
