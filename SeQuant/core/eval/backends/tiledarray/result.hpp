@@ -1045,8 +1045,63 @@ void assign_on(ArrayT& out, std::string const& annot, E&& expr,
   out(annot) = expr;
 }
 
+/// The cases keyed_product_decision() tells apart
+enum class KeyedProductCase {
+  /// the result has no key modes
+  NoKeyModes,
+  /// an equal-key product of operands kept by key: computed by key
+  EqualKey,
+  /// an equal-key product an operand of which is not kept by key: only the
+  /// result is put on its key map
+  EqualKeyOperandNotKeyed,
+  /// any other product whose result has key modes: only the result is put on
+  /// its key map
+  OtherKeyedResult
+};
+
+/// How many products of two tensors this rank placed, by case
+/// (KeyedProductCase). Counted only where placement by key is in effect: with
+/// it enabled (keyed_product_placement_enabled()) and more than one rank.
+struct KeyedProductCounts {
+  std::size_t no_key_modes = 0;
+  std::size_t equal_key = 0;
+  std::size_t equal_key_operand_not_keyed = 0;
+  std::size_t other_keyed_result = 0;
+};
+
+/// the counters behind keyed_product_counts(), one per KeyedProductCase
+[[nodiscard]] inline std::array<std::atomic<std::size_t>, 4>&
+keyed_product_counters() {
+  static std::array<std::atomic<std::size_t>, 4> counters{};
+  return counters;
+}
+
+/// counts a product of the case \p c
+inline void count_keyed_product(KeyedProductCase c) {
+  keyed_product_counters()[static_cast<std::size_t>(c)].fetch_add(
+      1, std::memory_order_relaxed);
+}
+
+/// \return the products counted on this rank since the start or the last
+///         reset
+/// \param reset whether to set the counters back to zero
+inline KeyedProductCounts keyed_product_counts(bool reset = false) {
+  auto const take = [&](KeyedProductCase c) {
+    auto& n = keyed_product_counters()[static_cast<std::size_t>(c)];
+    return reset ? n.exchange(0, std::memory_order_relaxed)
+                 : n.load(std::memory_order_relaxed);
+  };
+  return {.no_key_modes = take(KeyedProductCase::NoKeyModes),
+          .equal_key = take(KeyedProductCase::EqualKey),
+          .equal_key_operand_not_keyed =
+              take(KeyedProductCase::EqualKeyOperandNotKeyed),
+          .other_keyed_result = take(KeyedProductCase::OtherKeyedResult)};
+}
+
 /// What keyed_product_decision() decides for a binary product
 struct KeyedProductDecision {
+  /// the case the decision follows from
+  KeyedProductCase kind = KeyedProductCase::NoKeyModes;
   /// per outer mode of the result, in its order: whether it is a key mode of
   /// the result (one of its inner modes depends on it)
   container::svector<bool> result_key;
@@ -1063,56 +1118,66 @@ struct KeyedProductDecision {
   bool slabs_by_key = false;
 };
 
-/// \brief The keyed placement of a binary product, from its annotations
-///        alone (no world, no environment; see keyed_product_placement()).
+/// \brief The keyed placement of a binary product, from its annotations and
+///        from whether its operands are kept by key (no world, no
+///        environment; see keyed_product_placement()).
 ///
 /// The key modes of an array are its outer modes that its inner
 /// (proto-indexed) modes depend on: in a tensor of tensors `I(i,j,K;a<i,j>)`
-/// they are `i` and `j`. The slabs of a product whose fused (Hadamard) outer
-/// modes include every key mode among the result's outer modes are computed
-/// by key, if an operand is kept by key already: computing by key pulls
-/// every operand to the key map, which arrays kept elsewhere (leaves, values
-/// read back from disk) should not pay at every product that uses them. The
-/// result goes on its key map if it has key modes and either its slabs are
-/// computed by key or it has no fused modes: a product with fused modes that
-/// cannot be computed by key keeps TiledArray's result map, since moving its
-/// result to the key map afterwards would cost as much as the result.
+/// they are `i` and `j`.
+///  - An equal-key product: the result has key modes, each of them is fused
+///    (Hadamard: an outer mode of both operands as well), and the key modes of
+///    either operand that are outer modes of the result are exactly the
+///    result's. If both operands are kept by key, its slabs are computed by
+///    key and its result left there. If one is not, it is treated as any
+///    other product.
+///  - Any other product whose result has key modes: computed on TiledArray's
+///    own distribution, its result put on its key map (every tile sent to its
+///    owner once).
+///  - A result without key modes: TiledArray's map. The slabs are computed by
+///    key if the fused modes include every key mode of the operands among the
+///    result's outer modes, there is one, and an operand is kept by key.
 /// \param lannot,rannot,cannot the annotations of the left and right operands
 ///        and of the result (`outer,...[;inner,...]`)
-/// \param any_operand_keyed whether an operand is kept on a KeyedPmap
+/// \param left_keyed,right_keyed whether the operand is kept on a KeyedPmap
 [[nodiscard]] inline KeyedProductDecision keyed_product_decision(
     std::string const& lannot, std::string const& rannot,
-    std::string const& cannot, bool any_operand_keyed) {
+    std::string const& cannot, bool left_keyed, bool right_keyed) {
   KeyedProductDecision d;
   auto const lo = outer_annot_labels(lannot);
   auto const ro = outer_annot_labels(rannot);
   auto const co = outer_annot_labels(cannot);
-  auto const li = inner_annot_labels(lannot);
-  auto const ri = inner_annot_labels(rannot);
-  auto const ci = inner_annot_labels(cannot);
-  auto const proto_in = [](std::string const& lbl,
-                           container::svector<std::string> const& inner) {
-    return std::any_of(inner.begin(), inner.end(), [&](std::string const& in) {
-      return is_proto_of(lbl, in);
-    });
-  };
-  bool any_result_key = false, any_fused = false, any_slab_key = false,
-       all_keys_fused = true;
-  for (auto const& lbl : co) {
-    bool const result_key = proto_in(lbl, ci);
-    bool const fused = find_position(lo, lbl).has_value() &&
-                       find_position(ro, lbl).has_value();
-    bool const key = result_key || proto_in(lbl, li) || proto_in(lbl, ri);
-    d.result_key.push_back(result_key);
+  // whether each outer mode of the result is a key mode of each of the three
+  auto const lkey = key_modes(co, inner_annot_labels(lannot));
+  auto const rkey = key_modes(co, inner_annot_labels(rannot));
+  d.result_key = key_modes(co, inner_annot_labels(cannot));
+  bool any_result_key = false, any_slab_key = false, all_keys_fused = true,
+       equal_key = true;
+  for (std::size_t m = 0; m != co.size(); ++m) {
+    bool const result_key = d.result_key[m];
+    bool const fused = find_position(lo, co[m]).has_value() &&
+                       find_position(ro, co[m]).has_value();
+    bool const key = result_key || lkey[m] || rkey[m];
     d.fused.push_back(fused);
     d.any_key.push_back(key);
     any_result_key = any_result_key || result_key;
-    any_fused = any_fused || fused;
     if (key && fused) any_slab_key = true;
     if (key && !fused) all_keys_fused = false;
+    if ((result_key && !fused) || lkey[m] != result_key ||
+        rkey[m] != result_key)
+      equal_key = false;
   }
-  d.slabs_by_key = any_slab_key && all_keys_fused && any_operand_keyed;
-  d.result_by_key = any_result_key && (d.slabs_by_key || !any_fused);
+  if (!any_result_key) {
+    d.kind = KeyedProductCase::NoKeyModes;
+    d.slabs_by_key =
+        any_slab_key && all_keys_fused && (left_keyed || right_keyed);
+    return d;
+  }
+  d.result_by_key = true;
+  d.slabs_by_key = equal_key && left_keyed && right_keyed;
+  d.kind = !equal_key       ? KeyedProductCase::OtherKeyedResult
+           : d.slabs_by_key ? KeyedProductCase::EqualKey
+                            : KeyedProductCase::EqualKeyOperandNotKeyed;
   return d;
 }
 
@@ -1128,24 +1193,27 @@ struct KeyedProductDecision {
 /// \param ltr,rtr the outer tiled ranges of the left and right operands, as
 ///        their expressions see them (a block keeps its element bounds)
 /// \param lannot,rannot,cannot the annotations of the operands and the result
-/// \param any_operand_keyed whether an operand is kept on a KeyedPmap (see
-///        is_keyed())
+/// \param left_keyed,right_keyed whether the operand is kept on a KeyedPmap
+///        (see is_keyed())
+/// \note counts the product (keyed_product_counts()) unless placement by key
+///       is not in effect
 /// \return the maps to request (place_product_by_key()); both null if
 ///         placement by key is disabled (keyed_product_placement_enabled()),
 ///         there is one rank, or the decision places nothing
 [[nodiscard]] inline KeyedProductPlacement keyed_product_placement(
     TA::World& world, TA::TiledRange const& ltr, std::string const& lannot,
     TA::TiledRange const& rtr, std::string const& rannot,
-    std::string const& cannot, bool any_operand_keyed) {
+    std::string const& cannot, bool left_keyed, bool right_keyed) {
   KeyedProductPlacement place;
   if (!keyed_product_placement_enabled() || world.size() == 1) return place;
   auto const d =
-      keyed_product_decision(lannot, rannot, cannot, any_operand_keyed);
+      keyed_product_decision(lannot, rannot, cannot, left_keyed, right_keyed);
 #ifndef TILEDARRAY_HAS_EXPR_SLAB_PMAP
-  // TiledArray cannot compute the slabs by key: a product with fused modes
-  // keeps its maps (see keyed_product_decision())
+  // TiledArray cannot compute the slabs by key: such a product keeps its maps
+  // (and is not counted)
   if (d.slabs_by_key) return place;
 #endif
+  count_keyed_product(d.kind);
   if (!d.result_by_key && !d.slabs_by_key) return place;
   auto const lo = outer_annot_labels(lannot);
   auto const ro = outer_annot_labels(rannot);
@@ -3878,6 +3946,10 @@ class ResultTensorTA final : public Result {
         detail::move_signs(*this, a.lannot, o, a.rannot, a.this_annot);
     this_type const& lx = mv.x ? static_cast<this_type const&>(*mv.x) : *this;
     this_type const& ly = mv.y ? static_cast<this_type const&>(*mv.y) : o;
+    // a flat result has no key modes: nothing to place
+    if (detail::keyed_product_placement_enabled() &&
+        TA::get_default_world().size() > 1)
+      detail::count_keyed_product(detail::KeyedProductCase::NoKeyModes);
     ArrayT result;
     try {
       detail::with_flat_product_operands(
@@ -4971,8 +5043,8 @@ class ResultTensorOfTensorTA final : public Result {
     if (!detail::keyed_product_placement_enabled()) return {};
     return detail::keyed_product_placement(
         TA::get_default_world(), x.logical_trange(), a.lannot,
-        y.logical_trange(), a.rannot, a.this_annot,
-        x.on_keyed_pmap() || y.on_keyed_pmap());
+        y.logical_trange(), a.rannot, a.this_annot, x.on_keyed_pmap(),
+        y.on_keyed_pmap());
   }
 
   [[nodiscard]] ResultPtr prod(Result const& other,

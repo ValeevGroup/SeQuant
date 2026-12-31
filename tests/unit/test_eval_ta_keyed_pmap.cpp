@@ -385,47 +385,103 @@ TEST_CASE("ta_keyed_is_proto_of", "[eval][ta][keyed_pmap]") {
 
 TEST_CASE("ta_keyed_product_decision", "[eval][ta][keyed_pmap]") {
   using sequant::detail::keyed_product_decision;
+  using Case = sequant::detail::KeyedProductCase;
 
-  SECTION("every key mode fused, an operand keyed: slabs and result by key") {
+  SECTION("equal keys, both operands keyed: slabs and result by key") {
     // I(i_1,i_2,x_1;a_1<i_1,i_2>) =
     //   T(i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>) * B(i_1,i_2,x_1;a_2<i_1,i_2>)
     auto const d = keyed_product_decision("i_1,i_2;a_1i_1i_2,a_2i_1i_2",
                                           "i_1,i_2,x_1;a_2i_1i_2",
-                                          "i_1,i_2,x_1;a_1i_1i_2", true);
+                                          "i_1,i_2,x_1;a_1i_1i_2", true, true);
     CHECK((d.result_key == bools{true, true, false}));
     CHECK((d.fused == bools{true, true, false}));
     CHECK((d.any_key == bools{true, true, false}));
+    CHECK(d.kind == Case::EqualKey);
     CHECK(d.slabs_by_key);
     CHECK(d.result_by_key);
   }
 
-  SECTION("the same with no operand keyed: TiledArray's maps") {
-    auto const d = keyed_product_decision("i_1,i_2;a_1i_1i_2,a_2i_1i_2",
-                                          "i_1,i_2,x_1;a_2i_1i_2",
-                                          "i_1,i_2,x_1;a_1i_1i_2", false);
-    CHECK((d.result_key == bools{true, true, false}));
-    CHECK((d.fused == bools{true, true, false}));
-    CHECK((d.any_key == bools{true, true, false}));
+  SECTION("the same with an operand not keyed: the result by key only") {
+    for (auto const& [l, r] : {std::pair{false, false}, std::pair{true, false},
+                               std::pair{false, true}}) {
+      auto const d = keyed_product_decision("i_1,i_2;a_1i_1i_2,a_2i_1i_2",
+                                            "i_1,i_2,x_1;a_2i_1i_2",
+                                            "i_1,i_2,x_1;a_1i_1i_2", l, r);
+      CHECK((d.result_key == bools{true, true, false}));
+      CHECK((d.fused == bools{true, true, false}));
+      CHECK((d.any_key == bools{true, true, false}));
+      CHECK(d.kind == Case::EqualKeyOperandNotKeyed);
+      CHECK_FALSE(d.slabs_by_key);
+      CHECK(d.result_by_key);
+    }
+  }
+
+  SECTION("a contracted key mode of both operands") {
+    // I(i_1;a_1<i_1>) = T(i_1,i_2;a_1<i_1>,a_2<i_1,i_2>)
+    //                   * B(i_1,i_2;a_2<i_1,i_2>):
+    // i_2, a key mode of both operands, is no mode of the result; the key
+    // modes that are, i_1, are the result's
+    auto const d =
+        keyed_product_decision("i_1,i_2;a_1i_1,a_2i_1i_2", "i_1,i_2;a_2i_1i_2",
+                               "i_1;a_1i_1", true, true);
+    CHECK((d.result_key == bools{true}));
+    CHECK((d.fused == bools{true}));
+    CHECK((d.any_key == bools{true}));
+    CHECK(d.kind == Case::EqualKey);
+    CHECK(d.slabs_by_key);
+    CHECK(d.result_by_key);
+  }
+
+  SECTION("an operand lacks a key mode of the result") {
+    // I(i_1,i_2;a_1<i_1,i_2>) = T(i_1,i_2;a_1<i_1,i_2>,a_2<i_1>)
+    //                           * C(i_1;a_2<i_1>)
+    auto const d =
+        keyed_product_decision("i_1,i_2;a_1i_1i_2,a_2i_1", "i_1;a_2i_1",
+                               "i_1,i_2;a_1i_1i_2", true, true);
+    CHECK((d.result_key == bools{true, true}));
+    CHECK((d.fused == bools{true, false}));
+    CHECK((d.any_key == bools{true, true}));
+    CHECK(d.kind == Case::OtherKeyedResult);
     CHECK_FALSE(d.slabs_by_key);
-    CHECK_FALSE(d.result_by_key);
+    CHECK(d.result_by_key);
+  }
+
+  SECTION("a mode of the result that is a key mode of an operand only") {
+    // I(i_1,i_2;a_1<i_1>) = T(i_1,i_2;a_1<i_1>,a_2<i_1,i_2>)
+    //                       * B(i_1,i_2;a_2<i_1,i_2>)
+    auto const d =
+        keyed_product_decision("i_1,i_2;a_1i_1,a_2i_1i_2", "i_1,i_2;a_2i_1i_2",
+                               "i_1,i_2;a_1i_1", true, true);
+    CHECK((d.result_key == bools{true, false}));
+    CHECK((d.fused == bools{true, true}));
+    CHECK((d.any_key == bools{true, true}));
+    CHECK(d.kind == Case::OtherKeyedResult);
+    CHECK_FALSE(d.slabs_by_key);
+    CHECK(d.result_by_key);
   }
 
   SECTION("an inner contraction: slabs by key, the flat result not keyed") {
     // E(i_1,i_2) = T(i_1,i_2;a_1<i_1,i_2>) . B(i_1,i_2;a_1<i_1,i_2>)
-    auto const d = keyed_product_decision("i_1,i_2;a_1i_1i_2",
-                                          "i_1,i_2;a_1i_1i_2", "i_1,i_2", true);
-    CHECK((d.result_key == bools{false, false}));
-    CHECK((d.fused == bools{true, true}));
-    CHECK((d.any_key == bools{true, true}));
-    CHECK(d.slabs_by_key);
-    CHECK_FALSE(d.result_by_key);
+    // (one operand kept by key is enough)
+    for (bool const right_keyed : {false, true}) {
+      auto const d =
+          keyed_product_decision("i_1,i_2;a_1i_1i_2", "i_1,i_2;a_1i_1i_2",
+                                 "i_1,i_2", true, right_keyed);
+      CHECK((d.result_key == bools{false, false}));
+      CHECK((d.fused == bools{true, true}));
+      CHECK((d.any_key == bools{true, true}));
+      CHECK(d.kind == Case::NoKeyModes);
+      CHECK(d.slabs_by_key);
+      CHECK_FALSE(d.result_by_key);
+    }
   }
 
   SECTION("no fused modes: the result by key only") {
     // I(i_1,i_2;a_1<i_1,i_2>) = C(i_1,i_2,x_1;a_1<i_1,i_2>) * d(x_1)
     for (bool const keyed : {false, true}) {
       auto const d = keyed_product_decision("i_1,i_2,x_1;a_1i_1i_2", "x_1",
-                                            "i_1,i_2;a_1i_1i_2", keyed);
+                                            "i_1,i_2;a_1i_1i_2", keyed, false);
+      CHECK(d.kind == Case::OtherKeyedResult);
       CHECK((d.result_key == bools{true, true}));
       CHECK((d.fused == bools{false, false}));
       CHECK((d.any_key == bools{true, true}));
@@ -436,15 +492,15 @@ TEST_CASE("ta_keyed_product_decision", "[eval][ta][keyed_pmap]") {
 
   SECTION("a key mode that is not fused: no slab map") {
     // R(i_1,i_2,i_3;a_1<i_1,i_2>) = T(i_1,i_2;a_1<i_1,i_2>) * F(i_2,i_3):
-    // the key mode i_1 is not fused; the result keeps TiledArray's map, as
-    // its product has a fused mode
+    // the key mode i_1 is not fused; the result goes on its key map
     auto const d = keyed_product_decision("i_1,i_2;a_1i_1i_2", "i_2,i_3",
-                                          "i_1,i_2,i_3;a_1i_1i_2", true);
+                                          "i_1,i_2,i_3;a_1i_1i_2", true, false);
+    CHECK(d.kind == Case::OtherKeyedResult);
     CHECK((d.result_key == bools{true, true, false}));
     CHECK((d.fused == bools{false, true, false}));
     CHECK((d.any_key == bools{true, true, false}));
     CHECK_FALSE(d.slabs_by_key);
-    CHECK_FALSE(d.result_by_key);
+    CHECK(d.result_by_key);
   }
 
   SECTION("no key modes: nothing") {
@@ -453,7 +509,8 @@ TEST_CASE("ta_keyed_product_decision", "[eval][ta][keyed_pmap]") {
          {std::tuple{"i_1,a_1", "a_1,i_2", "i_1,i_2", bools{false, false}},
           std::tuple{"i_1,i_2", "i_1,i_2", "i_1,i_2", bools{true, true}}}) {
       for (bool const keyed : {false, true}) {
-        auto const d = keyed_product_decision(l, r, c, keyed);
+        auto const d = keyed_product_decision(l, r, c, keyed, keyed);
+        CHECK(d.kind == Case::NoKeyModes);
         CHECK((d.result_key == bools{false, false}));
         CHECK((d.fused == fused));
         CHECK((d.any_key == bools{false, false}));
@@ -468,22 +525,23 @@ TEST_CASE("ta_keyed_product_decision", "[eval][ta][keyed_pmap]") {
     auto const d =
         keyed_product_decision(utf8(L"i↑_1,i↓_1;a↑_1i↑_1i↓_1,a↓_2i↑_1i↓_1"),
                                utf8(L"i↑_1,i↓_1,x_1;a↓_2i↑_1i↓_1"),
-                               utf8(L"i↑_1,i↓_1,x_1;a↑_1i↑_1i↓_1"), true);
+                               utf8(L"i↑_1,i↓_1,x_1;a↑_1i↑_1i↓_1"), true, true);
     CHECK((d.result_key == bools{true, true, false}));
     CHECK((d.fused == bools{true, true, false}));
     CHECK((d.any_key == bools{true, true, false}));
     CHECK(d.slabs_by_key);
     CHECK(d.result_by_key);
     // labels that differ by the arrow only, or by a trailing digit: the inner
-    // mode depends on i↓_1 and i↑_12, not on i↑_1, which is not fused and so
-    // does not stop the slabs from being computed by key
+    // mode depends on i↓_1 and i↑_12, not on i↑_1, which is not fused; the
+    // flat operand carries no key modes, so the slabs are not computed by key
     auto const e = keyed_product_decision(
         utf8(L"i↑_1,i↓_1,i↑_12;a↑_1i↓_1i↑_12"), utf8(L"i↓_1,i↑_12"),
-        utf8(L"i↑_1,i↓_1,i↑_12;a↑_1i↓_1i↑_12"), true);
+        utf8(L"i↑_1,i↓_1,i↑_12;a↑_1i↓_1i↑_12"), true, false);
     CHECK((e.result_key == bools{false, true, true}));
     CHECK((e.fused == bools{false, true, true}));
     CHECK((e.any_key == bools{false, true, true}));
-    CHECK(e.slabs_by_key);
+    CHECK(e.kind == Case::OtherKeyedResult);
+    CHECK_FALSE(e.slabs_by_key);
     CHECK(e.result_by_key);
   }
 
@@ -495,7 +553,7 @@ TEST_CASE("ta_keyed_product_decision", "[eval][ta][keyed_pmap]") {
     TA::TiledRange const rtr{t_i, t_j, t_k};
     auto const place = keyed_product_placement(
         world, ltr, "i_1,i_2;a_1i_1i_2,a_2i_1i_2", rtr, "i_1,i_2,x_1;a_2i_1i_2",
-        "i_1,i_2,x_1;a_1i_1i_2", true);
+        "i_1,i_2,x_1;a_1i_1i_2", true, true);
     if (!sequant::detail::keyed_product_placement_enabled() ||
         world.size() == 1) {
       CHECK(place.result_pmap == nullptr);
@@ -1159,6 +1217,142 @@ TEST_CASE("ta_keyed_views_and_sums", "[eval][ta][keyed_pmap]") {
     auto const z = k->slice_mode(0, 2, 7)->pre_sized_zeros_over_mode(0, *k, 0);
     CHECK(z->as<NestedResult>().on_keyed_pmap() == switch_on());
     CHECK(z->as<NestedResult>().logical_trange() == tr);
+  }
+  world.gop.fence();
+}
+
+TEST_CASE("ta_keyed_products", "[eval][ta][keyed_pmap]") {
+  // C(i,j,x;a<i,j>) = L(i,j;a<i,j>,b<i,j>) * R(i,j,x;b<i,j>)
+  using sequant::DeNest;
+  using sequant::eval_result;
+  using sequant::ResultPtr;
+  using sequant::detail::keyed_product_counts;
+  auto& world = TA::get_default_world();
+  auto const uniform = [](std::size_t n, std::size_t tile) {
+    std::vector<std::size_t> b;
+    for (std::size_t x = 0; x <= n; x += tile) b.push_back(x);
+    return TA::TiledRange1(b.begin(), b.end());
+  };
+  auto const o = uniform(16, 2), x = uniform(64, 16);
+  TA::TiledRange const ltr{o, o}, rtr{o, o, x};
+  std::string const la = "i_1,i_2;a_1i_1i_2,b_1i_1i_2",
+                    ra = "i_1,i_2,x_1;b_1i_1i_2", ca = "i_1,i_2,x_1;a_1i_1i_2";
+  std::array<std::any, 3> const annot{la, ra, ca};
+  labels_t const labels{"i_1", "i_2", "x_1"};
+  bools const key{true, true, false};
+  std::size_t constexpr n = 24;
+  TA::Range const lin{n, n}, rin{n};
+  bool const placed = switch_on() && world.size() > 1;
+
+  auto const L0 = make_nested(world, ltr, lin, nullptr);
+  auto const R0 = make_nested(world, rtr, rin, nullptr);
+  auto const L = make_nested(
+      world, ltr, lin,
+      std::make_shared<KeyedPmap const>(world, dims_of(ltr), bools{true, true},
+                                        labels_t{"i_1", "i_2"}));
+  auto const R = make_nested(
+      world, rtr, rin,
+      std::make_shared<KeyedPmap const>(world, dims_of(rtr), key, labels));
+  double const operand_bytes =
+      sizeof(double) * (16. * 16 * n * n + 16. * 16 * 64 * n);
+  // every rank owns tiles of the result
+  {
+    KeyedPmap const p(world, dims_of(rtr), key, labels);
+    std::set<std::size_t> owners;
+    for (std::size_t t = 0; t != p.size(); ++t) owners.insert(p.owner(t));
+    REQUIRE(owners.size() == nranks(world));
+  }
+
+  // the bytes the ranks send each other as active messages while f runs
+  auto const sent_by = [&](auto&& f) {
+    world.gop.fence();
+    auto const before = madness::RMI::get_stats().nbyte_sent;
+    f();
+    world.gop.fence();
+    double sent =
+        static_cast<double>(madness::RMI::get_stats().nbyte_sent - before);
+    world.gop.sum(sent);
+    return sent;
+  };
+  NestedArray plain;
+  double const sent_plain = sent_by([&] {
+    // the product as the backend emits it with placement by key disabled
+    plain(ca) = L0(la) * R0(ra);
+  });
+  if (world.size() > 1) CHECK(sent_plain > 0.2 * operand_bytes);
+
+  auto const product = [&](NestedArray const& l, NestedArray const& r) {
+    return eval_result<NestedResult>(l)->prod(*eval_result<NestedResult>(r),
+                                              annot, DeNest::False);
+  };
+
+  SECTION("equal keys, both operands kept by key: nothing is sent") {
+    keyed_product_counts(true);
+    ResultPtr c;
+    double const sent = sent_by([&] { c = product(L, R); });
+    INFO("sent " << sent << " of " << operand_bytes << " operand bytes ("
+                 << sent_plain << " with placement by key disabled)");
+    auto const& C = c->get<NestedArray>();
+    CHECK(diff_norm(C, plain, ca) <= 1e-12 * TA::norm2(plain));
+    if (placed) {
+      CHECK(c->as<NestedResult>().on_keyed_pmap());
+      CHECK(owned_by_key(C, key, labels));
+      CHECK(sent <= 0.01 * operand_bytes);
+    }
+    auto const counts = keyed_product_counts();
+    CHECK(counts.equal_key == (placed ? 1 : 0));
+    CHECK(counts.equal_key_operand_not_keyed == 0);
+    CHECK(counts.other_keyed_result == 0);
+    CHECK(counts.no_key_modes == 0);
+    // reading with a reset returns the counts and clears them
+    CHECK(keyed_product_counts(true).equal_key == counts.equal_key);
+    CHECK(keyed_product_counts().equal_key == 0);
+  }
+
+  SECTION("equal keys, an operand not kept by key: the result is") {
+    for (auto const& [l, r] :
+         {std::pair{&L0, &R0}, std::pair{&L, &R0}, std::pair{&L0, &R}}) {
+      keyed_product_counts(true);
+      auto const c = product(*l, *r);
+      auto const& C = c->get<NestedArray>();
+      CHECK(diff_norm(C, plain, ca) <= 1e-12 * TA::norm2(plain));
+      if (placed) CHECK(owned_by_key(C, key, labels));
+      auto const counts = keyed_product_counts();
+      CHECK(counts.equal_key == 0);
+      CHECK(counts.equal_key_operand_not_keyed == (placed ? 1 : 0));
+    }
+  }
+
+  SECTION("other products") {
+    keyed_product_counts(true);
+    // a flat operand with a fused mode: C(i,j,x;a) = R(i,j,x;a) * F(j,x)
+    auto const F = make_valued<FlatArray>(world, TA::TiledRange{o, x}, nullptr);
+    std::string const fr = "i_1,i_2,x_1;a_1i_1i_2", ff = "i_2,x_1";
+    auto const c = eval_result<NestedResult>(R)->prod(
+        *eval_result<FlatResult>(F), std::array<std::any, 3>{fr, ff, fr},
+        DeNest::False);
+    NestedArray ref;
+    ref(fr) = R0(fr) * F(ff);
+    CHECK(diff_norm(c->get<NestedArray>(), ref, fr) <= 1e-12 * TA::norm2(ref));
+    if (placed) CHECK(owned_by_key(c->get<NestedArray>(), key, labels));
+    // no key modes: an inner contraction, a flat product
+    std::string const rr = "i_1,i_2,x_1;a_1i_1i_2";
+    auto const e = eval_result<NestedResult>(R)->prod(
+        *eval_result<NestedResult>(R),
+        std::array<std::any, 3>{rr, rr, std::string("i_1,i_2,x_1")},
+        DeNest::True);
+    CHECK(e->is<FlatResult>());
+    auto const f = eval_result<FlatResult>(F)->prod(
+        *eval_result<FlatResult>(F),
+        std::array<std::any, 3>{std::string("i_1,x_1"), std::string("i_2,x_1"),
+                                std::string("i_1,i_2")},
+        DeNest::False);
+    CHECK_FALSE(f->as<FlatResult>().on_keyed_pmap());
+    auto const counts = keyed_product_counts(true);
+    CHECK(counts.other_keyed_result == (placed ? 1 : 0));
+    CHECK(counts.no_key_modes == (placed ? 2 : 0));
+    CHECK(counts.equal_key == 0);
+    CHECK(counts.equal_key_operand_not_keyed == 0);
   }
   world.gop.fence();
 }
