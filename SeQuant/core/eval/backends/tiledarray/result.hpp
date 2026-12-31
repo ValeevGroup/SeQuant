@@ -42,6 +42,7 @@
 #include <string>
 #include <string_view>
 #include <typeinfo>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -725,6 +726,51 @@ inline KeyedTileCoordinates set_keyed_tile_coordinates(
   return c;
 }
 
+/// the contribution of a tile coordinate to a key (the splitmix64 finalizer)
+[[nodiscard]] inline std::uint64_t keyed_mix(std::uint64_t x) noexcept {
+  x += 0x9e3779b97f4a7c15ull;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+  return x ^ (x >> 31);
+}
+
+/// \return the key of the tiles whose coordinates along their key modes
+///         (keyed_tile_coordinates()) are \p coordinates, in any order: what
+///         KeyedPmap::key() gives for them, and the key under which a
+///         KeyedOwnerTable names their owner
+[[nodiscard]] inline std::uint64_t keyed_key(
+    std::span<std::uint64_t const> coordinates) noexcept {
+  std::uint64_t sum = 0;
+  for (auto const c : coordinates) sum += keyed_mix(c);
+  return sum;
+}
+
+/// The rank that owns the tiles of a key (keyed_key()), for the keys the
+/// application places itself; a rank is taken modulo the number of ranks.
+using KeyedOwnerTable = std::unordered_map<std::uint64_t, std::size_t>;
+
+/// the table set_keyed_owner_table() installed (null if none)
+[[nodiscard]] inline std::shared_ptr<KeyedOwnerTable const>&
+installed_keyed_owner_table() {
+  static std::shared_ptr<KeyedOwnerTable const> table;
+  return table;
+}
+
+/// \brief Installs \p table as the owners of the keys it holds; a null
+///        \p table clears it. A key that is not in the table is owned by the
+///        rank its value modulo the number of ranks names.
+///
+/// A KeyedPmap takes the table installed when it is made, and keeps it.
+/// Arrays agree on the owner of a key only if their maps were made under the
+/// same table: install the table before the first keyed array of an
+/// evaluation is made, from one thread, and the same table on every rank (the
+/// owners of the tiles would otherwise differ between ranks).
+/// \return the table installed before
+inline std::shared_ptr<KeyedOwnerTable const> set_keyed_owner_table(
+    std::shared_ptr<KeyedOwnerTable const> table) {
+  return std::exchange(installed_keyed_owner_table(), std::move(table));
+}
+
 /// \brief A process map that owns a tile by its position along chosen ("key")
 ///        modes only, through the coordinates of its tiles along them
 ///        (keyed_tile_coordinates(): by default their ELEMENT lower bounds)
@@ -734,9 +780,11 @@ inline KeyedTileCoordinates set_keyed_tile_coordinates(
 /// tiles of a given key live, whatever their other modes, the order of the key
 /// modes (the contributions of the key modes are added), and whether an array
 /// is a tile block of another (a block keeps the element bounds of its
-/// parent). The map keeps its key modes and the labels of its modes, so that
-/// an alias of an array on it can be put on a map of its own modes keyed as
-/// it is (keyed_alias_pmap()). See keyed_product_placement().
+/// parent). The owner of a key is the rank the installed table names
+/// (set_keyed_owner_table()), else the key modulo the number of ranks. The map
+/// keeps its key modes and the labels of its modes, so that an alias of an
+/// array on it can be put on a map of its own modes keyed as it is
+/// (keyed_alias_pmap()). See keyed_product_placement().
 class KeyedPmap final : public TA::Pmap {
  public:
   /// \param world the world
@@ -745,16 +793,21 @@ class KeyedPmap final : public TA::Pmap {
   /// \param labels the label of each mode, as an annotation spells it, for
   ///        the rule for the coordinates of the tiles
   ///        (keyed_tile_coordinates()); empty: no mode is labeled
+  /// \param owners the owners of the keys (null: none are named); by default
+  ///        the table installed (set_keyed_owner_table())
   KeyedPmap(TA::World& world, std::vector<TA::TiledRange1> const& dims,
             container::svector<bool> const& is_key,
-            container::svector<std::string> labels = {})
+            container::svector<std::string> labels = {},
+            std::shared_ptr<KeyedOwnerTable const> owners =
+                installed_keyed_owner_table())
       : TA::Pmap(world, volume(dims)),
         is_key_(is_key),
         labels_(labels.empty() ? container::svector<std::string>(dims.size())
                                : std::move(labels)),
         weight_(dims.size()),
         extent_(dims.size()),
-        contrib_(dims.size()) {
+        contrib_(dims.size()),
+        owners_(std::move(owners)) {
     SEQUANT_ASSERT(is_key.size() == dims.size());
     SEQUANT_ASSERT(labels_.size() == dims.size());
     std::size_t w = 1;
@@ -765,7 +818,7 @@ class KeyedPmap final : public TA::Pmap {
       if (!is_key[m]) continue;
       contrib_[m].reserve(extent_[m]);
       for (auto const c : keyed_tile_coordinates(labels_[m], dims[m]))
-        contrib_[m].push_back(mix(c));
+        contrib_[m].push_back(keyed_mix(c));
     }
   }
 
@@ -777,11 +830,16 @@ class KeyedPmap final : public TA::Pmap {
   [[nodiscard]] container::svector<std::string> const& labels() const noexcept {
     return labels_;
   }
+  /// the table of owners the map was made with (null if none)
+  [[nodiscard]] std::shared_ptr<KeyedOwnerTable const> const& owners()
+      const noexcept {
+    return owners_;
+  }
 
   /// \return the key of the tile of ordinal \p tile: a function of the
   ///         coordinates of its tiles along the key modes only, the same on
-  ///         every rank and for any number of ranks (the owner is the key
-  ///         modulo the number of ranks)
+  ///         every rank and for any number of ranks (keyed_key() of those
+  ///         coordinates)
   [[nodiscard]] std::uint64_t key(const size_type tile) const {
     std::uint64_t sum = 0;
     for (std::size_t m = 0; m != weight_.size(); ++m)
@@ -791,7 +849,11 @@ class KeyedPmap final : public TA::Pmap {
   }
 
   size_type owner(const size_type tile) const override {
-    return static_cast<size_type>(key(tile) % procs_);
+    auto const k = key(tile);
+    if (owners_)
+      if (auto const it = owners_->find(k); it != owners_->end())
+        return static_cast<size_type>(it->second % procs_);
+    return static_cast<size_type>(k % procs_);
   }
   bool is_local(const size_type tile) const override {
     return owner(tile) == rank_;
@@ -804,13 +866,6 @@ class KeyedPmap final : public TA::Pmap {
     for (auto const& d : dims) v *= static_cast<std::size_t>(d.tile_extent());
     return v;
   }
-  /// splitmix64 finalizer
-  static std::uint64_t mix(std::uint64_t x) {
-    x += 0x9e3779b97f4a7c15ull;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
-    return x ^ (x >> 31);
-  }
   container::svector<bool> is_key_;         ///< whether each mode is a key
   container::svector<std::string> labels_;  ///< the label of each mode
   std::vector<std::size_t> weight_;         ///< row-major weight of each mode
@@ -818,6 +873,7 @@ class KeyedPmap final : public TA::Pmap {
   /// per key mode, per tile: its contribution to the key (empty for the
   /// other modes)
   std::vector<std::vector<std::uint64_t>> contrib_;
+  std::shared_ptr<KeyedOwnerTable const> owners_;  ///< see owners()
 };
 
 /// The maps on which a binary product is computed and left (see
@@ -837,13 +893,23 @@ template <typename ArrayT>
          dynamic_cast<KeyedPmap const*>(arr.pmap().get()) != nullptr;
 }
 
+/// \return the modes of \p tr
+[[nodiscard]] inline std::vector<TA::TiledRange1> trange_dims(
+    TA::TiledRange const& tr) {
+  std::vector<TA::TiledRange1> dims;
+  dims.reserve(tr.rank());
+  for (std::size_t m = 0; m != tr.rank(); ++m) dims.push_back(tr.dim(m));
+  return dims;
+}
+
 /// \brief The process map of an alias array laid out \p tr, whose tile of
 ///        ordinal `ord` is the tile of ordinal `so` of the source `k`,
 ///        `{k, so} = source(ord)`, the sources kept on \p pmaps: a KeyedPmap
 ///        of the alias's own modes, keyed on the key modes of the first
-///        source's map and labeled as its modes are, if every source is kept
-///        on a KeyedPmap and that map gives every tile of the alias the key of
-///        its source tile; else null.
+///        source's map, labeled as its modes are and with its table of
+///        owners, if every source is kept on a KeyedPmap and that map gives
+///        every tile of the alias the key and the owner of its source tile;
+///        else null.
 ///
 /// An alias keeps every tile on the rank of its source tile, and so does such
 /// a map: the alias is then kept by key as its sources are, and a product
@@ -866,14 +932,13 @@ template <typename Source>
   }
   if (keyed.empty() || !keyed[0] || keyed[0]->is_key().size() != tr.rank())
     return nullptr;
-  std::vector<TA::TiledRange1> dims;
-  dims.reserve(tr.rank());
-  for (std::size_t m = 0; m != tr.rank(); ++m) dims.push_back(tr.dim(m));
-  auto pmap = std::make_shared<KeyedPmap const>(world, dims, keyed[0]->is_key(),
-                                                keyed[0]->labels());
+  auto pmap = std::make_shared<KeyedPmap const>(
+      world, trange_dims(tr), keyed[0]->is_key(), keyed[0]->labels(),
+      keyed[0]->owners());
   for (std::size_t ord = 0; ord != pmap->size(); ++ord) {
     auto const [k, so] = source(ord);
-    if (k >= keyed.size() || !keyed[k] || pmap->key(ord) != keyed[k]->key(so))
+    if (k >= keyed.size() || !keyed[k] || pmap->key(ord) != keyed[k]->key(so) ||
+        pmap->owner(ord) != keyed[k]->owner(so))
       return nullptr;
   }
   return pmap;

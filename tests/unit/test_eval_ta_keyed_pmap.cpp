@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -24,7 +25,12 @@ using namespace sequant::tests::eval_ta;
 // on_keyed_pmap(); and the aliases of an array kept by key (an alias that
 // exchanges tiles, a doublet slice), which are kept by key when the rule says
 // their tiles are owned where their source tiles are
-// (detail::keyed_alias_pmap()). Every test passes on any number of ranks.
+// (detail::keyed_alias_pmap()); the owners the application names
+// (detail::set_keyed_owner_table()); and the arrays the backend makes from
+// arrays kept by key, or for values that have key modes: slices of stored and
+// lazy values, materialized views, sums, zero destinations, products. Every
+// test passes on any number of ranks, with placement by key enabled (set
+// SEQUANT_TA_KEYED_PMAP=1 in the environment: it is read once) or not.
 
 namespace {
 
@@ -169,6 +175,34 @@ bool owned_by_key(ArrayT const& arr, bools const& is_key,
     if (arr.pmap()->owner(o) != k.owner(o)) return false;
   return true;
 }
+
+/// Installs \p table as the owners of the keys (detail::
+/// set_keyed_owner_table()) while the guard lives, and the table installed
+/// before it after
+class OwnerTableGuard {
+ public:
+  using table_t = sequant::detail::KeyedOwnerTable;
+  explicit OwnerTableGuard(table_t table)
+      : saved_(sequant::detail::set_keyed_owner_table(
+            std::make_shared<table_t const>(std::move(table)))) {}
+  OwnerTableGuard(OwnerTableGuard const&) = delete;
+  OwnerTableGuard& operator=(OwnerTableGuard const&) = delete;
+  ~OwnerTableGuard() {
+    sequant::detail::set_keyed_owner_table(std::move(saved_));
+  }
+
+ private:
+  std::shared_ptr<table_t const> saved_;
+};
+
+/// the key of the tiles whose coordinates along the key modes are \p c
+std::uint64_t key_of(std::vector<std::uint64_t> const& c) {
+  return sequant::detail::keyed_key(c);
+}
+
+/// a flat array and its results
+using FlatArray = TA::TSpArrayD;
+using FlatResult = sequant::ResultTensorTA<FlatArray>;
 
 }  // namespace
 
@@ -672,4 +706,103 @@ TEST_CASE("ta_keyed_alias", "[eval][ta][keyed_pmap]") {
     }
   }
   world.gop.fence();
+}
+
+TEST_CASE("ta_keyed_owner_table", "[eval][ta][keyed_pmap]") {
+  using sequant::detail::is_keyed;
+  using sequant::detail::keyed_key;
+  using table_t = OwnerTableGuard::table_t;
+  auto& world = TA::get_default_world();
+  auto const P = nranks(world);
+  std::vector<TA::TiledRange1> const ijk{t_i, t_j, t_k};
+  bools const ij{true, true, false};
+  KeyedPmap const hashed(world, ijk, ij);
+  auto const ci = lower_bounds(t_i), cj = lower_bounds(t_j);
+
+  SECTION("the key of a list of coordinates is the key of the tile") {
+    for (std::size_t i = 0; i != ext(t_i); ++i)
+      for (std::size_t j = 0; j != ext(t_j); ++j) {
+        CHECK(key_of({ci[i], cj[j]}) == hashed.key(ord(ijk, {i, j, 1})));
+        CHECK(key_of({cj[j], ci[i]}) == key_of({ci[i], cj[j]}));
+      }
+  }
+
+  // a table that names every owner but those of the keys (i, 1), another
+  // rank than the hash does; ranks past the last one wrap around
+  auto const named = [&](std::size_t i, std::size_t j) {
+    return hashed.owner(ord(ijk, {i, j, 0})) + 1 + (i % 2) * P;
+  };
+  table_t table;
+  for (std::size_t i = 0; i != ext(t_i); ++i)
+    table.emplace(key_of({ci[i], cj[0]}), named(i, 0));
+
+  SECTION("the owners follow the table, a missing key the hash") {
+    CHECK(sequant::detail::installed_keyed_owner_table() == nullptr);
+    {
+      OwnerTableGuard const g(table);
+      REQUIRE(sequant::detail::installed_keyed_owner_table() != nullptr);
+      CHECK(*sequant::detail::installed_keyed_owner_table() == table);
+      KeyedPmap const p(world, ijk, ij);
+      std::vector<TA::TiledRange1> const jai{t_j, t_a, t_i};
+      KeyedPmap const q(world, jai, bools{true, false, true});
+      for (std::size_t i = 0; i != ext(t_i); ++i)
+        for (std::size_t k = 0; k != ext(t_k); ++k) {
+          auto const o = ord(ijk, {i, 0, k}), o1 = ord(ijk, {i, 1, k});
+          CHECK(p.key(o) == hashed.key(o));
+          CHECK(p.owner(o) == named(i, 0) % P);
+          CHECK(p.owner(o1) == hashed.owner(o1));
+          bool const mine =
+              p.owner(o) == static_cast<std::size_t>(world.rank());
+          CHECK(p.is_local(o) == mine);
+          // an array of the same key modes and other ones agrees
+          for (std::size_t a = 0; a != ext(t_a); ++a) {
+            CHECK(q.owner(ord(jai, {0, a, i})) == p.owner(o));
+            CHECK(q.owner(ord(jai, {1, a, i})) == p.owner(o1));
+          }
+        }
+    }
+    // cleared
+    CHECK(sequant::detail::installed_keyed_owner_table() == nullptr);
+    KeyedPmap const p(world, ijk, ij);
+    for (std::size_t o = 0; o != p.size(); ++o)
+      CHECK(p.owner(o) == hashed.owner(o));
+  }
+
+  SECTION("a map keeps the table it was made with") {
+    std::vector<std::size_t> before;
+    std::unique_ptr<KeyedPmap const> p;
+    {
+      OwnerTableGuard const g(table);
+      p = std::make_unique<KeyedPmap const>(world, ijk, ij);
+      for (std::size_t o = 0; o != p->size(); ++o)
+        before.push_back(p->owner(o));
+      OwnerTableGuard const other(
+          table_t{{key_of({ci[0], cj[0]}), named(0, 0) + 1}});
+      KeyedPmap const q(world, ijk, ij);
+      CHECK(q.owner(0) == (named(0, 0) + 1) % P);
+      for (std::size_t o = 0; o != p->size(); ++o)
+        CHECK(p->owner(o) == before[o]);
+    }
+    for (std::size_t o = 0; o != p->size(); ++o)
+      CHECK(p->owner(o) == before[o]);
+  }
+
+  SECTION("an alias of an array kept by key is kept by key") {
+    TA::TiledRange const tr{t_i, t_j, t_k};
+    bools const j_only{false, true, false};
+    std::optional<OwnerTableGuard> g(
+        std::in_place, table_t{{key_of({cj[0]}), 1}, {key_of({cj[1]}), 2}});
+    auto const A = make_valued<FlatArray>(
+        world, tr, std::make_shared<KeyedPmap const>(world, ijk, j_only));
+    for (bool const installed : {true, false}) {
+      // also once the table is gone: the alias takes its source's
+      if (!installed) g.reset();
+      auto const I = exchange_halves(A, 0);
+      CHECK(is_keyed(I));
+      for (std::size_t o = 0; o != I.pmap()->size(); ++o)
+        CHECK(I.pmap()->owner(o) ==
+              (tr.tiles_range().idx(o)[1] == 0 ? 1u : 2u) % P);
+    }
+    world.gop.fence();
+  }
 }
