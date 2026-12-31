@@ -782,6 +782,13 @@ ExprPtr extended_wick(ExprPtr input, const ExtendedWickOptions &opts,
         prefactor = prefactor * f;
         if (f->is<Tensor>())
           for (const auto &idx : f->as<Tensor>().const_braket()) fix(idx);
+        // the operators of the other statistics multiply the result too
+        using OtherNormalOperator =
+            NormalOperator<S == Statistics::FermiDirac
+                               ? Statistics::BoseEinstein
+                               : Statistics::FermiDirac>;
+        if (f->is<OtherNormalOperator>())
+          for (const auto &op : f->as<OtherNormalOperator>()) fix(op.index());
       }
     }
     if (nopseq->empty()) return term;

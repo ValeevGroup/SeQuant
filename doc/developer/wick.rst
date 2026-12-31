@@ -194,6 +194,21 @@ with cumulants up to :math:`\kappa_4`. :func:`sequant::mbpt::decompositions::cum
 every rank to densities. The tests are in ``tests/unit/test_wick_extended.cpp``, ``tests/unit/test_wick.cpp`` and the
 ``MRSO-MultiProduct`` section of ``tests/unit/test_mbpt.cpp``.
 
+.. _wick-both-statistics:
+
+Operators of both statistics
+---------------------------------
+
+``WickTheorem<S>`` contracts the normal operators of statistics ``S``. Those of the other statistics in an ``Expr`` input commute with
+them but not with each other, so they join the c-number prefactor of their term in their order, which makes that prefactor a
+noncommutative product. They remain part of the tensor network whose automorphisms define the topological equivalences, and of the
+product that the contractions are reduced in.
+
+``WickTheorem<Statistics::Arbitrary>`` contracts the operators of every statistics: it applies the fermionic theorem to its input and
+the bosonic theorem to the result, each relative to the vacuum of the :class:`sequant::Context` for its statistics. Canonicalization
+can reorder operators of different statistics, so its connectivity setters take the statistics of the operators that the ordinals
+count.
+
 Reducing the result
 ------------------------
 

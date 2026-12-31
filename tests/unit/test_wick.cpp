@@ -2498,3 +2498,453 @@ TEST_CASE("wick_input_canonicalization", "[algorithms][wick][valgrind_skip]") {
     REQUIRE(result->is_zero());
   }
 }
+
+TEST_CASE("wick_lone_operator", "[algorithms][wick]") {
+  using namespace sequant;
+
+  auto ctx = get_default_context();
+  ctx.set(sequant::mbpt::make_sr_spaces());
+  ctx.set(Vacuum::Physical);
+  auto ctx_resetter = set_scoped_default_context(ctx);
+
+  // an expression that is one operator is contracted like a product of one
+  auto check = [](const ExprPtr& nop) {
+    auto in_product = [&nop] { return ex<Product>(ExprPtrList{nop->clone()}); };
+    if (nop->is<FNOperator>()) {
+      REQUIRE(FWickTheorem{nop->clone()}.compute()->is_zero());
+      REQUIRE(FWickTheorem{nop->clone()}.full_contractions(false).compute() ==
+              FWickTheorem{in_product()}.full_contractions(false).compute());
+    } else {
+      REQUIRE(BWickTheorem{nop->clone()}.compute()->is_zero());
+      REQUIRE(BWickTheorem{nop->clone()}.full_contractions(false).compute() ==
+              BWickTheorem{in_product()}.full_contractions(false).compute());
+    }
+  };
+  check(ex<FNOperator>(cre({L"p_1"}), ann({L"p_2"})));
+  check(ex<FNOperator>(cre(), ann({L"p_2"})));
+  check(ex<BNOperator>(cre({L"p_1"}), ann({L"p_2"})));
+  check(ex<BNOperator>(cre({L"p_1"}), ann()));
+
+  // one without operators is kept as it is
+  REQUIRE(FWickTheorem{ex<FNOperator>()}.compute() == ex<FNOperator>());
+}
+
+TEST_CASE("wick_other_statistics", "[algorithms][wick]") {
+  using namespace sequant;
+
+  // fermions relative to the Fermi vacuum, bosons relative to the physical one
+  auto fctx = get_default_context();
+  fctx.set(sequant::mbpt::make_sr_spaces());
+  fctx.set(Vacuum::SingleProduct);
+  auto bctx = fctx;
+  bctx.set(Vacuum::Physical);
+  auto ctx_resetter = set_scoped_default_context(
+      {{Statistics::Arbitrary, fctx}, {Statistics::BoseEinstein, bctx}});
+
+  auto f_ann = [](const Index& i) {
+    return ex<FNOperator>(cre<std::vector<FOp>>{}, ann{fann(i)});
+  };
+  auto f_cre = [](const Index& i) {
+    return ex<FNOperator>(cre{fcre(i)}, ann<std::vector<FOp>>{});
+  };
+  auto b_ann = [](const Index& i) {
+    return ex<BNOperator>(cre<std::vector<BOp>>{}, ann{bann(i)});
+  };
+  auto b_cre = [](const Index& i) {
+    return ex<BNOperator>(cre{bcre(i)}, ann<std::vector<BOp>>{});
+  };
+  auto nops_of = [](const ExprPtr& product, auto is_nop) {
+    return product->as<Product>().factors() | ranges::views::filter(is_nop) |
+           ranges::to_vector;
+  };
+  auto is_fnop = [](const ExprPtr& f) { return f->is<FNOperator>(); };
+  auto is_bnop = [](const ExprPtr& f) { return f->is<BNOperator>(); };
+
+  const Index a1(L"a_1"), a2(L"a_2"), p1(L"p_1"), p2(L"p_2");
+
+  SECTION("the operators of the other statistics are kept in their order") {
+    // each of the two orders of the bosonic operators
+    for (const bool ann_first : {true, false}) {
+      const auto b_left = ann_first ? b_ann(p1) : b_cre(p2);
+      const auto b_right = ann_first ? b_cre(p2) : b_ann(p1);
+      const auto input = f_ann(a1) * b_left * f_cre(a2) * b_right;
+
+      auto f_result = FWickTheorem{input->clone()}.compute();
+      REQUIRE(f_result->is<Product>());
+      REQUIRE(nops_of(f_result, is_fnop).empty());
+      const auto bnops = nops_of(f_result, is_bnop);
+      REQUIRE(bnops.size() == 2);
+      REQUIRE(*bnops[0] == *b_left);
+      REQUIRE(*bnops[1] == *b_right);
+
+      auto b_result = BWickTheorem{input->clone()}.compute();
+      const auto fnops =
+          ann_first ? nops_of(b_result, is_fnop) : std::vector<ExprPtr>{};
+      if (ann_first) {
+        REQUIRE(nops_of(b_result, is_bnop).empty());
+        REQUIRE(fnops.size() == 2);
+        REQUIRE(*fnops[0] == *f_ann(a1));
+        REQUIRE(*fnops[1] == *f_cre(a2));
+      } else {
+        REQUIRE(b_result->is_zero());
+      }
+
+      // contracting the operators of one statistics, then of the other
+      auto fb_result = BWickTheorem{f_result}.compute();
+      if (ann_first) {
+        REQUIRE_THAT(fb_result, EquivalentTo(L"δ{a_1;a_2} * δ{p_1;p_2}"));
+        REQUIRE_THAT(FWickTheorem{b_result}.compute(),
+                     EquivalentTo(L"δ{a_1;a_2} * δ{p_1;p_2}"));
+      } else {
+        REQUIRE(fb_result->is_zero());
+      }
+    }
+  }
+
+  SECTION("partial contractions") {
+    const auto input = f_ann(a1) * b_ann(p1) * f_cre(a2) * b_cre(p2);
+    auto fb =
+        BWickTheorem{
+            FWickTheorem{input->clone()}.full_contractions(false).compute()}
+            .full_contractions(false)
+            .compute();
+    auto bf =
+        FWickTheorem{
+            BWickTheorem{input->clone()}.full_contractions(false).compute()}
+            .full_contractions(false)
+            .compute();
+    simplify(fb);
+    simplify(bf);
+    // (δ - ã)(δ + b)
+    REQUIRE(fb->is<Sum>());
+    REQUIRE(fb->size() == 4);
+    REQUIRE(simplify(fb - bf)->is_zero());
+  }
+
+  SECTION("operators coupled by tensors") {
+    // k-th deexcitation that annihilates a boson, or its adjoint
+    auto coupling = [&](int k, bool deexcitation) {
+      const auto suffix = std::to_wstring(k);
+      const Index i(L"i_" + suffix), a(L"a_" + suffix), p(L"p_" + suffix);
+      return deexcitation
+                 ? ex<Tensor>(L"g", bra{i}, ket{a}, aux{p}) *
+                       ex<FNOperator>(cre{fcre(i)}, ann{fann(a)}) * b_ann(p)
+                 : ex<Tensor>(L"g", bra{a}, ket{i}, aux{p}) *
+                       ex<FNOperator>(cre{fcre(a)}, ann{fann(i)}) * b_cre(p);
+    };
+
+    auto fb = [](const ExprPtr& input, bool use_topology) {
+      auto result =
+          BWickTheorem{
+              FWickTheorem{input->clone()}.use_topology(use_topology).compute()}
+              .use_topology(use_topology)
+              .compute();
+      simplify(result);
+      return result;
+    };
+    auto bf = [](const ExprPtr& input) {
+      auto result =
+          FWickTheorem{BWickTheorem{input->clone()}.compute()}.compute();
+      simplify(result);
+      return result;
+    };
+
+    const auto x2 = coupling(1, true) * coupling(2, false);
+    REQUIRE_THAT(fb(x2, true),
+                 EquivalentTo(L"g{i_1;a_1;p_1}:N-N-N * g{a_1;i_1;p_1}:N-N-N"));
+
+    // equivalent operators: 4 fermionic times 2 bosonic full contractions,
+    // which pair up
+    const auto x4 = coupling(1, true) * coupling(2, true) * coupling(3, false) *
+                    coupling(4, false);
+    const auto x4_ref = fb(x4, false);
+    REQUIRE(x4_ref->is<Sum>());
+    REQUIRE(x4_ref->size() == 4);
+    for (const auto& term : *x4_ref) {
+      const auto scalar = term->as<Product>().scalar();
+      REQUIRE((scalar == 2 || scalar == -2));
+    }
+    REQUIRE(simplify(fb(x4, true) - x4_ref)->is_zero());
+    REQUIRE(simplify(bf(x4) - x4_ref)->is_zero());
+
+    // the same operators interleaved: one contraction of each statistics
+    const auto x4i = coupling(1, true) * coupling(2, false) *
+                     coupling(3, true) * coupling(4, false);
+    REQUIRE_THAT(fb(x4i, true),
+                 EquivalentTo(L"g{i_1;a_1;p_1}:N-N-N * g{a_1;i_1;p_1}:N-N-N * "
+                              L"g{i_2;a_2;p_2}:N-N-N * g{a_2;i_2;p_2}:N-N-N"));
+    REQUIRE(simplify(fb(x4i, false) - fb(x4i, true))->is_zero());
+    REQUIRE(simplify(bf(x4i) - fb(x4i, true))->is_zero());
+  }
+
+  SECTION("under a MultiProduct vacuum") {
+    auto mpctx = fctx;
+    mpctx.set(Vacuum::MultiProduct);
+    auto mp_resetter = set_scoped_default_context(
+        {{Statistics::Arbitrary, mpctx}, {Statistics::BoseEinstein, bctx}});
+    const auto f = ex<FNOperator>(cre{fcre(p1)}, ann{fann(p2)}) *
+                   ex<FNOperator>(cre{fcre(L"p_3")}, ann{fann(L"p_4")});
+    // a term without fermionic operators is kept
+    REQUIRE(FWickTheorem{b_ann(a1)}.compute() == b_ann(a1));
+    // the bosonic operators multiply the fermionic result, as they are
+    for (const auto& bb : {b_ann(a1) * b_cre(a2), b_cre(a2) * b_ann(a1)}) {
+      for (const bool fc : {true, false}) {
+        auto contract = [fc](const ExprPtr& input) {
+          return FWickTheorem{input->clone()}.full_contractions(fc).compute();
+        };
+        const auto f_result = contract(f);
+        REQUIRE(!f_result->is_zero());
+        auto expected = f_result * bb;
+        expand(expected);
+        REQUIRE(simplify(contract(f * bb) - expected)->is_zero());
+      }
+    }
+  }
+}
+
+TEST_CASE("wick_arbitrary_statistics", "[algorithms][wick]") {
+  using namespace sequant;
+  using WickTheorem = sequant::WickTheorem<Statistics::Arbitrary>;
+
+  // fermions relative to the Fermi vacuum, bosons relative to the physical one
+  auto fctx = get_default_context();
+  fctx.set(sequant::mbpt::make_sr_spaces());
+  fctx.set(Vacuum::SingleProduct);
+  auto bctx = fctx;
+  bctx.set(Vacuum::Physical);
+  auto ctx_resetter = set_scoped_default_context(
+      {{Statistics::Arbitrary, fctx}, {Statistics::BoseEinstein, bctx}});
+
+  auto b_ann = [](const Index& i) {
+    return ex<BNOperator>(cre<std::vector<BOp>>{}, ann{bann(i)});
+  };
+  auto b_cre = [](const Index& i) {
+    return ex<BNOperator>(cre{bcre(i)}, ann<std::vector<BOp>>{});
+  };
+  // k-th deexcitation that annihilates a boson, or its adjoint
+  auto coupling = [&](int k, bool deexcitation) {
+    const auto suffix = std::to_wstring(k);
+    const Index i(L"i_" + suffix), a(L"a_" + suffix), p(L"p_" + suffix);
+    return deexcitation
+               ? ex<Tensor>(L"g", bra{i}, ket{a}, aux{p}) *
+                     ex<FNOperator>(cre{fcre(i)}, ann{fann(a)}) * b_ann(p)
+               : ex<Tensor>(L"g", bra{a}, ket{i}, aux{p}) *
+                     ex<FNOperator>(cre{fcre(a)}, ann{fann(i)}) * b_cre(p);
+  };
+  const Index p1(L"p_1"), p2(L"p_2");
+
+  SECTION("operators of one statistics") {
+    const auto f = ex<FNOperator>(cre{fcre(L"i_1")}, ann{fann(L"a_1")}) *
+                   ex<FNOperator>(cre{fcre(L"a_2")}, ann{fann(L"i_2")});
+    const auto b = b_ann(p1) * b_cre(p2);
+    for (const bool fc : {true, false}) {
+      REQUIRE(WickTheorem{f->clone()}.full_contractions(fc).compute() ==
+              FWickTheorem{f->clone()}.full_contractions(fc).compute());
+      REQUIRE(WickTheorem{b->clone()}.full_contractions(fc).compute() ==
+              BWickTheorem{b->clone()}.full_contractions(fc).compute());
+    }
+    REQUIRE(WickTheorem{f->clone()}.compute(/* count_only = */ true) ==
+            ex<Constant>(1));
+    // lone operators
+    REQUIRE(WickTheorem{b_ann(p1)}.compute()->is_zero());
+    REQUIRE(WickTheorem{b_cre(p1)}.compute()->is_zero());
+    // no operators
+    const auto t = ex<Tensor>(L"t", bra{L"a_1"}, ket{L"i_1"});
+    REQUIRE(WickTheorem{t->clone()}.compute() == t);
+  }
+
+  SECTION("operators of both statistics") {
+    auto contract = [](const ExprPtr& input, bool full_contractions = true) {
+      auto wick = WickTheorem{input->clone()};
+      auto result = wick.full_contractions(full_contractions).compute();
+      simplify(result);
+      return result;
+    };
+    // the fermionic theorem, then the bosonic one
+    auto contract_fb = [](const ExprPtr& input, bool full_contractions = true) {
+      auto result = BWickTheorem{FWickTheorem{input->clone()}
+                                     .full_contractions(full_contractions)
+                                     .compute()}
+                        .full_contractions(full_contractions)
+                        .compute();
+      simplify(result);
+      return result;
+    };
+
+    const auto x2 = coupling(1, true) * coupling(2, false);
+    REQUIRE_THAT(contract(x2),
+                 EquivalentTo(L"g{i_1;a_1;p_1}:N-N-N * g{a_1;i_1;p_1}:N-N-N"));
+    {
+      // the contractions of both statistics are counted
+      auto f_wick = FWickTheorem{x2->clone()};
+      auto b_wick = BWickTheorem{f_wick.compute()};
+      b_wick.compute();
+      auto wick = WickTheorem{x2->clone()};
+      wick.compute();
+      REQUIRE(f_wick.stats().num_attempted_contractions > 0);
+      REQUIRE(b_wick.stats().num_attempted_contractions > 0);
+      REQUIRE(wick.stats().num_attempted_contractions ==
+              f_wick.stats().num_attempted_contractions +
+                  b_wick.stats().num_attempted_contractions);
+    }
+    // the adjoint order has no full contractions
+    REQUIRE(contract(coupling(2, false) * coupling(1, true))->is_zero());
+
+    const auto x4 = coupling(1, true) * coupling(2, true) * coupling(3, false) *
+                    coupling(4, false);
+    REQUIRE(contract(x4)->size() == 4);
+    REQUIRE(simplify(contract(x4) - contract_fb(x4))->is_zero());
+
+    // a sum whose terms differ in the statistics of their operators
+    const auto sum =
+        x2 + ex<Tensor>(L"h", bra{p2}, ket{p1}) * b_ann(p1) * b_cre(p2) +
+        ex<Tensor>(L"f", bra{L"i_1"}, ket{L"i_2"}) *
+            ex<FNOperator>(cre{fcre(L"i_1")}, ann{fann(L"i_2")});
+    REQUIRE(contract(sum)->size() == 2);
+    for (const bool fc : {true, false})
+      REQUIRE(simplify(contract(sum, fc) - contract_fb(sum, fc))->is_zero());
+    REQUIRE(contract(sum, false)->size() > 2);
+
+    // counting: of the terms of one statistics each
+    REQUIRE_THROWS_AS(WickTheorem{x2->clone()}.compute(/* count_only = */ true),
+                      Exception);
+    {
+      const auto f = ex<FNOperator>(cre{fcre(L"i_1")}, ann{fann(L"a_1")}) *
+                     ex<FNOperator>(cre{fcre(L"a_2")}, ann{fann(L"i_2")});
+      const auto b = ex<BNOperator>(cre<std::vector<BOp>>{},
+                                    ann{bann(L"p_1"), bann(L"p_2")}) *
+                     ex<BNOperator>(cre{bcre(L"p_3"), bcre(L"p_4")},
+                                    ann<std::vector<BOp>>{});
+      const auto f_count = FWickTheorem{f->clone()}.compute(true);
+      const auto b_count = BWickTheorem{b->clone()}.compute(true);
+      REQUIRE(f_count == ex<Constant>(1));
+      REQUIRE(b_count == ex<Constant>(2));
+      REQUIRE(WickTheorem{f->clone() + b->clone()}.compute(true) ==
+              ex<Constant>(3));
+    }
+  }
+
+  SECTION("connections are between operators of one statistics") {
+    // the fermionic operators 0 and 1 are the bosonic operators 0 and 2
+    const auto input =
+        coupling(1, true) * b_ann(L"p_3") * coupling(2, false) * b_cre(L"p_4");
+    auto contract = [&input](auto&& configure) {
+      auto wick = WickTheorem{input->clone()};
+      configure(wick);
+      auto result = wick.compute();
+      simplify(result);
+      return result;
+    };
+    const auto unconstrained = contract([](auto&) {});
+    // the bosonic contractions are {0,2}{1,3} and {0,3}{1,2}
+    REQUIRE(unconstrained->size() == 2);
+    REQUIRE(contract([](auto& wick) {
+              wick.set_nop_connections({{0, 1}}, Statistics::FermiDirac);
+            }) == unconstrained);
+    REQUIRE(
+        contract([](auto& wick) {
+          wick.set_nop_avoided_connections({{0, 1}}, Statistics::FermiDirac);
+        })->is_zero());
+    const auto b02 = contract([](auto& wick) {
+      wick.set_nop_connections({{0, 2}}, Statistics::BoseEinstein);
+    });
+    const auto b03 = contract([](auto& wick) {
+      wick.set_nop_avoided_connections({{0, 2}}, Statistics::BoseEinstein);
+    });
+    REQUIRE(b02->is<Product>());
+    REQUIRE(b03->is<Product>());
+    REQUIRE(simplify(b02 + b03 - unconstrained)->is_zero());
+    // an ordinal counts the operators of its statistics only
+    REQUIRE_THROWS_AS(
+        contract([](auto& wick) {
+          wick.set_nop_connections({{0, 2}}, Statistics::FermiDirac);
+        }),
+        Exception);
+
+    auto wick = WickTheorem{input->clone()};
+    REQUIRE_THROWS_AS(wick.set_nop_connections({{0, 1}}, Statistics::Arbitrary),
+                      Exception);
+    REQUIRE_THROWS_AS(
+        wick.set_nop_connections({{0, 1}, {0, 1}}, Statistics::FermiDirac),
+        Exception);
+    REQUIRE_THROWS_AS(
+        wick.set_nop_avoided_connections({{-1, 1}}, Statistics::BoseEinstein),
+        Exception);
+  }
+
+  SECTION("full contractions of the operators of one statistics") {
+    const auto input = coupling(1, true) * coupling(2, false);
+    auto has = [](const ExprPtr& expr, auto is_nop) {
+      bool found = false;
+      expr->visit([&](const ExprPtr& e) { found = found || is_nop(e); }, true);
+      return found;
+    };
+    auto is_fnop = [](const ExprPtr& e) { return e->is<FNOperator>(); };
+    auto is_bnop = [](const ExprPtr& e) { return e->is<BNOperator>(); };
+
+    auto f_partial = WickTheorem{input->clone()}
+                         .full_contractions(false, Statistics::FermiDirac)
+                         .compute();
+    REQUIRE(has(f_partial, is_fnop));
+    REQUIRE(!has(f_partial, is_bnop));
+    auto b_partial = WickTheorem{input->clone()}
+                         .full_contractions(false, Statistics::BoseEinstein)
+                         .compute();
+    REQUIRE(!has(b_partial, is_fnop));
+    REQUIRE(has(b_partial, is_bnop));
+    REQUIRE_THROWS_AS(WickTheorem{input->clone()}.full_contractions(
+                          false, Statistics::Arbitrary),
+                      Exception);
+  }
+
+  SECTION("bosons are relative to the physical vacuum only") {
+    // the bosonic context is the fermionic one
+    auto f_resetter = set_scoped_default_context(fctx);
+    // a pair that the engine would not try to contract, and one it would
+    for (const auto* space : {L"i", L"a"}) {
+      const Index idx1(std::wstring(space) + L"_1");
+      const Index idx2(std::wstring(space) + L"_2");
+      REQUIRE_THROWS_AS(BWickTheorem{b_ann(idx1) * b_cre(idx2)}.compute(),
+                        Exception);
+      REQUIRE_THROWS_AS(WickTheorem{b_ann(idx1) * b_cre(idx2)}.compute(),
+                        Exception);
+    }
+    REQUIRE_THROWS_AS(WickTheorem{b_ann(L"i_1")}.compute(), Exception);
+  }
+
+  SECTION("under a MultiProduct fermionic vacuum") {
+    auto mpctx = fctx;
+    mpctx.set(Vacuum::MultiProduct);
+    auto mp_resetter = set_scoped_default_context(
+        {{Statistics::Arbitrary, mpctx}, {Statistics::BoseEinstein, bctx}});
+    const auto f = ex<FNOperator>(cre{fcre(p1)}, ann{fann(p2)}) *
+                   ex<FNOperator>(cre{fcre(L"p_3")}, ann{fann(L"p_4")});
+    const auto bb = b_ann(L"p_5") * b_cre(L"p_6");
+    auto nterms = [](const ExprPtr& e) { return e->is<Sum>() ? e->size() : 1; };
+    for (const bool fc : {true, false}) {
+      const auto f_result =
+          FWickTheorem{f->clone()}.full_contractions(fc).compute();
+      const auto b_result =
+          BWickTheorem{bb->clone()}.full_contractions(fc).compute();
+      REQUIRE(!f_result->is_zero());
+      REQUIRE(!b_result->is_zero());
+      // terms of one statistics each
+      REQUIRE(simplify(WickTheorem{f->clone() + bb->clone()}
+                           .full_contractions(fc)
+                           .compute() -
+                       f_result - b_result)
+                  ->is_zero());
+      // a term with operators of both: every fermionic term times every
+      // bosonic one
+      const auto result = WickTheorem{f * bb}.full_contractions(fc).compute();
+      REQUIRE(nterms(result) == nterms(f_result) * nterms(b_result));
+      if (fc) {
+        auto expected = f_result * b_result;
+        expand(expected);
+        REQUIRE(simplify(result - expected)->is_zero());
+      }
+    }
+    REQUIRE(
+        WickTheorem{f * b_cre(L"p_6") * b_ann(L"p_5")}.compute()->is_zero());
+  }
+}

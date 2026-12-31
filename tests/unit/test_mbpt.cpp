@@ -608,6 +608,198 @@ TEST_CASE("mbpt reference average relative to the physical vacuum", "[mbpt]") {
   }
 }
 
+TEST_CASE("mbpt bosonic expectation values", "[mbpt]") {
+  using namespace sequant;
+  namespace t = sequant::mbpt::op::tensor;
+  namespace o = sequant::mbpt::op;
+
+  // fermions relative to the Fermi vacuum, bosons relative to the physical one
+  auto fctx = get_default_context();
+  fctx.set(mbpt::make_min_sr_spaces());
+  fctx.set(Vacuum::SingleProduct);
+  auto bctx = fctx;
+  bctx.set(Vacuum::Physical);
+  auto ctx_resetter = set_scoped_default_context(
+      {{Statistics::Arbitrary, fctx}, {Statistics::BoseEinstein, bctx}});
+  auto mbpt_ctx_resetter = mbpt::set_scoped_default_mbpt_context(
+      {.op_registry_ptr = mbpt::make_legacy_registry()});
+
+  auto b_ann = [](const Index& i) {
+    return ex<BNOperator>(cre<std::vector<BOp>>{}, ann{bann(i)});
+  };
+  auto b_cre = [](const Index& i) {
+    return ex<BNOperator>(cre{bcre(i)}, ann<std::vector<BOp>>{});
+  };
+  const Index p1(L"p_1"), p2(L"p_2");
+
+  SECTION("bosonic operators") {
+    const auto bb = b_ann(p2) * b_cre(p1);
+    CHECK_THAT(t::vac_av(bb), EquivalentTo(L"δ{p_1;p_2}"));
+    CHECK_THAT(t::ref_av(bb), EquivalentTo(L"δ{p_1;p_2}"));
+    CHECK_THAT(o::vac_av(bb), EquivalentTo(L"δ{p_1;p_2}"));
+    CHECK(t::vac_av(b_cre(p1) * b_ann(p2))->is_zero());
+    CHECK(t::vac_av(b_ann(p2))->is_zero());
+  }
+
+  SECTION("fermionic and bosonic operators") {
+    // k-th deexcitation that annihilates a boson, or its adjoint
+    auto coupling = [&](int k, bool deexcitation) {
+      const auto suffix = std::to_wstring(k);
+      const Index i(L"i_" + suffix), a(L"a_" + suffix), p(L"p_" + suffix);
+      return deexcitation
+                 ? ex<Tensor>(L"g", bra{i}, ket{a}, aux{p}) *
+                       ex<FNOperator>(cre{fcre(i)}, ann{fann(a)}) * b_ann(p)
+                 : ex<Tensor>(L"g", bra{a}, ket{i}, aux{p}) *
+                       ex<FNOperator>(cre{fcre(a)}, ann{fann(i)}) * b_cre(p);
+    };
+    const auto x2 = coupling(1, true) * coupling(2, false);
+    const std::wstring expected =
+        L"g{i_1;a_1;p_1}:N-N-N * g{a_1;i_1;p_1}:N-N-N";
+    CHECK_THAT(t::vac_av(x2), EquivalentTo(expected));
+    CHECK_THAT(t::ref_av(x2), EquivalentTo(expected));
+    // the positions are those of the fermionic operators
+    CHECK_THAT(t::vac_av(x2, {.connect = {{0, 1}}}), EquivalentTo(expected));
+    CHECK(t::vac_av(x2, {.do_not_connect = {{0, 1}}})->is_zero());
+
+    // a sum whose terms differ in the statistics of their operators
+    {
+      const auto bb = b_ann(p2) * b_cre(p1);
+      const auto sum =
+          o::h(1) * o::t(1) + bb->clone() + bb->clone() * o::h(1) * o::t(1);
+      const auto ft_av = o::vac_av(o::h(1) * o::t(1));
+      const auto bb_av = t::vac_av(bb->clone());
+      REQUIRE(!ft_av->is_zero());
+      CHECK_THAT(o::vac_av(sum), EquivalentTo(ft_av + bb_av + ft_av * bb_av));
+      CHECK_THAT(o::vac_av(sum, {.connect = {{L"f", L"t"}}}),
+                 EquivalentTo(ft_av + bb_av + ft_av * bb_av));
+      CHECK_THAT(o::vac_av(sum, {.do_not_connect = {{L"f", L"t"}}}),
+                 EquivalentTo(bb_av));
+    }
+
+    // a bosonic operator does not shift the operators that a label names
+    const auto ft = b_ann(p2) * o::h(1) * b_cre(p1) * o::t(1);
+    const auto ft_av = o::vac_av(ft, {.connect = {{L"f", L"t"}}});
+    CHECK(!ft_av->is_zero());
+    CHECK_THAT(ft_av, EquivalentTo(o::vac_av(o::h(1) * o::t(1)) *
+                                   t::vac_av(b_ann(p2) * b_cre(p1))));
+    CHECK(o::vac_av(ft, {.do_not_connect = {{L"f", L"t"}}})->is_zero());
+  }
+}
+
+TEST_CASE("mbpt bosonic expectation values: contexts", "[mbpt]") {
+  using namespace sequant;
+  namespace t = sequant::mbpt::op::tensor;
+
+  auto b_ann = [](const Index& i) {
+    return ex<BNOperator>(cre<std::vector<BOp>>{}, ann{bann(i)});
+  };
+  auto b_cre = [](const Index& i) {
+    return ex<BNOperator>(cre{bcre(i)}, ann<std::vector<BOp>>{});
+  };
+
+  SECTION("the bosonic vacuum must be the physical one") {
+    auto ctx = get_default_context();
+    ctx.set(mbpt::make_min_sr_spaces());
+    ctx.set(Vacuum::SingleProduct);
+    auto ctx_resetter = set_scoped_default_context(ctx);
+    CHECK_THROWS_AS(t::vac_av(b_ann(L"i_1") * b_cre(L"i_2")), Exception);
+    CHECK_THROWS_AS(t::vac_av(b_ann(L"a_1") * b_cre(L"a_2")), Exception);
+    CHECK_THROWS_AS(t::vac_av(b_ann(L"i_1")), Exception);
+  }
+
+  SECTION("the bosonic reference is the bosonic vacuum") {
+    // the fermionic reference differs from the fermionic vacuum
+    auto fctx = get_default_context();
+    fctx.set(mbpt::make_mr_spaces());
+    auto bctx = fctx;
+    bctx.set(Vacuum::Physical);
+    auto ctx_resetter = set_scoped_default_context(
+        {{Statistics::Arbitrary, fctx}, {Statistics::BoseEinstein, bctx}});
+    const auto f = ex<FNOperator>(cre{fcre(L"u_1")}, ann{fann(L"u_2")});
+    const auto f_av = t::ref_av(f->clone());
+    REQUIRE(!f_av->is_zero());
+
+    const auto bb = b_ann(L"p_2") * b_cre(L"p_1");
+    const auto bb_av = t::ref_av(bb->clone());
+    CHECK_THAT(bb_av, EquivalentTo(t::vac_av(bb->clone())));
+    CHECK(bb_av->is<Tensor>());
+    CHECK(t::ref_av(b_cre(L"p_1"))->is_zero());
+    CHECK_THAT(t::ref_av(f * bb), EquivalentTo(f_av * bb_av));
+
+    // active-space operators coupled to bosons: the fermionic average, with
+    // the indices of the bosons identified
+    auto g = [](const wchar_t* cre_idx, const wchar_t* ann_idx,
+                const wchar_t* boson_idx) {
+      return ex<Tensor>(L"g", bra{cre_idx}, ket{ann_idx}, aux{boson_idx}) *
+             ex<FNOperator>(cre{fcre(cre_idx)}, ann{fann(ann_idx)});
+    };
+    const auto coupled = g(L"u_1", L"u_2", L"p_1") * b_ann(L"p_1") *
+                         g(L"u_3", L"u_4", L"p_2") * b_cre(L"p_2");
+    const auto fermionic =
+        g(L"u_1", L"u_2", L"p_1") * g(L"u_3", L"u_4", L"p_1");
+    const auto coupled_av = t::ref_av(coupled);
+    REQUIRE(coupled_av->is<Sum>());
+    CHECK_THAT(coupled_av, EquivalentTo(t::ref_av(fermionic)));
+  }
+
+  SECTION("multiconfigurational fermionic vacuum") {
+    auto fctx = get_default_context();
+    fctx.set(mbpt::make_mr_spaces());
+    fctx.set(Vacuum::MultiProduct);
+    auto bctx = fctx;
+    bctx.set(Vacuum::Physical);
+    auto ctx_resetter = set_scoped_default_context(
+        {{Statistics::Arbitrary, fctx}, {Statistics::BoseEinstein, bctx}});
+
+    auto g = [](const wchar_t* cre_idx, const wchar_t* ann_idx,
+                const wchar_t* boson_idx) {
+      return ex<Tensor>(L"g", bra{cre_idx}, ket{ann_idx}, aux{boson_idx}) *
+             ex<FNOperator>(cre{fcre(cre_idx)}, ann{fann(ann_idx)});
+    };
+    // the fermionic average, with the indices of the bosons identified
+    const auto coupled = g(L"p_1", L"p_2", L"p_5") * b_ann(L"p_5") *
+                         g(L"p_3", L"p_4", L"p_6") * b_cre(L"p_6");
+    const auto fermionic =
+        g(L"p_1", L"p_2", L"p_5") * g(L"p_3", L"p_4", L"p_5");
+    const auto coupled_av = t::ref_av(coupled);
+    REQUIRE(coupled_av->is<Sum>());
+    CHECK_THAT(coupled_av, EquivalentTo(t::ref_av(fermionic)));
+    CHECK(t::ref_av(g(L"p_1", L"p_2", L"p_5") * b_cre(L"p_5") *
+                    g(L"p_3", L"p_4", L"p_6") * b_ann(L"p_6"))
+              ->is_zero());
+  }
+
+  SECTION("spin-free fermions") {
+    auto fctx = get_default_context();
+    fctx.set(mbpt::make_min_sr_spaces(mbpt::SpinConvention::None));
+    fctx.set(Vacuum::SingleProduct);
+    fctx.set(SPBasis::Spinfree);
+    auto bctx = fctx;
+    bctx.set(Vacuum::Physical);
+    auto ctx_resetter = set_scoped_default_context(
+        {{Statistics::Arbitrary, fctx}, {Statistics::BoseEinstein, bctx}});
+
+    // a bosonic contraction has no spin summation
+    CHECK_THAT(t::vac_av(b_ann(L"p_2") * b_cre(L"p_1")),
+               EquivalentTo(L"δ{p_1;p_2}"));
+    const auto bbbb = ex<BNOperator>(cre<std::vector<BOp>>{},
+                                     ann{bann(L"p_1"), bann(L"p_2")}) *
+                      ex<BNOperator>(cre{bcre(L"p_3"), bcre(L"p_4")},
+                                     ann<std::vector<BOp>>{});
+    CHECK_THAT(
+        t::vac_av(bbbb),
+        EquivalentTo(L"δ{p_1;p_3} * δ{p_2;p_4} + δ{p_1;p_4} * δ{p_2;p_3}"));
+    // the fermion loop gives the factor of 2
+    const auto coupled =
+        ex<Tensor>(L"g", bra{L"i_1"}, ket{L"a_1"}, aux{L"p_1"}) *
+        ex<FNOperator>(cre{fcre(L"i_1")}, ann{fann(L"a_1")}) * b_ann(L"p_1") *
+        ex<Tensor>(L"g", bra{L"a_2"}, ket{L"i_2"}, aux{L"p_2"}) *
+        ex<FNOperator>(cre{fcre(L"a_2")}, ann{fann(L"i_2")}) * b_cre(L"p_2");
+    CHECK_THAT(t::vac_av(coupled),
+               EquivalentTo(L"2 g{i_1;a_1;p_1}:N-N-N * g{a_1;i_1;p_1}:N-N-N"));
+  }
+}
+
 TEST_CASE("mbpt", "[mbpt][valgrind_skip]") {
   SECTION("cardinal tensor labels") {
     // every reference density label sorts as a cardinal label
