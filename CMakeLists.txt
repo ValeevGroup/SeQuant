@@ -357,6 +357,8 @@ set(SeQuant_symb_src
         SeQuant/core/context.hpp
         SeQuant/core/deriv/deriv.cpp
         SeQuant/core/deriv/deriv.hpp
+        SeQuant/core/deriv/taylor_series.cpp
+        SeQuant/core/deriv/taylor_series.hpp
         SeQuant/core/expressions/abstract_tensor.cpp
         SeQuant/core/expressions/abstract_tensor.hpp
         SeQuant/core/expressions/constant.cpp

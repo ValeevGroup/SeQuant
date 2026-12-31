@@ -146,7 +146,7 @@ reduces the identities layer to a subset.
 Generators of functions
 -------------------------
 
-``mbpt::taylor_series`` and the generators in ``mbpt::hf`` (see the user page) write the functions that the engine
-differentiates and do not call ``differentiate`` themselves. They live in ``SeQuant/domain/mbpt`` because they use
-``mbpt``'s perturbation-order labels and operators. Every index they add is a new temporary index named unlike every
-index of the expression, so the result is valid whatever state core's temporary-index counter is in.
+``deriv::taylor_series`` and the generators in ``mbpt::hf`` (see the user page) write the functions that the engine
+differentiates and do not call ``differentiate`` themselves. The series is core's; the generators live in
+``SeQuant/domain/mbpt`` because they use ``mbpt``'s operators. Every index they add is a new temporary index named
+unlike every index of the expression, so the result is valid whatever state core's temporary-index counter is in.

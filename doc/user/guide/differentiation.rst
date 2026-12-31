@@ -255,16 +255,18 @@ Taylor series substitution
 
 To differentiate with respect to the strength :math:`\varepsilon` of a perturbation, write every quantity that depends
 on it as its series in :math:`\varepsilon`, differentiate, and set :math:`\varepsilon = 0` with ``at_zero``.
-:func:`sequant::mbpt::taylor_series` (``SeQuant/domain/mbpt/taylor_series.hpp``, part of ``SeQuant::mbpt``) writes the
-series: ``taylor_series(E, label, ε, n)`` replaces each tensor :math:`p` labelled ``label`` by
+:func:`sequant::deriv::taylor_series` (``SeQuant/core/deriv/taylor_series.hpp``) writes the series:
+``taylor_series(E, label, ε, n)`` replaces each tensor :math:`p` labelled ``label`` by
 
 .. math::
 
    p \to \sum_{k=0}^{n} \frac{1}{k!}\, \varepsilon^k p^{(k)}, \qquad p^{(0)} = p.
 
-The coefficient :math:`p^{(k)}` is an ordinary tensor: :math:`p` with the order added to its label as SeQuant's
-perturbation operators write it (``t¹``, ``t²``), with the same slots and symmetries. The factor :math:`1/k!` belongs to
-the series, so the :math:`k`-th derivative of the series at zero is the coefficient itself:
+The coefficient :math:`p^{(k)}` is an ordinary tensor with the slots and symmetries of :math:`p`. By default its label
+is that of :math:`p` with the order as a superscript digit (``t¹``, ``t²``), as the perturbation operators of ``mbpt``
+write theirs, which limits the series to order 9; a function given as the last argument names the coefficients otherwise,
+for any order. The factor :math:`1/k!` belongs to the series, so the :math:`k`-th derivative of the series at zero is
+the coefficient itself:
 
 .. literalinclude:: /examples/user/differentiation.cpp
    :language: cpp
@@ -275,7 +277,10 @@ the series, so the :math:`k`-th derivative of the series at zero is the coeffici
 The label must agree exactly: ``t`` selects ``t`` of every rank and every block, but not ``t¹``. A tensor with the
 adjoint label, ``t⁺``, is taken too; the strength is real, so its series is the adjoint of the series of ``t``. Nothing
 is expanded or truncated, and a series through order :math:`n` holds no coefficient above :math:`n`, so a derivative of
-order above :math:`n` lacks the terms of the higher coefficients.
+order above :math:`n` lacks the terms of the higher coefficients. The tensors within an operator of ``mbpt``, such as
+``op::t(2)``, are not replaced: expand its tensor form first. :func:`sequant::mbpt::taylor_series`
+(``SeQuant/domain/mbpt/taylor_series.hpp``) is the same function, except that it rejects an expression that holds such
+operators.
 
 The strength is a scalar :class:`sequant::Variable` or a *strength tensor*: a tensor with one auxiliary index and no
 other slot, such as ``ε{;;z_1}``, which holds several perturbations of one kind, such as the :math:`3N` coordinates of

@@ -5,6 +5,7 @@
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/domain/mbpt/op.hpp>
+#include <SeQuant/domain/mbpt/op_registry.hpp>
 #include <SeQuant/domain/mbpt/taylor_series.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -256,7 +257,7 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series][mbpt]") {
                              const ExprPtr& strength, const std::string& text,
                              std::size_t order = 1) {
       REQUIRE_THROWS_WITH(mbpt::taylor_series(e, label, strength, order),
-                          "mbpt::taylor_series: " + text);
+                          "taylor_series: " + text);
     };
     const std::string not_a_strength =
         "the strength must be a Variable or a tensor with one auxiliary "
@@ -296,6 +297,8 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series][mbpt]") {
     rejects(E, L"h", ex<Variable>(L"h²"), like_a_tensor, 2);
     // input taylor_series() would return unchanged: operators, a Variable of
     // the label
+    // the arguments are checked first
+    rejects(mbpt::op::t(1), L"", eps, not_a_label);
     REQUIRE_THROWS_WITH(mbpt::taylor_series(mbpt::op::t(1), L"t", eps, 1),
                         "mbpt::taylor_series: the expression holds operators; "
                         "expand its tensor form");
@@ -307,7 +310,7 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series][mbpt]") {
         mbpt::taylor_series(
             ex<TensorPower>(T(L"t{a_1;i_1}:N-N-N"), 2) * T(L"f{i_1;a_1}:N-C-S"),
             L"t", eps, 1),
-        "mbpt::taylor_series: a tensor to expand stands under a power");
+        "taylor_series: a tensor to expand stands under a power");
     // a coefficient label already in use: two meanings of h¹ (h²⁺)
     rejects(E + T(L"h¹{p_1;p_2}:N-C-S W{p_2;p_1}:N-N-N"), L"h", eps,
             "the expression already holds a tensor labelled h¹");
@@ -316,5 +319,73 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series][mbpt]") {
             "the expression already holds a tensor labelled h²⁺", 2);
     REQUIRE_NOTHROW(mbpt::taylor_series(E + h2_adjoint * T(L"W{p_1;p_2}:N-N-N"),
                                         L"h", eps, 1));
+  }
+
+  SECTION("the labels of the coefficients") {
+    const auto E = T(L"h{p_1;p_2}:N-C-S D{p_2;p_1}:N-N-N");
+    // by default, those of mbpt's perturbation operators: mbpt adds only the
+    // rejection of its operators
+    require_same(deriv::taylor_series(E, L"h", eps, 2),
+                 mbpt::taylor_series(E, L"h", eps, 2));
+    for (std::size_t k = 1; k <= 9; ++k) {
+      const auto label =
+          mbpt::detail::decorate_with_pert_order(L"h", static_cast<int>(k));
+      require_same(at_zero(differentiate(deriv::taylor_series(E, L"h", eps, k),
+                                         container::svector<ExprPtr>(k, eps)),
+                           {eps}),
+                   T(label + L"{p_1;p_2}:N-C-S D{p_2;p_1}:N-N-N"));
+    }
+    REQUIRE_NOTHROW(deriv::taylor_series(mbpt::op::t(1), L"t", eps, 1));
+
+    // the caller's, of any order
+    const deriv::TaylorCoefficientLabel named = [](std::wstring_view label,
+                                                   std::size_t k) {
+      return std::wstring(label) + L"_" + std::to_wstring(k);
+    };
+    const auto S = deriv::taylor_series(E, L"h", eps, 2, named);
+    require_same(at_zero(differentiate(S, {eps, eps}), {eps}),
+                 T(L"h_2{p_1;p_2}:N-C-S D{p_2;p_1}:N-N-N"));
+    REQUIRE_NOTHROW(deriv::taylor_series(E, L"h", eps, 12, named));
+    // the adjoint of a leaf has the adjoint of the coefficient
+    require_same(at_zero(differentiate(deriv::taylor_series(
+                                           adjoint(T(L"h{p_1;p_2}:N-N-N")) *
+                                               T(L"D{p_1;p_2}:N-N-N"),
+                                           L"h", eps, 1, named),
+                                       {eps}),
+                         {eps}),
+                 adjoint(T(L"h_1{p_1;p_2}:N-N-N")) * T(L"D{p_1;p_2}:N-N-N"));
+    // a coefficient label in use, and labels that do not tell the
+    // coefficients apart
+    REQUIRE_THROWS_WITH(
+        deriv::taylor_series(E + T(L"h_1{p_1;p_2}:N-C-S W{p_2;p_1}:N-N-N"),
+                             L"h", eps, 1, named),
+        "taylor_series: the expression already holds a tensor labelled h_1");
+    const std::string not_labels =
+        "taylor_series: the labels of the coefficients must be nonempty, "
+        "distinct, not adjoint labels, and unlike the label, a Kronecker "
+        "delta's and a symmetrizer's";
+    using Label = deriv::TaylorCoefficientLabel;
+    for (const Label& bad :
+         {Label([](std::wstring_view l, std::size_t) {
+            return std::wstring(l) + L"x";
+          }),
+          Label(
+              [](std::wstring_view l, std::size_t) { return std::wstring(l); }),
+          Label([](std::wstring_view, std::size_t) { return std::wstring(); }),
+          Label([](std::wstring_view, std::size_t k) {
+            return k == 1 ? std::wstring(L"x")
+                          : std::wstring(reserved::kronecker_label());
+          }),
+          Label([](std::wstring_view, std::size_t k) {
+            return k == 1 ? std::wstring(L"x")
+                          : std::wstring(reserved::antisymm_label());
+          }),
+          Label([](std::wstring_view l, std::size_t k) {
+            auto c = std::wstring(l) + std::to_wstring(k);
+            toggle_adjoint_label(c);
+            return c;
+          })})
+      REQUIRE_THROWS_WITH(deriv::taylor_series(E, L"h", eps, 2, bad),
+                          not_labels);
   }
 }

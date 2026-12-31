@@ -121,6 +121,9 @@ String join_strings(
   return result;
 }
 
+/// the decimal digits as superscripts: the one at position d is that of d
+inline constexpr std::wstring_view superscript_digits = L"⁰¹²³⁴⁵⁶⁷⁸⁹";
+
 /// Converts integral type to its std::wstring representation
 std::wstring to_wstring(meta::integral auto t) { return std::to_wstring(t); }
 

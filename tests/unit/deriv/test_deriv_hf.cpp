@@ -435,19 +435,19 @@ TEST_CASE("deriv/hf/nuclear", "[deriv][hf][mbpt][valgrind_skip]") {
       REQUIRE_THROWS_WITH(
           mbpt::hf::orthonormalized(
               T(L"h{m_3;m_3}:A-C-S") * ex<TensorPower>(T(leaf), -1), eps, 1),
-          "mbpt::taylor_series: a tensor to expand stands under a power");
+          "taylor_series: a tensor to expand stands under a power");
     REQUIRE_THROWS_WITH(mbpt::hf::orthonormalized(nullptr, eps, 1),
-                        "mbpt::taylor_series: null argument");
+                        "taylor_series: null argument");
     const auto h = T(L"h{p_1;p_2}:A-C-S D{p_2;p_1}:N-N-N");
     REQUIRE_THROWS_WITH(
         mbpt::hf::orthonormalized(h + T(L"h¹{p_1;p_2}:A-C-S"), eps, 1),
-        "mbpt::taylor_series: the expression already holds a tensor labelled "
+        "taylor_series: the expression already holds a tensor labelled "
         "h¹");
     {
       const auto scope = deriv::test::with_batching_spaces();
       REQUIRE_THROWS_WITH(
           mbpt::hf::orthonormalized(h, T(L"ε{p_1;p_2}:N-N-N"), 1),
-          "mbpt::taylor_series: the strength must be a Variable or a tensor "
+          "taylor_series: the strength must be a Variable or a tensor "
           "with one auxiliary index and no other slot");
     }
     {

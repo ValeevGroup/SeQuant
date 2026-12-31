@@ -11,6 +11,7 @@
 #include <SeQuant/core/expressions/tensor.hpp>
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/utility/macros.hpp>
+#include <SeQuant/core/utility/string.hpp>
 
 #include <range/v3/view/map.hpp>
 
@@ -23,8 +24,6 @@
 namespace sequant::mbpt {
 
 namespace detail {
-inline constexpr std::wstring_view pert_superscripts = L"⁰¹²³⁴⁵⁶⁷⁸⁹";
-
 /// @brief decorates a base label with perturbation order as superscript
 /// @param base_label the base label to decorate
 /// @param pert_order the perturbation order to decorate with
@@ -37,7 +36,7 @@ inline std::wstring decorate_with_pert_order(std::wstring_view base_label,
       "decorate_with_pert_order: perturbation order out of range [0,9]");
 
   std::wstring result(base_label);
-  result += detail::pert_superscripts[pert_order];
+  result += superscript_digits[pert_order];
   return result;
 }
 
@@ -45,7 +44,7 @@ inline std::wstring decorate_with_pert_order(std::wstring_view base_label,
 /// any (the inverse of decorate_with_pert_order)
 inline std::wstring_view strip_pert_order(std::wstring_view label) {
   if (!label.empty() &&
-      pert_superscripts.find(label.back()) != std::wstring_view::npos)
+      superscript_digits.find(label.back()) != std::wstring_view::npos)
     label.remove_suffix(1);
   return label;
 }

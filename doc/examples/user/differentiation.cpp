@@ -1,5 +1,6 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/deriv/deriv.hpp>
+#include <SeQuant/core/deriv/taylor_series.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/result_expr.hpp>
 #include <SeQuant/core/expressions/tensor_power.hpp>
@@ -12,7 +13,6 @@
 #include <SeQuant/domain/mbpt/models/cc.hpp>
 #include <SeQuant/domain/mbpt/models/hf.hpp>
 #include <SeQuant/domain/mbpt/op.hpp>
-#include <SeQuant/domain/mbpt/taylor_series.hpp>
 
 #include <string>
 #include <utility>
@@ -251,7 +251,7 @@ int main() {
     // the amplitudes t as a series in the strength ε of a perturbation
     const auto ε = ex<Variable>(L"ε");
     const auto E = deserialize(L"f{i_1;a_1}:N-C-S t{a_1;i_1}:N-N-N");
-    const auto S = mbpt::taylor_series(E, L"t", ε, 2);
+    const auto S = deriv::taylor_series(E, L"t", ε, 2);
     require_equivalent(S, deserialize(L"f{i_1;a_1}:N-C-S (t{a_1;i_1}:N-N-N + "
                                       L"ε t¹{a_1;i_1}:N-N-N + "
                                       L"1/2 ε^(2) t²{a_1;i_1}:N-N-N)"));
@@ -289,7 +289,7 @@ int main() {
     const auto E = mbpt::hf::orthonormalized(mbpt::hf::energy(2), ε, 2);
     // the orbitals follow the displacement: κ̂(ε) = ε κ̂¹ + 1/2 ε² κ̂²
     const auto κ = deserialize(L"κ̂{a_9;i_9}:A-N-S");
-    const auto Et = at_zero(scalar(mbpt::taylor_series(E, L"κ̂", ε, 2)), {κ});
+    const auto Et = at_zero(scalar(deriv::taylor_series(E, L"κ̂", ε, 2)), {κ});
     // the Fock matrix in h and g, F{P;Q} = h{P;Q} + Σ_j g{P,j;Q,j}
     const auto F = [](const std::wstring& p, const std::wstring& q) {
       return L"(h{" + p + L";" + q + L"}:A-C-S + g{" + p + L",i_9;" + q +
