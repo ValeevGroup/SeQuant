@@ -520,8 +520,8 @@ TEST_CASE("wick_extended", "[algorithms][wick][valgrind_skip]") {
 
   SECTION("WickTheorem: the aux indices of tensors are kept") {
     // external aux indices, of tensors with the same label and of tensors
-    // with different labels: the result must equal that of the operators
-    // alone, times the tensors
+    // with different labels, named canonically and not: the result must equal
+    // that of the operators alone, times the tensors
     auto tensor = [](const wchar_t* label, const wchar_t* c, const wchar_t* a,
                      const wchar_t* x) {
       return ex<Tensor>(label, bra{c}, ket{a}, aux{x});
@@ -529,15 +529,21 @@ TEST_CASE("wick_extended", "[algorithms][wick][valgrind_skip]") {
     auto ops = ex<FNOperator>(cre({L"u_1"}), ann({L"u_2"})) *
                ex<FNOperator>(cre({L"u_3"}), ann({L"u_4"})) *
                ex<FNOperator>(cre({L"u_5"}), ann({L"u_6"}));
-    for (const auto* label : {L"g", L"h"}) {
-      auto tensors = tensor(L"g", L"u_1", L"u_2", L"p_1") *
-                     tensor(label, L"u_3", L"u_4", L"p_2") *
-                     tensor(L"k", L"u_5", L"u_6", L"p_3");
-      for (const bool full : {true, false}) {
-        const detail::ExtendedWickOptions opts{.full_contractions = full};
-        auto lhs = wick_mp(tensors * ops, opts);
-        auto rhs = simplify(tensors * wick_mp(ops, opts));
-        REQUIRE(simplify(lhs - rhs) == ex<Constant>(0));
+    using Triple = std::array<const wchar_t*, 3>;
+    for (const auto& labels :
+         {Triple{L"g", L"g", L"k"}, Triple{L"g", L"h", L"k"},
+          Triple{L"g", L"g", L"g"}}) {
+      for (const auto& auxs :
+           {Triple{L"p_1", L"p_2", L"p_3"}, Triple{L"p_9", L"p_8", L"p_7"}}) {
+        auto tensors = tensor(labels[0], L"u_1", L"u_2", auxs[0]) *
+                       tensor(labels[1], L"u_3", L"u_4", auxs[1]) *
+                       tensor(labels[2], L"u_5", L"u_6", auxs[2]);
+        for (const bool full : {true, false}) {
+          const detail::ExtendedWickOptions opts{.full_contractions = full};
+          auto lhs = wick_mp(tensors * ops, opts);
+          auto rhs = simplify(tensors * wick_mp(ops, opts));
+          REQUIRE(simplify(lhs - rhs) == ex<Constant>(0));
+        }
       }
     }
   }
