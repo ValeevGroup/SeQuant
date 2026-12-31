@@ -849,6 +849,38 @@ std::vector<std::wstring> factor_kinds(const ExprPtr& replacement) {
 
 }  // namespace
 
+std::size_t SearchState::hash_of(const FactorOut& f) {
+  std::size_t h = f.replacement->hash_value();
+  hash::combine(h, f.sum);
+  hash::range(h, f.summands.begin(), f.summands.end());
+  return h;
+}
+
+std::size_t SearchState::signature(const std::vector<FactorOut>& move) {
+  std::size_t result = 0;
+  for (const FactorOut& f : move) hash::combine(result, hash_of(f));
+  return result;
+}
+
+SearchState::RejectedMove* SearchState::find_rejected(
+    RejectedMoves& rejected, std::size_t signature,
+    const std::vector<FactorOut>& move) {
+  auto [it, end] = rejected.equal_range(signature);
+  for (; it != end; ++it)
+    if (it->second.move == move) return &it->second;
+  return nullptr;
+}
+
+void SearchState::reject(RejectedMoves& rejected, RejectedMove* known,
+                         std::size_t signature,
+                         std::vector<FactorOut> move) const {
+  if (known)
+    known->total = total();
+  else
+    rejected.emplace(signature,
+                     RejectedMove{.move = std::move(move), .total = total()});
+}
+
 std::size_t SearchState::retry_joint_factor_moves() {
   if (!allow_factor_moves_ || !allows_factor_moves(opts_)) return 0;
   return joint_factor_moves(/*retry=*/true);
@@ -956,20 +988,12 @@ std::size_t SearchState::joint_factor_moves(bool retry) {
                       .replacement = c->id == Alternative::npos
                                          ? c->found.alternative.replacement
                                          : s_.alternatives[c->id].expr});
-    const auto hash_of = [](const FactorOut& f) {
-      std::size_t h = f.replacement->hash_value();
-      hash::combine(h, f.sum);
-      hash::range(h, f.summands.begin(), f.summands.end());
-      return h;
-    };
     // the group is ordered by chance where the acceptor() explores
     std::ranges::stable_sort(move, {}, hash_of);
-    std::size_t signature = 0;
-    for (const FactorOut& f : move) hash::combine(signature, hash_of(f));
-    auto [rejected, last] = rejected_moves_.equal_range(signature);
-    while (rejected != last && rejected->second.move != move) ++rejected;
-    const bool known = rejected != last;
-    if (retry ? !known || rejected->second.total == total()
+    const std::size_t hash = signature(move);
+    RejectedMove* const known =
+        find_rejected(rejected_joint_moves_, hash, move);
+    if (retry ? !known || known->total == total()
               : known && !acceptor_.explore())
       continue;
     const Checkpoint start = checkpoint();
@@ -1025,11 +1049,7 @@ std::size_t SearchState::joint_factor_moves(bool retry) {
       if (acceptor_.annealing()) save_if_best();
     } else {
       rollback(start);
-      if (known)
-        rejected->second.total = total();
-      else
-        rejected_moves_.emplace(
-            signature, RejectedMove{.move = std::move(move), .total = total()});
+      reject(rejected_joint_moves_, known, hash, std::move(move));
     }
   }
   return kept;
@@ -1137,6 +1157,26 @@ std::size_t SearchState::switch_moves() {
       if (blocking.empty()) continue;
       progress(/*complete=*/true);
 
+      // a heuristic: a move that did not pay at this total is unlikely to now,
+      // though proposals may have appeared since. An acceptor() that explores
+      // gets past it
+      const auto factor_out = [&](std::size_t d) {
+        const Candidate& candidate = candidates[d];
+        return FactorOut{
+            .sum = site.sum,
+            .summands = candidate.summands,
+            .replacement = candidate.id == Alternative::npos
+                               ? candidate.proposal.replacement
+                               : s_.alternatives[candidate.id].expr};
+      };
+      std::vector<FactorOut> move{factor_out(c)};
+      for (std::size_t b : blocking) move.push_back(factor_out(b));
+      std::ranges::stable_sort(move.begin() + 1, move.end(), {}, hash_of);
+      const std::size_t hash = signature(move);
+      RejectedMove* const known =
+          find_rejected(rejected_switch_moves_, hash, move);
+      if (known && known->total == total() && !acceptor_.explore()) continue;
+
       const Checkpoint start = checkpoint();
       // those that have been added since start, to be forgotten on rollback
       std::vector<std::size_t> fresh;
@@ -1196,6 +1236,7 @@ std::size_t SearchState::switch_moves() {
       } else {
         rollback(start);
         for (std::size_t d : fresh) candidates[d].id = Alternative::npos;
+        reject(rejected_switch_moves_, known, hash, std::move(move));
       }
     }
   }

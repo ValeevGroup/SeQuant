@@ -293,6 +293,8 @@ one, and judges only the outcome (a ruin-and-recreate move, cf. G. Schrimpf et a
 doi:10.1006/jcph.1999.6413). Coordinate descent tries switch moves only once its other moves have settled, and in its last sweep: there are
 very many of them to try, and early ones lead the greedy moves elsewhere. Annealing gets past that.
 Like the repair of joint moves, they are restricted to sums with few summands, which annealing gets past too.
+As a heuristic, a switch move that was rejected at the current total is skipped, unless a hot annealing sweep tries it all the same. Mostly nothing has
+changed for it then, although proposals may have appeared since.
 
 A move made of several steps orders the terms it brings back a second time before it is judged (``alternatives_move``), as a term that is ordered
 early knows nothing of what those after it compute.
