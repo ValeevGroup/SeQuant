@@ -356,6 +356,9 @@ TEST_CASE("ta_keyed_pmap", "[eval][ta][keyed_pmap]") {
       ++n_visited;
     }
     CHECK(n_visited == n_local);
+    // a dense array asks for their number
+    CHECK(p_ijk.known_local_size());
+    CHECK(p_ijk.local_size() == n_local);
   }
 }
 

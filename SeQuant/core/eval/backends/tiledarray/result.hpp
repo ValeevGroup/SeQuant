@@ -826,6 +826,10 @@ class KeyedPmap final : public TA::Pmap {
       for (auto const c : keyed_tile_coordinates(labels_[m], dims[m]))
         contrib_[m].push_back(keyed_mix(c));
     }
+    // the local tiles are listed: a dense array asks for their number
+    for (size_type tile = 0; tile != size_; ++tile)
+      if (is_local(tile)) local_.push_back(tile);
+    local_size_ = local_.size();
   }
 
   /// whether each mode is a key mode
@@ -864,7 +868,10 @@ class KeyedPmap final : public TA::Pmap {
   bool is_local(const size_type tile) const override {
     return owner(tile) == rank_;
   }
-  bool known_local_size() const override { return false; }
+  const_iterator begin() const override {
+    return Iterator(*this, local_.begin());
+  }
+  const_iterator end() const override { return Iterator(*this, local_.end()); }
 
  private:
   static std::size_t volume(std::vector<TA::TiledRange1> const& dims) {
