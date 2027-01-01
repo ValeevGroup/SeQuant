@@ -696,6 +696,10 @@ TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
   REQUIRE(differentiate(E, T(L"w{i_1,i_2,a_1,a_2;i_3,i_4,a_3,a_4}:A-N-S"))
               ->is_zero());
   X(mbpt::op::H(1), T(L"t{a_2;i_2}:N-N-N"), "the function holds operators");
+  REQUIRE_THROWS_WITH(
+      sequant::deriv::test::at_zero(mbpt::op::H(1), {T(L"t{a_2;i_2}:N-N-N")}),
+      Catch::Matchers::ContainsSubstring(
+          "deriv::at_zero: the function holds operators"));
   // a hyperindex, by the scalar rule (by a tensor: deriv/rules/hadamard)
   REQUIRE_THAT(
       differentiate(

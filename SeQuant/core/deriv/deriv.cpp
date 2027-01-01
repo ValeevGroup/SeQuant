@@ -1617,6 +1617,7 @@ ResultExpr at_zero(const ResultExpr& E,
   };
   auto e = E.expression()->clone();
   expand(e);
+  if (!e->is_cnumber()) throw Exception(where + "the function holds operators");
   container::vector<ExprPtr> result;
   for (const auto& term : terms_of(e)) {
     // every factor, so that each is checked

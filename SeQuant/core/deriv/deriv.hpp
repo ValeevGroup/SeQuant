@@ -191,8 +191,8 @@ namespace sequant::deriv {
 /// and its summands that are equal as written, up to their scalar, merged, also
 /// with @p zero_vars empty (unlike differentiate(E, {}), which returns @p E as
 /// it is); it is not canonicalized.
-/// @throw Exception for a null argument or a @p E without an expression; if
-/// one of @p zero_vars is not a
+/// @throw Exception for a null argument or a @p E without an expression or
+/// with one that holds operators; if one of @p zero_vars is not a
 /// Variable or a tensor leaf (such as a sum, a product, a symmetrizer or a
 /// Kronecker delta), repeats an index, has an index whose protoindices mix its
 /// slots with other labels, or declares Symmetry::Symm; if one of them stands
