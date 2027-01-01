@@ -788,7 +788,9 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
         const auto& [y_leaf, sign] = *form;
         for (const auto& r :
              elementary(leaf, y_leaf->as<Tensor>(), externals)) {
-          SEQUANT_ASSERT(!r.unrenamed);
+          // check() rejects such a leaf; a term with the protoindex of
+          // another index would be a wrong derivative
+          SEQUANT_ENFORCE(!r.unrenamed);
           auto p = product(k, r.renames);
           p->as<Product>().scale(r.sign * sign);
           if (power) p->as<Product>().append(1, lowered(r.renames));
