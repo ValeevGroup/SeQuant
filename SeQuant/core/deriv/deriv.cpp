@@ -742,9 +742,13 @@ container::set<std::wstring> labels_of(
 /// is written in (arranged()) and with its sign, the scalar rule for a scalar
 /// @p y , the power rule for a TensorPower of a leaf of y's label, and the
 /// chain rule through the definitions @p defs for a leaf (or a TensorPower of
-/// one) that has one
+/// one) that has one. If the terms are those of a definition of a leaf of
+/// another term, @p enclosing are the labels of the indices of that term and
+/// of the terms that enclose it, which the summed indices of a definition
+/// used here must not take
 ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
-                const Definitions& defs) {
+                const Definitions& defs,
+                const container::set<std::wstring>& enclosing = {}) {
   container::vector<ExprPtr> result;
   for (const auto& [scalar, factors, externals] : terms) {
     const auto product = [&](std::size_t skip,
@@ -822,10 +826,12 @@ ExprPtr one_way(const container::svector<Term>& terms, const ExprPtr& y,
       }
       container::set<Index> leaf_slots;
       for (const auto& i : leaf.braketaux()) leaf_slots.insert(i);
+      auto taken = labels_of(factors, y);
+      taken.insert(enclosing.begin(), enclosing.end());
       const auto inner_terms =
-          split_terms(instantiate(*def, leaf, labels_of(factors, y)),
+          split_terms(instantiate(*def, leaf, taken),
                       /*with_externals=*/y->is<Tensor>(), leaf_slots);
-      auto inner = one_way(inner_terms, y, defs);
+      auto inner = one_way(inner_terms, y, defs, taken);
       expand(inner);
       // per term of the derivative of the definition, a Kronecker delta of a
       // summed index of this term with an index of y is summed away, as

@@ -952,6 +952,36 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
         EquivalentTo(x * T(L"d{i_1;a_1}:N-N-N")));
   }
 
+  SECTION("the summed indices of a nested definition") {
+    // A = B, B{i;a} = g{i;a} c{a_7;i_7} d{i_7;a_7}: the summed indices of B
+    // are named apart from those of the term that holds A, whatever temporary
+    // indices that term is written with
+    const ResultExpr A(
+        Tensor(L"A", bra{L"i_9"}, ket{L"a_9"}, Symmetry::Nonsymm),
+        T(L"B{i_9;a_9}:N-N-N"));
+    const ResultExpr B(
+        Tensor(L"B", bra{L"i_8"}, ket{L"a_8"}, Symmetry::Nonsymm),
+        T(L"g{i_8;a_8}:N-N-N c{a_7;i_7}:N-N-N d{i_7;a_7}:N-N-N"));
+    const auto ibr = get_default_context().index_basis_registry();
+    for (int skip = 0; skip != 40; ++skip) {
+      Index::reset_tmp_index();
+      for (int k = 0; k != skip; ++k)
+        (void)Index::make_tmp_index(ibr->retrieve(L"a"));
+      const auto i = Index::make_tmp_index(ibr->retrieve(L"i"));
+      const auto a = Index::make_tmp_index(ibr->retrieve(L"a"));
+      const auto E = T(L"A{i_1;a_1}:N-N-N X{a_1;i_1}:N-N-N") *
+                     ex<Tensor>(L"w", bra{a}, ket{i}, Symmetry::Nonsymm) *
+                     ex<Tensor>(L"v", bra{i}, ket{a}, Symmetry::Nonsymm);
+      Index::reset_tmp_index();
+      const auto r = differentiate(E, {T(L"g{i_2;a_2}:N-N-N")}, {A, B});
+      for (const auto& [index, count] : get_used_indices_with_counts(r))
+        REQUIRE(count.nonproto() <= 2);
+      REQUIRE_THAT(r, EquivalentTo(L"X{a_2;i_2}:N-N-N c{a_3;i_3}:N-N-N "
+                                   L"d{i_3;a_3}:N-N-N w{a_4;i_4}:N-N-N "
+                                   L"v{i_4;a_4}:N-N-N"));
+    }
+  }
+
   SECTION("the adjoint of a tensor with a definition") {
     // c{i;a} = z t{a;i}, so c⁺{a;i} = z^* t⁺{i;a}
     const auto z = ex<Variable>(L"z");
