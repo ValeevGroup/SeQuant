@@ -1021,7 +1021,7 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
     REQUIRE_THROWS_WITH(
         differentiate(F, {adjoint(T(L"c{i_2;a_2}:N-N-N"))}, {def}),
         "deriv::differentiate: a definition's head has the label of the "
-        "differentiation variable");
+        "differentiation variable or of its adjoint");
     // a symmetrizer of the definition is that of its adjoint: as for
     // R W by g, with the slots of W those of the adjoint
     {
@@ -1099,7 +1099,8 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
     rejects(
         {ResultExpr(Tensor(L"e", bra{}, ket{L"a_9"}, Symmetry::Nonsymm),
                     T(L"d{i_9;a_9}:N-N-N"))},
-        "a definition's head has the label of the differentiation variable");
+        "a definition's head has the label of the differentiation variable or "
+        "of its adjoint");
     rejects({ResultExpr(Variable(L"z"), T(L"e{;a_9}:N-N-S"))},
             "a definition's head is not a labeled tensor with indices");
     rejects(

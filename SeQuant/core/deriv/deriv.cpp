@@ -1318,7 +1318,9 @@ void check_definitions(const Definitions& defs, const ExprPtr& x,
         reject("a definition's head repeats an index");
     if (x->is<Tensor>() && x->as<Tensor>().label() == head.label())
       reject(
-          "a definition's head has the label of the differentiation variable");
+          "a definition's head has the label of the differentiation variable "
+          "or "
+          "of its adjoint");
     if (definition_of(head, std::span(defs).first(k)))
       reject("two definitions have one head");
     auto e = d.expression()->clone();
