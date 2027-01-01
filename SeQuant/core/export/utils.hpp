@@ -130,8 +130,11 @@ std::string stringify_expr(const Expr &expr, std::string_view product_separator,
     }
 
     for (std::size_t i = 0; i < product.size(); ++i) {
+      const bool parenthesize = product.factor(i)->is<Sum>();
+      if (parenthesize) repr += "(";
       repr +=
           stringify_expr(*product.factor(i), product_separator, represent, who);
+      if (parenthesize) repr += ")";
 
       if (i + 1 < product.size()) {
         repr += product_separator;
@@ -144,12 +147,19 @@ std::string stringify_expr(const Expr &expr, std::string_view product_separator,
     std::string repr;
 
     for (std::size_t i = 0; i < sum.size(); ++i) {
-      repr +=
-          stringify_expr(*sum.summand(i), product_separator, represent, who);
-
-      if (i + 1 < sum.size()) {
-        repr += " + ";
+      ExprPtr summand = sum.summand(i);
+      // write "a - b" rather than "a + -1 b"
+      bool negative = false;
+      if (i > 0 && summand->is<Product>()) {
+        const Product &term = summand->as<Product>();
+        negative = term.scalar().imag() == 0 && term.scalar().real() < 0;
+        if (negative) {
+          summand = ex<Product>(-term.scalar(), term.factors().begin(),
+                                term.factors().end(), Product::Flatten::No);
+        }
       }
+      if (i > 0) repr += negative ? " - " : " + ";
+      repr += stringify_expr(*summand, product_separator, represent, who);
     }
 
     return repr;

@@ -65,6 +65,10 @@ class TextGenerator : public Generator<Context> {
 
   bool supports_index_batching() const override { return true; }
 
+  InlineSums supported_inline_sums(const Context &) const override {
+    return InlineSums::Tensors;
+  }
+
   DeclarationScope index_declaration_scope() const override {
     return DeclarationScope::Global;
   }

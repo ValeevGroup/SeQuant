@@ -526,9 +526,14 @@ given, they are merged and jointly ordered before being exported together.
      - true
      - No
    * - :code:`inline_sums`
-     - ITF only. Maximum number of terms of a sum of (scaled, possibly permuted) tensors that is written as an operand of a contraction, e.g.
-       :code:`R += A (2*B[abcd] - B[bacd])`, instead of accumulating it into an intermediate first. 0 disables this. Requires :code:`optimize`.
-     - 0
+     - Which sums are written out in parentheses, as an operand of a contraction or as what is added to a tensor, e.g.
+       :code:`R += A (2*B[abcd] - B[bacd])`, instead of accumulating them one term at a time: :code:`"tensors"` (sums of any scaled tensors),
+       :code:`"permutations"` (only sums of permutations of one tensor) or :code:`"none"`. Only has an effect together with :code:`optimize`.
+     - :code:`"tensors"`
+     - No
+   * - :code:`max_inline_sum_terms`
+     - Largest number of terms of a sum that is written out; longer ones are accumulated term by term.
+     - unlimited
      - No
    * - :code:`check_stack_order`
      - Whether to verify that the generated memory operations (create, load, unload, destroy, persist) obey a stack-like order, as required by the

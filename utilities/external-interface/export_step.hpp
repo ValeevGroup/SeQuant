@@ -54,7 +54,9 @@ class ExportStep : public ProcessingStep {
 
   std::string language_;
   bool optimize_ = true;
-  std::size_t inline_sums_ = 0;
+  /// nothing: the default of the export context
+  std::optional<InlineSums> inline_sums_;
+  std::optional<std::size_t> max_inline_sum_terms_;
   bool check_stack_order_ = false;
   std::filesystem::path filepath_;
   std::map<std::string, std::string, std::less<>> group_assoc_;

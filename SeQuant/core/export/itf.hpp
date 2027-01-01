@@ -108,16 +108,7 @@ class ItfContext : public ReorderingContext {
   std::span<const Index> contracted_batch_indices(
       std::optional<std::size_t> id = {}) const override;
 
-  /// Sets the maximum number of terms of a sum that are written as an operand
-  /// of a contraction rather than being stored in an intermediate first (0:
-  /// never). Only effective in combination with a GenerationOptimizer.
-  void set_inline_sum_terms(std::size_t max_terms) {
-    m_inline_sum_terms = max_terms;
-  }
-  std::size_t inline_sum_terms() const { return m_inline_sum_terms; }
-
  private:
-  std::size_t m_inline_sum_terms = 0;
   NameMap m_space_names;
   TagMap m_tags;
   TensorImportMap m_tensor_imports;
@@ -149,8 +140,8 @@ class ItfGenerator : public Generator<Context> {
 
   bool supports_index_batching() const override { return true; }
 
-  std::size_t max_inline_sum_terms(const Context &ctx) const override {
-    return ctx.inline_sum_terms();
+  InlineSums supported_inline_sums(const Context &) const override {
+    return InlineSums::Tensors;
   }
 
   DeclarationScope index_declaration_scope() const override {
@@ -692,6 +683,7 @@ class ItfGenerator : public Generator<Context> {
               negative = true;
               coefficient.erase(0, 1);
             }
+            if (coefficient == "1") coefficient.clear();
           }
         }
         if (!tensor) {

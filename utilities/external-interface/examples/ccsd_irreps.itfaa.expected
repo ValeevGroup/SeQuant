@@ -598,9 +598,8 @@ store R2u:eecc[bcjk]
 
 alloc R2:eecc[bcjk]
 load R2u:eecc[bcjk]
-.R2:eecc[bcjk] += 1/2 * R2u:eecc[bcjk]
-.R2:eecc[bcjk] += 1/2 * R2u:eecc[cbkj]
-drop R2u:eecc[cbkj]
+.R2:eecc[bcjk] += 1/2 * (R2u:eecc[bcjk] + R2u:eecc[cbkj])
+drop R2u:eecc[bcjk]
 store R2:eecc[bcjk]
 
 

@@ -221,12 +221,23 @@ void ExportStep::set_options(const nlohmann::json &options) {
 
       optimize_ = value.get<bool>();
     } else if (key == "inline_sums") {
+      if (value == "none") {
+        inline_sums_ = InlineSums::None;
+      } else if (value == "permutations") {
+        inline_sums_ = InlineSums::Permutations;
+      } else if (value == "tensors") {
+        inline_sums_ = InlineSums::Tensors;
+      } else {
+        throw Exception("Value for " + kind() + " option '" + key +
+                        "' must be 'none', 'permutations' or 'tensors'");
+      }
+    } else if (key == "max_inline_sum_terms") {
       if (!value.is_number_unsigned()) {
         throw Exception("Value for " + kind() + " option '" + key +
                         "' must be a non-negative integer");
       }
 
-      inline_sums_ = value.get<std::size_t>();
+      max_inline_sum_terms_ = value.get<std::size_t>();
     } else if (key == "check_stack_order") {
       if (!value.is_boolean()) {
         throw Exception("Value for " + kind() + " option '" + key +
@@ -523,13 +534,9 @@ std::size_t ExportStep::run(std::string_view, ExecutionContext &exctx,
     if (irrep_context_.has_value()) {
       genctx.set_irrep_context(irrep_context_.value());
     }
-    if (inline_sums_ > 0) {
-      if (!optimize_) {
-        throw Exception("Option 'inline_sums' of " + kind() +
-                        " requires 'optimize' to be enabled");
-      }
-      genctx.set_inline_sum_terms(inline_sums_);
-    }
+    genctx.set_inline_sums(
+        inline_sums_.value_or(genctx.inline_sums()),
+        max_inline_sum_terms_.value_or(genctx.max_inline_sum_terms()));
 
     auto export_with = [&](auto &&gen) {
       if (optimize_) {

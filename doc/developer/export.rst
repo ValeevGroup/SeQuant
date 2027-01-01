@@ -155,13 +155,18 @@ every registered generator, each fixture pairing a SeQuant expression with one e
 ``ExpressionGroup``\ s, a ``Context``, and a (possibly ``GenerationOptimizer``-wrapped) ``Generator`` end to end — including running CSE
 as a preceding pipeline step — see ``utilities/external-interface/export_step.cpp``.
 
-Sums as contraction operands
-----------------------------
+Sums in parentheses
+-------------------
 
-A generator that can write a sum of scaled tensors as an operand of a contraction reports the largest supported number of terms via
-``Generator::max_inline_sum_terms()`` (default 0: unsupported). If it is non-zero, ``GenerationOptimizer`` replaces an intermediate that merely
-accumulates such a sum and is consumed by exactly one contraction by the sum itself, avoiding the intermediate and its memory traffic. The ITF
-generator enables this via ``ItfContext::set_inline_sum_terms()``.
+A generator that can write a sum of scaled tensors in parentheses says so via ``Generator::supported_inline_sums()`` (default: none; ITF and
+the text generator write any such sum). Unless ``ExportContext::set_inline_sums()`` narrows this, ``GenerationOptimizer`` then
+
+* replaces an intermediate that merely accumulates such a sum and is consumed by exactly one contraction by the sum itself, as an operand of
+  that contraction, which avoids the intermediate and its memory traffic;
+* replaces consecutive additions of scaled tensors to one tensor by a single addition of their sum.
+
+A common factor of the prefactors is taken out of the parentheses. The operands of such a sum are all loaded at the same time, which is what
+the stack-like order of the loads and unloads has to reflect.
 
 Batching over contracted indices
 --------------------------------

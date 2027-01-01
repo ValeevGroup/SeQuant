@@ -1053,61 +1053,104 @@ TEST_CASE("export-untagged-space-names-itf", "[export]") {
                ContainsSubstring("tensor: IX2:ec"));
 }
 
-TEST_CASE("export-inline-sums-itf", "[export]") {
+TEST_CASE("export-inline-sums", "[export]") {
   using Catch::Matchers::ContainsSubstring;
 
   auto resetter = to_export_context();
 
-  const auto expr = deserialize<ResultExpr>(
-      L"R{a_1;i_1} = f{a_1;a_2} (2 t{a_2;i_1} - t{i_1;a_2})");
-
-  auto run = [&](std::size_t max_terms) {
-    GenerationOptimizer<ItfGenerator<ItfContext>> generator{
-        ItfGenerator<ItfContext>{}};
-    ItfContext ctx;
-    configure_context_defaults(ctx);
-    ctx.set_inline_sum_terms(max_terms);
-    export_expression(to_export_tree(expr), generator, ctx);
-    return generator.get_generated_code();
-  };
-
-  SECTION("disabled") {
-    // The sum is accumulated in an intermediate first
-    CHECK_THAT(run(0), !ContainsSubstring("(2*"));
-  }
-
-  SECTION("enabled") {
-    const std::string code = run(2);
-    INFO(code);
-    CHECK_THAT(code, ContainsSubstring("(2*") && ContainsSubstring(" - "));
-  }
-
-  SECTION("too many terms") { CHECK_THAT(run(1), !ContainsSubstring("(2*")); }
-
-  SECTION("a tensor used in several terms") {
-    const auto permuted = deserialize<ResultExpr>(
-        L"R{a_1,a_3;i_1,i_2} = f{a_3;a_2} (t{a_1,a_2;i_1,i_2} - "
-        L"t{a_2,a_1;i_1,i_2})");
-
+  // the stack checker rejects loads and unloads that don't nest
+  const auto itf = [](const std::wstring &input,
+                      std::optional<InlineSums> kind = {},
+                      std::size_t max_terms = 8) {
     GenerationOptimizer<StackCheckingGenerator<ItfGenerator<ItfContext>>>
         generator{StackCheckingGenerator<ItfGenerator<ItfContext>>{
             ItfGenerator<ItfContext>{}}};
     ItfContext ctx;
     configure_context_defaults(ctx);
-    ctx.set_inline_sum_terms(4);
-    export_expression(to_export_tree(permuted), generator, ctx);
+    if (kind) ctx.set_inline_sums(*kind, max_terms);
+    export_expression(to_export_tree(deserialize<ResultExpr>(input)), generator,
+                      ctx);
+    return generator.get_generated_code();
+  };
+  const auto count = [](const std::string &code, std::string_view what) {
+    std::size_t n = 0;
+    for (std::size_t pos = code.find(what); pos != std::string::npos;
+         pos = code.find(what, pos + 1)) {
+      ++n;
+    }
+    return n;
+  };
 
+  const std::wstring operand =
+      L"R{a_1;i_1} = f{a_1;a_2} (2 t{a_2;i_1} - t{i_1;a_2})";
+
+  SECTION("by default") {
+    const std::string code = itf(operand);
+    INFO(code);
+    CHECK_THAT(code, ContainsSubstring("(2*") && ContainsSubstring(" - "));
+    CHECK(count(code, "\n.") == 1);
+  }
+
+  SECTION("opted out") {
+    // The sum is accumulated in an intermediate first
+    CHECK_THAT(itf(operand, InlineSums::None), !ContainsSubstring("(2*"));
+  }
+
+  SECTION("too many terms") {
+    CHECK_THAT(itf(operand, InlineSums::Tensors, 1), !ContainsSubstring("(2*"));
+  }
+
+  SECTION("permutations only") {
+    CHECK_THAT(itf(operand, InlineSums::Permutations),
+               !ContainsSubstring("(2*"));
+    const std::string code =
+        itf(L"R{a_1,a_3;i_1,i_2} = f{a_3;a_2} (t{a_1,a_2;i_1,i_2} - "
+            L"t{a_2,a_1;i_1,i_2})",
+            InlineSums::Permutations);
+    INFO(code);
+    CHECK_THAT(code, ContainsSubstring("] - t"));
+    // Loaded (and dropped) once for both terms
+    CHECK(count(code, "load t") == 1);
+    CHECK(count(code, "drop t") == 1);
+  }
+
+  SECTION("a common factor") {
+    const std::string code =
+        itf(L"R{a_1;i_1} = f{a_1;a_2} (4 t{a_2;i_1} - 2 t{i_1;a_2})");
+    INFO(code);
+    CHECK_THAT(code, ContainsSubstring("2 * ") && ContainsSubstring("(2*"));
+  }
+
+  SECTION("a tensor loaded again after another one") {
+    const std::string code =
+        itf(L"R{a_1,a_3;i_1,i_2} = f{a_3;a_2} (t{a_1,a_2;i_1,i_2} + "
+            L"u{a_1,a_2;i_1,i_2} - t{a_2,a_1;i_1,i_2} + "
+            L"v{a_1,a_2;i_1,i_2} - u{a_2,a_1;i_1,i_2})");
+    INFO(code);
+    CHECK(count(code, "\n.") == 1);
+    CHECK(count(code, "load t") == 1);
+    CHECK(count(code, "load u") == 1);
+  }
+
+  SECTION("additions to a result") {
+    const std::string code = itf(L"R{a_1;i_1} = 4 t{a_1;i_1} - 2 u{a_1;i_1}");
+    INFO(code);
+    CHECK(count(code, "\n.") == 1);
+    CHECK_THAT(code, ContainsSubstring("+= 2 * ("));
+    CHECK(count(itf(L"R{a_1;i_1} = 4 t{a_1;i_1} - 2 u{a_1;i_1}",
+                    InlineSums::None),
+                "\n.") == 2);
+  }
+
+  SECTION("text") {
+    GenerationOptimizer<StackCheckingGenerator<TextGenerator<>>> generator{
+        StackCheckingGenerator<TextGenerator<>>{TextGenerator<>{}}};
+    TextGeneratorContext ctx;
+    export_expression(to_export_tree(deserialize<ResultExpr>(operand)),
+                      generator, ctx);
     const std::string code = generator.get_generated_code();
     INFO(code);
-    CHECK_THAT(code, ContainsSubstring("(-1*"));
-    // Loaded (and dropped) once for both terms
-    CHECK_THAT(code, ContainsSubstring("drop t:eecc[cbjk]"));
-    std::size_t loads = 0;
-    for (std::size_t pos = code.find("load t"); pos != std::string::npos;
-         pos = code.find("load t", pos + 1)) {
-      ++loads;
-    }
-    CHECK(loads == 1);
+    CHECK_THAT(code, ContainsSubstring("(2 t[") && ContainsSubstring(" - t["));
   }
 }
 
@@ -1818,6 +1861,7 @@ TEST_CASE("export-sum-as-operand", "[export]") {
   GenerationOptimizer<StackCheckingGenerator<TextGenerator<>>> generator{
       StackCheckingGenerator<TextGenerator<>>{TextGenerator<>{}}};
   TextGeneratorContext ctx;
+  ctx.set_inline_sums(InlineSums::None);
 
   REQUIRE_NOTHROW(export_expression(
       to_export_tree(deserialize<ResultExpr>(expr)), generator, ctx));

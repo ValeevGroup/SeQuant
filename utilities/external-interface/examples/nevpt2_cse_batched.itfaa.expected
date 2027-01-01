@@ -337,9 +337,8 @@ for [a, b]:
 
 alloc R2:eeaa[abuv]
 load R2u:eeaa[abuv]
-.R2:eeaa[abuv] += 1/2 * R2u:eeaa[abuv]
-.R2:eeaa[abuv] += 1/2 * R2u:eeaa[bavu]
-drop R2u:eeaa[bavu]
+.R2:eeaa[abuv] += 1/2 * (R2u:eeaa[abuv] + R2u:eeaa[bavu])
+drop R2u:eeaa[abuv]
 store R2:eeaa[abuv]
 
 for [a, b]:
@@ -363,9 +362,8 @@ for [a, b]:
 
 alloc R2:eecc[abij]
 load R2u:eecc[abij]
-.R2:eecc[abij] += 1/2 * R2u:eecc[abij]
-.R2:eecc[abij] += 1/2 * R2u:eecc[baji]
-drop R2u:eecc[baji]
+.R2:eecc[abij] += 1/2 * (R2u:eecc[abij] + R2u:eecc[baji])
+drop R2u:eecc[abij]
 store R2:eecc[abij]
 
 alloc CSE1:aaaa[wvyx]
@@ -684,11 +682,10 @@ for [i, j]:
 	drop T2:aacc[vwji]
 	drop f:aa[uw]
 	load CSE1:ccaa[jiuv]
-	.R2u:aacc[uvij] += -2 * CSE1:ccaa[jiuv]
-	drop CSE1:ccaa[jiuv]
 	load CSE2:ccaa[jivu]
-	.R2u:aacc[uvij] += CSE2:ccaa[jivu]
+	.R2u:aacc[uvij] += -1 * (2*CSE1:ccaa[jiuv] - CSE2:ccaa[jivu])
 	drop CSE2:ccaa[jivu]
+	drop CSE1:ccaa[jiuv]
 	alloc I:aa[vw]
 	load f:aa[wx]
 	load Ym1:aa[vx]
@@ -877,9 +874,8 @@ for [i, j]:
 
 alloc R2:aacc[uvij]
 load R2u:aacc[uvij]
-.R2:aacc[uvij] += 1/2 * R2u:aacc[uvij]
-.R2:aacc[uvij] += 1/2 * R2u:aacc[vuji]
-drop R2u:aacc[vuji]
+.R2:aacc[uvij] += 1/2 * (R2u:aacc[uvij] + R2u:aacc[vuji])
+drop R2u:aacc[uvij]
 store R2:aacc[uvij]
 
 alloc CSE4:aaaa[wvyx]
@@ -920,14 +916,12 @@ for [a, j]:
 	drop T2:eacc[avij]
 	drop f:aa[vu]
 	load CSE1:ecca[ajiu]
-	.R2:eacc[auij] += CSE1:ecca[ajiu]
-	drop CSE1:ecca[ajiu]
 	load CSE2:ecca[aiju]
-	.R2:eacc[auij] += -1 * CSE2:ecca[aiju]
-	drop CSE2:ecca[aiju]
 	load CSE3:ecca[ajiu]
-	.R2:eacc[auij] += -1 * CSE3:ecca[ajiu]
+	.R2:eacc[auij] += (CSE1:ecca[ajiu] - CSE2:ecca[aiju] - CSE3:ecca[ajiu])
 	drop CSE3:ecca[ajiu]
+	drop CSE2:ecca[aiju]
+	drop CSE1:ecca[ajiu]
 	load DF:Fec[Fai]
 	load DF:Fca[Fju]
 	.R2:eacc[auij] += DF:Fec[Fai] DF:Fca[Fju]

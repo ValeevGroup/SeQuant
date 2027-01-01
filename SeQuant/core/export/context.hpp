@@ -59,6 +59,18 @@ struct StrategyPair {
 class AnyIrrepContext;
 class AnyIrrepSet;
 
+/// The sums that may be written out in parentheses, as an operand of a
+/// contraction or as what is added to a tensor, e.g. `R += (2 A - B) C`. Each
+/// kind includes the ones before it.
+enum class InlineSums : std::uint8_t {
+  /// none: sums are accumulated one term at a time
+  None,
+  /// sums of (scaled) permutations of one tensor block
+  Permutations,
+  /// sums of any (scaled) tensors
+  Tensors,
+};
+
 /// The origin of the IRREPs of a tensor (block) registered during export
 enum class IrrepOrigin : std::uint8_t {
   /// IRREPs of a leaf tensor as obtained from the IRREP context. Repeated
@@ -147,6 +159,21 @@ class UsageSet {
 /// it acts as a communication channel down into the export process.
 class ExportContext {
  public:
+  /// Sets which sums are written out in parentheses, as far as the generator
+  /// can (see Generator::supported_inline_sums()), and their largest number of
+  /// terms. All of them by default. Only effective in combination with a
+  /// GenerationOptimizer.
+  void set_inline_sums(
+      InlineSums kind,
+      std::size_t max_terms = std::numeric_limits<std::size_t>::max()) {
+    m_inline_sums = kind;
+    m_max_inline_sum_terms = max_terms;
+  }
+  [[nodiscard]] InlineSums inline_sums() const { return m_inline_sums; }
+  [[nodiscard]] std::size_t max_inline_sum_terms() const {
+    return m_max_inline_sum_terms;
+  }
+
   using TensorStrategyMap =
       std::map<Tensor, StrategyPair, TensorBlockLessThanComparator>;
   using VariableStrategyMap = std::map<Variable, StrategyPair>;
@@ -316,6 +343,8 @@ class ExportContext {
       std::numeric_limits<std::size_t>::max();
 
  private:
+  InlineSums m_inline_sums = InlineSums::Tensors;
+  std::size_t m_max_inline_sum_terms = std::numeric_limits<std::size_t>::max();
   std::map<std::size_t, TensorStrategyMap> m_tensorStrategies;
   std::map<std::size_t, VariableStrategyMap> m_variableStrategies;
   std::optional<std::string> m_currentSection;

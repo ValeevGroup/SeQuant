@@ -6,6 +6,7 @@
 #include <SeQuant/core/export/generator.hpp>
 #include <SeQuant/core/export/utils.hpp>
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/tensor.hpp>
 
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <iterator>
 #include <optional>
+#include <ranges>
 #include <stack>
 #include <utility>
 #include <variant>
@@ -181,7 +183,13 @@ class GenerationOptimizer final
 
     bool equals(const AbstractOperation &other,
                 const IndexSpecificTensorBlockEqualComparator &cmp) const {
-      return type() == other.type() && object_equals(other.m_object, cmp);
+      return type() == other.type() && same_object(other, cmp);
+    }
+
+    /// @returns Whether both operations are about the same tensor or variable
+    bool same_object(const AbstractOperation &other,
+                     const IndexSpecificTensorBlockEqualComparator &cmp) const {
+      return object_equals(other.m_object, cmp);
     }
 
    private:
@@ -471,7 +479,8 @@ class GenerationOptimizer final
     if (inline_sums_enabled(ctx)) {
       std::move(m_queue.begin(), m_queue.end(), std::back_inserter(m_raw));
       m_queue.clear();
-      inline_sums(m_raw, ctx);
+      inline_operands(m_raw, ctx);
+      inline_additions(m_raw, ctx);
       for (Operation &op : m_raw) {
         const bool is_compute = op->type() == OperationType::Compute;
         m_queue.push_back(std::move(op));
@@ -520,8 +529,13 @@ class GenerationOptimizer final
   container::svector<std::pair<std::size_t, std::size_t>> m_paired;
   IndexSpecificTensorBlockEqualComparator m_cmp;
 
+  /// @returns The sums that are written out in parentheses
+  InlineSums inline_sums_kind(const MainContext &ctx) const {
+    return std::min(m_generator.supported_inline_sums(ctx), ctx.inline_sums());
+  }
+
   bool inline_sums_enabled(const MainContext &ctx) const {
-    return m_generator.max_inline_sum_terms(ctx) > 0;
+    return inline_sums_kind(ctx) != InlineSums::None;
   }
 
   /// Called after an operation that finishes a block of operations (a
@@ -536,22 +550,130 @@ class GenerationOptimizer final
     process_operation_queue(ctx);
   }
 
-  /// @returns Whether the given expression is a (scaled) tensor. If so, its
-  /// tensor and prefactor are stored in the given variables.
-  static bool as_scaled_tensor(const ExprPtr &expr, ExprPtr &tensor,
-                               Product::scalar_type &scalar) {
+  /// A summand of a sum that is to be written in parentheses
+  struct Term {
+    ExprPtr tensor;
+    Product::scalar_type scalar{1};
+  };
+
+  /// @returns The given expression as a (scaled) tensor, if it is one
+  static std::optional<Term> as_term(const ExprPtr &expr) {
     if (expr->is<Tensor>()) {
-      tensor = expr;
-      scalar = Product::scalar_type(1);
-      return true;
+      return Term{expr};
     }
     if (expr->is<Product>() && expr->as<Product>().size() == 1 &&
         expr->as<Product>().factor(0)->is<Tensor>()) {
-      tensor = expr->as<Product>().factor(0);
-      scalar = expr->as<Product>().scalar();
+      return Term{expr->as<Product>().factor(0), expr->as<Product>().scalar()};
+    }
+    return std::nullopt;
+  }
+
+  /// @returns Whether the sum of the given terms may be written out
+  bool may_inline(const container::svector<Term> &terms,
+                  const MainContext &ctx) const {
+    if (terms.size() < 2 || terms.size() > ctx.max_inline_sum_terms()) {
+      return false;
+    }
+    if (inline_sums_kind(ctx) == InlineSums::Tensors) {
       return true;
     }
-    return false;
+    const auto indices = [](const Tensor &tensor) {
+      container::svector<Index> result;
+      for (const Index &idx : tensor.const_indices()) result.push_back(idx);
+      std::ranges::sort(result, Index::FullLabelCompare{});
+      return result;
+    };
+    const Tensor &first = terms.front().tensor->template as<Tensor>();
+    return std::ranges::all_of(terms, [&](const Term &term) {
+      const Tensor &tensor = term.tensor->template as<Tensor>();
+      return TensorBlockEqualComparator{}(tensor, first) &&
+             indices(tensor) == indices(first);
+    });
+  }
+
+  /// Takes the largest factor out of real prefactors that leaves them integers
+  /// and the first one positive, e.g. 4 a - 2 b = 2 (2 a - b)
+  static Product::scalar_type take_common_factor(
+      container::svector<Term> &terms) {
+    using boost::multiprecision::cpp_int;
+    if (!std::ranges::all_of(terms, [](const Term &term) {
+          return term.scalar.imag() == 0 && term.scalar.real() != 0;
+        })) {
+      return Product::scalar_type(1);
+    }
+    cpp_int numerators = 0;
+    cpp_int denominators = 1;
+    for (const Term &term : terms) {
+      numerators = boost::multiprecision::gcd(
+          numerators, boost::multiprecision::numerator(term.scalar.real()));
+      denominators = boost::multiprecision::lcm(
+          denominators, boost::multiprecision::denominator(term.scalar.real()));
+    }
+    rational factor(numerators, denominators);
+    if (terms.front().scalar.real() < 0) factor = -factor;
+    for (Term &term : terms) {
+      term.scalar = Product::scalar_type(term.scalar.real() / factor);
+    }
+    return Product::scalar_type(factor);
+  }
+
+  static ExprPtr make_sum(const container::svector<Term> &terms) {
+    container::svector<ExprPtr> summands;
+    for (const Term &term : terms) {
+      summands.push_back(term.scalar == Product::scalar_type(1)
+                             ? term.tensor
+                             : ex<Product>(term.scalar,
+                                           ExprPtrList{term.tensor},
+                                           Product::Flatten::No));
+    }
+    return ex<Sum>(summands.begin(), summands.end());
+  }
+
+  /// Replaces the operations [begin, end), which load and unload tensors and
+  /// compute what @p compute computes at once: everything is loaded (once),
+  /// then computed, then unloaded in the reverse order.
+  /// @returns Where the replacement ends, or nothing (and @p ops untouched)
+  /// if the loads and unloads in the range don't match up
+  std::optional<std::size_t> regroup(container::svector<Operation> &ops,
+                                     std::size_t begin, std::size_t end,
+                                     Operation compute) const {
+    struct Loaded {
+      std::size_t load;
+      std::optional<std::size_t> unload;
+    };
+    container::svector<Loaded> loaded;
+    for (std::size_t i = begin; i < end; ++i) {
+      const OperationType type = ops[i]->type();
+      if (type == OperationType::Compute) continue;
+      auto it = std::ranges::find_if(loaded, [&](const Loaded &entry) {
+        return ops[entry.load]->same_object(*ops[i].operator->(), m_cmp);
+      });
+      if (type == OperationType::Load) {
+        if (it == loaded.end()) loaded.push_back({i, std::nullopt});
+      } else {
+        SEQUANT_ASSERT(type == OperationType::Unload);
+        if (it == loaded.end()) return std::nullopt;
+        if (!it->unload) it->unload = i;
+      }
+    }
+    if (std::ranges::any_of(
+            loaded, [](const Loaded &entry) { return !entry.unload; })) {
+      return std::nullopt;
+    }
+
+    container::svector<Operation> result;
+    for (const Loaded &entry : loaded) {
+      result.push_back(std::move(ops[entry.load]));
+    }
+    result.push_back(std::move(compute));
+    for (const Loaded &entry : loaded | std::views::reverse) {
+      result.push_back(std::move(ops[*entry.unload]));
+    }
+
+    ops.erase(ops.begin() + begin, ops.begin() + end);
+    ops.insert(ops.begin() + begin, std::make_move_iterator(result.begin()),
+               std::make_move_iterator(result.end()));
+    return begin + result.size();
   }
 
   /// Replaces intermediates that are only the sum of (scaled) tensors and that
@@ -560,12 +682,10 @@ class GenerationOptimizer final
   ///   create I; (load X; I += c X; unload X)+; R += I Y; destroy I
   /// becomes
   ///   (load X)+; R += (c1 X1 + c2 X2 + ...) Y; (unload X)+
-  /// (with unloads in the reverse order of the loads)
-  void inline_sums(container::svector<Operation> &ops,
-                   const MainContext &ctx) const {
-    const std::size_t max_terms = m_generator.max_inline_sum_terms(ctx);
-
-    for (std::size_t c = 0; c < ops.size(); ++c) {
+  void inline_operands(container::svector<Operation> &ops,
+                       const MainContext &ctx) const {
+    // backwards, so that intermediates nested within others come first
+    for (std::size_t c = ops.size(); c-- > 0;) {
       if ((ops[c]->type() != OperationType::Create &&
            ops[c]->type() != OperationType::LoadAndZero) ||
           !std::holds_alternative<Tensor>(ops[c]->object())) {
@@ -584,11 +704,7 @@ class GenerationOptimizer final
       }
 
       // Classify the operations in between
-      struct Term {
-        ExprPtr tensor;
-        Product::scalar_type scalar{1};
-      };
-      std::vector<Term> terms;
+      container::svector<Term> terms;
       std::optional<std::size_t> contraction;
       bool valid = true;
       for (std::size_t j = c + 1; j < d && valid; ++j) {
@@ -601,16 +717,10 @@ class GenerationOptimizer final
         if (type != OperationType::Compute || !expr ||
             !std::holds_alternative<Tensor>(ops[j]->object())) {
           valid = false;
-          break;
-        }
-        const Tensor &result = std::get<Tensor>(ops[j]->object());
-        if (result == temp) {
-          Term term;
-          valid =
-              !contraction && as_scaled_tensor(*expr, term.tensor, term.scalar);
-          if (valid) {
-            terms.push_back(std::move(term));
-          }
+        } else if (std::get<Tensor>(ops[j]->object()) == temp) {
+          std::optional<Term> term = as_term(*expr);
+          valid = !contraction && term;
+          if (valid) terms.push_back(std::move(*term));
         } else {
           // The contraction: has to use the temporary exactly once
           std::size_t uses = 0;
@@ -619,27 +729,20 @@ class GenerationOptimizer final
               uses += factor->is<Tensor>() && factor->as<Tensor>() == temp;
             }
           }
-          valid = !contraction && uses == 1 && !(result == temp);
+          valid = !contraction && uses == 1;
           contraction = j;
         }
       }
-      if (!valid || !contraction || terms.size() < 2 ||
-          terms.size() > max_terms) {
+      if (!valid || !contraction || !may_inline(terms, ctx)) {
         continue;
       }
 
       // Build the contraction with the sum as operand
-      container::svector<ExprPtr> summands;
-      for (const Term &term : terms) {
-        summands.push_back(term.scalar == Product::scalar_type(1)
-                               ? term.tensor
-                               : ex<Product>(term.scalar,
-                                             ExprPtrList{term.tensor},
-                                             Product::Flatten::No));
-      }
-      const ExprPtr sum = ex<Sum>(summands.begin(), summands.end());
       const Product &old_product =
           (*ops[*contraction]->expression())->template as<Product>();
+      const Product::scalar_type scalar =
+          old_product.scalar() * take_common_factor(terms);
+      const ExprPtr sum = make_sum(terms);
       container::svector<ExprPtr> factors;
       for (const ExprPtr &factor : old_product.factors()) {
         factors.push_back(factor->is<Tensor>() && factor->as<Tensor>() == temp
@@ -648,62 +751,90 @@ class GenerationOptimizer final
       }
       Operation inlined(
           ComputeOperation(ops[*contraction]->object(),
-                           ex<Product>(old_product.scalar(), factors.begin(),
-                                       factors.end(), Product::Flatten::No)));
+                           ex<Product>(scalar, factors.begin(), factors.end(),
+                                       Product::Flatten::No)));
 
-      // The summands have to stay loaded until the contraction. Hence, loads
-      // stay in order, unloads before the contraction move behind it (in
-      // reversed order to preserve the stack-like order)
-      container::svector<Operation> result;
-      container::svector<Operation> postponed_unloads;
-      container::svector<Operation> held_unloads;
-      container::svector<Operation> after;
-      for (std::size_t j = c + 1; j < d; ++j) {
-        if (ops[j]->type() == OperationType::Compute) {
+      if (std::optional<std::size_t> end =
+              regroup(ops, c + 1, d, std::move(inlined))) {
+        // the temporary itself is not needed anymore
+        ops.erase(ops.begin() + *end);
+        ops.erase(ops.begin() + c);
+      }
+    }
+  }
+
+  /// Replaces consecutive additions of (scaled) tensors to one tensor by the
+  /// addition of their sum
+  void inline_additions(container::svector<Operation> &ops,
+                        const MainContext &ctx) const {
+    const auto addition = [&](std::size_t i) -> std::optional<Term> {
+      const ExprPtr *expr = ops[i]->expression();
+      if (!expr || !std::holds_alternative<Tensor>(ops[i]->object())) {
+        return std::nullopt;
+      }
+      std::optional<Term> term = as_term(*expr);
+      // the sum must not read what it is added to
+      if (term && term->tensor->template as<Tensor>().label() ==
+                      std::get<Tensor>(ops[i]->object()).label()) {
+        return std::nullopt;
+      }
+      return term;
+    };
+
+    for (std::size_t first = 0; first < ops.size(); ++first) {
+      std::optional<Term> term = addition(first);
+      if (!term) continue;
+      const Object target = ops[first]->object();
+      const auto touches_target = [&](std::size_t i) {
+        return ops[i]->object() == target;
+      };
+
+      container::svector<Term> terms{std::move(*term)};
+      std::size_t last = first;
+      for (std::size_t i = first + 1; i < ops.size(); ++i) {
+        const OperationType type = ops[i]->type();
+        if (type == OperationType::Load || type == OperationType::Unload) {
+          if (touches_target(i)) break;
           continue;
         }
-        if (j > *contraction) {
-          after.push_back(std::move(ops[j]));
-        } else if (ops[j]->type() == OperationType::Unload) {
-          auto held =
-              std::ranges::find_if(held_unloads, [&](const Operation &unload) {
-                return unload->equals(*ops[j].operator->(), m_cmp);
-              });
-          if (held != held_unloads.end()) {
-            postponed_unloads.push_back(std::move(*held));
-            held_unloads.erase(held);
-          } else {
-            postponed_unloads.push_back(std::move(ops[j]));
-          }
-        } else {
-          // A tensor that is used in several terms stays loaded instead of
-          // being unloaded and loaded again
-          auto pending = std::ranges::find_if(
-              postponed_unloads, [&](const Operation &unload) {
-                return ops[j]->type() == OperationType::Load &&
-                       ops[j]->pairs_with(unload, m_cmp);
-              });
-          if (pending != postponed_unloads.end()) {
-            // Keep the first unload (matching what the first load spelled)
-            // and drop the later one
-            held_unloads.push_back(std::move(*pending));
-            postponed_unloads.erase(pending);
-          } else {
-            result.push_back(std::move(ops[j]));
+        std::optional<Term> next = addition(i);
+        if (!next || !touches_target(i)) break;
+        terms.push_back(std::move(*next));
+        last = i;
+      }
+      if (!may_inline(terms, ctx)) continue;
+
+      // include the loads of the first term and the unloads of the last one
+      std::size_t begin = first;
+      while (begin > 0 && ops[begin - 1]->type() == OperationType::Load &&
+             !touches_target(begin - 1)) {
+        --begin;
+      }
+      const auto loaded_within = [&](std::size_t unload) {
+        for (std::size_t i = begin; i < unload; ++i) {
+          if (ops[i]->type() == OperationType::Load &&
+              ops[i]->same_object(*ops[unload].operator->(), m_cmp)) {
+            return true;
           }
         }
+        return false;
+      };
+      std::size_t end = last + 1;
+      while (end < ops.size() && ops[end]->type() == OperationType::Unload &&
+             loaded_within(end)) {
+        ++end;
       }
-      result.push_back(std::move(inlined));
-      std::move(after.begin(), after.end(), std::back_inserter(result));
-      std::move(postponed_unloads.rbegin(), postponed_unloads.rend(),
-                std::back_inserter(result));
 
-      // Replace [c, d] by the result
-      ops.erase(ops.begin() + c, ops.begin() + d + 1);
-      ops.insert(ops.begin() + c, std::make_move_iterator(result.begin()),
-                 std::make_move_iterator(result.end()));
-      c += result.size();
-      --c;
+      const Product::scalar_type scalar = take_common_factor(terms);
+      ExprPtr sum = make_sum(terms);
+      if (scalar != Product::scalar_type(1)) {
+        sum = ex<Product>(scalar, ExprPtrList{sum}, Product::Flatten::No);
+      }
+      if (std::optional<std::size_t> after =
+              regroup(ops, begin, end,
+                      Operation(ComputeOperation(target, std::move(sum))))) {
+        first = *after - 1;
+      }
     }
   }
 
