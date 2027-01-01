@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a4550a54ae6139bcdac613cfd656616a0:
+
+Function sequant::default_registry_is_projection_on_own_basis
+=============================================================
+
+- Defined in :ref:`file_SeQuant_core_context.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::default_registry_is_projection_on_own_basis()
+   :project: SeQuant

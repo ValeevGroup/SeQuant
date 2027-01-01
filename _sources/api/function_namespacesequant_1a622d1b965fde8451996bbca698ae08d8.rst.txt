@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a622d1b965fde8451996bbca698ae08d8:
+
+Function sequant::make_identity
+===============================
+
+- Defined in :ref:`file_SeQuant_core_expressions_tensor.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::make_identity(const Index&, const Index&, SlotVariance, SlotVariance)
+   :project: SeQuant

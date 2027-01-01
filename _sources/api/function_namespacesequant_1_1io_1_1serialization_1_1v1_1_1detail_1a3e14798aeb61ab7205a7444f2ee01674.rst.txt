@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1io_1_1serialization_1_1v1_1_1detail_1a3e14798aeb61ab7205a7444f2ee01674:
+
+Function sequant::io::serialization::v1::detail::variance_mark
+==============================================================
+
+- Defined in :ref:`file_SeQuant_core_io_serialization_v1_serialize.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::io::serialization::v1::detail::variance_mark(SlotVariance)
+   :project: SeQuant

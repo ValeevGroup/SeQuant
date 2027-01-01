@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1detail_1a39eaab3910a8e34e0427c7427537c80d:
+
+Function sequant::detail::disable_tensor_canonicalization
+=========================================================
+
+- Defined in :ref:`file_SeQuant_core_wick.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::detail::disable_tensor_canonicalization(const container::svector<std::wstring>&)
+   :project: SeQuant

@@ -1,0 +1,23 @@
+.. _exhale_struct_structsequant_1_1_wick_theorem_3_01_statistics_1_1_arbitrary_01_4_1_1_options:
+
+Template Struct Arbitrary >::Options
+====================================
+
+- Defined in :ref:`file_SeQuant_core_wick.hpp`
+
+
+Nested Relationships
+--------------------
+
+This struct is a nested type of :ref:`exhale_class_classsequant_1_1_wick_theorem_3_01_statistics_1_1_arbitrary_01_4`.
+
+
+Struct Documentation
+--------------------
+
+
+.. doxygenstruct:: sequant::WickTheorem< Statistics::Arbitrary >::Options
+   :project: SeQuant
+   :members:
+   :protected-members:
+   :undoc-members:

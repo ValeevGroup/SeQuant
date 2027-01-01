@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1ac9bc4d149119321f3f831636ec2cac8f:
+
+Function sequant::fcre(Index, SlotVariance)
+===========================================
+
+- Defined in :ref:`file_SeQuant_core_op.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::fcre(Index, SlotVariance)
+   :project: SeQuant

@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a3541f776b315c07789ac6bc158213f97:
+
+Template Function sequant::enforce_protoindices_named
+=====================================================
+
+- Defined in :ref:`file_SeQuant_core_index.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::enforce_protoindices_named(const Indices&)
+   :project: SeQuant

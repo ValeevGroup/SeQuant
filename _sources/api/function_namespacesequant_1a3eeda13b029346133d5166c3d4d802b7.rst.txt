@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a3eeda13b029346133d5166c3d4d802b7:
+
+Function sequant::make_kronecker
+================================
+
+- Defined in :ref:`file_SeQuant_core_expressions_tensor.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::make_kronecker(const Index&, const Index&, SlotVariance, SlotVariance)
+   :project: SeQuant

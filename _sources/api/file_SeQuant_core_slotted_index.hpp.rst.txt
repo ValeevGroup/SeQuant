@@ -1,0 +1,107 @@
+
+.. _file_SeQuant_core_slotted_index.hpp:
+
+File slotted_index.hpp
+======================
+
+|exhale_lsh| :ref:`Parent directory <dir_SeQuant_core>` (``SeQuant/core``)
+
+.. |exhale_lsh| unicode:: U+021B0 .. UPWARDS ARROW WITH TIP LEFTWARDS
+
+
+.. contents:: Contents
+   :local:
+   :backlinks: none
+
+Definition (``SeQuant/core/slotted_index.hpp``)
+-----------------------------------------------
+
+
+.. toctree::
+   :maxdepth: 1
+
+   program_listing_file_SeQuant_core_slotted_index.hpp.rst
+
+
+
+
+
+Includes
+--------
+
+
+- ``SeQuant/core/attr.hpp`` (:ref:`file_SeQuant_core_attr.hpp`)
+
+- ``SeQuant/core/container.hpp`` (:ref:`file_SeQuant_core_container.hpp`)
+
+- ``SeQuant/core/index.hpp`` (:ref:`file_SeQuant_core_index.hpp`)
+
+- ``cstddef``
+
+- ``cstdint``
+
+- ``range/v3/range/primitives.hpp``
+
+- ``range/v3/view/iota.hpp``
+
+- ``range/v3/view/transform.hpp``
+
+- ``utility`` (:ref:`file_SeQuant_core_utility_aggregate.hpp`)
+
+
+
+Included By
+-----------
+
+
+- :ref:`file_SeQuant_core_expressions_abstract_tensor.hpp`
+
+- :ref:`file_SeQuant_core_expressions_result_expr.hpp`
+
+- :ref:`file_SeQuant_core_optimize_optimize.cpp`
+
+- :ref:`file_SeQuant_core_utility_expr.cpp`
+
+- :ref:`file_SeQuant_core_utility_indices.hpp`
+
+- :ref:`file_SeQuant_core_utility_tensor.hpp`
+
+- :ref:`file_SeQuant_domain_mbpt_antisymmetrizer.cpp`
+
+- :ref:`file_SeQuant_domain_mbpt_biorthogonalization.hpp`
+
+- :ref:`file_SeQuant_domain_mbpt_op.cpp`
+
+- :ref:`file_SeQuant_domain_mbpt_spin.cpp`
+
+
+
+
+Namespaces
+----------
+
+
+- :ref:`namespace_sequant`
+
+- :ref:`namespace_sequant__detail`
+
+
+Classes
+-------
+
+
+- :ref:`exhale_class_classsequant_1_1_index_slot`
+
+- :ref:`exhale_class_classsequant_1_1_slotted_index`
+
+
+Functions
+---------
+
+
+- :ref:`exhale_function_namespacesequant_1a7d965f8a1fb070c054856af0b038feb2`
+
+- :ref:`exhale_function_namespacesequant_1_1detail_1a33ddf63285e9109f564e48863dddd68e`
+
+- :ref:`exhale_function_namespacesequant_1a58c82a6f549eaa5b34382a1e9d62f681`
+

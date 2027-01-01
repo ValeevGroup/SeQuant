@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1detail_1a08754cb11d05716ee0a673d5d9a502c9:
+
+Function sequant::detail::projection_relation
+=============================================
+
+- Defined in :ref:`file_SeQuant_core_index_projection.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::detail::projection_relation(const IndexBasisRegistry&, const Index&, const Index&, SlotVariance, SlotVariance)
+   :project: SeQuant

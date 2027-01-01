@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1ae4f5bb00e0a537653e2b8bdd4c425bb6:
+
+Function sequant::disjoint
+==========================
+
+- Defined in :ref:`file_SeQuant_core_space.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::disjoint(const IndexSpace&, const IndexSpace&)
+   :project: SeQuant

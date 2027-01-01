@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1detail_1a7a43ee013b23b4797e6ff09ed4ee8733:
+
+Function sequant::detail::tmp_projected_on
+==========================================
+
+- Defined in :ref:`file_SeQuant_core_index_projection.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::detail::tmp_projected_on(const IndexBasisRegistry&, const IndexSpace&, const Index&)
+   :project: SeQuant

@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a2b99b7712bb0a813aa5aa2e545af68b2:
+
+Function sequant::set_scoped_result_indices
+===========================================
+
+- Defined in :ref:`file_SeQuant_core_optimize_optimize.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::set_scoped_result_indices(ResultExpr const&)
+   :project: SeQuant

@@ -1,0 +1,334 @@
+
+.. _program_listing_file_SeQuant_core_attr.hpp:
+
+Program Listing for File attr.hpp
+=================================
+
+|exhale_lsh| :ref:`Return to documentation for file <file_SeQuant_core_attr.hpp>` (``SeQuant/core/attr.hpp``)
+
+.. |exhale_lsh| unicode:: U+021B0 .. UPWARDS ARROW WITH TIP LEFTWARDS
+
+.. code-block:: cpp
+
+   //
+   // Created by Eduard Valeyev on 2019-02-13.
+   //
+   
+   #ifndef SEQUANT_ATTR_HPP
+   #define SEQUANT_ATTR_HPP
+   
+   #include <SeQuant/core/utility/macros.hpp>
+   
+   #include <cassert>
+   #include <compare>
+   #include <cstddef>
+   #include <cstdint>
+   #include <cstdlib>
+   #include <initializer_list>
+   #include <ostream>
+   #include <span>
+   #include <string>
+   #include <type_traits>
+   
+   namespace sequant {
+   
+   enum class IndexBasisMetric : std::uint8_t { Unit, General };
+   using IndexSpaceMetric [[deprecated("use IndexBasisMetric")]] =
+       IndexBasisMetric;
+   
+   enum class Field : std::uint8_t { Real, Complex };
+   
+   // clang-format off
+   // clang-format on
+   enum class ColumnSymmetry : std::uint8_t { Symm, Nonsymm };
+   
+   // clang-format off
+   // clang-format on
+   enum class Symmetry : std::uint8_t { Symm, Antisymm, Nonsymm };
+   
+   enum class BraKetSymmetry : std::uint8_t { Symm, Conjugate, Nonsymm };
+   
+   enum class Hermiticity : std::uint8_t {
+     Hermitian,
+     AntiHermitian,
+     NonHermitian
+   };
+   
+   inline BraKetSymmetry to_braket_symmetry(Hermiticity hermiticity, Field field) {
+     switch (hermiticity) {
+       case Hermiticity::Hermitian:
+         return field == Field::Real ? BraKetSymmetry::Symm
+                                     : BraKetSymmetry::Conjugate;
+       case Hermiticity::AntiHermitian:
+         // BraKetSymmetry has no antisymmetric/anti-conjugate cases yet
+         return BraKetSymmetry::Nonsymm;
+       case Hermiticity::NonHermitian:
+         return BraKetSymmetry::Nonsymm;
+     }
+     SEQUANT_UNREACHABLE;
+   }
+   
+   inline Hermiticity to_hermiticity(BraKetSymmetry braket_symmetry) {
+     switch (braket_symmetry) {
+       case BraKetSymmetry::Symm:
+       case BraKetSymmetry::Conjugate:
+         return Hermiticity::Hermitian;
+       case BraKetSymmetry::Nonsymm:
+         return Hermiticity::NonHermitian;
+     }
+     SEQUANT_UNREACHABLE;
+   }
+   
+   enum class AssertStrictBraKetSymmetry : std::uint8_t { Yes, No };
+   
+   enum class AssertStrictSlotVariance : std::uint8_t { Yes, No };
+   
+   enum class SPBasis : std::uint8_t { Spinor, Spinfree };
+   
+   inline std::wstring to_wstring(Symmetry sym) {
+     switch (sym) {
+       case Symmetry::Symm:
+         return L"symmetric";
+       case Symmetry::Antisymm:
+         return L"antisymmetric";
+       case Symmetry::Nonsymm:
+         return L"nonsymmetric";
+     }
+   
+     SEQUANT_UNREACHABLE;
+   }
+   
+   enum class BraKetPos : std::uint8_t {
+     Bra,
+     Ket,
+   };
+   
+   enum class SlotType : std::uint8_t {
+     Bra = 0b1,
+     Ket = 0b10,
+     Aux = 0b100,
+     Proto = 0b1000,
+   };
+   
+   template <typename CharT, typename Traits>
+   std::basic_ostream<CharT, Traits>& operator<<(
+       std::basic_ostream<CharT, Traits>& stream, SlotType origin) {
+     switch (origin) {
+       case SlotType::Bra:
+         stream << "Bra";
+         break;
+       case SlotType::Ket:
+         stream << "Ket";
+         break;
+       case SlotType::Aux:
+         stream << "Aux";
+         break;
+       case SlotType::Proto:
+         stream << "Proto";
+         break;
+     }
+     return stream;
+   }
+   
+   struct SlotTypes {
+     std::underlying_type_t<SlotType> active = 0;
+   
+     constexpr SlotTypes(SlotType type)
+         : active(static_cast<decltype(active)>(type)) {}
+     constexpr SlotTypes(decltype(active) val) : active(val) {}
+   
+     constexpr bool operator==(const SlotTypes&) const = default;
+     constexpr auto operator<=>(const SlotTypes&) const = default;
+   
+     constexpr bool operator&(SlotType type) const {
+       return active & static_cast<decltype(active)>(type);
+     }
+   
+     constexpr SlotTypes operator|(SlotType type) const {
+       return {static_cast<decltype(active)>(active |
+                                             static_cast<decltype(active)>(type))};
+     }
+   };
+   
+   constexpr SlotTypes operator|(SlotType lhs, SlotType rhs) {
+     using IntType = std::underlying_type_t<SlotType>;
+     return {static_cast<IntType>(static_cast<IntType>(lhs) |
+                                  static_cast<IntType>(rhs))};
+   }
+   
+   static constexpr const SlotTypes AnySlotType =
+       SlotType::Bra | SlotType::Ket | SlotType::Aux | SlotType::Proto;
+   
+   enum class SlotVariance : std::uint8_t {
+     Unspecified,
+     Covariant,
+     Contravariant
+   };
+   
+   inline SlotVariance opposite(SlotVariance variance) {
+     switch (variance) {
+       case SlotVariance::Covariant:
+         return SlotVariance::Contravariant;
+       case SlotVariance::Contravariant:
+         return SlotVariance::Covariant;
+       case SlotVariance::Unspecified:
+         break;
+     }
+     return SlotVariance::Unspecified;
+   }
+   
+   class CommonSlotVariance {
+    public:
+     constexpr void add(SlotVariance variance) {
+       if (variance == SlotVariance::Unspecified) return;
+       if (variance_ == SlotVariance::Unspecified)
+         variance_ = variance;
+       else if (variance_ != variance)
+         differ_ = true;
+     }
+   
+     constexpr bool specified() const {
+       return variance_ != SlotVariance::Unspecified;
+     }
+   
+     constexpr bool differ() const { return differ_; }
+   
+     constexpr SlotVariance get() const {
+       return differ_ ? SlotVariance::Unspecified : variance_;
+     }
+   
+    private:
+     SlotVariance variance_ = SlotVariance::Unspecified;
+     bool differ_ = false;
+   };
+   
+   class SlotVarianceList {
+    public:
+     static constexpr std::size_t max_size = 32;
+   
+     constexpr SlotVarianceList() = default;
+   
+     constexpr SlotVarianceList(SlotVariance variance)
+         : bits_(every_slot * static_cast<std::uint64_t>(variance)) {}
+   
+     constexpr SlotVarianceList(std::initializer_list<SlotVariance> variances) {
+       SEQUANT_ENFORCE(variances.size() <= max_size,
+                       "SlotVarianceList: too many slots");
+       std::size_t slot = 0;
+       for (const SlotVariance variance : variances) set(slot++, variance);
+     }
+   
+     constexpr SlotVariance operator[](std::size_t slot) const {
+       if (slot >= max_size) return SlotVariance::Unspecified;
+       return static_cast<SlotVariance>((bits_ >> (2 * slot)) & 3u);
+     }
+   
+     constexpr void set(std::size_t slot, SlotVariance variance) {
+       SEQUANT_ENFORCE(slot < max_size, "SlotVarianceList: too many slots");
+       bits_ = (bits_ & ~(std::uint64_t{3} << (2 * slot))) |
+               (static_cast<std::uint64_t>(variance) << (2 * slot));
+     }
+   
+     constexpr bool specified() const { return bits_ != 0; }
+   
+     constexpr bool uniform(std::size_t size) const {
+       return first(size) == SlotVarianceList((*this)[0]).first(size);
+     }
+   
+     constexpr SlotVarianceList first(std::size_t size) const {
+       SlotVarianceList result = *this;
+       if (size < max_size) result.bits_ &= (std::uint64_t{1} << (2 * size)) - 1;
+       return result;
+     }
+   
+     constexpr SlotVarianceList fit(std::size_t size) const {
+       if (!specified()) return *this;
+       SEQUANT_ENFORCE(size <= max_size,
+                       "SlotVarianceList: variances can be given for a bundle "
+                       "of at most 32 slots");
+       if (*this == SlotVarianceList((*this)[0])) return first(size);
+       SEQUANT_ENFORCE(*this == first(size),
+                       "SlotVarianceList: a variance is given for a slot that "
+                       "the tensor does not have");
+       return *this;
+     }
+   
+     constexpr SlotVarianceList permuted(std::span<const std::size_t> perm) const {
+       if (!specified()) return *this;
+       SlotVarianceList result = *this;
+       for (std::size_t i = 0; i != perm.size() && i != max_size; ++i)
+         result.set(i, (*this)[perm[i]]);
+       return result;
+     }
+   
+     constexpr std::uint64_t bits() const { return bits_; }
+   
+     constexpr bool operator==(const SlotVarianceList&) const = default;
+     constexpr auto operator<=>(const SlotVarianceList&) const = default;
+   
+    private:
+     std::uint64_t bits_ = 0;
+   
+     static constexpr std::uint64_t every_slot = 0x5555555555555555u;
+   };
+   
+   struct SlotVariances {
+     SlotVarianceList bra = {};
+     SlotVarianceList ket = {};
+     SlotVarianceList aux = {};
+   
+     constexpr bool operator==(const SlotVariances&) const = default;
+     constexpr auto operator<=>(const SlotVariances&) const = default;
+   
+     constexpr bool specified() const { return *this != SlotVariances{}; }
+   
+     constexpr SlotVarianceList operator[](SlotType type) const {
+       switch (type) {
+         case SlotType::Bra:
+           return bra;
+         case SlotType::Ket:
+           return ket;
+         case SlotType::Aux:
+           return aux;
+         case SlotType::Proto:
+           break;
+       }
+       return {};
+     }
+   };
+   
+   enum class Statistics : std::uint8_t {
+     FermiDirac,
+     BoseEinstein,
+     Arbitrary,
+   };
+   
+   enum class Action : std::uint8_t { Create, Annihilate };
+   
+   inline Action adjoint(Action action) {
+     return action == Action::Create ? Action::Annihilate : Action::Create;
+   }
+   
+   enum class Vacuum : std::uint8_t { Physical, SingleProduct, MultiProduct };
+   
+   inline std::wstring to_string(Vacuum V) {
+     switch (V) {
+       case Vacuum::Physical:
+         return L"PhysicalVacuum";
+       case Vacuum::SingleProduct:
+         return L"SingleProductVacuum";
+       case Vacuum::MultiProduct:
+         return L"MultiProductVacuum";
+     }
+   
+     SEQUANT_UNREACHABLE;
+   }
+   
+   enum class BraKetSlotTypesetting : std::uint8_t {
+     Naive,
+     TensorPackage
+   };
+   
+   }  // namespace sequant
+   
+   #endif  // SEQUANT_ATTR_HPP

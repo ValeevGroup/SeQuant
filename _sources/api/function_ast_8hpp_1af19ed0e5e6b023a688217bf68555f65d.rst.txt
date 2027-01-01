@@ -1,0 +1,14 @@
+.. _exhale_function_ast_8hpp_1af19ed0e5e6b023a688217bf68555f65d:
+
+Function BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Index, variance, label, domain)
+=======================================================================================================
+
+- Defined in :ref:`file_SeQuant_core_io_serialization_v1_ast.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Index, variance, label, domain)
+   :project: SeQuant

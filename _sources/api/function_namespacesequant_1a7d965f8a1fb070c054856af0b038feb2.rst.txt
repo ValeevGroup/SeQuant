@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a7d965f8a1fb070c054856af0b038feb2:
+
+Template Function sequant::as_indices
+=====================================
+
+- Defined in :ref:`file_SeQuant_core_slotted_index.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::as_indices(Slots&&)
+   :project: SeQuant

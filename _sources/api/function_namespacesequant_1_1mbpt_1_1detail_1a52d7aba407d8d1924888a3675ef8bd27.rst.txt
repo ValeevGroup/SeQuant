@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1mbpt_1_1detail_1a52d7aba407d8d1924888a3675ef8bd27:
+
+Function sequant::mbpt::detail::has_two_particle_slots
+======================================================
+
+- Defined in :ref:`file_SeQuant_domain_mbpt_rules_df.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::mbpt::detail::has_two_particle_slots(const Tensor&)
+   :project: SeQuant

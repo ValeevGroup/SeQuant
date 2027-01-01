@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1detail_1af3447377c50d604e86df9e072bc61cf6:
+
+Function sequant::detail::variance_tag
+======================================
+
+- Defined in :ref:`file_SeQuant_core_export_utils.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::detail::variance_tag(const Tensor&)
+   :project: SeQuant

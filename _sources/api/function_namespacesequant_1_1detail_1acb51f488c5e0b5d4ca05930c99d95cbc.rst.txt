@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1detail_1acb51f488c5e0b5d4ca05930c99d95cbc:
+
+Function sequant::detail::metric_variances
+==========================================
+
+- Defined in :ref:`file_SeQuant_core_expressions_tensor.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::detail::metric_variances(SlotVariance, SlotVariance)
+   :project: SeQuant

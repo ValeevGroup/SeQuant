@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1_1density_1a6612555ca2c8d2240797b0dbd9ac56d0:
+
+Template Function sequant::density::make_density
+================================================
+
+- Defined in :ref:`file_SeQuant_core_density.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::density::make_density(std::wstring_view, const bra<IndexRange1>&, const ket<IndexRange2>&, const SlotVariances&)
+   :project: SeQuant

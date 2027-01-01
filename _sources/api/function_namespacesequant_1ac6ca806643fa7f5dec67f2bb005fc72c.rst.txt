@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1ac6ca806643fa7f5dec67f2bb005fc72c:
+
+Function sequant::drop_terms_with_disjoint_kronecker
+====================================================
+
+- Defined in :ref:`file_SeQuant_core_utility_expr.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::drop_terms_with_disjoint_kronecker(ExprPtr&)
+   :project: SeQuant

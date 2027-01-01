@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a24fa8987f88f95d64c9c9aefd561aa31:
+
+Function sequant::extract_bases_orthonormal_for_covariance(const ExprPtr&, const container::set<Index>&)
+========================================================================================================
+
+- Defined in :ref:`file_SeQuant_core_utility_expr.cpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::extract_bases_orthonormal_for_covariance(const ExprPtr&, const container::set<Index>&)
+   :project: SeQuant

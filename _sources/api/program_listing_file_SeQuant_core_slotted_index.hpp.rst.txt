@@ -1,0 +1,146 @@
+
+.. _program_listing_file_SeQuant_core_slotted_index.hpp:
+
+Program Listing for File slotted_index.hpp
+==========================================
+
+|exhale_lsh| :ref:`Return to documentation for file <file_SeQuant_core_slotted_index.hpp>` (``SeQuant/core/slotted_index.hpp``)
+
+.. |exhale_lsh| unicode:: U+021B0 .. UPWARDS ARROW WITH TIP LEFTWARDS
+
+.. code-block:: cpp
+
+   #ifndef SEQUANT_SLOTTED_INDEX_H
+   #define SEQUANT_SLOTTED_INDEX_H
+   
+   #include <SeQuant/core/attr.hpp>
+   #include <SeQuant/core/container.hpp>
+   #include <SeQuant/core/index.hpp>
+   
+   #include <range/v3/range/primitives.hpp>
+   #include <range/v3/view/iota.hpp>
+   #include <range/v3/view/transform.hpp>
+   
+   #include <cstddef>
+   #include <cstdint>
+   #include <utility>
+   
+   namespace sequant {
+   
+   class IndexSlot {
+    public:
+     IndexSlot(const Index &idx, SlotType type, std::size_t ordinal,
+               SlotVariance variance)
+         : idx_(&idx), ordinal_(ordinal), type_(type), variance_(variance) {}
+   
+     const Index &index() const { return *idx_; }
+     operator const Index &() const { return *idx_; }
+   
+     SlotType type() const { return type_; }
+   
+     std::size_t ordinal() const { return ordinal_; }
+   
+     SlotVariance variance() const { return variance_; }
+   
+    private:
+     const Index *idx_;
+     std::size_t ordinal_;
+     SlotType type_;
+     SlotVariance variance_;
+   };
+   
+   template <typename Slots>
+   auto as_indices(Slots &&slots) {
+     return std::forward<Slots>(slots) |
+            ranges::views::transform(&IndexSlot::index);
+   }
+   
+   template <typename Slots, typename Bra, typename Ket, typename Aux>
+   SlotVariances variances_of_indices(Slots &&slots, const Bra &bra,
+                                      const Ket &ket, const Aux &aux) {
+     constexpr auto unspecified = SlotVariance::Unspecified;
+     SlotVariances result;
+     auto follow = [&slots](const auto &indices, SlotVarianceList &variances,
+                            SlotType type) {
+       std::size_t ordinal = 0;
+       for (const Index &index : indices) {
+         CommonSlotVariance same_type, any_type;
+         for (const IndexSlot slot : slots) {
+           if (slot.index() != index) continue;
+           any_type.add(slot.variance());
+           if (slot.type() == type) same_type.add(slot.variance());
+         }
+         const SlotVariance variance =
+             same_type.specified() ? same_type.get() : any_type.get();
+         if (variance != unspecified) variances.set(ordinal, variance);
+         ++ordinal;
+       }
+     };
+     follow(bra, result.bra, SlotType::Bra);
+     follow(ket, result.ket, SlotType::Ket);
+     follow(aux, result.aux, SlotType::Aux);
+     return result;
+   }
+   
+   namespace detail {
+   
+   template <typename Bra, typename Ket, typename Aux>
+   auto index_slots(const Bra &bra, const Ket &ket, const Aux &aux,
+                    SlotVariances variances) {
+     const std::size_t nbra = ranges::size(bra);
+     const std::size_t nket = ranges::size(ket);
+     const std::size_t naux = ranges::size(aux);
+     // counts in 32 bits: range-v3 gives the iota view of a 64-bit integer a
+     // class type as its difference type, which the ranges and containers of
+     // the standard library do not accept
+     return ranges::views::iota(std::uint32_t{0},
+                                static_cast<std::uint32_t>(nbra + nket + naux)) |
+            ranges::views::transform(
+                [&bra, &ket, &aux, nbra, nket, variances](std::size_t i) {
+                  if (i < nbra)
+                    return IndexSlot(bra[i], SlotType::Bra, i, variances.bra[i]);
+                  i -= nbra;
+                  if (i < nket)
+                    return IndexSlot(ket[i], SlotType::Ket, i, variances.ket[i]);
+                  i -= nket;
+                  return IndexSlot(aux[i], SlotType::Aux, i, variances.aux[i]);
+                });
+   }
+   
+   }  // namespace detail
+   
+   class SlottedIndex {
+    public:
+     SlottedIndex(Index idx, SlotType slot,
+                  SlotVariance variance = SlotVariance::Unspecified)
+         : idx_(std::move(idx)), slot_(std::move(slot)), variance_(variance) {}
+   
+     explicit SlottedIndex(const IndexSlot &slot)
+         : SlottedIndex(slot.index(), slot.type(), slot.variance()) {}
+   
+     Index &index() { return idx_; }
+   
+     const Index &index() const { return idx_; }
+   
+     SlotType slot_type() const { return slot_; }
+   
+     SlotVariance variance() const { return variance_; }
+   
+     friend bool operator==(const SlottedIndex &lhs, const SlottedIndex &rhs) {
+       return lhs.index() == rhs.index() && lhs.slot_type() == rhs.slot_type() &&
+              lhs.variance() == rhs.variance();
+     }
+   
+     friend bool operator!=(const SlottedIndex &lhs, const SlottedIndex &rhs) {
+       return !(lhs == rhs);
+     }
+   
+    private:
+     Index idx_;
+     SlotType slot_;
+     SlotVariance variance_;
+   };
+   
+   }  // namespace sequant
+   
+   #endif

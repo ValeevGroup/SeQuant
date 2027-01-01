@@ -1,0 +1,14 @@
+.. _exhale_function_namespacesequant_1a6aa1c58d9e34c8ba5c95c8df558b13e9:
+
+Function sequant::make_overlap
+==============================
+
+- Defined in :ref:`file_SeQuant_core_expressions_tensor.hpp`
+
+
+Function Documentation
+----------------------
+
+
+.. doxygenfunction:: sequant::make_overlap(const Index&, const Index&, SlotVariance, SlotVariance)
+   :project: SeQuant
