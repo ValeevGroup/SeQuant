@@ -700,6 +700,8 @@ TEST_CASE("deriv/rules/rejections", "[deriv][rules]") {
       sequant::deriv::test::at_zero(mbpt::op::H(1), {T(L"t{a_2;i_2}:N-N-N")}),
       Catch::Matchers::ContainsSubstring(
           "deriv::at_zero: the function holds operators"));
+  X(E, ex<Tensor>(L"t", bra{Index()}, ket{L"i_2"}, Symmetry::Nonsymm),
+    "the differentiation variable has no label or an empty slot");
   // a hyperindex, by the scalar rule (by a tensor: deriv/rules/hadamard)
   REQUIRE_THAT(
       differentiate(
@@ -1111,6 +1113,8 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
     rejects({ResultExpr(T(L"d{i_9;a_9<i_9>}:N-N-N")->as<Tensor>(),
                         T(L"e{i_9;}:N-N-S"))},
             "a definition's head has protoindices");
+    rejects({ResultExpr(d(L"i_9", L"a_9"), mbpt::op::H(1))},
+            "a definition holds operators");
     // a head without a label, as a derivative has, wherever it stands
     const auto unlabeled = sequant::deriv::differentiate(
         ResultExpr(Tensor(L"c", bra{L"i_7"}, ket{L"a_7"}, Symmetry::Nonsymm),
