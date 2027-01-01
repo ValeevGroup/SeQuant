@@ -498,6 +498,13 @@ TEST_CASE("factorize keeps work on volatile tensors small", "[optimize]") {
         opt::detail::factorized_cost(hoisted, factorize_options()));
 }
 
+TEST_CASE("factorize takes a result that cancels", "[optimize]") {
+  for (const ResultExpr &result :
+       check({L"R{a_1;i_1} = f{a_1;a_2} * x{a_2;i_1} - f{a_1;a_2} * x{a_2;i_1}",
+              L"S{a_1;i_1} = f{a_1;a_2} * x{a_2;i_1}"}))
+    CHECK_NOTHROW(binarize<EvalExpr>(result));
+}
+
 TEST_CASE("factorize", "[optimize]") {
   SECTION("a factor of a more expensive contraction order") {
     // A (B C) + A (B D) -> (A B) (C + D), but B C alone is cheapest as B (A C)

@@ -307,6 +307,10 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
   std::vector<ResultExpr> out;
   for (std::size_t i = 0; i < work.size(); ++i) {
     ResultExpr result = std::move(snapshot[i]);
+    // a sum that cancels is left as it is: a bare zero can not be binarized for
+    // a result that has indices
+    if (result.expression()->is<Constant>())
+      result.expression() = work[i].input.expression();
     push_symmetrizer(result, std::move(work[i].symmetrizer));
     out.push_back(std::move(result));
   }
