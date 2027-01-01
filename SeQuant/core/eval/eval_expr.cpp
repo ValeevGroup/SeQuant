@@ -333,7 +333,8 @@ EvalExpr::EvalExpr(Power const& p)
   auto& pp = expr_->as<Power>();
   if (pp.conjugated()) {
     canon_transform_.conj = true;
-    pp.conjugate();
+    const auto sign = pp.conjugate();
+    SEQUANT_ENFORCE(sign == 1, "clearing a power's flag consumes no sign");
   }
   hash_value_ = hash::value(pp);
 }
@@ -449,8 +450,11 @@ ExprPtr EvalExpr::denoted_expr() const {
         const auto sign = e->as<Variable>().conjugate();
         SEQUANT_ENFORCE(sign == 1,
                         "re-marking a stored variable consumes no sign");
-      } else
-        e->as<Power>().conjugate();
+      } else {
+        const auto sign = e->as<Power>().conjugate();
+        SEQUANT_ENFORCE(sign == 1,
+                        "re-marking a stored power consumes no sign");
+      }
       return e;
     }
     return expr_;

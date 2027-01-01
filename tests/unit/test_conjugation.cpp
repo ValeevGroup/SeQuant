@@ -303,6 +303,104 @@ TEST_CASE("variable_conjugation_parity", "[conjugation]") {
   }
 }
 
+TEST_CASE("power_conjugation_follows_base", "[conjugation]") {
+  using namespace sequant;
+  const auto r = ex<Variable>(L"r", ConjugationParity::Even);
+  const auto m = ex<Variable>(L"m", ConjugationParity::Odd);
+  const auto z = ex<Variable>(L"z");
+  const auto half = rational{1, 2};
+
+  SECTION("an integer power of a real variable is its own conjugate") {
+    for (const auto& exponent : {rational{2}, rational{-3}}) {
+      Power p(r, exponent);
+      REQUIRE(p.conjugate() == 1);
+      REQUIRE_FALSE(p.conjugated());
+      REQUIRE(p == Power(r, exponent));
+    }
+  }
+
+  SECTION("an integer power of an imaginary variable takes (-1)^n") {
+    Power even(m, 2);
+    REQUIRE(even.conjugate() == 1);
+    REQUIRE_FALSE(even.conjugated());
+    Power odd(m, 3);
+    REQUIRE(odd.conjugate() == -1);
+    REQUIRE_FALSE(odd.conjugated());
+    Power inverse(m, -1);
+    REQUIRE(inverse.adjoint() == -1);
+    REQUIRE(inverse.kconjugate() == -1);
+    REQUIRE_FALSE(inverse.conjugated());
+    // the free function turns the sign into a scalar factor
+    auto c = conjugate(ex<Power>(m, 3));
+    REQUIRE(c->is<Product>());
+    REQUIRE(c->as<Product>().scalar() == -1);
+    REQUIRE(*c->as<Product>().factor(0) == Power(m, 3));
+  }
+
+  SECTION("a non-integer power keeps the flag, whatever the parity") {
+    // its conjugate depends on the branch: conj(r^(1/2)) is -r^(1/2) for a
+    // negative r on the principal one
+    for (const auto& base : {r, m, z}) {
+      Power root(base, half);
+      REQUIRE(root.conjugate() == 1);
+      REQUIRE(root.conjugated());
+      REQUIRE(root.clone()->as<Power>().conjugated());
+      REQUIRE(root.conjugate() == 1);
+      REQUIRE_FALSE(root.conjugated());
+    }
+  }
+
+  SECTION("a power of a complex variable keeps the flag") {
+    Power p(z, 2);
+    REQUIRE(p.conjugate() == 1);
+    REQUIRE(p.conjugated());
+    REQUIRE(p.clone()->as<Power>().conjugated());
+  }
+
+  SECTION("a product of conjugated powers does not hide a sign") {
+    // conj(m^(1/2)) conj(m^(3/2)) = conj(m^2) = m^2
+    Power a(m, half), b(m, rational{3, 2});
+    REQUIRE(a.conjugate() == 1);
+    REQUIRE(b.conjugate() == 1);
+    a *= b;
+    REQUIRE(a == Power(m, 2));
+    // conj(m^(1/2)) conj(m^(1/2)) = conj(m) = -m, which is no Power
+    Power c(m, half), d(m, half);
+    REQUIRE(c.conjugate() == 1);
+    REQUIRE(d.conjugate() == 1);
+    REQUIRE_THROWS_AS(c *= d, Exception);
+    REQUIRE(c.exponent() == half);
+    REQUIRE(c.conjugated());
+    // a refused product with itself leaves it as it was, too
+    const auto hash = c.hash_value();
+    REQUIRE_THROWS_AS(c *= c, Exception);
+    REQUIRE(c.exponent() == half);
+    REQUIRE(c.conjugated());
+    REQUIRE(c.hash_value() == hash);
+    // conj(r^(1/2)) conj(r^(1/2)) = conj(r) = r
+    Power e(r, half);
+    REQUIRE(e.conjugate() == 1);
+    e *= e;
+    REQUIRE(e == Power(r, 1));
+  }
+
+  SECTION("simplify leaves a conjugated root of such a variable alone") {
+    for (const auto& base : {r, m}) {
+      auto root = ex<Power>(base, half);
+      REQUIRE(root->adjoint() == 1);
+      const auto root_before = root->clone();
+      auto p = root * base * base;
+      simplify(p);
+      const auto& factors = p->as<Product>().factors();
+      REQUIRE(factors.size() == 2);
+      REQUIRE(std::ranges::any_of(
+          factors, [&](const ExprPtr& f) { return *f == *root_before; }));
+      REQUIRE(std::ranges::any_of(
+          factors, [&](const ExprPtr& f) { return *f == Power(base, 2); }));
+    }
+  }
+}
+
 TEST_CASE("re_im_cnumber_only", "[conjugation]") {
   using namespace sequant;
   // the wrappers are real-valued by convention, which operator content

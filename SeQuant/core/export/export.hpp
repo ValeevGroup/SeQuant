@@ -85,7 +85,8 @@ ExprPtr denoted_scalar(Node const &node) {
     SEQUANT_ENFORCE(sign == 1, "re-marking a stored variable consumes no sign");
   } else if (e->template is<Power>() && !e->template as<Power>().conjugated()) {
     e = e->clone();
-    e->template as<Power>().conjugate();
+    const auto sign = e->template as<Power>().conjugate();
+    SEQUANT_ENFORCE(sign == 1, "re-marking a stored power consumes no sign");
   }
   return e;
 }

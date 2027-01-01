@@ -7,6 +7,8 @@
 #include <SeQuant/core/expressions/variable.hpp>
 #include <SeQuant/core/rational.hpp>
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <type_traits>
 
@@ -50,18 +52,33 @@ class Power : public Expr {
   /// @return the rational exponent
   const exponent_type& exponent() const;
 
-  /// @return whether this Power has been complex-conjugated via adjoint()
+  /// @return whether this Power holds a complex conjugation, i.e. denotes
+  ///         `conj(base^exponent)`: conjugate(), adjoint() or kconjugate()
+  ///         has set it and the base has not consumed it (see conjugate())
   /// @note Conjugation is tracked as a flag rather than pushed into the base
   /// because, for a fixed branch, `conj(base^exponent)` and
   /// `conj(base)^exponent` differ on the branch cut. As sets of branches
   /// they coincide, and SeQuant treats a Power as a branch chosen
-  /// consistently, so the two are identified by Power::operator*= and by
+  /// consistently, so for a base that can hold a conjugation, a Variable of
+  /// parity `None`, the two are identified by Power::operator*= and by
   /// simplify(); evaluation with the principal branch agrees with this
-  /// except for bases on the negative real axis.
+  /// except for bases on the negative real axis. That axis is half of where
+  /// a Variable of parity `Even` lives, so a base of definite parity is not
+  /// identified so: its conjugation is consumed under an integer exponent,
+  /// where the two agree on every branch, and is otherwise kept as the flag,
+  /// which simplify() leaves in place.
   bool conjugated() const;
 
-  /// @brief toggles the conjugation flag
-  void conjugate();
+  /// @brief complex-conjugates this. Under an integer exponent
+  /// `conj(base^exponent)` is `conj(base)^exponent` on every branch, and
+  /// there the conjugate follows the base: a Variable base of definite
+  /// #ConjugationParity consumes the conjugation, an `Even` base at +1 and
+  /// an `Odd` one at `(-1)^exponent`. Any other Power toggles its flag, a
+  /// non-integer power of such a base included (see conjugated()).
+  /// @return the sign consumed; sequant::conjugate(const ExprPtr&) turns it
+  ///         into a scalar factor
+  /// @sa kconjugation_sign(), Variable::conjugation_parity()
+  [[nodiscard]] std::int8_t conjugate();
 
   /// @return true if the base is zero and the exponent is positive
   /// @note Construction rejects all undefined 0^n cases; 0^0 is legal and
@@ -101,10 +118,10 @@ class Power : public Expr {
 
   ExprPtr clone() const override;
 
-  /// @brief adjoint of Power: flips the conjugation flag.
+  /// @brief adjoint of a Power is its complex conjugate, see conjugate()
   [[nodiscard]] std::int8_t adjoint() override;
 
-  /// @brief K-conjugate of Power: flips the conjugation flag.
+  /// @brief K-conjugate of a Power is its complex conjugate, see conjugate()
   [[nodiscard]] std::int8_t kconjugate() override;
 
   /// @brief Combines exponents when effective bases match:
@@ -115,13 +132,20 @@ class Power : public Expr {
   ///      conjugation parities must match and the effective conjugations
   ///      align. For a Constant base
   ///      only the fully unconjugated case combines.
-  /// @throw Exception if @p that is not combinable.
+  /// @throw Exception if @p that is not combinable, or if the product is
+  ///        minus a Power: two conjugated Powers of an `Odd` Variable whose
+  ///        exponents sum to an odd integer.
   Power& operator*=(const Expr& that);
 
  private:
   ExprPtr base_;
   exponent_type exponent_;
   bool conjugated_ = false;
+
+  /// @return the sign `s` in `conj(base^exponent) = s base^exponent` if the
+  ///         base states one under @p exponent, see conjugate(); else nullopt
+  std::optional<std::int8_t> conjugation_sign(
+      const exponent_type& exponent) const;
 
   /// @return hash of this Power
   /// @note when exponent is 1 and not conjugated the hash matches the base's

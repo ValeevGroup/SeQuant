@@ -636,7 +636,9 @@ struct Transformer {
 
     auto pw = ex<Power>(std::move(base), std::move(exponent));
     if (power.conjugated) {
-      pw->as<Power>().conjugate();
+      const auto sign = pw->as<Power>().conjugate();
+      SEQUANT_ENFORCE(sign == 1,
+                      "a power of a variable of parity None keeps its flag");
     }
     return pw;
   }

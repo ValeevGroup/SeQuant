@@ -536,7 +536,7 @@ TEST_CASE("serialization", "[serialization]") {
 
       // conjugated power with conjugated Variable base: ((x꙳)^(2))^*
       auto pw_conj_var_conj = pw_conj_var->clone();
-      pw_conj_var_conj->as<Power>().conjugate();
+      REQUIRE(pw_conj_var_conj->as<Power>().conjugate() == 1);
       const auto pw_conj_var_conj_str = L"((x꙳)^(2))^*";
       REQUIRE(serialize(pw_conj_var_conj) == pw_conj_var_conj_str);
       REQUIRE(deserialize<ExprPtr>(pw_conj_var_conj_str) == pw_conj_var_conj);

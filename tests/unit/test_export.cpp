@@ -1640,7 +1640,7 @@ TEST_CASE("a pruned scalar prefactor keeps its conjugation", "[export]") {
   // node's transform
   auto conjugated_power = []() {
     auto p = ex<Power>(L"x", rational(2));
-    p->as<Power>().conjugate();
+    REQUIRE(p->as<Power>().conjugate() == 1);
     return p;
   };
 

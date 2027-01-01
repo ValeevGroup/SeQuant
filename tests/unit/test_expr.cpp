@@ -498,7 +498,7 @@ TEST_CASE("expr", "[elements]") {
       // (b^e)* *= b* -> ((b^(e+1))*) (Power-level conjugation; bare base
       // also conjugated)
       Power pc_conj(vx, rational{1, 2});
-      pc_conj.conjugate();
+      REQUIRE(pc_conj.conjugate() == 1);
       Variable vx_conj(L"x");
       REQUIRE(vx_conj.conjugate() == 1);
       pc_conj *= vx_conj;
@@ -508,7 +508,7 @@ TEST_CASE("expr", "[elements]") {
       // mirror case: (b*^e)* *= b -> ((b*^(e+1))*) (base Variable is conj'd,
       // Power conj'd, matches)
       Power pc_conj2(ex<Variable>(vx_conj), rational{1, 2});
-      pc_conj2.conjugate();
+      REQUIRE(pc_conj2.conjugate() == 1);
       pc_conj2 *= vx.as<Variable>();
       REQUIRE(pc_conj2.exponent() == rational{3, 2});
 
@@ -1030,7 +1030,7 @@ TEST_CASE("expr", "[elements]") {
       REQUIRE(xc->to_latex() == L"{{x}^{*}}");
       Power pvc(xc, rational{2, 1});
       REQUIRE(to_latex(pvc) == L"{{x}^{*}}^{2}");
-      pvc.conjugate();
+      REQUIRE(pvc.conjugate() == 1);
       REQUIRE(to_latex(pvc) == L"{{{{x}^{*}}^{2}}^{*}}");
     }
 
@@ -1427,7 +1427,7 @@ TEST_CASE("expr", "[elements]") {
 
       // (b^1)* = conj(b):
       auto pf14 = ex<Power>(L"y", rational{1});
-      pf14->as<Power>().conjugate();
+      REQUIRE(pf14->as<Power>().conjugate() == 1);
       Power::flatten(pf14);
       REQUIRE(pf14->is<Variable>());
       REQUIRE(pf14->as<Variable>().label() == L"y");

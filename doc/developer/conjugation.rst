@@ -153,6 +153,12 @@ free ``conjugate`` / ``adjoint`` / ``kconjugate`` turn it into a scalar factor, 
 ``set_label()`` given a name that ends in ``꙳`` refuse it. All of them reduce the ``꙳`` of an ``Even`` variable to the
 variable and keep that of a ``None`` one.
 
+A ``Power`` follows its base under an integer exponent, where ``conj(b^e)`` is ``conj(b)^e`` on every branch: a
+``Variable`` base of definite parity consumes the conjugation, an ``Even`` base at +1 and an ``Odd`` one at ``(−1)^e``.
+Any other power keeps its ``conjugated()`` flag: a ``Constant`` base, a base of parity ``None``, and any base under a
+non-integer exponent, where the conjugate depends on the branch (``conj(r^(1/2))`` is ``−r^(1/2)`` for a negative real
+``r`` on the principal one).
+
 Vocabulary
 --------------
 
@@ -166,8 +172,8 @@ Vocabulary
      - on operator-valued content
    * - ``adjoint(e)``
      - exchanges bra and ket, toggles ``⁺``, normalizes (coset rule over a real basis)
-     - the complex conjugate; a ``Variable`` normalizes its ``conjugated()`` state against its parity, a ``Power``
-       keeps a ``conjugated()`` flag
+     - the complex conjugate; a ``Variable`` normalizes its ``conjugated()`` state against its parity, and a ``Power``
+       its ``conjugated()`` flag through its base
      - the adjoint; a ``Product`` reverses its factors
    * - ``conjugate(e)``
      - the conjugate of the value: ``adjoint``, one implementation

@@ -1176,7 +1176,7 @@ TEST_CASE("conjugated_scalar_leaves", "[EvalExpr][conj-transform]") {
   // conj(b^n) = conj(b)^n for integer n: the marker rides the transform
   auto pw = Power{ex<Variable>(L"y"), 2};
   auto pws = pw;
-  pws.conjugate();
+  REQUIRE(pws.conjugate() == 1);
   REQUIRE(EvalExpr{pw}.hash_value() == EvalExpr{pws}.hash_value());
   REQUIRE(EvalExpr{pws}.canon_transform().conj);
   REQUIRE(EvalExpr{pw}.canon_transform().trivial());
