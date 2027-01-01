@@ -1297,10 +1297,12 @@ void check_definitions(const Definitions& defs, const ExprPtr& x,
   };
   // the leaves of each definition's expression that have a definition
   container::svector<container::svector<std::size_t>> uses(defs.size());
-  for (std::size_t k = 0; k != defs.size(); ++k) {
-    const auto& d = defs[k];
+  // every head first: definition_of() reads the label of each
+  for (const auto& d : defs)
     if (!d.has_label() || !d.produces_tensor())
       reject("a definition's head is not a labeled tensor with indices");
+  for (std::size_t k = 0; k != defs.size(); ++k) {
+    const auto& d = defs[k];
     for (const auto& side : {d.bra(), d.ket(), d.aux()})
       if (std::ranges::any_of(side, &Index::has_proto_indices))
         reject("a definition's head has protoindices");

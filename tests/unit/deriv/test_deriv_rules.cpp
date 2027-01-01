@@ -1077,6 +1077,17 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
     rejects({ResultExpr(T(L"d{i_9;a_9<i_9>}:N-N-N")->as<Tensor>(),
                         T(L"e{i_9;}:N-N-S"))},
             "a definition's head has protoindices");
+    // a head without a label, as a derivative has, wherever it stands
+    const auto unlabeled = sequant::deriv::differentiate(
+        ResultExpr(Tensor(L"c", bra{L"i_7"}, ket{L"a_7"}, Symmetry::Nonsymm),
+                   T(L"e{;a_7}:N-N-S")),
+        {ex<Variable>(L"s")});
+    REQUIRE_FALSE(unlabeled.has_label());
+    const ResultExpr labeled(d(L"i_9", L"a_9"), T(L"e{;a_9}:N-N-S"));
+    for (const auto& list :
+         {container::svector<ResultExpr>{labeled, unlabeled},
+          container::svector<ResultExpr>{unlabeled, labeled}})
+      rejects(list, "a definition's head is not a labeled tensor with indices");
   }
 
   SECTION("a definition holds for the block of its head") {
