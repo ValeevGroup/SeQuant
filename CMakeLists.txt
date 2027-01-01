@@ -38,7 +38,7 @@ list(APPEND CMAKE_MODULE_PATH "${vg_cmake_kit_SOURCE_DIR}/modules")
 set(SEQUANT_YEAR_VERSION 26)   # two-digit year
 set(SEQUANT_YMAJOR_VERSION 2)  # zero-based release counter within the year
 set(SEQUANT_PATCH_VERSION 0)   # patch level; 0 is omitted from the version string
-set(SEQUANT_PRERELEASE_ID alpha)
+set(SEQUANT_PRERELEASE_ID )
 set(SEQUANT_VERSION "${SEQUANT_YEAR_VERSION}.${SEQUANT_YMAJOR_VERSION}")
 if (SEQUANT_PATCH_VERSION GREATER 0)
     string(APPEND SEQUANT_VERSION ".${SEQUANT_PATCH_VERSION}")
