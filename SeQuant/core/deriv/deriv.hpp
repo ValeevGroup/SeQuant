@@ -146,18 +146,24 @@ namespace sequant::deriv {
 /// head, so a broadcast sum, such as `D{i_1,i_2;a_1,a_2} = ε{;a_1} + ε{;a_2}
 /// − ε{i_1;} − ε{i_2;}`, is a definition. A leaf of the differentiation
 /// variable's own block under a TensorPower is differentiated by the power
-/// rule, elementwise. Definitions may use others, but not themselves.
+/// rule, elementwise. Definitions may use others, but not themselves. A
+/// definition defines the adjoint of its head too, as the adjoint of its
+/// expression, where that is another tensor (`D⁺`) and has no definition in
+/// @p definitions : it depends on the adjoints of the tensors of the
+/// expression, which are independent of those tensors unless they hold the
+/// same elements.
 /// @throw Exception for a null argument, for a @p E without an expression and
 /// for an input that is rejected; the message starts with
 /// `deriv::differentiate:` and names the condition. Rejected, besides the
 /// above, also in the expressions of @p definitions : a definition whose head
 /// is not a labeled tensor with indices, has protoindices, repeats an index or
-/// has the label of a differentiation variable; an expression with a free
-/// index its head lacks; two definitions of one head; one that holds
-/// operators; one that depends on itself; and a leaf with a definition that
-/// has protoindices, a slot outside the basis of the slot of the definition's
-/// head (the definition gives no elements there), or a slot over a basis with
-/// a general metric of another variance than the slot of the definition's head
+/// has the label of a differentiation variable or of its adjoint; an expression
+/// with a free index its head lacks; two definitions of one head; one that
+/// holds operators; one that depends on itself; and a leaf with a definition
+/// that has protoindices, a slot outside the basis of the slot of the
+/// definition's head (the definition gives no elements there), or a slot over a
+/// basis with a general metric of another variance than the slot of the
+/// definition's head
 [[nodiscard]] ResultExpr differentiate(
     const ResultExpr& E, const container::svector<ExprPtr>& diff_vars,
     const container::svector<ResultExpr>& definitions);

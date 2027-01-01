@@ -952,6 +952,66 @@ TEST_CASE("deriv/rules/powers-and-definitions", "[deriv][rules]") {
         EquivalentTo(x * T(L"d{i_1;a_1}:N-N-N")));
   }
 
+  SECTION("the adjoint of a tensor with a definition") {
+    // c{i;a} = z t{a;i}, so c⁺{a;i} = z^* t⁺{i;a}
+    const auto z = ex<Variable>(L"z");
+    const ResultExpr def(T(L"c{i_9;a_9}:N-N-N")->as<Tensor>(),
+                         z * T(L"t{a_9;i_9}:N-N-N"));
+    const auto w = T(L"w{i_1;a_1}:N-N-N");
+    const auto F = adjoint(T(L"c{i_1;a_1}:N-N-N")) * w;
+    const auto t = T(L"t{a_2;i_2}:N-N-N");
+    const auto t_adjoint = adjoint(t);
+    // t and t⁺, z and z^* are independent
+    REQUIRE_THAT(differentiate(F, {t_adjoint}, {def}),
+                 EquivalentTo(adjoint(z) * T(L"w{i_2;a_2}:N-N-N")));
+    REQUIRE(differentiate(F, {t}, {def})->is_zero());
+    REQUIRE_THAT(differentiate(F, {adjoint(z)}, {def}),
+                 EquivalentTo(adjoint(T(L"t{a_1;i_1}:N-N-N")) * w));
+    REQUIRE(differentiate(F, {z}, {def})->is_zero());
+    // as with the definition written in
+    REQUIRE_THAT(
+        differentiate(F, {t_adjoint}, {def}),
+        EquivalentTo(differentiate(
+            adjoint(z) * adjoint(T(L"t{a_1;i_1}:N-N-N")) * w, {t_adjoint})));
+    // a definition of the adjoint that is given is the one used
+    REQUIRE_THAT(
+        differentiate(
+            F, {t_adjoint},
+            {def,
+             ResultExpr(adjoint(T(L"c{i_9;a_9}:N-N-N"))->as<Tensor>(),
+                        ex<Constant>(3) * adjoint(T(L"t{a_9;i_9}:N-N-N")))}),
+        EquivalentTo(L"3 w{i_2;a_2}:N-N-N"));
+    // the adjoint of the head is no differentiation variable either
+    REQUIRE_THROWS_WITH(
+        differentiate(F, {adjoint(T(L"c{i_2;a_2}:N-N-N"))}, {def}),
+        "deriv::differentiate: a definition's head has the label of the "
+        "differentiation variable");
+    // a symmetrizer of the definition is that of its adjoint: as for
+    // R W by g, with the slots of W those of the adjoint
+    {
+      const ResultExpr R(
+          T(L"R{a_8,a_9;i_8,i_9}:A-N-S")->as<Tensor>(),
+          T(L"Â{i_8,i_9;a_8,a_9}:A-N-S g{a_8,a_9;i_8,i_9}:N-N-N"));
+      REQUIRE_THAT(
+          differentiate(T(L"R{a_1,a_2;i_1,i_2}:A-N-S W{i_1,i_2;a_1,a_2}:N-N-N"),
+                        {T(L"g{a_3,a_4;i_3,i_4}:N-N-N")}, {R}),
+          EquivalentTo(L"Â{i_3,i_4;a_3,a_4}:A-N-S W{i_3,i_4;a_3,a_4}:N-N-N"));
+      REQUIRE_THAT(
+          differentiate(adjoint(T(L"R{a_1,a_2;i_1,i_2}:A-N-S")) *
+                            T(L"W{a_1,a_2;i_1,i_2}:N-N-N"),
+                        {adjoint(T(L"g{a_3,a_4;i_3,i_4}:N-N-N"))}, {R}),
+          EquivalentTo(L"Â{i_3,i_4;a_3,a_4}:A-N-S W{a_3,a_4;i_3,i_4}:N-N-N"));
+    }
+    // t⁺ holds the elements of a real t
+    const auto resetter = real_spaces();
+    REQUIRE_THAT(
+        differentiate(adjoint(T(L"c{i_1;a_1}:N-N-N")) * T(L"w{i_1;a_1}:N-N-N"),
+                      {T(L"t{a_2;i_2}:N-N-N")},
+                      {ResultExpr(T(L"c{i_9;a_9}:N-N-N")->as<Tensor>(),
+                                  T(L"t{a_9;i_9}:N-N-N"))}),
+        EquivalentTo(L"w{i_2;a_2}:N-N-N"));
+  }
+
   SECTION("definitions written like the function") {
     const auto E = T(L"X{a_1;i_1}:N-N-N") * P(L"d{i_1;a_1}:N-N-N", -1);
     const auto expected =

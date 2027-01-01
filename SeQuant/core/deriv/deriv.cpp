@@ -5,6 +5,7 @@
 #include <SeQuant/core/basis.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/context.hpp>
+#include <SeQuant/core/deriv/taylor_series.hpp>
 #include <SeQuant/core/expressions/abstract_tensor.hpp>
 #include <SeQuant/core/expressions/constant.hpp>
 #include <SeQuant/core/expressions/expr.hpp>
@@ -1478,6 +1479,35 @@ ResultExpr derivative_of(const ResultExpr& E,
   return result;
 }
 
+/// @return @p defs and, for each whose head's adjoint is another tensor
+/// without a definition, the definition of the adjoint: the adjoint of its
+/// expression, with the symmetrizers as they are (a symmetrizer is real).
+/// Definitions that check_definitions() rejects are returned as they are
+Definitions with_adjoints(const Definitions& defs) {
+  if (std::ranges::any_of(defs, [](const ResultExpr& d) {
+        return !d.has_label() || !d.produces_tensor() || !d.expression() ||
+               !d.expression()->is_cnumber();
+      }))
+    return defs;
+  auto result = defs;
+  for (const auto& d : defs) {
+    auto head = d.result_as_tensor();
+    head.adjoint();
+    if (head.label() == d.label() || definition_of(head, result)) continue;
+    result.emplace_back(
+        head, detail::substituted(adjoint(d.expression()),
+                                  [](const Tensor& t) -> ExprPtr {
+                                    if (!reserved::is_symmetrizer_label(
+                                            strip_adjoint_label(t.label())))
+                                      return nullptr;
+                                    auto symmetrizer = t;
+                                    symmetrizer.adjoint();
+                                    return ex<Tensor>(std::move(symmetrizer));
+                                  }));
+  }
+  return result;
+}
+
 }  // namespace
 
 ResultExpr differentiate(const ResultExpr& E,
@@ -1502,9 +1532,10 @@ ResultExpr differentiate(const ResultExpr& E,
           throw Exception(
               "deriv::differentiate: the function has a free index its result "
               "lacks");
-  return derivative_of(E, diff_vars,
-                       differentiate_with(expression, diff_vars, definitions,
-                                          std::move(free_indices)));
+  return derivative_of(
+      E, diff_vars,
+      differentiate_with(expression, diff_vars, with_adjoints(definitions),
+                         std::move(free_indices)));
 }
 
 ResultExpr differentiate(const ResultExpr& E,

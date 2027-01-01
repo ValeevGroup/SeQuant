@@ -185,7 +185,9 @@ with the label and ranks of a head, alone or under a ``TensorPower``, stands for
 renamed to its own, and ``differentiate`` applies the chain rule through it. The definition holds for every element of
 its head, so it may be a broadcast sum such as the denominator :math:`D_{ia} = \varepsilon_a - \varepsilon_i` of
 perturbation theory: a function of :math:`D^{-1}` can then be differentiated by the orbital energies. Definitions may
-use one another, but not themselves.
+use one another, but not themselves. A definition also defines the adjoint of its tensor, as the adjoint of its
+expression, where that is written as another tensor (``D⁺``): it depends on the adjoints of the tensors the expression
+holds (see `Complex and real tensors`_).
 
 .. literalinclude:: /examples/user/differentiation.cpp
    :language: cpp
