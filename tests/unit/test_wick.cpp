@@ -2159,10 +2159,7 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
         // collapses canonical externals (i_1, i_2 internalize).
         auto sr_reg = std::make_shared<sequant::IndexBasisRegistry>(
             *get_default_context().index_basis_registry());
-        std::vector<std::wstring> keys;
-        for (auto const& s : *sr_reg) keys.push_back(s.base_key());
-        for (auto const& k : keys)
-          if (!k.empty()) sr_reg->field(k, Field::Real);
+        sr_reg->field(Field::Real);
         auto resetter = sequant::set_scoped_default_context(
             Context(get_default_context())
                 .set(sr_reg)
@@ -2200,10 +2197,7 @@ TEST_CASE("wick", "[algorithms][wick][valgrind_skip]") {
         // Field::Real preprocessing: see doubles variant above.
         auto sr_reg = std::make_shared<sequant::IndexBasisRegistry>(
             *get_default_context().index_basis_registry());
-        std::vector<std::wstring> keys;
-        for (auto const& s : *sr_reg) keys.push_back(s.base_key());
-        for (auto const& k : keys)
-          if (!k.empty()) sr_reg->field(k, Field::Real);
+        sr_reg->field(Field::Real);
         auto resetter = sequant::set_scoped_default_context(
             Context(get_default_context())
                 .set(sr_reg)

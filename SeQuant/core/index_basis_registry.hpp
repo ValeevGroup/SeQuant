@@ -530,6 +530,15 @@ class IndexBasisRegistry {
     return clear_memoized_data_and_return_this();
   }
 
+  /// @brief sets the Field of all registered spaces at once
+
+  /// Equivalent to calling field(label, f) with the label of every registered
+  /// space except the null one: named basis instances registered without a
+  /// field of their own change with their spaces, those with one keep it.
+  /// @param f the Field
+  /// @return reference to `this`
+  IndexBasisRegistry& field(Field f);
+
   /// @brief sets the metric of the named basis instance registered under a
   /// label
   /// @param label a label of a named basis instance

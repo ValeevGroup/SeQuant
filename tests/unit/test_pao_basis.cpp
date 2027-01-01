@@ -28,12 +28,7 @@ std::shared_ptr<IndexBasisRegistry> sized_registry(
     std::optional<Field> field = {}) {
   auto ibr = csv::csv_cc_registry();
   ibr->extent(L"μ", n_pao);
-  if (field) {  // as mpqc::scoped_sequant_field
-    std::vector<std::wstring> keys;
-    for (auto const& s : *ibr) keys.push_back(s.base_key());
-    for (auto const& k : keys)
-      if (!k.empty()) ibr->field(k, *field);
-  }
+  if (field) ibr->field(*field);  // as mpqc::scoped_sequant_field
   return ibr;
 }
 

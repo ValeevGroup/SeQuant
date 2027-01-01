@@ -140,13 +140,8 @@ void setup_context(const Config& cfg) {
   // registry space (not just the sized ones) the way MPQC's
   // scoped_sequant_field does: bra<->ket symmetry must be consistent for all
   // used spaces, else a used-but-unsized space keeps the registry's default
-  // (complex) and its tensors canonicalize wrongly over a real field. Collect
-  // keys first (iteration is const) then set by label.
-  const Field field = cfg.real_field ? Field::Real : Field::Complex;
-  std::vector<std::wstring> keys;
-  for (const auto& sp : *ibr) keys.push_back(sp.base_key());
-  for (const auto& key : keys)
-    if (!key.empty()) ibr->field(key, field);
+  // (complex) and its tensors canonicalize wrongly over a real field.
+  ibr->field(cfg.real_field ? Field::Real : Field::Complex);
 
   for (const auto& [label, size] : cfg.sizes) {
     if (!ibr->retrieve_space_ptr(toUtf16(label)))

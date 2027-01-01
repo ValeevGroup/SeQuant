@@ -355,6 +355,10 @@ set(SeQuant_symb_src
         SeQuant/core/container.hpp
         SeQuant/core/context.cpp
         SeQuant/core/context.hpp
+        SeQuant/core/deriv/deriv.cpp
+        SeQuant/core/deriv/deriv.hpp
+        SeQuant/core/deriv/taylor_series.cpp
+        SeQuant/core/deriv/taylor_series.hpp
         SeQuant/core/expressions/abstract_tensor.cpp
         SeQuant/core/expressions/abstract_tensor.hpp
         SeQuant/core/expressions/constant.cpp
@@ -458,6 +462,7 @@ set(SeQuant_symb_src
         SeQuant/core/utility/expr_filter.hpp
         SeQuant/core/utility/expr_matcher.cpp
         SeQuant/core/utility/expr_matcher.hpp
+        SeQuant/core/utility/indices.cpp
         SeQuant/core/utility/indices.hpp
         SeQuant/core/utility/macros.cpp
         SeQuant/core/utility/macros.hpp
@@ -498,6 +503,8 @@ set(SeQuant_mbpt_src
         SeQuant/domain/mbpt/detail/concepts.hpp
         SeQuant/domain/mbpt/models/cc.cpp
         SeQuant/domain/mbpt/models/cc.hpp
+        SeQuant/domain/mbpt/models/hf.cpp
+        SeQuant/domain/mbpt/models/hf.hpp
         SeQuant/domain/mbpt/op_registry.hpp
         SeQuant/domain/mbpt/op_registry.cpp
         SeQuant/domain/mbpt/op.cpp
@@ -513,6 +520,8 @@ set(SeQuant_mbpt_src
         SeQuant/domain/mbpt/rules/pno.hpp
         SeQuant/domain/mbpt/rules/thc.cpp
         SeQuant/domain/mbpt/rules/thc.hpp
+        SeQuant/domain/mbpt/taylor_series.cpp
+        SeQuant/domain/mbpt/taylor_series.hpp
         SeQuant/domain/mbpt/space_qns.hpp
         SeQuant/domain/mbpt/spin.cpp
         SeQuant/domain/mbpt/spin.hpp
