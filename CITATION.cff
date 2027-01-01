@@ -2,11 +2,15 @@ cff-version: 1.2.0
 title: "SeQuant: Symbolic Tensor Algebra in C++"
 message: "If you use this software, please cite the preferred-citation article below."
 type: software
-version: 26.2-alpha
-date-released: 2026-xx-yy
+version: 27.0-alpha
+date-released: 2027-xx-yy
 license: LGPL-3.0
 repository-code: https://github.com/ValeevGroup/SeQuant
 url: https://valeevgroup.github.io/SeQuant
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.7331021
+    description: Zenodo DOI of all versions of SeQuant; resolves to the latest release
 abstract: >-
   SeQuant is a computer algebra system for performing symbolic algebra of
   tensors over scalar and operator rings, applied primarily in quantum
@@ -49,6 +53,13 @@ authors:
     email: cmasteran1@vt.edu
     affiliation: Virginia Tech
     orcid: https://orcid.org/0000-0001-5001-4564
+  - family-names: Deng
+    given-names: Zhihao
+    affiliation: Virginia Tech
+  - family-names: Surjuse
+    given-names: Kshitij
+    affiliation: Virginia Tech
+    orcid: https://orcid.org/0000-0002-2326-2172
 preferred-citation:
   type: article
   title: "SeQuant Framework for Symbolic and Numerical Tensor Algebra. I. Core Capabilities"
