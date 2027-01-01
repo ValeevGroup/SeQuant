@@ -1138,12 +1138,27 @@ std::size_t SearchState::switch_moves() {
       return candidates[c].id != Alternative::npos &&
              selected(candidates[c].id);
     };
+    // The selected ones per summand, such that in_the_way() need not look
+    // through all that share a summand. Stale once a move changes the selection
+    std::map<std::size_t, std::vector<std::size_t>> selected_by_summand;
+    bool stale = true;
     // the selected ones that replace a summand that c replaces
     const auto in_the_way = [&](std::size_t c) {
+      if (stale) {
+        selected_by_summand.clear();
+        for (std::size_t d = 0; d < candidates.size(); ++d)
+          if (is_selected(d))
+            for (std::size_t k : candidates[d].summands)
+              selected_by_summand[k].push_back(d);
+        stale = false;
+      }
       std::set<std::size_t> result;
-      for (std::size_t k : candidates[c].summands)
-        for (std::size_t d : by_summand.at(k))
-          if (d != c && is_selected(d)) result.insert(d);
+      for (std::size_t k : candidates[c].summands) {
+        const auto it = selected_by_summand.find(k);
+        if (it == selected_by_summand.end()) continue;
+        for (std::size_t d : it->second)
+          if (d != c) result.insert(d);
+      }
       return result;
     };
 
@@ -1203,6 +1218,7 @@ std::size_t SearchState::switch_moves() {
       const cost_t old_total = total();
       const std::size_t a = id_of(c);
       bool keep = alternatives_move({a}, /*judged=*/false);
+      stale = true;
       if (keep) {
         // factor anew what the blocking ones leave over, and what c has inside
         std::set<std::size_t> freed;
@@ -1217,6 +1233,7 @@ std::size_t SearchState::switch_moves() {
           const std::size_t n_fresh = fresh.size();
           if (alternative_move(id_of(d))) {
             commit(one);
+            stale = true;
           } else {
             rollback(one);
             if (fresh.size() > n_fresh) {
@@ -1238,6 +1255,7 @@ std::size_t SearchState::switch_moves() {
         for (std::size_t d : fresh) candidates[d].id = Alternative::npos;
         reject(rejected_switch_moves_, known, hash, std::move(move));
       }
+      stale = true;
     }
   }
   return kept;
