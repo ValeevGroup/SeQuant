@@ -12,10 +12,12 @@ The pipeline
 
 ``differentiate`` takes the differentiation variables one at a time. For each, :math:`x`, it runs three stages:
 
-1. **Check and set up.** Products are distributed over sums (symmetrizers stay factors), every check runs and throws
-   before any derivative by :math:`x` is taken, and in each term the summed indices that share a name with an index of
-   :math:`x` are renamed to fresh temporary indices, so that the names of :math:`x` are free to be given to a leaf's
-   summed indices. Free indices are never renamed; an :math:`x` written with the name of one is rejected instead.
+1. **Check and set up.** Products are distributed over sums (symmetrizers stay factors), the checks of :math:`x`, of the
+   function and of the definitions run and throw before any derivative by :math:`x` is taken (a leaf is checked against
+   the head of its definition where the chain rule reaches it), and in each term the summed indices that share a name
+   with an index of :math:`x` are renamed to fresh temporary indices, so that the names of :math:`x` are free to be
+   given to a leaf's summed indices. Free indices are never renamed; an :math:`x` written with the name of one is
+   rejected instead.
 2. **Apply the differentiation rule.**
 
    .. math::
@@ -99,7 +101,9 @@ result, since the derivative of a Hadamard product holds them in two slots.
 
 A leaf of :math:`y` under a ``TensorPower`` is paired as a bare leaf and gains the factor of the power rule. A leaf that
 has a definition is replaced, for the derivative of its own factor only, by the definition's expression with the head's
-slots renamed to the leaf's, which is differentiated recursively.
+slots renamed to the leaf's, which is differentiated recursively. Each definition is joined by that of the adjoint of
+its head, the adjoint of its expression, where the adjoint is another tensor and the caller gave it no definition, so
+that a leaf ``D⁺`` is differentiated through the definition of ``D``.
 
 A derivative is not a contraction
 -----------------------------------
