@@ -858,8 +858,7 @@ OptimizeResults optimize_result(std::vector<ResultExpr> exprs,
     // otherwise only the search itself knows what was asked for
     const bool exported =
         opts.objective_function == ObjectiveFunction::DenseFLOPs &&
-        opts.global->share_subexpressions &&
-        !opts.batch_policy.is_volatile_leaf;
+        opts.global->share_subexpressions;
     bool keep = false;
     if (!exported) {
       keep = report.cost_global < result.global->cost_global;

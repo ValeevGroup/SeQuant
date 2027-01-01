@@ -46,6 +46,10 @@ struct Prices {
   RooflineParams roofline;
   /// OptimizeOptions::is_hamiltonian_tensor, which the factors are ranked by
   std::function<bool(const Tensor &)> hamiltonian = {};
+  /// empty unless work on volatile tensors weighs more, see
+  /// OptimizeOptions::volatile_weight
+  std::function<bool(const Tensor &)> is_volatile = {};
+  double volatile_weight = 1;
 
   static Prices of(const OptimizeOptions &opts);
 

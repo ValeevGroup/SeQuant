@@ -69,7 +69,9 @@ struct FactorizationStats {
 /// @param results the results, such as the residuals of all amplitude equations
 /// @param opts the extents and roofline of the cost, and how the other summands
 /// are optimized; `global`, `pinned`, `recording` and `term_batch_axes` are
-/// ignored
+/// ignored. With `batch_policy.is_volatile_leaf` given, what involves a
+/// volatile tensor weighs `volatile_weight` times as much, such that work that
+/// has to be repeated is kept small; all costs below are weighted likewise
 /// @return the results, factorized. Together they cost no more than their sums,
 /// without the symmetrizers, do after optimize() with OptimizeOptions::fuse, as
 /// measured by the roofline cost of their distinct intermediates.

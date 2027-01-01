@@ -55,8 +55,9 @@ double SharedCost::add(const Node &node) {
     return add_term(node.left()) + add_term(node.right());
   double result = add(node.left()) + add(node.right());
   // what is not contracted, e.g. an adjoint, is formed by a statement
-  result +=
-      node->op_type() == EvalOp::Product ? contraction(node) : addition(node);
+  result += node->op_type() == EvalOp::Product
+                ? weight(node) * contraction(node)
+                : addition(node);
   return result;
 }
 
@@ -108,8 +109,18 @@ double SharedCost::add_term(const Node &node) {
 
 double SharedCost::addition(const Node &node) const {
   const double size = prices_.volume(node->canon_indices());
-  return sequant::opt::detail::roofline_op_cost(size, 2 * size, 2 * size,
-                                                prices_.roofline);
+  return weight(node) * sequant::opt::detail::roofline_op_cost(
+                            size, 2 * size, 2 * size, prices_.roofline);
+}
+
+double SharedCost::weight(const Node &node) const {
+  return prices_.is_volatile && is_volatile(node) ? prices_.volatile_weight : 1;
+}
+
+bool SharedCost::is_volatile(const Node &node) const {
+  if (node.leaf())
+    return node->is_tensor() && prices_.is_volatile(node->as_tensor());
+  return is_volatile(node.left()) || is_volatile(node.right());
 }
 
 const Node *SharedCost::base(const Node &node) {

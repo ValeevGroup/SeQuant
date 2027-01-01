@@ -13,6 +13,7 @@
 #include <SeQuant/core/optimize/cost_model.hpp>
 #include <SeQuant/core/optimize/factorize.hpp>
 #include <SeQuant/core/optimize/factorize/recombine.hpp>
+#include <SeQuant/core/optimize/global_options.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
 #include <SeQuant/core/optimize/permutations.hpp>
 #include <SeQuant/core/runtime.hpp>
@@ -449,6 +450,52 @@ double exported_cost(const std::vector<ResultExpr> &results,
   ExpressionGroup<> group(std::move(trees), "all");
   export_group(std::move(group), counter, TextGeneratorContext{});
   return counter.cost;
+}
+
+TEST_CASE("factorize keeps work on volatile tensors small", "[optimize]") {
+  // x changes between replays, A to C don't
+  const std::vector<std::wstring> inputs{
+      L"R{a_1;i_1} = g{a_1;a_2} * f{a_2;a_3} * x{a_3;i_1} + "
+      L"g{a_1;a_2} * h{a_2;a_3} * x{a_3;i_1} + "
+      L"k{a_1;a_2} * f{a_2;a_3} * x{a_3;i_1}"};
+  OptimizeOptions opts = factorize_options();
+  opts.batch_policy.is_volatile_leaf = [](const Tensor &t) {
+    return t.label() == L"x";
+  };
+  opts.volatile_weight = 100;
+
+  const std::vector<ResultExpr> before = parse(inputs);
+  const std::vector<ResultExpr> after =
+      opt::factorize(parse(inputs), opts, {.trials = 8, .moves = 200});
+  REQUIRE(after.size() == 1);
+  CAPTURE(toUtf8(serialize(after[0].expression())));
+  REQUIRE(same_value(before[0], after[0]));
+
+  // the best: one contraction with x per iteration, none without
+  const std::vector<ResultExpr> hoisted =
+      parse({L"R{a_1;i_1} = (g{a_1;a_2} * (f{a_2;a_3} + h{a_2;a_3}) + "
+             L"k{a_1;a_2} * f{a_2;a_3}) * x{a_3;i_1}"});
+  CHECK(opt::detail::factorized_cost(after, opts) <=
+        opt::detail::factorized_cost(hoisted, opts));
+  // nor does the global optimization
+  for (const opt::GlobalMethod &method :
+       {opt::GlobalMethod{opt::CoordinateDescent{}},
+        opt::GlobalMethod{opt::ProgressiveFreeze{}},
+        opt::GlobalMethod{opt::Genetic{}}}) {
+    OptimizeOptions global = opts;
+    global.global = opt::GlobalOptimizationOptions{};
+    global.global->fuse = true;
+    global.global->method = method;
+    const std::vector<ResultExpr> out = optimize(parse(inputs), global);
+    CAPTURE(toUtf8(serialize(out[0].expression())));
+    REQUIRE(same_value(before[0], out[0]));
+    CHECK(opt::detail::factorized_cost(out, opts) <=
+          opt::detail::factorized_cost(hoisted, opts));
+  }
+
+  // weighting only what involves x
+  CHECK(opt::detail::factorized_cost(hoisted, opts) >
+        opt::detail::factorized_cost(hoisted, factorize_options()));
 }
 
 TEST_CASE("factorize", "[optimize]") {

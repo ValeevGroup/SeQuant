@@ -13,9 +13,14 @@ Prices Prices::of(const OptimizeOptions &opts) {
     extent = [](const Index &idx) -> std::size_t {
       return idx.basis().extent();
     };
-  return {.extent = std::move(extent),
-          .roofline = opts.roofline,
-          .hamiltonian = opts.is_hamiltonian_tensor};
+  Prices result{.extent = std::move(extent),
+                .roofline = opts.roofline,
+                .hamiltonian = opts.is_hamiltonian_tensor};
+  if (opts.batch_policy.is_volatile_leaf && opts.volatile_weight > 1) {
+    result.is_volatile = opts.batch_policy.is_volatile_leaf;
+    result.volatile_weight = opts.volatile_weight;
+  }
+  return result;
 }
 
 double Prices::contraction(const IndexSet &all,

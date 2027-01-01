@@ -20,6 +20,10 @@ struct Shape {
   /// per subset of the tensors: its open indices and their volume
   std::vector<Mask> open;
   std::vector<double> volume;
+  /// the tensors that are volatile, and what a contraction with one of them
+  /// weighs
+  Subset volatile_tensors = 0;
+  double volatile_weight = 1;
 
   Shape(const Tensors &tensors, const Externals &externals,
         const Prices &prices);

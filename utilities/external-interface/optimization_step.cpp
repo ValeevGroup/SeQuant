@@ -266,11 +266,10 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
                       " option 'global' requires an additive objective");
     }
   }
-  if (factorize_.has_value() &&
-      (global_.has_value() || replay_.has_value() || batched)) {
+  if (factorize_.has_value() && (global_.has_value() || batched)) {
     throw Exception(kind() +
-                    " option 'factorize' can not be combined with 'global', "
-                    "'replay' or the 'DenseTimeSpaceBatched' objective");
+                    " option 'factorize' can not be combined with 'global' or "
+                    "the 'DenseTimeSpaceBatched' objective");
   }
   if (options_.batch_policy.persistent_only && !replay_.has_value()) {
     throw Exception(kind() +
@@ -902,9 +901,11 @@ std::size_t OptimizationStep::run(std::string_view step_id,
                                   const std::vector<std::string_view> &inputs) {
   check_batch_spaces();
 
-  if (factorize_.has_value()) {
+  if (factorize_.has_value())
     options_.roofline.flops_per_element_access =
         factorize_->flops_per_element_access;
+
+  if (factorize_.has_value() && !replay_.has_value()) {
     return run_jointly(
         step_id, ctx, inputs,
         [this, step_id](const Datasets &datasets, WorkingCopies &working) {
@@ -952,8 +953,11 @@ std::size_t OptimizationStep::run(std::string_view step_id,
       try {
         working.push_back(ctx.working_copy<ExpressionData>(current));
 
-        for (ResultExpr &expr : working.back().data.expressions) {
-          symmetrizers.push_back(optimize_unsymmetrized(expr, options_));
+        // factorize() optimizes, on all inputs of a pool at once, below
+        if (!factorize_.has_value()) {
+          for (ResultExpr &expr : working.back().data.expressions) {
+            symmetrizers.push_back(optimize_unsymmetrized(expr, options_));
+          }
         }
       } catch (const std::exception &e) {
         throw Exception("Error in " + kind() + " on input " +
@@ -962,6 +966,13 @@ std::size_t OptimizationStep::run(std::string_view step_id,
 
       input_data.push_back(current);
     }
+  }
+
+  if (factorize_.has_value()) {
+    apply_factorize(step_id, input_data, working);
+    for (auto &input : working)
+      for (ResultExpr &expr : input.data.expressions)
+        symmetrizers.push_back(pop_symmetrizer(expr));
   }
 
   if (global_.has_value()) {

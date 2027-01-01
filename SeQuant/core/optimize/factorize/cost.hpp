@@ -66,6 +66,12 @@ class SharedCost {
   /// @returns the cost of one addition of a tensor of the shape of @p node
   double addition(const Node &node) const;
 
+  /// @returns what an operation that gives the value of @p node weighs
+  double weight(const Node &node) const;
+
+  /// @returns whether any leaf of @p node is a volatile tensor
+  bool is_volatile(const Node &node) const;
+
   const Prices &prices_;
   std::unordered_set<std::size_t> seen_;
   /// the values that so far went straight into the one target that uses them

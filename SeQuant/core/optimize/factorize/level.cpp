@@ -19,6 +19,12 @@ Shape::Shape(const Tensors &tensors, const Externals &externals,
              const Prices &prices) {
   const std::size_t n = tensors.size();
   const Subset full = (Subset{1} << n) - 1;
+  if (prices.is_volatile) {
+    volatile_weight = prices.volatile_weight;
+    for (std::size_t t = 0; t < n; ++t)
+      if (prices.is_volatile(tensors[t]->as<Tensor>()))
+        volatile_tensors |= Subset{1} << t;
+  }
   container::svector<Mask> own(n, 0);
   Mask external = 0;
   for (std::size_t t = 0; t < n; ++t)
@@ -67,8 +73,9 @@ IndexSet Shape::open_indices(Subset m) const {
 double Shape::contraction(Subset a, Subset b,
                           const RooflineParams &roofline) const {
   const double traffic = volume[a] + volume[b] + volume[a | b];
-  return sequant::opt::detail::roofline_op_cost(volume_of(open[a] | open[b]),
-                                                traffic, traffic, roofline);
+  const double cost = sequant::opt::detail::roofline_op_cost(
+      volume_of(open[a] | open[b]), traffic, traffic, roofline);
+  return (a | b) & volatile_tensors ? volatile_weight * cost : cost;
 }
 
 Order::Order(const Shape &shape, const Tensors &tensors, const Prices &prices,
