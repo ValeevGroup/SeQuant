@@ -29,6 +29,7 @@
 #include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
+#include <SeQuant/core/utility/permutation.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -65,8 +66,12 @@ ExprPtr scalar_rule(const ExprPtr& f, const ExprPtr& y) {
 /// @return whether @p f is a symmetrizer (Â or Ŝ)
 bool is_symmetrizer(const ExprPtr& f) {
   if (!f->is<Tensor>()) return false;
-  const auto label = f->as<Tensor>().label();
-  return label == reserved::antisymm_label() || label == reserved::symm_label();
+  return reserved::is_symmetrizer_label(f->as<Tensor>().label());
+}
+
+/// @return whether @p order , a permutation of 0 … n-1, is odd
+bool odd(container::svector<std::size_t> order) {
+  return permutation_parity(std::span(order)) == -1;
 }
 
 /// @return the scalar and the factors of @p term , a term of an expanded
@@ -446,13 +451,6 @@ std::optional<std::pair<ExprPtr, int>> arranged(const ExprPtr& f,
     for (std::size_t slot = 0; slot != n; ++slot)
       slot_of[place_of[slot]] = slot;
     return slot_of;
-  };
-  const auto odd = [](const Order& order) {
-    int inversions = 0;
-    for (std::size_t k = 0; k != order.size(); ++k)
-      for (std::size_t l = k + 1; l != order.size(); ++l)
-        inversions += order[k] > order[l];
-    return inversions % 2 != 0;
   };
   auto slots = ys;
   int sign = 1;
@@ -1039,11 +1037,8 @@ container::svector<EquivalentForm> equivalent_forms(const EquivalentForm& y) {
       std::size_t next = 0;
       for (const auto c : classes)
         order.push_back(c == in_group ? members[next++] : c);
-      int inversions = 0;
-      for (std::size_t k = 0; k != order.size(); ++k)
-        for (std::size_t l = k + 1; l != order.size(); ++l)
-          inversions += order[k] > order[l];
-      result.emplace_back(std::move(order), inversions % 2 != 0);
+      const bool is_odd = odd(order);
+      result.emplace_back(std::move(order), is_odd);
       if (classes == written) std::swap(result.front(), result.back());
     } while (std::ranges::next_permutation(classes).found);
     return result;
