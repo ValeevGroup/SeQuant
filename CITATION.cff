@@ -49,6 +49,12 @@ authors:
     email: cmasteran1@vt.edu
     affiliation: Virginia Tech
     orcid: https://orcid.org/0000-0001-5001-4564
+  - family-names: Deng
+    given-names: Zhihao
+    affiliation: Virginia Tech
+  - family-names: Surjuse
+    given-names: Kshitij
+    affiliation: Virginia Tech
 preferred-citation:
   type: article
   title: "SeQuant Framework for Symbolic and Numerical Tensor Algebra. I. Core Capabilities"
