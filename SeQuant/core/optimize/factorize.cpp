@@ -228,8 +228,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       for (const Work &w : work) whole += w.cost;
       // only the expensive ones: looking the others up costs more than
       // reusing them gains
-      // compared with unweighted volumes, of which volatile ones weigh more
-      const double threshold = 1e-4 * whole / prices.volatile_weight;
+      const double threshold = 1e-4 * whole;
       std::vector<std::vector<std::pair<Tensors, std::size_t>>> expensive(
           work.size());
       run_in_parallel(work.size(), [&](std::size_t i) {
@@ -298,7 +297,7 @@ std::vector<ResultExpr> factorize(std::vector<ResultExpr> results,
       work[i].best = snapshot[i];
       work[i].steps = std::move(snapshot_steps[i]);
     }
-    const double threshold = 1e-4 * best_total / prices.volatile_weight;
+    const double threshold = 1e-4 * best_total;
     improve(work, search.moves, search.seed, threshold, prices, networks,
             recombination);
     remember();
