@@ -45,6 +45,7 @@ class OptimizationStep
  private:
   struct ReplayOptions {
     std::shared_ptr<const ExpressionFilter> is_volatile;
+    bool extract_persistent = true;
     std::string intermediate_label = "Persistent";
     std::string persistent_id = "persistent";
     std::string volatile_id = "volatile";
@@ -54,6 +55,7 @@ class OptimizationStep
 
   void set_replay_options(const nlohmann::json &options);
   void set_batch_options(const nlohmann::json &options);
+  void set_roofline_options(const nlohmann::json &options);
   void check_batch_spaces() const;
 
   std::set<std::string> batch_labels_;

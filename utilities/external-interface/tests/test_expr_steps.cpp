@@ -498,6 +498,11 @@ TEST_CASE("optimize step", "[extint]") {
       options["replay"] = {{"volatile", "T2"}};
       OptimizationStep other;
       REQUIRE_NOTHROW(other.set_options(options));
+      json no_extract = with_batch(persistent);
+      no_extract["replay"] = {{"volatile", "T2"},
+                              {"extract_persistent", false}};
+      OptimizationStep third;
+      REQUIRE_NOTHROW(third.set_options(no_extract));
     }
     {
       json unknown_space = batch;
@@ -521,6 +526,88 @@ TEST_CASE("optimize step", "[extint]") {
       OptimizationStep step;
       REQUIRE_THROWS_AS(step.set_options(with_batch(bad)), Exception);
     }
+  }
+
+  SECTION("replay and roofline options") {
+    auto rejects = [](const json &options, const char *message) {
+      OptimizationStep step;
+      REQUIRE_THROWS_WITH(step.set_options(options),
+                          Catch::Matchers::ContainsSubstring(message));
+    };
+    rejects(json{{"volatile", "T1"}}, "Unknown option");
+    rejects(json{{"volatile_weight", 10}}, "Unknown option");
+    rejects(json{{"replay", {{"volatile", "T2"}, {"weight", 0.5}}}},
+            "at least 1");
+    rejects(
+        json{{"replay", {{"volatile", "T2"}, {"extract_persistent", "no"}}}},
+        "boolean");
+    rejects(json{{"replay",
+                  {{"volatile", "T2"},
+                   {"extract_persistent", false},
+                   {"intermediate_label", "P"}}}},
+            "extract_persistent");
+    rejects(json{{"replay",
+                  {{"volatile", "T2"},
+                   {"extract_persistent", false},
+                   {"persistent_id", "p"}}}},
+            "extract_persistent");
+    rejects(json{{"replay",
+                  {{"volatile", "T2"},
+                   {"extract_persistent", false},
+                   {"volatile_id", "v"}}}},
+            "extract_persistent");
+    // 1 is the default: no weighting
+    REQUIRE_NOTHROW(OptimizationStep{}.set_options(
+        json{{"replay", {{"volatile", "T2"}, {"weight", 1}}}}));
+    rejects(json{{"replay", {{"volatile", json::array()}}}},
+            "must not be empty");
+    rejects(json{{"objective", "DenseFLOPs"},
+                 {"roofline", {{"machine_balance", 10}}}},
+            "DenseTimeSpace");
+    rejects(json{{"roofline", {{"bogus", 1}}}}, "Unknown option");
+    rejects(json{{"roofline", {{"fast_mem_elems", -1}}}}, "non-negative");
+    rejects(json{{"roofline", {{"fast_mem_elems", 1e6}}}}, "machine_balance");
+
+    REQUIRE_NOTHROW(OptimizationStep{}.set_options(json{
+        {"replay",
+         {{"volatile", {"T1", {{"label", "T2"}}}},
+          {"weight", 10},
+          {"extract_persistent", false}}},
+        {"roofline", {{"machine_balance", 10}, {"fast_mem_elems", 1e6}}}}));
+  }
+
+  SECTION(
+      "replay with extract_persistent=false weights volatile contractions "
+      "without splitting") {
+    // Whether T1, the only volatile tensor, is contracted last: then it is a
+    // factor of the outermost product rather than of a nested one
+    auto t1_contracted_last = [](const json &options) {
+      ExecutionContext ctx;
+      seed_expr(ctx, {L"R2{a1,a2;i1,i2} = + g{i1,a3;i3,i4}:A-H-S "
+                      L"T1{a3;i2}:A-H-S INTpp{a1,a2;i3,i4}:A-H-S"});
+      OptimizationStep step;
+      step.set_options(options);
+      REQUIRE(step.run("opt", ctx, {"in.0"}) == 1);
+      REQUIRE_FALSE(ctx.has_data("opt.persistent"));
+      const ResultExpr &result =
+          convert_data<ExpressionData>(ctx.get_data("opt.0").front().data.get())
+              .expressions.at(0);
+      const ExprPtr &rhs = result.expression();
+      REQUIRE(rhs->is<Product>());
+      for (const ExprPtr &factor : rhs->as<Product>().factors()) {
+        if (factor->is<Tensor>() && factor->as<Tensor>().label() == L"T1") {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const json flops = {{"objective", "DenseFLOPs"}};
+    json weighted = flops;
+    weighted["replay"] = {
+        {"volatile", "T1"}, {"weight", 1000}, {"extract_persistent", false}};
+    REQUIRE_FALSE(t1_contracted_last(flops));
+    REQUIRE(t1_contracted_last(weighted));
   }
 
   SECTION("factorizes with each objective") {

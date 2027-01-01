@@ -1846,13 +1846,13 @@ class CacheManager {
 ///
 /// \param nodes An iterable of eval nodes.
 ///
-/// \param min_repeats Minimum number of repeats for a node to be cached. By
-///                    default (1) everything is cached, so use-count tracking
-///                    is exact. Pass 2 to
-///                    cache only nodes reached more than once, which caches
-///                    less and leaves the use counts approximate. Either way
-///                    registration costs O(1) per cached node: the cache keys
-///                    on the nodes' addresses and copies none of them.
+/// \param min_repeats Minimum number of repeats for a node to be cached; at
+///                    least 1. By default (1) everything is cached, so
+///                    use-count tracking is exact. Pass 2 to cache only nodes
+///                    reached more than once, which caches less and leaves the
+///                    use counts approximate. Either way registration costs
+///                    O(1) per cached node: the cache keys on the nodes'
+///                    addresses and copies none of them.
 ///
 /// \return A cache manager. Its keys point into \p nodes, which must outlive
 ///         it with its nodes in place (see \c CacheManager); the overload
@@ -1869,6 +1869,7 @@ auto cache_manager(meta::eval_node_range auto const& nodes,
       std::is_reference_v<std::ranges::range_reference_t<decltype(nodes)>>,
       "cache_manager(): the node range must yield references to nodes (the "
       "cache keys on their addresses)");
+  SEQUANT_ASSERT(min_repeats >= 1);
   using Hasher = TreeNodeHasher<TreeNode, force_hash_collisions>;
   using Comp = TreeNodeEqualityComparator<TreeNode>;
 
@@ -1945,7 +1946,8 @@ struct zero_footprint {
 /// \param is_volatile `bool(TreeNode const&)`: true if the node is
 ///        intrinsically volatile. Only its value on leaves matters in practice
 ///        (volatility propagates up), but it is consulted on every node.
-/// \param min_repeats minimum NP repeats to cache (default 1). Pass 2 to
+/// \param min_repeats minimum NP repeats to cache; at least 1 (default 1).
+///                    Pass 2 to
 ///                    cache only nodes reached more than once, which caches
 ///                    less and leaves the use counts approximate.
 ///                    Cost note: 1 registers every internal node, and a cached
@@ -1991,6 +1993,7 @@ auto cache_manager(meta::eval_node_range auto const& nodes, auto&& is_volatile,
     { footprint_of(n) } -> std::convertible_to<double>;
   }
 {
+  SEQUANT_ASSERT(min_repeats >= 1);
   // Stamp the cross-occurrence lifetime mask on this same forest before the
   // DAG walk / veto below reads it (the batch-variant veto reads
   // EvalExpr::mask_all_full()). Doing this here -- rather than leaving it to
@@ -2172,14 +2175,90 @@ auto cache_manager(Nodes&& nodes, auto&& is_volatile, size_t min_repeats = 1,
   return cache;
 }
 
+namespace eval {
+
+///
+/// \brief Bottom-up memoized volatility over an evaluation \p forest: a node
+/// is volatile iff \p is_volatile flags it directly, or (for an internal
+/// node) either child is volatile -- the same rule the gated
+/// \c sequant::cache_manager factory applies while building its NV/V
+/// frontier. Keyed by \c TreeNode::hash_value() so callers can classify a
+/// node by its hash.
+///
+/// \param forest the evaluation forest (a range of eval nodes).
+/// \param is_volatile `bool(TreeNode const&)`: true if the node is
+///        intrinsically volatile. Only its value on leaves matters in
+///        practice (volatility propagates up), but it is consulted on every
+///        node, matching \c cache_manager's gated factory.
+/// \return a map from \c hash_value() to whether that value is volatile.
+///
+template <class Forest, class IsVolatile>
+std::unordered_map<std::size_t, bool> compute_volatility(
+    Forest const& forest, IsVolatile const& is_volatile) {
+  using Node = std::ranges::range_value_t<Forest>;
+
+  std::unordered_map<std::size_t, bool> volatile_of;
+
+  // Iterative bottom-up walk (explicit frame stack), not recursion, so deep
+  // left-leaning Sum spines cannot overflow the call stack.
+  struct Frame {
+    Node const* n = nullptr;
+    int stage = 0;  //!< 0: resolve left, 1: resolve right, 2: classify
+    bool vl = false;
+    bool vr = false;
+  };
+  std::vector<Frame> stack;
+  bool last_v = false;  //!< volatility of the most recently resolved node
+
+  auto const resolve = [&](Node const& n) {
+    if (auto it = volatile_of.find(n->hash_value()); it != volatile_of.end()) {
+      last_v = it->second;
+      return;
+    }
+    if (n.leaf()) {
+      bool const v = is_volatile(n);
+      volatile_of.emplace(n->hash_value(), v);
+      last_v = v;
+      return;
+    }
+    stack.push_back(Frame{.n = &n});
+  };
+
+  for (auto const& tree : forest) {
+    resolve(tree);
+    while (!stack.empty()) {
+      std::size_t const top = stack.size() - 1;
+      int const stage = stack[top].stage++;
+      Node const& n = *stack[top].n;
+      if (stage == 0) {
+        resolve(n.left());
+        continue;
+      }
+      if (stage == 1) {
+        stack[top].vl = last_v;
+        resolve(n.right());
+        continue;
+      }
+      stack[top].vr = last_v;
+      bool const v = is_volatile(n) || stack[top].vl || stack[top].vr;
+      volatile_of.emplace(n->hash_value(), v);
+      last_v = v;
+      stack.pop_back();
+    }
+  }
+  return volatile_of;
+}
+
+}  // namespace eval
+
 ///
 /// \brief Estimates the peak memory required to hold the intermediates that
 ///        repeat when a Sum is evaluated term by term.
 /// \note Reordering the terms in a Sum affects the peak cache memory.
 ///
 /// \param expr A Sum whose terms will be evaluated by reusing intermediates.
-/// \param min_repeats Minimum number of repeats for a node to be cached. If not
-/// provided, will use the default of \c cache_manager().
+/// \param min_repeats Minimum number of repeats for a node to be cached, at
+/// least 1. If not provided, will use the default of \c cache_manager().
 /// \return AsyCost object representing the peak memory as a polynomial in
 ///         the index-space sizes of the stored tensors.
 ///

@@ -31,6 +31,20 @@ namespace sequant::util::extint {
 
 SEQUANT_EXTINT_REGISTER_STEP_TYPE(OptimizationStep);
 
+namespace {
+
+/// Parses the weight of contractions involving volatile tensors: at least 1,
+/// which means no weighting
+double parse_volatile_weight(const nlohmann::json &value,
+                             const std::string &name) {
+  if (!value.is_number() || !(value.get<double>() >= 1.0)) {
+    throw Exception("Value for " + name + " must be a number of at least 1");
+  }
+  return value.get<double>();
+}
+
+}  // namespace
+
 std::string OptimizationStep::kind() const { return "optimize"; }
 
 bool OptimizationStep::accepts_options() const { return true; }
@@ -43,6 +57,7 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
   }
 
   bool batch_given = false;
+  bool roofline_given = false;
 
   for (const auto &[key, value] : options.items()) {
     if (key == "objective") {
@@ -90,6 +105,9 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
       }
 
       options_.footprint_weight = value.get<double>();
+    } else if (key == "roofline") {
+      set_roofline_options(value);
+      roofline_given = true;
     } else if (key == "replay") {
       set_replay_options(value);
     } else if (key == "batch") {
@@ -109,6 +127,11 @@ void OptimizationStep::set_options(const nlohmann::json &options) {
 
   const ObjectiveFunction objective = options_.objective_function;
   const bool batched = objective == ObjectiveFunction::DenseTimeSpaceBatched;
+
+  if (roofline_given && objective == ObjectiveFunction::DenseFLOPs) {
+    throw Exception(kind() +
+                    " option 'roofline' requires a 'DenseTimeSpace' objective");
+  }
 
   if (options_.footprint_weight != 0.0 &&
       objective != ObjectiveFunction::DenseFLOPs) {
@@ -289,16 +312,42 @@ void OptimizationStep::set_batch_options(const nlohmann::json &options) {
   };
 }
 
+void OptimizationStep::set_roofline_options(const nlohmann::json &options) {
+  const std::string name = kind() + ".roofline";
+
+  if (!options.is_object()) {
+    throw Exception(name + " expects a JSON object");
+  }
+
+  RooflineParams &roofline = options_.roofline;
+  for (const auto &[key, value] : options.items()) {
+    double *target = nullptr;
+    if (key == "machine_balance") {
+      target = &roofline.machine_balance;
+    } else if (key == "fast_mem_elems") {
+      target = &roofline.fast_mem_elems;
+    } else {
+      throw Exception("Unknown option key for " + name + ": '" + key + "'");
+    }
+
+    if (!value.is_number() || value.get<double>() < 0.0) {
+      throw Exception("Value for " + name + " option '" + key +
+                      "' must be a non-negative number");
+    }
+    *target = value.get<double>();
+  }
+
+  if (!(roofline.machine_balance > 0.0)) {
+    throw Exception(name + " requires a positive 'machine_balance'");
+  }
+}
+
 void OptimizationStep::check_batch_spaces() const {
   if (batch_labels_.empty()) {
     return;
   }
 
-  std::set<std::wstring> known;
-  for (const IndexSpace &space :
-       get_default_context().index_basis_registry()->spaces()) {
-    known.insert(std::wstring(space.base_key()));
-  }
+  const auto known = registered_space_labels();
   for (const std::string &label : batch_labels_) {
     if (!known.contains(toUtf16(label))) {
       throw Exception("Unknown index space '" + label + "' in " + kind() +
@@ -314,11 +363,10 @@ void OptimizationStep::set_replay_options(const nlohmann::json &options) {
     throw Exception(name + " expects a JSON object");
   }
 
-  auto is_volatile = std::make_shared<ExpressionFilter>();
-  is_volatile->set_require_all(false);
-  bool volatile_given = false;
+  std::shared_ptr<ExpressionFilter> is_volatile;
 
   ReplayOptions replay;
+  bool extraction_option_given = false;
 
   auto get_string = [&](const std::string &key, const nlohmann::json &value) {
     if (!value.is_string() || value.get<std::string>().empty()) {
@@ -331,65 +379,52 @@ void OptimizationStep::set_replay_options(const nlohmann::json &options) {
 
   for (const auto &[key, value] : options.items()) {
     if (key == "volatile") {
-      auto add_rule = [&](const nlohmann::json &entry) {
-        if (entry.is_string()) {
-          is_volatile->add_rule(
-              parse_contains_label(nlohmann::json{{"label", entry}}));
-        } else if (entry.is_object() && entry.contains("expr")) {
-          is_volatile->add_rule(
-              parse_contains_expr(entry, TensorComparison::Block));
-        } else if (entry.is_object() && entry.contains("label")) {
-          is_volatile->add_rule(parse_contains_label(entry));
-        } else {
-          throw Exception("Entries of " + name +
-                          ".volatile must be strings or objects containing "
-                          "either 'expr' or 'label'");
-        }
-      };
-
-      if (value.is_array()) {
-        if (value.empty()) {
-          throw Exception(name + ".volatile must not be empty");
-        }
-
-        for (const nlohmann::json &entry : value) {
-          add_rule(entry);
-        }
-      } else {
-        add_rule(value);
-      }
-
-      volatile_given = true;
+      is_volatile = parse_tensor_filter(value, name + ".volatile");
     } else if (key == "weight") {
-      if (!value.is_number()) {
+      options_.volatile_weight =
+          parse_volatile_weight(value, name + " option '" + key + "'");
+    } else if (key == "extract_persistent") {
+      if (!value.is_boolean()) {
         throw Exception("Value for " + name + " option '" + key +
-                        "' must be a number");
+                        "' must be a boolean");
       }
-
-      options_.volatile_weight = value.get<double>();
+      replay.extract_persistent = value.get<bool>();
     } else if (key == "intermediate_label") {
       replay.intermediate_label = get_string(key, value);
+      extraction_option_given = true;
     } else if (key == "persistent_id") {
       replay.persistent_id = get_string(key, value);
+      extraction_option_given = true;
     } else if (key == "volatile_id") {
       replay.volatile_id = get_string(key, value);
+      extraction_option_given = true;
     } else {
       throw Exception("Unknown option key for " + name + ": '" + key + "'");
     }
   }
 
-  if (!volatile_given) {
+  if (!is_volatile) {
     throw Exception("The 'volatile' option for " + name + " is mandatory");
   }
 
-  for (const std::string &id : {replay.persistent_id, replay.volatile_id}) {
-    if (!ExecutionContext::is_valid_id(id, false)) {
-      throw Exception("Invalid output ID '" + id + "' in " + name);
-    }
+  // extract_persistent == false with the default weight of 1 is allowed and
+  // acts as a no-op unless batch.persistent_only is also set.
+  if (!replay.extract_persistent && extraction_option_given) {
+    throw Exception(name +
+                    " options 'intermediate_label', 'persistent_id' and "
+                    "'volatile_id' require 'extract_persistent' to be true");
   }
-  if (replay.persistent_id == replay.volatile_id) {
-    throw Exception("persistent_id and volatile_id in " + name +
-                    " must differ");
+
+  if (replay.extract_persistent) {
+    for (const std::string &id : {replay.persistent_id, replay.volatile_id}) {
+      if (!ExecutionContext::is_valid_id(id, false)) {
+        throw Exception("Invalid output ID '" + id + "' in " + name);
+      }
+    }
+    if (replay.persistent_id == replay.volatile_id) {
+      throw Exception("persistent_id and volatile_id in " + name +
+                      " must differ");
+    }
   }
 
   options_.batch_policy.is_volatile_leaf = [is_volatile](const Tensor &tensor) {
@@ -416,7 +451,7 @@ std::size_t OptimizationStep::run(std::string_view step_id,
                                   const std::vector<std::string_view> &inputs) {
   check_batch_spaces();
 
-  if (!replay_.has_value()) {
+  if (!replay_.has_value() || !replay_->extract_persistent) {
     return OneByOneProcessingStep<ExpressionData, true,
                                   InputAccess::WorkingCopy>::run(step_id, ctx,
                                                                  inputs);
@@ -570,7 +605,7 @@ std::size_t OptimizationStep::process(std::string_view id_prefix,
                                       std::size_t id_start,
                                       ExecutionContext &ctx,
                                       WorkingCopy<ExpressionData> &input) {
-  SEQUANT_ASSERT(!replay_.has_value());
+  SEQUANT_ASSERT(!replay_.has_value() || !replay_->extract_persistent);
 
   for (ResultExpr &expr : input.data.expressions) {
     std::optional<ExprPtr> symmetrizer = optimize_unsymmetrized(expr, options_);
