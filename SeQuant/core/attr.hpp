@@ -8,6 +8,7 @@
 #include <SeQuant/core/utility/macros.hpp>
 
 #include <cassert>
+#include <concepts>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
@@ -227,6 +228,81 @@ constexpr std::optional<std::int8_t> conjugation_sign(
   if (s == ConjugationSymmetry::Symm) return std::int8_t{1};
   if (s == ConjugationSymmetry::Antisymm) return std::int8_t{-1};
   return std::nullopt;
+}
+/// @return the sign `s` in `K O K⁻¹ = s O` if the #ConjugationParity states
+///         one, else nullopt. The parity states it in every basis: it is a
+///         property of the operator, not of its matrix (the elementwise
+///         #ConjugationSymmetry is the basis-dependent observable).
+constexpr std::optional<std::int8_t> kconjugation_sign(
+    ConjugationParity parity) noexcept {
+  if (parity == ConjugationParity::Even) return std::int8_t{1};
+  if (parity == ConjugationParity::Odd) return std::int8_t{-1};
+  return std::nullopt;
+}
+
+/// the core states of a c-number object, adjointed (`⁺`) and K-conjugated
+/// (`꙳`), as normalize_core_states() leaves them
+struct NormalizedCoreStates {
+  bool adjointed;
+  bool kconjugated;
+  /// whether the normalized spelling has bra and ket exchanged
+  bool exchange_bra_ket;
+  /// the sign the normalization consumed
+  std::int8_t sign;
+
+  constexpr bool operator==(const NormalizedCoreStates&) const = default;
+};
+
+/// @brief reduces the core states against the traits: `⁺` against the
+/// hermiticity (`O⁺ = ±O` clears it), `꙳` against the parity
+/// (`K O K⁻¹ = ±O` clears it, see kconjugation_sign()). Where the
+/// K-conjugate is the adjoint with bra and ket exchanged (@p
+/// kconjugation_is_the_adjoint) the coset rule identifies the two spellings:
+/// a definite hermiticity consumes either mark at its sign, ahead of the
+/// parity, and an indefinite one keeps `꙳`; each trades the spelling for the
+/// one with the bundles exchanged.
+/// @param adjointed,kconjugated the states as set
+/// @param kconjugation_is_the_adjoint a predicate: whether `O⁺{q;p}` and
+///        `O꙳{p;q}` denote one value, which they do over a real basis, and
+///        for an object with no bra or ket slot, whose exchange is empty.
+///        Called at most once, and only where a set state leaves the
+///        outcome to it: a Tensor answers from the field of its slots, a
+///        pass over both bundles that a tensor without a state must not pay
+///        for.
+/// @return the normalized states, whether the bundles are to be exchanged,
+///         and the sign consumed
+template <std::predicate Predicate>
+constexpr NormalizedCoreStates normalize_core_states(
+    bool adjointed, bool kconjugated, Hermiticity hermiticity,
+    ConjugationParity parity, Predicate&& kconjugation_is_the_adjoint) {
+  NormalizedCoreStates result{adjointed, kconjugated, false, 1};
+  const auto hermiticity_sign = adjoint_sign(hermiticity);
+  if (result.adjointed) {
+    if (hermiticity_sign) {
+      result.adjointed = false;
+      result.sign = static_cast<std::int8_t>(result.sign * *hermiticity_sign);
+    } else if (kconjugation_is_the_adjoint()) {
+      // `O⁺{q;p}` and `O꙳{p;q}` are one value: `⁺` is traded for `꙳`
+      result.adjointed = false;
+      result.kconjugated = !result.kconjugated;
+      result.exchange_bra_ket = true;
+    }
+  }
+  // the other direction: `O꙳{p;q}` is `O⁺{q;p}`, which a definite hermiticity
+  // reduces to `±O{q;p}`. No cycle with the branch above, which trades `⁺`
+  // for `꙳` only where the hermiticity is indefinite.
+  if (result.kconjugated && hermiticity_sign && kconjugation_is_the_adjoint()) {
+    result.kconjugated = false;
+    result.sign = static_cast<std::int8_t>(result.sign * *hermiticity_sign);
+    result.exchange_bra_ket = true;
+  }
+  if (result.kconjugated) {
+    if (const auto parity_sign = kconjugation_sign(parity)) {
+      result.kconjugated = false;
+      result.sign = static_cast<std::int8_t>(result.sign * *parity_sign);
+    }
+  }
+  return result;
 }
 
 /// describes whether to SEQUANT_ASSERT the vector space semantics of bra/ket

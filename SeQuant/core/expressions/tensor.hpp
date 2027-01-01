@@ -1472,9 +1472,8 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
     reset_hash_value();
   }
 
-  /// @brief reduces the states against the traits and returns the sign it
-  /// consumes: `⁺` against the hermiticity (`T⁺ = ±T` clears it), `꙳`
-  /// against the parity (`T꙳ = ±T` clears it, see kconjugation_sign()). Over
+  /// @brief reduces the states against the traits by
+  /// sequant::normalize_core_states() and returns the sign it consumes. Over
   /// a real basis, or with no bra/ket slot, `T⁺{q;p}` and `T꙳{p;q}` are two
   /// spellings of one value (kconjugation_is_the_adjoint()), so the coset
   /// rule identifies them: a definite hermiticity consumes the mark
@@ -1482,40 +1481,16 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   /// keeps `꙳`, which is what makes adjoint() leave the slots in place and
   /// toggle `꙳` there.
   [[nodiscard]] std::int8_t normalize_states() {
-    std::int8_t sign = 1;
-    if (adjointed_) {
-      if (const auto s = adjoint_sign(hermiticity_)) {
-        adjointed_ = false;
-        sign = static_cast<std::int8_t>(sign * *s);
-      } else if (kconjugation_is_the_adjoint()) {
-        // coset rule: `T⁺{q;p}` and `T꙳{p;q}` are one value, so the `⁺` is
-        // traded for a `꙳` with the bundles exchanged back (a bra/ket-less
-        // tensor has nothing to exchange)
-        adjointed_ = false;
-        kconjugated_ = !kconjugated_;
-        if (bra_net_rank() != 0 || ket_net_rank() != 0) _swap_bra_ket();
-      }
-    }
-    if (kconjugated_ && kconjugation_is_the_adjoint()) {
-      // the other direction of the coset rule: `T꙳{p;q}` is `T⁺{q;p}`, which
-      // a definite hermiticity reduces to `±T{q;p}` -- the mark is consumed
-      // and the bundles are exchanged (a bra/ket-less tensor has nothing to
-      // exchange). Ahead of the parity check, so a definite hermiticity wins
-      // where the parity is indefinite; there is no cycle with the `⁺` branch
-      // above, which trades `⁺` for `꙳` only where the hermiticity is not.
-      if (const auto s = adjoint_sign(hermiticity_)) {
-        kconjugated_ = false;
-        sign = static_cast<std::int8_t>(sign * *s);
-        if (bra_net_rank() != 0 || ket_net_rank() != 0) _swap_bra_ket();
-      }
-    }
-    if (kconjugated_) {
-      if (const auto s = kconjugation_sign()) {
-        kconjugated_ = false;
-        sign = static_cast<std::int8_t>(sign * *s);
-      }
-    }
-    return sign;
+    const auto normalized = normalize_core_states(
+        adjointed_, kconjugated_, hermiticity_, conjugation_parity_,
+        [this] { return kconjugation_is_the_adjoint(); });
+    adjointed_ = normalized.adjointed;
+    kconjugated_ = normalized.kconjugated;
+    // a bra/ket-less tensor has nothing to exchange
+    if (normalized.exchange_bra_ket &&
+        (bra_net_rank() != 0 || ket_net_rank() != 0))
+      _swap_bra_ket();
+    return normalized.sign;
   }
 
   /// whether `T⁺{q;p}` and `T꙳{p;q}` denote one value: over a real basis
@@ -1524,25 +1499,6 @@ class Tensor : public Expr, public AbstractTensor, public MutatableLabeled {
   bool kconjugation_is_the_adjoint() const {
     return base_field() == Field::Real ||
            (bra_net_rank() == 0 && ket_net_rank() == 0);
-  }
-
-  /// @return the sign `s` in `T꙳ = s T` that the parity states, if any. The
-  ///         parity states it in every basis (`K O K⁻¹ = ±O` is a property of
-  ///         the operator, not of the matrix; the elementwise
-  ///         conjugation_symmetry() is a different, basis-dependent
-  ///         observable). Where the hermiticity states a sign too -- over a
-  ///         real basis, or without bra/ket slots, where the conjugation is
-  ///         the adjoint -- normalize_states() applies that one first.
-  std::optional<std::int8_t> kconjugation_sign() const {
-    switch (conjugation_parity_) {
-      case ConjugationParity::Even:
-        return std::int8_t{1};
-      case ConjugationParity::Odd:
-        return std::int8_t{-1};
-      case ConjugationParity::None:
-        return std::nullopt;
-    }
-    SEQUANT_UNREACHABLE;
   }
 
   /// adopts trailing marks of label_ (`⁺`, `꙳`, either order, at most one

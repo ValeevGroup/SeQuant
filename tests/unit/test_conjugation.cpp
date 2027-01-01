@@ -12,6 +12,7 @@
 
 #include "catch2_sequant.hpp"
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/eval/eval_expr.hpp>
 #include <SeQuant/core/expressions/complex.hpp>
 #include <SeQuant/core/expressions/constant.hpp>
@@ -865,6 +866,97 @@ TEST_CASE("core_states", "[conjugation]") {
     REQUIRE(hc.kconjugate() == 1);
     REQUIRE(hc.kconjugated());
     REQUIRE(hc.bra()[0].label() == L"p_1");
+  }
+}
+
+TEST_CASE("core_state_normalization_rule", "[conjugation]") {
+  // sequant::normalize_core_states() on its own; the rows read
+  // {adjointed, kconjugated, exchange_bra_ket, sign}
+  using States = NormalizedCoreStates;
+  constexpr auto H = Hermiticity::Hermitian;
+  constexpr auto A = Hermiticity::AntiHermitian;
+  constexpr auto N = Hermiticity::NonHermitian;
+  constexpr auto Even = ConjugationParity::Even;
+  constexpr auto Odd = ConjugationParity::Odd;
+  constexpr auto None = ConjugationParity::None;
+  // whether the K-conjugate is the adjoint with the bundles exchanged
+  constexpr auto yes = [] { return true; };
+  constexpr auto no = [] { return false; };
+  constexpr auto normalize = [](bool adjointed, bool kconjugated, Hermiticity h,
+                                ConjugationParity p, auto coset) {
+    return normalize_core_states(adjointed, kconjugated, h, p, coset);
+  };
+
+  SECTION("no state") {
+    STATIC_REQUIRE(normalize(false, false, A, Odd, yes) ==
+                   States{false, false, false, 1});
+  }
+
+  SECTION("the adjoint against the hermiticity") {
+    STATIC_REQUIRE(normalize(true, false, H, None, no) ==
+                   States{false, false, false, 1});
+    STATIC_REQUIRE(normalize(true, false, A, None, no) ==
+                   States{false, false, false, -1});
+    STATIC_REQUIRE(normalize(true, false, N, None, no) ==
+                   States{true, false, false, 1});
+  }
+
+  SECTION("the K-conjugate against the parity") {
+    STATIC_REQUIRE(normalize(false, true, N, Even, no) ==
+                   States{false, false, false, 1});
+    STATIC_REQUIRE(normalize(false, true, N, Odd, no) ==
+                   States{false, false, false, -1});
+    STATIC_REQUIRE(normalize(false, true, N, None, no) ==
+                   States{false, true, false, 1});
+    // both states are kept where neither trait is definite
+    STATIC_REQUIRE(normalize(true, true, N, None, no) ==
+                   States{true, true, false, 1});
+    // over a complex basis a definite hermiticity says nothing about the
+    // K-conjugate
+    STATIC_REQUIRE(normalize(false, true, H, None, no) ==
+                   States{false, true, false, 1});
+  }
+
+  SECTION("the coset rule") {
+    // an indefinite hermiticity trades the adjoint for the K-conjugate, with
+    // the bundles exchanged ...
+    STATIC_REQUIRE(normalize(true, false, N, None, yes) ==
+                   States{false, true, true, 1});
+    // ... which the parity then reduces
+    STATIC_REQUIRE(normalize(true, false, N, Even, yes) ==
+                   States{false, false, true, 1});
+    STATIC_REQUIRE(normalize(true, false, N, Odd, yes) ==
+                   States{false, false, true, -1});
+    // both marks are then the bare object, exchanged
+    STATIC_REQUIRE(normalize(true, true, N, None, yes) ==
+                   States{false, false, true, 1});
+    // a definite hermiticity consumes the K-conjugate, ahead of the parity
+    STATIC_REQUIRE(normalize(false, true, H, Odd, yes) ==
+                   States{false, false, true, 1});
+    STATIC_REQUIRE(normalize(false, true, A, Even, yes) ==
+                   States{false, false, true, -1});
+    // and both marks at its sign twice
+    STATIC_REQUIRE(normalize(true, true, A, None, yes) ==
+                   States{false, false, true, 1});
+  }
+
+  SECTION("the predicate is consulted only where it decides") {
+    int calls = 0;
+    auto counted = [&calls] {
+      ++calls;
+      return true;
+    };
+    // without a state, and where the hermiticity settles the adjoint
+    (void)normalize(false, false, N, None, counted);
+    (void)normalize(true, false, H, None, counted);
+    (void)normalize(true, false, A, Odd, counted);
+    // a K-conjugate under an indefinite hermiticity is the parity's business
+    (void)normalize(false, true, N, Even, counted);
+    REQUIRE(calls == 0);
+    (void)normalize(true, false, N, None, counted);
+    REQUIRE(calls == 1);
+    (void)normalize(true, true, A, None, counted);
+    REQUIRE(calls == 2);
   }
 }
 
