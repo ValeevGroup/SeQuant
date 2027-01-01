@@ -425,29 +425,37 @@ struct RapidSimplifyVisitor {
 
   /// fuses the factors of @p product that are a Variable or a Power of one
   /// into one factor per Variable: the exponents are summed, a bare Variable
-  /// counting as 1, grouped by label and by the conjugation of the base
-  /// combined with that of the Power (as in Power::operator*=). A sum of 0
-  /// drops the factor, 1 gives the bare Variable, anything else a Power of
-  /// the Variable, with the conjugation on the Variable in either case, so
-  /// `(x^2)*` becomes `(x*)^2`. Fused factors keep the position of their
-  /// first occurrence.
+  /// counting as 1, grouped by label, by conjugation parity and by the
+  /// conjugation of the base combined with that of the Power (as in
+  /// Power::operator*=). A sum of 0 drops the factor, 1 gives the bare
+  /// Variable, anything else a Power of the Variable, with the conjugation on
+  /// the Variable in either case, so `(x^2)*` becomes `(x*)^2`. Fused factors
+  /// keep the position of their first occurrence. A conjugated Power of a
+  /// Variable of definite parity, which cannot hold the conjugation, is left
+  /// as it is.
   /// @param[in] product a Product
   /// @return the fused Product, or null if @p product is already in this form
   static ExprPtr fuse_variable_powers(const Product& product) {
     struct Key {
       std::wstring label;
+      ConjugationParity parity;
       bool conjugated;  // of the base combined with that of the Power
       bool operator==(const Key&) const = default;
     };
     auto key_of = [](const ExprPtr& factor) -> std::optional<Key> {
       if (factor->is<Variable>()) {
         const auto& v = factor->as<Variable>();
-        return Key{std::wstring(v.label()), v.conjugated()};
+        return Key{std::wstring(v.label()), v.conjugation_parity(),
+                   v.conjugated()};
       }
       if (factor->is<Power>() && factor->as<Power>().base()->is<Variable>()) {
         const auto& pw = factor->as<Power>();
         const auto& v = pw.base()->as<Variable>();
-        return Key{std::wstring(v.label()), v.conjugated() != pw.conjugated()};
+        if (pw.conjugated() &&
+            v.conjugation_parity() != ConjugationParity::None)
+          return std::nullopt;
+        return Key{std::wstring(v.label()), v.conjugation_parity(),
+                   v.conjugated() != pw.conjugated()};
       }
       return std::nullopt;
     };
@@ -475,8 +483,11 @@ struct RapidSimplifyVisitor {
     container::svector<ExprPtr> new_factors;
     for (const auto& [key, exponent] : exponents) {
       if (exponent == 0) continue;
-      auto variable = ex<Variable>(key.label);
-      if (key.conjugated) variable.as<Variable>().conjugate();
+      auto variable = ex<Variable>(key.label, key.parity);
+      if (key.conjugated) {
+        const auto sign = variable.as<Variable>().conjugate();
+        SEQUANT_ENFORCE(sign == 1, "a conjugated key is of parity None");
+      }
       if (exponent == 1)
         new_factors.push_back(std::move(variable));
       else

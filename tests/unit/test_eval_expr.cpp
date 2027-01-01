@@ -1168,7 +1168,7 @@ TEST_CASE("conjugated_scalar_leaves", "[EvalExpr][conj-transform]") {
   using namespace sequant;
   Variable x{L"x"};
   Variable xs = x;
-  xs.conjugate();
+  REQUIRE(xs.conjugate() == 1);
   REQUIRE(EvalExpr{x}.hash_value() == EvalExpr{xs}.hash_value());
   REQUIRE(EvalExpr{xs}.canon_transform().conj);
   REQUIRE(EvalExpr{x}.canon_transform().trivial());
@@ -1496,7 +1496,7 @@ TEST_CASE("to_expr_denotes_the_leaf", "[EvalExpr][conj-transform]") {
 
   SECTION("a conjugated scalar leaf") {
     auto x = ex<Variable>(L"x");
-    x->as<Variable>().conjugate();
+    REQUIRE(x->as<Variable>().conjugate() == 1);
     SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
     auto node = binarize(x);
     SEQUANT_PRAGMA_IGNORE_DEPRECATED_END

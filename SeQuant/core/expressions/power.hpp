@@ -111,8 +111,9 @@ class Power : public Expr {
   ///   - `b^e1 *= b^e2` → `b^(e1+e2)` when this and @p that share the same
   ///      Power-level conjugation flag.
   ///   - `b^e *= B` → `b^(e+1)` for a bare scalar @p B equal to this
-  ///      Power's effective base. For a Variable base the labels must match
-  ///      and the effective conjugation parities align. For a Constant base
+  ///      Power's effective base. For a Variable base the labels and the
+  ///      conjugation parities must match and the effective conjugations
+  ///      align. For a Constant base
   ///      only the fully unconjugated case combines.
   /// @throw Exception if @p that is not combinable.
   Power& operator*=(const Expr& that);

@@ -1460,8 +1460,8 @@ TEST_CASE("a conjugated scalar leaf is named by its folded name throughout",
   // object `x_conj[]` wherever it appears -- declaration, load, value, drop
   auto x = ex<Variable>(L"x");
   auto y = ex<Variable>(L"y");
-  x->as<Variable>().conjugate();
-  y->as<Variable>().conjugate();
+  REQUIRE(x->as<Variable>().conjugate() == 1);
+  REQUIRE(y->as<Variable>().conjugate() == 1);
   const auto f = ex<Tensor>(L"f", bra{L"a_1"}, ket{L"a_2"});
   const auto w = ex<Tensor>(L"w", bra{L"a_2"}, ket{L"i_1"});
   const Tensor R(L"R", bra{L"a_1"}, ket{L"i_1"});
@@ -1669,7 +1669,7 @@ TEST_CASE("a pruned scalar prefactor keeps its conjugation", "[export]") {
     // the base's own marker is part of the stored spelling, not of the
     // transform, and survives the pruning unchanged
     auto x = ex<Variable>(L"x");
-    x->as<Variable>().conjugate();
+    REQUIRE(x->as<Variable>().conjugate() == 1);
     const auto p = ex<Power>(std::move(x), rational(2));
 
     const Tensor R(L"R", bra{L"i_1"}, ket{L"a_2"});
@@ -1718,7 +1718,7 @@ TEST_CASE("a bare conjugated variable is spelled conj(...)", "[export]") {
   // reaches the generated code only through the wrapping
   auto conjugated_variable = []() {
     auto x = ex<Variable>(L"x");
-    x->as<Variable>().conjugate();
+    REQUIRE(x->as<Variable>().conjugate() == 1);
     return x;
   };
   REQUIRE(conjugated_variable()->as<Variable>().label() == L"x");
@@ -1846,7 +1846,7 @@ TEST_CASE("a folded name must come from one variable", "[export]") {
     // a conjugated `x` is exported as `x_conj`, so a variable already written
     // `x_conj` would be the same imported scalar under two readings
     auto x = ex<Variable>(L"x");
-    x->as<Variable>().conjugate();
+    REQUIRE(x->as<Variable>().conjugate() == 1);
     const auto x_conj_written = ex<Variable>(L"x_conj");
     REQUIRE_FALSE(x_conj_written->as<Variable>().conjugated());
     REQUIRE(export_label(x->as<Variable>()) ==

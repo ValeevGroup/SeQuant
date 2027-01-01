@@ -67,7 +67,9 @@ enum class Symmetry {
 /// behaviour of the array is derived with the basis #Field, see
 /// to_conjugation_symmetry(). Over a complex basis conjugation maps the array
 /// to the array in the conjugated basis, which is not an elementwise
-/// relation, so only a real basis exposes the parity.
+/// relation, so only a real basis exposes the parity. A Variable has no
+/// basis, and its parity is that of the scalar itself: `Even` is a real
+/// scalar, `Odd` an imaginary one, `None` a complex one.
 enum class ConjugationParity { Even, Odd, None };
 
 /// relation between the array read with bra and ket exchanged and the array

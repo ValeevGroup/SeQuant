@@ -500,7 +500,7 @@ TEST_CASE("expr", "[elements]") {
       Power pc_conj(vx, rational{1, 2});
       pc_conj.conjugate();
       Variable vx_conj(L"x");
-      vx_conj.conjugate();
+      REQUIRE(vx_conj.conjugate() == 1);
       pc_conj *= vx_conj;
       REQUIRE(pc_conj.conjugated());
       REQUIRE(pc_conj.exponent() == rational{3, 2});
@@ -1468,7 +1468,7 @@ TEST_CASE("expr", "[elements]") {
       auto shared = ex<Variable>(L"s");
       Power ps(shared, rational{2});
       const auto ps_hash_before = sequant::hash::value(ps);
-      shared->as<Variable>().conjugate();
+      REQUIRE(shared->as<Variable>().conjugate() == 1);
       REQUIRE(sequant::hash::value(ps) == ps_hash_before);
     }
   }

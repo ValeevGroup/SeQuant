@@ -581,7 +581,10 @@ struct Transformer {
     if (adjointed)
       throw_at(variable, "a variable name carries no adjoint mark");
     ExprPtr var = ex<Variable>(std::move(name));
-    if (kconjugated) var->as<Variable>().conjugate();
+    if (kconjugated) {
+      const auto sign = var->as<Variable>().conjugate();
+      SEQUANT_ENFORCE(sign == 1, "a variable of parity None keeps its star");
+    }
     return var;
   }
 

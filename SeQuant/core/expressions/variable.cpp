@@ -11,13 +11,17 @@
 
 namespace sequant {
 
-Variable::Variable(std::wstring label)
-    : label_(std::move(label)), conjugated_(false) {
+Variable::Variable(std::wstring label, ConjugationParity parity)
+    : label_(std::move(label)),
+      conjugated_(false),
+      conjugation_parity_(parity) {
   adopt_marks();
 }
 
-Variable::Variable(const std::string &label)
-    : label_(sequant::toUtf16(label)), conjugated_(false) {
+Variable::Variable(const std::string &label, ConjugationParity parity)
+    : label_(sequant::toUtf16(label)),
+      conjugated_(false),
+      conjugation_parity_(parity) {
   adopt_marks();
 }
 
@@ -25,7 +29,22 @@ void Variable::adopt_marks() {
   const auto [adjointed, kconjugated] = split_state_marks(label_);
   if (adjointed)
     throw Exception("Variable: a variable name carries no adjoint mark");
-  if (kconjugated) conjugated_ = true;
+  if (!kconjugated) return;
+  conjugated_ = true;
+  if (normalize_state() != 1)
+    throw Exception(
+        "Variable: the label's mark denotes minus a variable; build it with "
+        "sequant::conjugate(const ExprPtr&)");
+}
+
+std::int8_t Variable::normalize_state() {
+  // a tensor with no slots: the exchange of bra and ket is empty, so the
+  // conjugate is the adjoint and the parity alone decides what it is
+  const auto normalized = normalize_core_states(
+      /* adjointed = */ false, conjugated_, Hermiticity::NonHermitian,
+      conjugation_parity_, [] { return true; });
+  conjugated_ = normalized.kconjugated;
+  return normalized.sign;
 }
 
 Expr::type_id_type Variable::type_id() const { return get_type_id<Variable>(); }
@@ -36,6 +55,9 @@ Expr::hash_type Variable::memoizing_hash() const {
   auto compute_hash = [this]() {
     auto val = hash::value(label_);
     hash::combine(val, conjugated_);
+    // a complex variable is keyed by its label and state alone
+    if (conjugation_parity_ != ConjugationParity::None)
+      hash::combine(val, conjugation_parity_);
     return val;
   };
 
@@ -49,8 +71,9 @@ Expr::hash_type Variable::memoizing_hash() const {
 }
 
 bool Variable::static_equal(const Expr &that) const {
-  return label_ == static_cast<const Variable &>(that).label_ &&
-         conjugated_ == static_cast<const Variable &>(that).conjugated_;
+  const auto &other = static_cast<const Variable &>(that);
+  return label_ == other.label_ && conjugated_ == other.conjugated_ &&
+         conjugation_parity_ == other.conjugation_parity_;
 }
 
 std::wstring_view Variable::label() const { return label_; }
@@ -67,9 +90,15 @@ void Variable::set_label(std::wstring label) {
   reset_hash_value();
 }
 
-void Variable::conjugate() {
+ConjugationParity Variable::conjugation_parity() const {
+  return conjugation_parity_;
+}
+
+std::int8_t Variable::conjugate() {
   conjugated_ = !conjugated_;
+  const auto sign = normalize_state();
   reset_hash_value();
+  return sign;
 }
 
 bool Variable::conjugated() const { return conjugated_; }
@@ -88,11 +117,8 @@ std::wstring Variable::to_latex() const {
 
 ExprPtr Variable::clone() const { return ex<Variable>(*this); }
 
-std::int8_t Variable::adjoint() {
-  conjugate();
-  return 1;
-}
+std::int8_t Variable::adjoint() { return conjugate(); }
 
-std::int8_t Variable::kconjugate() { return adjoint(); }
+std::int8_t Variable::kconjugate() { return conjugate(); }
 
 }  // namespace sequant

@@ -27,7 +27,8 @@ Scalar quantities are represented by two different leaf types, depending on whet
 
 - :class:`sequant::Constant` holds a fixed complex-rational number, e.g. the :math:`\frac{1}{2}` prefactor of a commutator expansion.
 - :class:`sequant::Variable` holds a *named* scalar, such as a perturbation strength :math:`\lambda`, whose value is not fixed by the
-  expression itself.
+  expression itself. It is complex unless it is constructed with a :class:`ConjugationParity <sequant::ConjugationParity>` that
+  declares it real (``Even``) or imaginary (``Odd``), which is what its complex conjugate is reduced against.
 - :class:`sequant::Power` represents ``base^exponent`` for a rational exponent, where the base is a ``Constant`` or a ``Variable``.
 
 .. literalinclude:: /examples/user/expressions.cpp

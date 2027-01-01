@@ -22,6 +22,7 @@
 #include <SeQuant/core/expressions/sum.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
 #include <SeQuant/core/expressions/variable.hpp>
+#include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/io/serialization/serialization.hpp>
 #include <SeQuant/core/op.hpp>
@@ -33,6 +34,8 @@
 
 #include <SeQuant/domain/mbpt/convention.hpp>
 #include <SeQuant/domain/mbpt/spin.hpp>
+
+#include <algorithm>
 
 using namespace sequant;
 
@@ -64,10 +67,10 @@ TEST_CASE("conj_variable_marker_hash_reset", "[conjugation]") {
   // toggling back restores it
   auto v = Variable(L"x");
   const auto h0 = v.hash_value();  // memoize
-  v.conjugate();
+  REQUIRE(v.conjugate() == 1);
   REQUIRE(v.conjugated());
   REQUIRE(v.hash_value() != h0);
-  v.conjugate();
+  REQUIRE(v.conjugate() == 1);
   REQUIRE(v.hash_value() == h0);
 }
 
@@ -158,7 +161,7 @@ TEST_CASE("variable_marks", "[conjugation]") {
   using namespace sequant;
   // the printed name of a conjugated variable reads back as that variable
   Variable x(L"x");
-  x.conjugate();
+  REQUIRE(x.conjugate() == 1);
   REQUIRE(x.decorated_label() == L"x꙳");
   REQUIRE(Variable(x.decorated_label()) == x);
   REQUIRE(Variable(L"y꙳").label() == L"y");
@@ -173,6 +176,131 @@ TEST_CASE("variable_marks", "[conjugation]") {
   w.set_label(L"v꙳");
   REQUIRE(w.label() == L"v");
   REQUIRE(w.conjugated());
+}
+
+TEST_CASE("variable_conjugation_parity", "[conjugation]") {
+  using namespace sequant;
+  const auto real = ConjugationParity::Even;
+  const auto imaginary = ConjugationParity::Odd;
+
+  SECTION("the default is a complex variable, whose conjugate is kept") {
+    REQUIRE(Variable::Defaults::conjugation_parity == ConjugationParity::None);
+    Variable z(L"z");
+    REQUIRE(z.conjugation_parity() == ConjugationParity::None);
+    REQUIRE(z.conjugate() == 1);
+    REQUIRE(z.conjugated());
+    REQUIRE(z != Variable(L"z"));
+    REQUIRE(z.conjugate() == 1);
+    REQUIRE(z == Variable(L"z"));
+  }
+
+  SECTION("Even: a real variable is its own conjugate") {
+    Variable r(L"r", real);
+    REQUIRE(r.conjugation_parity() == real);
+    const auto hash = r.hash_value();
+    REQUIRE(r.conjugate() == 1);
+    REQUIRE_FALSE(r.conjugated());
+    REQUIRE(r.hash_value() == hash);
+    REQUIRE(r.adjoint() == 1);
+    REQUIRE(r.kconjugate() == 1);
+    REQUIRE_FALSE(r.conjugated());
+    const auto e = ex<Variable>(L"r", real);
+    REQUIRE(*conjugate(e) == *e);
+    REQUIRE(*adjoint(e) == *e);
+    REQUIRE(*kconjugate(e) == *e);
+    // a star in the name is consumed
+    REQUIRE(Variable(L"r꙳", real) == r);
+    r.set_label(L"s꙳");
+    REQUIRE(r == Variable(L"s", real));
+  }
+
+  SECTION("Odd: the conjugate of an imaginary variable is minus it") {
+    Variable m(L"m", imaginary);
+    REQUIRE(m.conjugate() == -1);
+    REQUIRE_FALSE(m.conjugated());
+    REQUIRE(m.adjoint() == -1);
+    REQUIRE(m.kconjugate() == -1);
+    REQUIRE_FALSE(m.conjugated());
+    // the free functions turn the sign into a scalar factor
+    const auto e = ex<Variable>(L"m", imaginary);
+    for (const auto& c : {conjugate(e), adjoint(e), kconjugate(e)}) {
+      REQUIRE(c->is<Product>());
+      REQUIRE(c->as<Product>().scalar() == -1);
+      REQUIRE(c->as<Product>().factors().size() == 1);
+      REQUIRE(*c->as<Product>().factor(0) == *e);
+    }
+    // no Variable holds the sign, so a star in the name is refused and the
+    // variable is left as the call found it
+    REQUIRE_THROWS_AS(Variable(L"m꙳", imaginary), Exception);
+    REQUIRE_THROWS_AS(m.set_label(L"n꙳"), Exception);
+    REQUIRE(m == Variable(L"m", imaginary));
+  }
+
+  SECTION("the parity is part of the identity") {
+    const Variable z(L"z");
+    const Variable r(L"z", real);
+    const Variable m(L"z", imaginary);
+    REQUIRE(z != r);
+    REQUIRE(z != m);
+    REQUIRE(r != m);
+    REQUIRE(z.hash_value() != r.hash_value());
+    REQUIRE(z.hash_value() != m.hash_value());
+    REQUIRE(r.hash_value() != m.hash_value());
+    // a complex variable is keyed by its label and state alone
+    auto label_and_state = hash::value(std::wstring(L"z"));
+    hash::combine(label_and_state, false);
+    REQUIRE(z.hash_value() == label_and_state);
+    // each pair is ordered, one way
+    REQUIRE((z < r) != (r < z));
+    REQUIRE((z < m) != (m < z));
+    REQUIRE((r < m) != (m < r));
+    // a copy carries it
+    REQUIRE(r.clone()->as<Variable>().conjugation_parity() == real);
+    REQUIRE(*r.clone() == r);
+    // so a real z and a complex z are two terms of a sum
+    auto sum = ex<Variable>(z) + ex<Variable>(r);
+    simplify(sum);
+    REQUIRE(sum->is<Sum>());
+    REQUIRE(sum->size() == 2);
+    auto twice = ex<Variable>(r) + ex<Variable>(r);
+    simplify(twice);
+    REQUIRE(twice->is<Product>());
+    REQUIRE(twice->as<Product>().scalar() == 2);
+  }
+
+  SECTION("a product takes the sign of its imaginary factors") {
+    const auto r = ex<Variable>(L"r", real);
+    const auto m = ex<Variable>(L"m", imaginary);
+    const auto z = ex<Variable>(L"z");
+    // conj(r m z) = -r m z꙳
+    auto c = conjugate(r * m * z);
+    simplify(c);
+    auto expected = ex<Constant>(-1) * r * m * conjugate(z);
+    simplify(expected);
+    REQUIRE(*c == *expected);
+    // conj(m m) = m m
+    auto cc = conjugate(m * m);
+    simplify(cc);
+    REQUIRE(*cc == Power(m, 2));
+  }
+
+  SECTION("simplify fuses powers within a parity, not across") {
+    const auto xr = ex<Variable>(L"x", real);
+    const auto xz = ex<Variable>(L"x");
+    auto p = xr * xz * xr * xz;
+    simplify(p);
+    const auto& factors = p->as<Product>().factors();
+    REQUIRE(factors.size() == 2);
+    REQUIRE(std::ranges::any_of(
+        factors, [&](const ExprPtr& f) { return *f == Power(xr, 2); }));
+    REQUIRE(std::ranges::any_of(
+        factors, [&](const ExprPtr& f) { return *f == Power(xz, 2); }));
+    // a power and a bare variable combine within one parity only
+    Power square(xr, 2);
+    REQUIRE_THROWS_AS(square *= xz->as<Variable>(), Exception);
+    square *= xr->as<Variable>();
+    REQUIRE(square == Power(xr, 3));
+  }
 }
 
 TEST_CASE("re_im_cnumber_only", "[conjugation]") {

@@ -56,6 +56,22 @@ std::string toplevel_diff(const Variable &lhs, const Variable &rhs) {
     return toUtf8(lhs.label()) + " vs. " + toUtf8(rhs.label());
   }
 
+  if (lhs.conjugation_parity() != rhs.conjugation_parity()) {
+    auto name = [](ConjugationParity parity) -> std::string {
+      switch (parity) {
+        case ConjugationParity::Even:
+          return "Even";
+        case ConjugationParity::Odd:
+          return "Odd";
+        case ConjugationParity::None:
+          return "None";
+      }
+      SEQUANT_UNREACHABLE;
+    };
+    return "Conjugation parity differs: " + name(lhs.conjugation_parity()) +
+           " vs. " + name(rhs.conjugation_parity());
+  }
+
   return (lhs.conjugated() ? "conjugated"
                            : "non-conjugated" + std::string(" vs. ")) +
          (rhs.conjugated() ? "conjugated" : "non-conjugated");

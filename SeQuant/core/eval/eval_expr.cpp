@@ -319,7 +319,8 @@ EvalExpr::EvalExpr(Variable const& v)
   auto& vv = expr_->as<Variable>();
   if (vv.conjugated()) {
     canon_transform_.conj = true;
-    vv.conjugate();
+    const auto sign = vv.conjugate();
+    SEQUANT_ENFORCE(sign == 1, "clearing a variable's star consumes no sign");
   }
   hash_value_ = hash::value(vv);
 }
@@ -444,9 +445,11 @@ ExprPtr EvalExpr::denoted_expr() const {
     if (!op_type_.has_value() && canon_transform().conj &&
         (is_variable() || is_power())) {
       auto e = expr_->clone();
-      if (e->is<Variable>())
-        e->as<Variable>().conjugate();
-      else
+      if (e->is<Variable>()) {
+        const auto sign = e->as<Variable>().conjugate();
+        SEQUANT_ENFORCE(sign == 1,
+                        "re-marking a stored variable consumes no sign");
+      } else
         e->as<Power>().conjugate();
       return e;
     }

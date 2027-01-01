@@ -149,6 +149,7 @@ Power& Power::operator*=(const Expr& that) {
     const auto& base_var = base_->as<Variable>();
     const auto& that_var = that.as<Variable>();
     if (base_var.label() == that_var.label() &&
+        base_var.conjugation_parity() == that_var.conjugation_parity() &&
         (base_var.conjugated() ^ conjugated_) == that_var.conjugated()) {
       exponent_ += rational{1};
       reset_hash_value();

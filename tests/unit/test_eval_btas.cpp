@@ -1034,8 +1034,8 @@ TEST_CASE("eval_scalar_product_node_carries_its_children_transform_btas",
   SECTION("a uniformly conjugated scalar pair hoists onto the bare slot") {
     auto x = ex<Variable>(L"x"), y = ex<Variable>(L"y");
     auto xs = x->clone(), ys = y->clone();
-    xs->as<Variable>().conjugate();
-    ys->as<Variable>().conjugate();
+    REQUIRE(xs->as<Variable>().conjugate() == 1);
+    REQUIRE(ys->as<Variable>().conjugate() == 1);
     auto n_conj = eval_node(xs * ys);
     auto n_bare = eval_node(x * y);
     REQUIRE(n_conj->is_scalar());

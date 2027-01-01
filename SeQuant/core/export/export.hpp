@@ -81,7 +81,8 @@ ExprPtr denoted_scalar(Node const &node) {
   // already and must not toggle it back off.
   if (e->template is<Variable>() && !e->template as<Variable>().conjugated()) {
     e = e->clone();
-    e->template as<Variable>().conjugate();
+    const auto sign = e->template as<Variable>().conjugate();
+    SEQUANT_ENFORCE(sign == 1, "re-marking a stored variable consumes no sign");
   } else if (e->template is<Power>() && !e->template as<Power>().conjugated()) {
     e = e->clone();
     e->template as<Power>().conjugate();

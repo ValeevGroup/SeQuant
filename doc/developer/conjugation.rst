@@ -30,7 +30,8 @@ basis and for every slot structure (rectangular and half tensors, aux slots, bra
 
 ``K`` is complex conjugation in the coordinate representation, the operation ``ConjugationParity`` is defined against;
 it is not time reversal (``Θ = U_T K``, the Kramers work). The states form the Klein four-group ``{1, ⁺, ꙳, ⁺꙳}`` and
-live on ``Tensor`` only: operator-valued tensors (``NormalOperator``) have an adjoint and are K-invariant.
+live on ``Tensor`` only among the tensors: operator-valued ones (``NormalOperator``) have an adjoint and are K-invariant.
+A ``Variable`` has the ``꙳`` state alone, see `Variables`_.
 
 Normalization by the traits
 -------------------------------
@@ -133,6 +134,25 @@ to ``±t{q;p}``, so the mark is consumed at that sign and the bundles are exchan
 ``kconjugate(h{p_1;p_2})`` of a Hermitian, parity-``None`` ``h`` is ``h{p_2;p_1}`` and ``kconjugate(d{p_1;p_2})`` of
 an anti-Hermitian ``d`` is ``−d{p_2;p_1}`` — the same atoms ``conjugate`` produces, so one value has one spelling.
 
+Variables
+-------------
+
+A ``Variable`` is a tensor with no slots: it has the one state, ``꙳`` (``conjugated()``), and the one trait, a
+``ConjugationParity``, and ``Variable::conjugate()`` normalizes the state by the rule of the tensors
+(``normalize_core_states()``), returning the sign it consumed. With no slot to exchange the adjoint is the conjugate,
+and where a slotless ``Tensor`` lets its hermiticity say what that is, ahead of its parity, a ``Variable`` has the parity
+alone: an ``Even`` variable is real (``z꙳`` is ``z``), an ``Odd`` one imaginary (``z꙳`` is ``−z``), and one of parity
+``None`` is complex, its conjugate a scalar of its own. The parity is part of the variable's identity, in equality, hash
+and ordering, though not of its printed or exported name, so a label is to be declared with one parity throughout. The
+default is ``None``, unlike a tensor's ``Even``: nothing about a named scalar says that it is real, and a real or
+imaginary one is declared as such where it is built.
+
+A ``꙳`` reaches a variable by several doors, which differ in what they do with the −1 of an ``Odd`` one, since no
+``Variable`` holds a sign: ``Variable::conjugate()``, ``adjoint()`` and ``kconjugate()`` return it to the caller; the
+free ``conjugate`` / ``adjoint`` / ``kconjugate`` turn it into a scalar factor, ``Product{−1, z}``; a constructor and
+``set_label()`` given a name that ends in ``꙳`` refuse it. All of them reduce the ``꙳`` of an ``Even`` variable to the
+variable and keep that of a ``None`` one.
+
 Vocabulary
 --------------
 
@@ -146,7 +166,8 @@ Vocabulary
      - on operator-valued content
    * - ``adjoint(e)``
      - exchanges bra and ket, toggles ``⁺``, normalizes (coset rule over a real basis)
-     - the complex conjugate; ``Variable``/``Power`` keep one ``conjugated()`` flag
+     - the complex conjugate; a ``Variable`` normalizes its ``conjugated()`` state against its parity, a ``Power``
+       keeps a ``conjugated()`` flag
      - the adjoint; a ``Product`` reverses its factors
    * - ``conjugate(e)``
      - the conjugate of the value: ``adjoint``, one implementation
@@ -290,6 +311,8 @@ What a user meets
 - ``t꙳`` on a default-parity tensor is ``t``; declare ``ConjugationParity::None`` to keep it. A marked tensor is an
   array of its own to the exporters, named ``t_adj`` / ``t_conj``; at evaluation its states decode into the retrieval
   transform as described above.
+- ``z꙳`` on a default-parity variable is kept, the reverse of a tensor's default; declare ``ConjugationParity::Even``
+  or ``Odd`` on a real or an imaginary scalar to have its conjugate reduced to ``z`` or ``−z``.
 - ``simplify()`` folds a conjugate pair of scalar-valued summands into ``2 Re[...]`` / ``2i Im[...]`` only when the
   context's ``CanonicalizeOptions::fold_conjugate_pairs`` is ``Yes``; by default the pair is left standing, since spin
   tracing and export accept no ``Re``/``Im`` node.

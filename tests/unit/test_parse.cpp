@@ -528,7 +528,7 @@ TEST_CASE("serialization", "[serialization]") {
 
       // conjugated Variable base must be parenthesized
       auto conj_var = ex<Variable>(L"x");
-      conj_var->as<Variable>().conjugate();
+      REQUIRE(conj_var->as<Variable>().conjugate() == 1);
       auto pw_conj_var = ex<Power>(conj_var, rational{2});
       const auto pw_conj_var_str = L"(x꙳)^(2)";
       REQUIRE(serialize(pw_conj_var) == pw_conj_var_str);
