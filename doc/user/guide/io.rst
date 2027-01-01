@@ -133,7 +133,7 @@ V1
    ProtoLabel      BaseKey '_'? Integer ( '<' ';' Integer '>' )?                    May carry only a domainless instance (no nested protos); same rule for a named basis
    BaseKey                                                                          Letters, ⁺, ⁻, combining diacritics, arrows (e.g. ↑, ↓) and primes; the base key of a registered IndexSpace or the label of a registered basis instance (IndexBasis::base_key())
    SymmetrySpec    ':' ( [ASN] ( '-' [SCNHA] ( '-' [SN] ( '-' [EON] )? )? )? )      :<Symmetry>-<BraKetSymmetry or Hermiticity>-<ColumnSymmetry>-<ConjugationParity>
-   Variable        Name
+   Variable        Name ( ':' [EON] )?                                              :<ConjugationParity>
    Name                                                                              Single word (may include Unicode chars)
    ==============  ===============================================================  ===========================================
 
@@ -151,7 +151,12 @@ over the indices' basis; ``[SN]`` is its :class:`ColumnSymmetry <sequant::Column
 has no Conjugate case); and the optional ``[EON]`` is its :class:`ConjugationParity <sequant::ConjugationParity>` (``E`` = Even,
 ``O`` = Odd, ``N`` = None), which the serializer writes only where the parser would not back-fill it. A tensor's trailing ``:A-C-S`` in
 the example below therefore reads "antisymmetric, conjugate bra-ket symmetric, symmetric column"; a serializer writes the trait it holds,
-so a Hermitian tensor comes back as ``:A-H-S``.
+so a Hermitian tensor comes back as ``:A-H-S``. A :class:`Variable <sequant::Variable>` has the parity alone, written as the one
+letter: ``z:E`` is a real scalar, ``z:O`` an imaginary one, and a variable without an annotation is complex (``N``), which is how
+the serializer writes it. A conjugation mark is reduced against the letter as it is read: ``r꙳:E`` is ``r``, and ``m꙳:O`` is ``-m``.
+The result of a ``Result`` keeps the letter of its variable. As after a tensor's annotation, a ``-`` directly after the letter
+continues the annotation where a capital letter follows, and a variable's may not be continued: write a difference as
+``z:E - X``, with spaces.
 
 ``RealImagPart`` spells the :class:`RealPart <sequant::RealPart>` and :class:`ImagPart <sequant::ImagPart>` expression nodes, which
 :func:`simplify() <sequant::simplify>` emits when it folds a pair of complex-conjugate summands (``A + A*`` becomes ``2 Re[A]``,

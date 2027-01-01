@@ -238,8 +238,12 @@ label with the states. The star is ``꙳``, U+A673 (``sequant::conjugate_label``
      - 
 
 
-The deserializer splits the marks off a tensor or variable name and applies them through ``set_states()``, so a mark
-whose normalization carries −1 becomes ``Product{−1, ·}``; a repeated mark, a ``⁺`` on a variable name and any mark on
+A ``Variable``'s parity is spelled as a tensor's is, by the annotation letter alone (``z:E``, ``z:O``); its default,
+``None``, is not written.
+
+The deserializer splits the marks off a tensor or variable name and applies them through ``set_states()`` or, for a
+variable, the free ``adjoint()``, so a mark whose normalization carries −1 becomes ``Product{−1, ·}``, as does a
+conjugated ``Power`` whose base consumes the conjugation at −1; a repeated mark, a ``⁺`` on a variable name and any mark on
 an operator name are ``SerializationError``\ s, and ``^*``/``^T`` are not grammar on tensor and variable names (``^*``
 is the ``Power`` spelling). An ``mbpt::Operator`` carries the ``⁺`` in its own label, whose LaTeX prints the bare
 label with a dagger, braced so that a rank superscript attaches to the group (``{{\hat{t}^{\dagger}}^{1}}``, or

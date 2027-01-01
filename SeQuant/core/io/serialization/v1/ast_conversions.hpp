@@ -576,16 +576,33 @@ struct Transformer {
 
   ExprPtr operator()(
       const io::serialization::v1::ast::Variable &variable) const {
-    // a Variable has the one conjugated state, spelled by a trailing `꙳`
+    // a Variable has the one conjugated state, spelled by a trailing `꙳`,
+    // and the one trait, spelled by the annotation letter
     auto [name, adjointed, kconjugated] = split_marks(variable);
     if (adjointed)
       throw_at(variable, "a variable name carries no adjoint mark");
-    ExprPtr var = ex<Variable>(std::move(name));
-    if (kconjugated) {
-      const auto sign = var->as<Variable>().conjugate();
-      SEQUANT_ENFORCE(sign == 1, "a variable of parity None keeps its star");
+    ConjugationParity parity = Variable::Defaults::conjugation_parity;
+    if (!variable.annotation.empty()) {
+      // the annotation closes the variable
+      const auto [offset, length] =
+          get_pos(variable, position_cache.get(), begin.get());
+      const std::size_t letter_offset =
+          offset + length - variable.annotation.size();
+      if (variable.annotation.size() != 1)
+        throw SerializationError(
+            letter_offset, variable.annotation.size(),
+            "a variable's annotation is its conjugation parity alone, one "
+            "letter (E, O or N)");
+      const wchar_t letter = variable.annotation.front();
+      parity =
+          to_conjugation_parity(letter < 128 ? static_cast<char>(letter) : '?',
+                                letter_offset, begin.get())
+              .value();
     }
-    return var;
+    ExprPtr var = ex<Variable>(std::move(name), parity);
+    // the free function carries the sign that the conjugate of an odd-parity
+    // variable consumes as a scalar factor
+    return kconjugated ? sequant::adjoint(var) : var;
   }
 
   ExprPtr operator()(const io::serialization::v1::ast::Number &number) const {
@@ -613,6 +630,11 @@ struct Transformer {
   ExprPtr operator()(const io::serialization::v1::ast::Power &power) const {
     // build base from Number or Variable
     ExprPtr base = boost::apply_visitor(*this, power.base);
+    // a conjugated odd-parity variable is minus the variable, not a base
+    if (!base->is<Constant>() && !base->is<Variable>())
+      throw_at(power,
+               "the base of a Power must be a number or a variable, which "
+               "the conjugate of an odd-parity variable, minus it, is not");
 
     // exponent must be a real rational, reject otherwise
     if (power.exponent.imaginary) {
@@ -635,12 +657,9 @@ struct Transformer {
         static_cast<std::int64_t>(power.exponent.denominator));
 
     auto pw = ex<Power>(std::move(base), std::move(exponent));
-    if (power.conjugated) {
-      const auto sign = pw->as<Power>().conjugate();
-      SEQUANT_ENFORCE(sign == 1,
-                      "a power of a variable of parity None keeps its flag");
-    }
-    return pw;
+    // the free function carries the sign at which a base can consume the
+    // conjugation as a scalar factor
+    return power.conjugated ? sequant::adjoint(pw) : pw;
   }
 };
 

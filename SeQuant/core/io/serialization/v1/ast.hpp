@@ -71,11 +71,12 @@ struct Number : boost::spirit::x3::position_tagged {
 struct Variable : boost::spirit::x3::position_tagged {
   /// the name as written, a trailing conjugation mark included
   std::wstring name;
+  /// what follows the colon of an annotation, as written; empty if there is
+  /// none. A variable admits one letter, its conjugation parity.
+  std::wstring annotation;
 
-  /// @note not explicit, and the struct is not a fusion sequence: the
-  ///       variable rule's attribute is the bare name, which x3 assigns
-  ///       through this conversion
-  Variable(std::wstring name = {}) : name(std::move(name)) {}
+  Variable(std::wstring name = {}, std::wstring annotation = {})
+      : name(std::move(name)), annotation(std::move(annotation)) {}
 };
 
 struct IndexGroups : boost::spirit::x3::position_tagged {
@@ -198,6 +199,8 @@ BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Index, label,
                           domain);
 BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Number,
                           numerator, denominator, imaginary);
+BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Variable, name,
+                          annotation);
 BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::IndexGroups, bra,
                           ket, auxiliaries, reverse_bra_ket);
 BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::SymmetrySpec,

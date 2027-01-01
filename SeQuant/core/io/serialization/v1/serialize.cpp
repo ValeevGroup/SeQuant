@@ -185,10 +185,26 @@ std::wstring to_string(const Constant& constant,
   return detail::serialize_scalar(constant.value(), options);
 }
 
-std::wstring to_string(const Variable& variable, const SerializationOptions&) {
-  // the state is spelled as a mark trailing the label, the form the
-  // deserializer grammar accepts, so the round-trip is lossless
-  return variable.decorated_label();
+std::wstring to_string(const Variable& variable,
+                       const SerializationOptions& options) {
+  // the state is spelled as a mark trailing the label and the parity as an
+  // annotation letter, the forms the deserializer grammar accepts, so the
+  // round-trip is lossless; the default parity is what the parser back-fills
+  // and is not spelled
+  const auto label = variable.label();
+  // the parser would take the tail of such a label for the annotation and
+  // hand back another variable
+  if (label.size() >= 2 && label[label.size() - 2] == L':' &&
+      label.back() >= L'A' && label.back() <= L'Z')
+    throw Exception(
+        "io::serialization::v1: a variable label that ends in an annotation "
+        "(a colon and a capital letter) has no spelling");
+  auto serialized = variable.decorated_label();
+  if (options.annot_symm &&
+      variable.conjugation_parity() != Variable::Defaults::conjugation_parity) {
+    serialized += L":" + serialize_symm(variable.conjugation_parity(), options);
+  }
+  return serialized;
 }
 
 std::wstring to_string(const Power& power,

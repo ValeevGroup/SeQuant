@@ -57,7 +57,9 @@ struct DeserializationOptions {
 
 struct SerializationOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
-  /// Whether to explicitly annotate tensor symmetries
+  /// Whether to explicitly annotate tensor symmetries and the conjugation
+  /// parity of variables; without it those are not written, and are read back
+  /// as the defaults
   bool annot_symm = true;
   /// The syntax version of the produced output
   SerializationSyntax syntax = SerializationSyntax::Latest;

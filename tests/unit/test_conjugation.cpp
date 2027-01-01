@@ -9,6 +9,7 @@
 
 #include <SeQuant/core/utility/macros.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "catch2_sequant.hpp"
 
@@ -302,6 +303,62 @@ TEST_CASE("variable_conjugation_parity", "[conjugation]") {
     square *= xr->as<Variable>();
     REQUIRE(square == Power(xr, 3));
   }
+
+  SECTION("serialization spells the parity as an annotation letter") {
+    using io::serialization::SerializationError;
+    const auto z = ex<Variable>(L"z");
+    const auto r = ex<Variable>(L"r", real);
+    const auto m = ex<Variable>(L"m", imaginary);
+    // the default is not spelled
+    REQUIRE(serialize(z) == L"z");
+    REQUIRE(serialize(r) == L"r:E");
+    REQUIRE(serialize(m) == L"m:O");
+    REQUIRE(serialize(r, {.annot_symm = false}) == L"r");
+    for (const auto& v : {z, r, m, conjugate(z)})
+      REQUIRE(*deserialize(serialize(v)) == *v);
+    REQUIRE(*deserialize(L"z:N") == *z);
+    REQUIRE(*deserialize(L"z꙳:N") == *conjugate(z));
+    // a star normalizes against the letter
+    REQUIRE(*deserialize(L"r꙳:E") == *r);
+    auto minus_m = deserialize(L"m꙳:O");
+    REQUIRE(minus_m->is<Product>());
+    REQUIRE(minus_m->as<Product>().scalar() == -1);
+    REQUIRE(*minus_m->as<Product>().factor(0) == *m);
+    // inside an expression, and as the base of a power
+    auto e = deserialize(L"2 r:E * z + m:O^(2)");
+    REQUIRE(*deserialize(serialize(e)) == *e);
+    REQUIRE(*deserialize(L"m:O^(2)") == Power(m, 2));
+    REQUIRE(serialize(ex<Power>(m, 2)) == L"m:O^(2)");
+    // the annotation is one of the three letters, and nothing more
+    using Catch::Matchers::ContainsSubstring;
+    REQUIRE_THROWS_WITH(deserialize(L"z:X"),
+                        ContainsSubstring("conjugation parity specifier 'X'"));
+    REQUIRE_THROWS_AS(deserialize(L"z:e"), SerializationError);
+    REQUIRE_THROWS_AS(deserialize(L"z:"), SerializationError);
+    // what could continue the letter is taken with it and reported: name
+    // characters, and, as in a tensor's annotation, a dash before a capital
+    REQUIRE_THROWS_WITH(deserialize(L"z:EN"),
+                        ContainsSubstring("conjugation parity alone"));
+    REQUIRE_THROWS_WITH(deserialize(L"z:E-N"),
+                        ContainsSubstring("conjugation parity alone"));
+    // so a difference with what starts with a capital wants a space
+    REQUIRE_THROWS_AS(deserialize(L"r:E-Re[z]"), SerializationError);
+    REQUIRE_NOTHROW(deserialize(L"r:E - Re[z]"));
+    REQUIRE(*deserialize(L"r:E-z") == *deserialize(L"r:E - z"));
+    // an `i` with an annotation is a variable, not the imaginary unit
+    const auto two_i = deserialize(L"2i:E");
+    REQUIRE(two_i->is<Product>());
+    REQUIRE(two_i->as<Product>().scalar() == 2);
+    REQUIRE(two_i->as<Product>().factors().size() == 1);
+    REQUIRE(*two_i->as<Product>().factor(0) == Variable(L"i", real));
+    REQUIRE(*deserialize(L"2i") == Constant(C{0, 2}));
+    // a label that ends in an annotation cannot be written: it would be
+    // read back as another variable
+    REQUIRE_THROWS_AS(serialize(ex<Variable>(L"z:E")), Exception);
+    REQUIRE_NOTHROW(serialize(ex<Variable>(L"z:e")));
+    // minus a variable is not the base of a power
+    REQUIRE_THROWS_AS(deserialize(L"(m꙳:O)^(2)"), SerializationError);
+  }
 }
 
 TEST_CASE("power_conjugation_follows_base", "[conjugation]") {
@@ -400,6 +457,23 @@ TEST_CASE("power_conjugation_follows_base", "[conjugation]") {
           factors, [&](const ExprPtr& f) { return *f == Power(base, 2); }));
     }
   }
+
+  SECTION("a conjugated power is read back through its base") {
+    auto c = deserialize(L"(m:O^(3))^*");
+    REQUIRE(c->is<Product>());
+    REQUIRE(c->as<Product>().scalar() == -1);
+    REQUIRE(*c->as<Product>().factor(0) == Power(m, 3));
+    REQUIRE(*deserialize(L"(r:E^(2))^*") == Power(r, 2));
+    for (const auto& base : {r, m}) {
+      auto root = ex<Power>(base, half);
+      REQUIRE(root->adjoint() == 1);
+      REQUIRE(root->as<Power>().conjugated());
+      REQUIRE(*deserialize(serialize(root)) == *root);
+    }
+    auto root = ex<Power>(m, half);
+    REQUIRE(root->adjoint() == 1);
+    REQUIRE(serialize(root) == L"(m:O^(1/2))^*");
+  }
 }
 
 TEST_CASE("scalar_result_keeps_parity", "[conjugation]") {
@@ -423,6 +497,10 @@ TEST_CASE("scalar_result_keeps_parity", "[conjugation]") {
   // tree with an operation at its root and for a single terminal alike
   REQUIRE(binarize(result)->as_variable() == energy);
   REQUIRE(binarize(ResultExpr(energy, x))->as_variable() == energy);
+  // and is written and read back with it
+  REQUIRE(serialize(result).starts_with(L"E:E = "));
+  REQUIRE(deserialize<ResultExpr>(serialize(result)) == result);
+  REQUIRE(deserialize<ResultExpr>(L"E:E-> x x") == result);
 }
 
 TEST_CASE("re_im_cnumber_only", "[conjugation]") {
