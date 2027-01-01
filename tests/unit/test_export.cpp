@@ -1,5 +1,8 @@
 #include <catch2/catch_all.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <regex>
+#include <set>
+#include <sstream>
 
 #include "test_export.hpp"
 
@@ -1845,6 +1848,45 @@ TEST_CASE("export-leaf-reordered-with-a-sign", "[export]") {
                        L"B{a_1;i_1} C{i_3;i_2}"),
                ContainsSubstring(R4 + "-1 " + D + "\n") &&
                    ContainsSubstring(R4 + "B[a_1, i_1] C[i_3, i_2]\n"));
+  }
+}
+
+TEST_CASE("export-reused intermediates are zeroed", "[export]") {
+  auto resetter = to_export_context();
+
+  // the name of the first of the three sums is used again
+  GenerationOptimizer<StackCheckingGenerator<ItfGenerator<ItfContext>>>
+      generator{StackCheckingGenerator<ItfGenerator<ItfContext>>{
+          ItfGenerator<ItfContext>{}}};
+  ItfContext ctx;
+  configure_context_defaults(ctx);
+  ctx.set_inline_sums(InlineSums::None);
+  export_expression(to_export_tree(deserialize<ResultExpr>(
+                        L"R{a_1,a_2;i_1,i_2} = f{a_1;a_17} ("
+                        L"(1/2 t{a_17;i_1}) (1/2 u{a_2;i_2} - u{a_2;i_2}) + "
+                        L"1/4 (-1/2 u{a_17;i_1}) (t{a_2;i_2} + u{a_2;i_2}) + "
+                        L"4 (2 u{a_17;i_1}) (1/4 u{a_2;i_2} + t{a_2;i_2}))")),
+                    generator, ctx);
+  const std::string code = generator.get_generated_code();
+  INFO(code);
+
+  // nothing is added to an intermediate that has been read, unless it has been
+  // allocated (and thereby zeroed) again
+  std::istringstream lines(code);
+  std::set<std::string> read;
+  const std::regex ref(R"(([^\s\[\]()*+-]+)\[[^\]]*\])");
+  for (std::string line; std::getline(lines, line);) {
+    std::vector<std::string> names;
+    for (std::sregex_iterator it(line.begin(), line.end(), ref), end; it != end;
+         ++it) {
+      names.push_back((*it)[1]);
+    }
+    if (line.find("alloc ") != std::string::npos) {
+      for (const std::string &name : names) read.erase(name);
+    } else if (line.find("+=") != std::string::npos) {
+      CHECK_FALSE(read.contains(names.front().substr(1)));
+      read.insert(names.begin() + 1, names.end());
+    }
   }
 }
 

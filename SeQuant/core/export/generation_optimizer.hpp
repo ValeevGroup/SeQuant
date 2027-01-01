@@ -970,9 +970,16 @@ class GenerationOptimizer final
       SEQUANT_ASSERT(second_idx < m_cache.size());
       SEQUANT_ASSERT(first_idx < second_idx);
 
-      [[maybe_unused]] const Operation &first = m_cache.at(first_idx);
-      [[maybe_unused]] const Operation &second = m_cache.at(second_idx);
+      const Operation &first = m_cache.at(first_idx);
+      const Operation &second = m_cache.at(second_idx);
       SEQUANT_ASSERT(first->pairs_with(second, m_cmp));
+
+      // only reloading restores what has been unloaded: a Create or LoadAndZero
+      // starts from zero, and what is persisted has to stay so
+      if (first->type() != OperationType::Unload ||
+          second->type() != OperationType::Load) {
+        continue;
+      }
 
       if (second_idx - first_idx > 2) {
         // There is more than one intermittent operation between the pair. We
