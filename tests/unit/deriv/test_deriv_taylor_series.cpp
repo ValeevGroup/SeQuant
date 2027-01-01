@@ -362,8 +362,8 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series][mbpt]") {
         "taylor_series: the expression already holds a tensor labelled h_1");
     const std::string not_labels =
         "taylor_series: the labels of the coefficients must be nonempty, "
-        "distinct, not adjoint labels, and unlike the label, a Kronecker "
-        "delta's and a symmetrizer's";
+        "distinct, not adjoint labels, and unlike the label and the reserved "
+        "labels";
     using Label = deriv::TaylorCoefficientLabel;
     for (const Label& bad :
          {Label([](std::wstring_view l, std::size_t) {
@@ -379,6 +379,14 @@ TEST_CASE("deriv/taylor-series", "[deriv][taylor-series][mbpt]") {
           Label([](std::wstring_view, std::size_t k) {
             return k == 1 ? std::wstring(L"x")
                           : std::wstring(reserved::antisymm_label());
+          }),
+          Label([](std::wstring_view, std::size_t k) {
+            return k == 1 ? std::wstring(L"x")
+                          : std::wstring(reserved::overlap_label());
+          }),
+          Label([](std::wstring_view, std::size_t k) {
+            return k == 1 ? std::wstring(L"x")
+                          : std::wstring(reserved::rdm_label());
           }),
           Label([](std::wstring_view l, std::size_t k) {
             auto c = std::wstring(l) + std::to_wstring(k);

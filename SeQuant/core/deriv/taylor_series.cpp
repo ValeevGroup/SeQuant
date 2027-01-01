@@ -129,12 +129,11 @@ void check_taylor_series(const ExprPtr& expr, std::wstring_view label,
   for (std::size_t k = 1; k <= order; ++k) {
     auto c = coefficient_label(labeler, label, k);
     if (c.empty() || is_adjoint_label(c) || c == label ||
-        c == reserved::kronecker_label() || reserved::is_symmetrizer_label(c) ||
+        !reserved::is_nonreserved(c) ||
         !coefficients.emplace(std::move(c)).second)
       reject(
           "the labels of the coefficients must be nonempty, distinct, not "
-          "adjoint labels, and unlike the label, a Kronecker delta's and a "
-          "symmetrizer's");
+          "adjoint labels, and unlike the label and the reserved labels");
   }
   const auto strength_label = strip_adjoint_label(
       scalar ? strength->as<Variable>().label() : s->label());

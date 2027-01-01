@@ -46,8 +46,8 @@ using TaylorCoefficientLabel =
 /// @p coefficient_label is empty
 /// @param coefficient_label names the coefficients (see
 /// TaylorCoefficientLabel); the labels of the orders 1 to @p order must be
-/// nonempty, distinct, not adjoint labels, and none of them @p label , that
-/// of a Kronecker delta or that of a symmetrizer
+/// nonempty, distinct, not adjoint labels, and none of them @p label or a
+/// reserved label (reserved::labels())
 /// @throw Exception for a null argument, another @p label , @p strength or
 /// @p coefficient_label , @p order above 9 with the default labels, a
 /// Variable labelled @p label in @p expr , a leaf of @p label under a
