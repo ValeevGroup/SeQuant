@@ -31,9 +31,19 @@ constexpr std::wstring_view rotation_label = L"κ̂", h_label = L"h";
   throw Exception("mbpt::hf::" + std::string(function) + ": " + text);
 }
 
+/// rejects a default context without an index basis registry and a default
+/// mbpt context without an operator registry
+void check_registries(std::string_view function) {
+  if (!get_default_context().index_basis_registry())
+    reject(function, "the default context has no index basis registry");
+  if (!get_default_mbpt_context().op_registry())
+    reject(function, "the default mbpt context has no operator registry");
+}
+
 /// the reference-occupied space and its complement, after the checks every
 /// function here makes
 std::pair<IndexSpace, IndexSpace> spaces(std::string_view function) {
+  check_registries(function);
   if (get_default_context().vacuum() != Vacuum::SingleProduct ||
       !detail::reference_is_vacuum())
     reject(function,
@@ -152,6 +162,7 @@ ExprPtr energy(std::size_t order) {
 ExprPtr orthonormalized(const ExprPtr& expr, const ExprPtr& strength,
                         std::size_t order) {
   constexpr std::string_view function = "orthonormalized";
+  check_registries(function);
   const auto f = integral(1), g = integral(2);
   const auto complete =
       get_default_context().index_basis_registry()->complete_space(Spin::any);

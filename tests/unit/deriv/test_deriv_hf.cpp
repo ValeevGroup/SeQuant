@@ -218,6 +218,18 @@ TEST_CASE("deriv/hf/orbital-rotation", "[deriv][hf][mbpt][valgrind_skip]") {
               "non-Hermitian excitation operator without basis grants");
     }
     {
+      // no operator registry: the message is that of the context's own check
+      // where asserts throw
+      const auto scope = mbpt::set_scoped_default_mbpt_context(
+          mbpt::Context({.op_registry_ptr = nullptr}));
+      if (assert_behavior() != AssertBehavior::Abort) {
+        REQUIRE_THROWS_AS(mbpt::hf::rotated_energy(1), Exception);
+        REQUIRE_THROWS_AS(mbpt::hf::orthonormalized(ex<Variable>(L"x"),
+                                                    ex<Variable>(L"ε"), 1),
+                          Exception);
+      }
+    }
+    {
       // the reference is not the Wick vacuum
       auto context = get_default_context();
       context.set(mbpt::make_min_mr_spaces());

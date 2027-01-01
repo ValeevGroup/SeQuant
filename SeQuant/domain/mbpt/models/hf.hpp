@@ -18,11 +18,12 @@ namespace sequant::mbpt::hf {
 /// operators of op::H(). For the duration of the call, κ̂ is added to a copy
 /// of it as a non-Hermitian excitation operator, so the caller's registry
 /// need not hold κ̂ and is left unchanged
-/// @throw Exception if the vacuum is not Vacuum::SingleProduct, the reference
-/// is not the vacuum, the unoccupied space is not registered, the mbpt
-/// context has CSV::Yes (orbital rotations with pair-specific orbitals are not
-/// supported), the operator registry holds κ̂ other than as a
-/// non-Hermitian excitation operator without basis grants, or
+/// @throw Exception if the default context has no index basis registry or
+/// the default mbpt context no operator registry, the vacuum is not
+/// Vacuum::SingleProduct, the reference is not the vacuum, the unoccupied space
+/// is not registered, the mbpt context has CSV::Yes (orbital rotations with
+/// pair-specific orbitals are not supported), the operator registry holds κ̂
+/// other than as a non-Hermitian excitation operator without basis grants, or
 /// @p order exceeds 9 (the series does not end, and the number of its terms
 /// about triples with each order)
 [[nodiscard]] ExprPtr rotated_energy(std::size_t order);
@@ -47,7 +48,9 @@ namespace sequant::mbpt::hf {
 /// of h, i.e. of op::H()'s f; to differentiate by one, write it so, e.g.
 /// s¹{p_1;p_2}:N-C-S. Unlike rotated_energy(), does not need the spaces of
 /// the rotation
-/// @throw Exception if @p expr holds an mbpt::Operator, f (unless it is
+/// @throw Exception if the default context has no index basis registry or
+/// the default mbpt context no operator registry, @p expr holds an
+/// mbpt::Operator, f (unless it is
 /// labelled h), h⁺ or g⁺ (also under a TensorPower), or an h or g with a leg
 /// that carries protoindices or a spin or a slot that has a variance (the
 /// factors X have none), and what taylor_series() throws for
