@@ -956,8 +956,15 @@ std::size_t SearchState::joint_factor_moves(bool retry) {
   if (acceptor_.explore()) acceptor_.shuffle(order);
   std::size_t kept = 0;
   stage(Monitor::Stage::JointFactorMoves, order.size());
-  for (std::vector<Candidate*>& group : order) {
-    progress();
+  // what is to be tried of a group
+  struct Plan {
+    std::vector<Candidate*> chosen = {};
+    std::vector<FactorOut> move = {};
+    std::size_t hash = 0;
+    RejectedMove* known = nullptr;
+  };
+  // changes nothing but the acceptor()
+  const auto plan = [&](std::vector<Candidate*> group) -> std::optional<Plan> {
     if (acceptor_.explore()) acceptor_.shuffle(group);
     // those that replace the most first, and no two of them the same summand
     else
@@ -965,7 +972,7 @@ std::size_t SearchState::joint_factor_moves(bool retry) {
         return c->found.alternative.summands.size();
       });
     std::map<std::size_t, std::set<std::size_t>> taken;  // sum -> summands
-    std::vector<Candidate*> chosen;
+    Plan result;
     for (Candidate* p : group) {
       const Discovery& d = p->found;
       std::set<std::size_t>& of_sum = taken[d.sum];
@@ -975,27 +982,31 @@ std::size_t SearchState::joint_factor_moves(bool retry) {
         continue;
       of_sum.insert(d.alternative.summands.begin(),
                     d.alternative.summands.end());
-      chosen.push_back(p);
+      result.chosen.push_back(p);
     }
     // one alone has been tried already
-    if (chosen.size() < 2) continue;
+    if (result.chosen.size() < 2) return std::nullopt;
     // most of what did not pay before does not pay now, and trying it takes
     // long, hence the heuristic to leave it until the search has settled
-    std::vector<FactorOut> move;
-    for (const Candidate* c : chosen)
-      move.push_back({.sum = c->found.sum,
-                      .summands = c->found.alternative.summands,
-                      .replacement = c->id == Alternative::npos
-                                         ? c->found.alternative.replacement
-                                         : s_.alternatives[c->id].expr});
+    for (const Candidate* c : result.chosen)
+      result.move.push_back(
+          {.sum = c->found.sum,
+           .summands = c->found.alternative.summands,
+           .replacement = c->id == Alternative::npos
+                              ? c->found.alternative.replacement
+                              : s_.alternatives[c->id].expr});
     // the group is ordered by chance where the acceptor() explores
-    std::ranges::stable_sort(move, {}, hash_of);
-    const std::size_t hash = signature(move);
-    RejectedMove* const known =
-        find_rejected(rejected_joint_moves_, hash, move);
-    if (retry ? !known || known->total == total()
-              : known && !acceptor_.explore())
-      continue;
+    std::ranges::stable_sort(result.move, {}, hash_of);
+    result.hash = signature(result.move);
+    result.known =
+        find_rejected(rejected_joint_moves_, result.hash, result.move);
+    if (retry ? !result.known || result.known->total == total()
+              : result.known && !acceptor_.explore())
+      return std::nullopt;
+    return result;
+  };
+  // tries the move, and keeps it if that pays
+  const auto trial = [&](const std::vector<Candidate*>& chosen) {
     const Checkpoint start = checkpoint();
     std::vector<std::size_t> as, new_ids;
     std::vector<Candidate*> new_ones;
@@ -1049,8 +1060,14 @@ std::size_t SearchState::joint_factor_moves(bool retry) {
       if (acceptor_.annealing()) save_if_best();
     } else {
       rollback(start);
-      reject(rejected_joint_moves_, known, hash, std::move(move));
     }
+    return keep;
+  };
+  for (std::vector<Candidate*>& group : order) {
+    progress();
+    std::optional<Plan> p = plan(std::move(group));
+    if (p && !trial(p->chosen))
+      reject(rejected_joint_moves_, p->known, p->hash, std::move(p->move));
   }
   return kept;
 }
