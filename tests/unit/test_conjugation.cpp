@@ -19,6 +19,7 @@
 #include <SeQuant/core/expressions/expr_algorithms.hpp>
 #include <SeQuant/core/expressions/power.hpp>
 #include <SeQuant/core/expressions/product.hpp>
+#include <SeQuant/core/expressions/result_expr.hpp>
 #include <SeQuant/core/expressions/sum.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
 #include <SeQuant/core/expressions/variable.hpp>
@@ -399,6 +400,29 @@ TEST_CASE("power_conjugation_follows_base", "[conjugation]") {
           factors, [&](const ExprPtr& f) { return *f == Power(base, 2); }));
     }
   }
+}
+
+TEST_CASE("scalar_result_keeps_parity", "[conjugation]") {
+  using namespace sequant;
+  // the scalar a result defines is the scalar its consumers name, so the
+  // result keeps the parity that is part of that scalar's identity
+  const Variable energy(L"E", ConjugationParity::Even);
+  const auto x = ex<Variable>(L"x");
+  const ResultExpr result(energy, x * x);
+  REQUIRE(result.conjugation_parity() == ConjugationParity::Even);
+  REQUIRE(result.result_as_variable() == energy);
+  REQUIRE(result.clone().result_as_variable() == energy);
+  // a complex E is another result
+  const ResultExpr complex_result(Variable(L"E"), x * x);
+  REQUIRE(result != complex_result);
+  REQUIRE(ResultExpr::ResultCmp{}(result, result.clone()));
+  REQUIRE_FALSE(ResultExpr::ResultCmp{}(result, complex_result));
+  REQUIRE_THAT(result, EquivalentTo(result.clone()));
+  REQUIRE_THAT(result, !EquivalentTo(complex_result));
+  // the result node of the evaluation tree names the same scalar, for a
+  // tree with an operation at its root and for a single terminal alike
+  REQUIRE(binarize(result)->as_variable() == energy);
+  REQUIRE(binarize(ResultExpr(energy, x))->as_variable() == energy);
 }
 
 TEST_CASE("re_im_cnumber_only", "[conjugation]") {

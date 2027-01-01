@@ -743,9 +743,9 @@ FullBinaryNode<ExprT> binarize(ResultExpr const& res,
   SEQUANT_ASSERT(tree.size() > 1);
 
   if (is_scalar) {
-    if (res.has_label()) {
-      tree->expr().template as<Variable>().set_label(res.label());
-    }
+    // an unlabeled result keeps the node's own label
+    Variable& variable = tree->expr().template as<Variable>();
+    variable = res.result_as_variable(std::wstring(variable.label()));
   } else {
     Tensor& tensor = tree->expr().template as<Tensor>();
 

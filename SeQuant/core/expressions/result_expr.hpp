@@ -41,6 +41,8 @@ class ResultExpr {
   };
 
   ResultExpr(const Tensor &tensor, ExprPtr expression);
+  /// @param variable the result, of which the label and the conjugation
+  ///        parity are kept
   ResultExpr(const Variable &variable, ExprPtr expression);
 
   template <typename Range1, typename Range2, typename Range3>
@@ -74,6 +76,9 @@ class ResultExpr {
 
   ColumnSymmetry column_symmetry() const;
   void set_column_symmetry(ColumnSymmetry symm);
+
+  /// @return the conjugation parity of the variable of a scalar result
+  ConjugationParity conjugation_parity() const;
 
   /// @return bra slots
   const IndexContainer &bra() const;
@@ -155,7 +160,8 @@ class ResultExpr {
 
   Variable result_as_variable(std::wstring default_label = L"Unnamed") const {
     SEQUANT_ASSERT(!produces_tensor());
-    return Variable(m_label.has_value() ? m_label.value() : default_label);
+    return Variable(m_label.has_value() ? m_label.value() : default_label,
+                    m_parity);
   }
 
   bool produces_tensor() const {
@@ -188,6 +194,7 @@ class ResultExpr {
   Symmetry m_symm = Symmetry::Nonsymm;
   BraKetSymmetry m_bksymm = BraKetSymmetry::Nonsymm;
   ColumnSymmetry m_csymm = ColumnSymmetry::Nonsymm;
+  ConjugationParity m_parity = Variable::Defaults::conjugation_parity;
   IndexContainer m_braIndices;
   IndexContainer m_ketIndices;
   IndexContainer m_auxIndices;

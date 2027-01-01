@@ -418,6 +418,7 @@ class ExpressionMatcher : public Catch::Matchers::MatcherGenericBase {
            self.symmetry() == res.symmetry() &&
            self.braket_symmetry() == res.braket_symmetry() &&
            self.column_symmetry() == res.column_symmetry() &&
+           self.conjugation_parity() == res.conjugation_parity() &&
            do_match(*res.expression());
   }
 
