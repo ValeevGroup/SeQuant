@@ -316,34 +316,51 @@ struct ClosedShellCCSpintraceOptions {
   /// set to true to use sequant::spintrace which does not assume closed-shell
   /// (spin-free) basis and thus has an exponential cost;
   /// the default is to use closed_shell_spintrace, which is more efficient
+  /// @note the V2 method does not spin-trace, hence ignores this
   bool naive_spintrace = false;
 };
 
 // clang-format off
 /// @brief like closed_shell_spintrace but transforms spin-free moments to biorthogonal form
-/// The algorithm (most steps are the same in V1 and V2):
-/// - factor out symmetrizer from the antisymmetrizer,
-///   "set it aside" (remove from the expression), and
-///   expand the rest of the antisymmetrizer.
-/// - spin-trace the resulting expression assuming spin-restricted basis and
-///   closed-shell reference
-/// - biorthogonalize
-/// - V2 only: collect terms that differ only by external index permutation
-/// (i.e. have same colored graph hash), for each group select the terms with
-/// the largest coefficients)
-/// - apply the particle symmetrizer and simplify
 ///
-/// The V2 method produces an expression that becomes equivalent that of V1 by
-/// application of if the biorthogonal NNS projector (particular linear combination of
+/// The V1 method:
+/// - factors out symmetrizer from the antisymmetrizer,
+///   "sets it aside" (removes from the expression), and
+///   expands the rest of the antisymmetrizer,
+/// - spin-traces the resulting expression assuming spin-restricted basis and
+///   closed-shell reference,
+/// - biorthogonalizes,
+/// - applies the particle symmetrizer and simplifies.
+///
+/// The V2 method produces an expression that becomes equivalent to that of V1
+/// if the biorthogonal NNS projector (particular linear combination of
 /// permutation operators) is applied. The biorthogonal NNS projection should be
 /// performed numerically.
+///
+/// The V2 expression is the column-symmetrized set of coefficients of the
+/// expansion of the ket in the (linearly dependent) spin-free basis;
+/// biorthogonalization of its spin-free moments yields the NNS projection of
+/// these coefficients. The coefficients follow from each term by the rules of
+/// spin-free diagrammatics, with no need to spin-trace or to biorthogonalize:
+/// - omit the antisymmetrizer and expand the antisymmetric tensors,
+/// - every external index is connected through the tensor columns (each
+///   column is a fermion line segment) to exactly one other external index;
+///   permute the external bra indices so that every line connects the two
+///   indices of the same column of the result,
+/// - scale by the parity of that permutation and by 2 per closed loop,
+/// - apply the particle symmetrizer and simplify.
+///
+/// V2 requires each external index to be paired (particle-conserving
+/// residuals), every tensor to have as many bra as ket indices, and, unless
+/// there are fewer than 2 external columns, every term to include the
+/// antisymmetrizer (which pairs the external indices into columns).
 /// @warning the antisymmetrizer is assumed to be at the front of each tensor
 /// network, hence must use "complete" canonicalization to produce the input expression.
 /// @param expr input expression; products of sums are expanded first (see
 ///             expand())
 /// @throw Exception if @p expr, expanded, is a sum with two terms whose
 ///        antisymmetrizers differ (see expand_A_op(const ExprPtr&)), or if a
-///        term has several
+///        term has several; V2 only: if @p expr does not meet its requirements
 /// @param options optional parameter controlling the algorithm selection and
 ///                other traits; the default is to use
 ///                the V2 method
@@ -362,6 +379,23 @@ ExprPtr closed_shell_CC_spintrace_v2(
     ExprPtr const& expr,
     ClosedShellCCSpintraceOptions options = {
         .method = BiorthogonalizationMethod::V2, .naive_spintrace = false});
+
+namespace detail {
+
+/// @brief the V2 method of closed_shell_CC_spintrace as it was implemented
+///        originally; kept to validate closed_shell_CC_spintrace_v2
+///
+/// Spin-traces like the V1 method, biorthogonalizes, collects the terms that
+/// differ only by a permutation of the external indices (i.e. have same
+/// colored graph hash), and of each group keeps the terms with the largest
+/// coefficient.
+/// @sa closed_shell_CC_spintrace
+ExprPtr closed_shell_CC_spintrace_v2_via_biorthogonalization(
+    ExprPtr const& expr,
+    ClosedShellCCSpintraceOptions options = {
+        .method = BiorthogonalizationMethod::V2, .naive_spintrace = false});
+
+}  // namespace detail
 
 /// @brief Swap spin labels in a tensor
 /// @details flips the spin of every index of the tensor (aux indices

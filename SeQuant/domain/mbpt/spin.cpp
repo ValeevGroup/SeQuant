@@ -1242,8 +1242,8 @@ ExprPtr closed_shell_CC_spintrace_v1(ExprPtr const& expression,
   return st_expr;
 }
 
-ExprPtr closed_shell_CC_spintrace_v2(ExprPtr const& expression,
-                                     ClosedShellCCSpintraceOptions options) {
+ExprPtr detail::closed_shell_CC_spintrace_v2_via_biorthogonalization(
+    ExprPtr const& expression, ClosedShellCCSpintraceOptions options) {
   SEQUANT_ASSERT(options.method == BiorthogonalizationMethod::V2);
   // an antisymmetrizer in a factor that is a sum is a factor of terms only
   // once the products of sums are expanded
@@ -1284,6 +1284,216 @@ ExprPtr closed_shell_CC_spintrace_v2(ExprPtr const& expression,
   //                       sequant::opt::reorder(st_expr->as<sequant::Sum>())),
   //                   0, 4)
   //            << std::endl;
+
+  return st_expr;
+}
+
+namespace {
+
+/// The fermion lines of a product of tensors that have no bra or ket
+/// antisymmetry: column `c` of a tensor joins its `c`-th bra and ket indices,
+/// a dummy index joins 2 columns, and an external index ends a line.
+struct FermionLines {
+  /// `end[n]` is the ordinal of the external column at whose bra index the
+  /// line from the ket index of external column `n` ends
+  container::svector<std::size_t> end;
+  /// the number of closed lines
+  std::size_t nloops = 0;
+};
+
+/// @param product a product of tensors without bra or ket antisymmetry (and,
+///        optionally, scalars)
+/// @param ext_bra,ext_ket the bra and ket indices of the external columns
+/// @throw Exception if @p product is not composed of fermion lines that either
+///        close or join the ket index of one external column to the bra index
+///        of another (or same)
+FermionLines trace_fermion_lines(const Product& product,
+                                 const container::svector<Index>& ext_bra,
+                                 const container::svector<Index>& ext_ket) {
+  const std::string caller = "closed_shell_CC_spintrace (V2): ";
+  using Edge = std::pair<Index, Index>;
+  container::svector<Edge> edges;
+  for (auto&& factor : product.factors()) {
+    if (!factor->is<Tensor>()) {
+      if (factor->is<Constant>() || factor->is<Variable>()) continue;
+      throw Exception(caller + "unsupported factor " +
+                      toUtf8(serialize(*factor)));
+    }
+    const Tensor& tensor = factor->as<Tensor>();
+    if (tensor.bra_rank() != tensor.ket_rank())
+      throw Exception(caller + "tensor " + toUtf8(serialize(tensor)) +
+                      " has different numbers of bra and ket indices");
+    for (std::size_t c = 0; c != tensor.bra_rank(); ++c)
+      edges.emplace_back(tensor.bra()[c], tensor.ket()[c]);
+  }
+
+  // the (at most 2) edges that each index ends
+  container::map<Index, container::svector<std::size_t>> edges_of;
+  for (std::size_t e = 0; e != edges.size(); ++e) {
+    edges_of[edges[e].first].push_back(e);
+    edges_of[edges[e].second].push_back(e);
+  }
+  auto is_external = [&](const Index& idx) {
+    return ranges::contains(ext_bra, idx) || ranges::contains(ext_ket, idx);
+  };
+  for (auto&& [idx, es] : edges_of) {
+    if (es.size() != (is_external(idx) ? 1 : 2))
+      throw Exception(caller + "index " + toUtf8(idx.full_label()) + " is in " +
+                      std::to_string(es.size()) + " bra/ket slots of " +
+                      toUtf8(serialize(product)));
+  }
+
+  container::svector<bool> visited(edges.size(), false);
+  auto other_end = [&](std::size_t e, const Index& idx) -> const Index& {
+    return edges[e].first == idx ? edges[e].second : edges[e].first;
+  };
+  // @return the edge that continues, past \p idx, the line that arrived at it
+  // by edge \p e
+  auto next_edge = [&](std::size_t e, const Index& idx) {
+    const auto& es = edges_of.at(idx);
+    return es[0] == e ? es[1] : es[0];
+  };
+
+  FermionLines lines;
+  lines.end.reserve(ext_ket.size());
+  for (auto&& start : ext_ket) {
+    auto it = edges_of.find(start);
+    if (it == edges_of.end())
+      throw Exception(caller + "external index " + toUtf8(start.full_label()) +
+                      " is missing from " + toUtf8(serialize(product)));
+    std::size_t e = it->second.front();
+    const Index* idx = &start;
+    while (true) {
+      visited[e] = true;
+      idx = &other_end(e, *idx);
+      if (edges_of.at(*idx).size() == 1) break;  // reached an external index
+      e = next_edge(e, *idx);
+    }
+    const auto end = ranges::find(ext_bra, *idx);
+    if (end == ext_bra.end())
+      throw Exception(caller + "the fermion line from " +
+                      toUtf8(start.full_label()) + " ends at " +
+                      toUtf8(idx->full_label()) +
+                      ", which is not the index of the opposite kind of an "
+                      "external column, in " +
+                      toUtf8(serialize(product)));
+    lines.end.push_back(end - ext_bra.begin());
+  }
+
+  // the rest are closed
+  for (std::size_t e0 = 0; e0 != edges.size(); ++e0) {
+    if (visited[e0]) continue;
+    std::size_t e = e0;
+    const Index* idx = &edges[e0].second;
+    visited[e] = true;
+    while (*idx != edges[e0].first) {
+      e = next_edge(e, *idx);
+      if (visited[e])
+        throw Exception(caller +
+                        "an external index is in no external "
+                        "column in " +
+                        toUtf8(serialize(product)));
+      visited[e] = true;
+      idx = &other_end(e, *idx);
+    }
+    ++lines.nloops;
+  }
+  return lines;
+}
+
+}  // namespace
+
+ExprPtr closed_shell_CC_spintrace_v2(
+    ExprPtr const& expression,
+    [[maybe_unused]] ClosedShellCCSpintraceOptions options) {
+  SEQUANT_ASSERT(options.method == BiorthogonalizationMethod::V2);
+  const std::string caller = "closed_shell_CC_spintrace (V2): ";
+  // an antisymmetrizer in a factor that is a sum is a factor of terms only
+  // once the products of sums are expanded
+  ExprPtr expr = expanded(expression);
+  if (expr->is<Sum>())
+    require_common_antisymmetrizer(expr->as<Sum>(),
+                                   "closed_shell_CC_spintrace");
+
+  auto const ext_idxs = external_indices(expr);
+  const std::size_t next = ext_idxs.size();
+  container::svector<Index> ext_bra, ext_ket;
+  for (auto&& group : ext_idxs) {
+    if (group.size() != 2 || ranges::any_of(group, [](const SlottedIndex& idx) {
+          return idx.slot_type() == SlotType::Aux;
+        }))
+      throw Exception(caller +
+                      "every external index must be paired with an external "
+                      "index of the opposite (bra/ket) kind");
+    ext_bra.push_back(get_bra_idx(group));
+    ext_ket.push_back(get_ket_idx(group));
+  }
+
+  auto result = std::make_shared<Sum>();
+  auto trace_term = [&](const ExprPtr& term) {
+    if (term->is<Constant>() || term->is<Variable>()) {
+      if (next != 0)
+        throw Exception(caller + "a scalar term in a tensor expression");
+      result->append(term);
+      return;
+    }
+    ProductPtr product =
+        term->is<Product>() ? term.as_shared_ptr<Product>()
+                            : (ex<Constant>(1) * term).as_shared_ptr<Product>();
+    if (has_tensor(product, reserved::symm_label()))
+      throw Exception(caller + "a term with a symmetrizer is not supported");
+    const bool has_A =
+        antisymmetrizer(*product, "closed_shell_CC_spintrace") != nullptr;
+    // the antisymmetrizer is what pairs the external indices into columns
+    if (!has_A && next > 1)
+      throw Exception(caller + "a term with " + std::to_string(next) +
+                      " external columns must include the antisymmetrizer");
+    ExprPtr core =
+        has_A ? remove_tensor(product, reserved::antisymm_label()) : product;
+    core = expanded(expand_antisymm(core));
+
+    auto trace_product = [&](const ExprPtr& summand) {
+      if (summand->is<Constant>() && summand->is_zero()) return;
+      ProductPtr p = summand->is<Product>()
+                         ? summand.as_shared_ptr<Product>()
+                         : (ex<Constant>(1) * summand).as_shared_ptr<Product>();
+      const auto lines = trace_fermion_lines(*p, ext_bra, ext_ket);
+      // relabel the external bra indices so that the line from the ket index
+      // of each external column ends at its bra index
+      container::map<Index, Index> replacements;
+      int parity = 1;
+      for (std::size_t n = 0; n != next; ++n) {
+        if (lines.end[n] != n)
+          replacements.emplace(ext_bra[lines.end[n]], ext_bra[n]);
+        for (std::size_t m = n + 1; m != next; ++m)
+          if (lines.end[n] > lines.end[m]) parity = -parity;
+      }
+      result->append(transform_expr(
+          p, replacements,
+          rational{parity * static_cast<std::int64_t>(pow2(lines.nloops))}));
+    };
+    if (core->is<Sum>())
+      for (auto&& summand : *core) trace_product(summand);
+    else
+      trace_product(core);
+  };
+  if (expr->is<Sum>())
+    for (auto&& term : *expr) trace_term(term);
+  else
+    trace_term(expr);
+
+  ExprPtr st_expr = result;
+  simplify(st_expr);
+
+  if (next != 0) {
+    // the antisymmetrizer of n columns, normalized to be idempotent, includes
+    // n! permutations, each with weight 1/(n!)^2, that send a term to a
+    // column permutation of the above; the symmetrizer includes the average
+    // over the column permutations
+    ExprPtr S_tensor = make_symmetrizer(bra(ext_ket), ket(ext_bra));
+    st_expr = ex<Constant>(rational{1, factorial(next)}) * S_tensor * st_expr;
+    simplify(st_expr);
+  }
 
   return st_expr;
 }

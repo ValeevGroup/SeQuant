@@ -114,7 +114,14 @@ int main(int argc, char* argv[]) {
       break;
 
     case BiorthogonalizationMethod::V2:
-      if (NMAX == 4) {
+      if (NMAX == 5) {
+        runtime_assert(cc_st_r.size() == 6)
+            runtime_assert(cc_st_r.at(1)->size() == 30)   // T1
+            runtime_assert(cc_st_r.at(2)->size() == 78)   // T2
+            runtime_assert(cc_st_r.at(3)->size() == 116)  // T3
+            runtime_assert(cc_st_r.at(4)->size() == 167)  // T4
+            runtime_assert(cc_st_r.at(5)->size() == 205)  // T5
+      } else if (NMAX == 4) {
         runtime_assert(cc_st_r.size() == 5)
             runtime_assert(cc_st_r.at(1)->size() == 30)   // T1
             runtime_assert(cc_st_r.at(2)->size() == 78)   // T2

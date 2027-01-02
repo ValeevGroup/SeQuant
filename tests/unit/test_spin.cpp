@@ -23,6 +23,7 @@
 #include <SeQuant/core/utility/string.hpp>
 #include <SeQuant/domain/mbpt/biorthogonalization.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
+#include <SeQuant/domain/mbpt/models/cc.hpp>
 #include <SeQuant/domain/mbpt/op.hpp>
 #include <SeQuant/domain/mbpt/space_qns.hpp>  // mbpt::Spin
 #include <SeQuant/domain/mbpt/spin.hpp>
@@ -2569,7 +2570,123 @@ TEST_CASE("spintrace: the argument is left as it is", "[spin]") {
     (void)closed_shell_CC_spintrace(e,
                                     {.method = BiorthogonalizationMethod::V2});
   }));
+  REQUIRE(leaves_argument([](auto& e) {
+    (void)mbpt::detail::closed_shell_CC_spintrace_v2_via_biorthogonalization(e);
+  }));
   REQUIRE(leaves_argument([](auto& e) { (void)open_shell_CC_spintrace(e); }));
+}
+
+TEST_CASE("closed_shell_CC_spintrace: V2 vs biorthogonalization", "[spin]") {
+  using namespace sequant;
+  using namespace sequant::mbpt;
+
+  // closed_shell_CC_spintrace needs the antisymmetrizer to stay in front
+  auto ctx = get_default_context();
+  ctx.set(CanonicalizeOptions{.method = CanonicalizationMethod::Complete});
+  auto _ = set_scoped_default_context(ctx);
+
+  // the original implementation of V2
+  auto reference = [](const ExprPtr& e) {
+    return mbpt::detail::closed_shell_CC_spintrace_v2_via_biorthogonalization(
+        e);
+  };
+  // V2
+  auto direct = [](const ExprPtr& e) {
+    return closed_shell_CC_spintrace(e,
+                                     {.method = BiorthogonalizationMethod::V2});
+  };
+  auto same = [](ExprPtr a, const ExprPtr& b) {
+    auto difference = a - b;
+    simplify(difference);
+    return difference->is_zero();
+  };
+  auto term = [](const std::wstring& str) {
+    return ex<Sum>(
+        ExprPtrList{deserialize(str, {.def_perm_symm = Symmetry::Antisymm})});
+  };
+
+  SECTION("no external indices") {
+    const auto input = term(L"1/4 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}");
+    REQUIRE_THAT(direct(input),
+                 EquivalentTo(L"- g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_2,i_1} + "
+                              L"2 g{i_1,i_2;a_1,a_2} t{a_1,a_2;i_1,i_2}"));
+    REQUIRE(same(direct(input), reference(input)));
+  }
+
+  SECTION("single terms") {
+    const std::wstring A2 = L"Â{i_1,i_2;a_1,a_2} * ";
+    const std::wstring A3 = L"Â{i_1,i_2,i_3;a_1,a_2,a_3} * ";
+    const std::wstring A4 = L"Â{i_1,i_2,i_3,i_4;a_1,a_2,a_3,a_4} * ";
+    // the 4-column terms include those in which terms related by a column
+    // permutation combine into a coefficient that exceeds that of the core
+    // term, hence for which the choice of the terms with the largest
+    // coefficient would be wrong after the symmetrizer is factored out
+    for (const auto& str : {
+             std::wstring(L"f{a_1;i_1}"),
+             std::wstring(L"f{a_1;a_2} * t{a_2;i_1}"),
+             std::wstring(L"g{i_2,a_1;i_1,a_2} * t{a_2;i_2}"),
+             A2 + L"g{a_1,a_2;i_1,i_2}",
+             L"1/2 " + A2 + L"g{a_1,a_2;a_3,a_4} * t{a_3,a_4;i_1,i_2}",
+             A2 + L"g{i_3,a_1;i_1,a_3} * t{a_3,a_2;i_3,i_2}",
+             L"1/4 " + A2 +
+                 L"g{i_3,i_4;a_3,a_4} * t{a_1,a_3;i_1,i_2} * "
+                 L"t{a_2,a_4;i_3,i_4}",
+             L"3/2 " + A3 + L"g{a_1,a_2;a_4,a_5} * t{a_3,a_4,a_5;i_1,i_2,i_3}",
+             A3 + L"t{a_1;i_1} * t{a_2;i_2} * t{a_3;i_3}",
+             A3 + L"t{a_1;i_1} * t{a_2,a_3;i_2,i_3}",
+             A3 + L"g{i_4,a_1;i_1,a_4} * t{a_4,a_2,a_3;i_4,i_2,i_3}",
+             A4 + L"t{a_1,a_2;i_1,i_2} * t{a_3,a_4;i_3,i_4}",
+             A4 + L"t{a_1;i_1} * t{a_2;i_2} * t{a_3;i_3} * t{a_4;i_4}",
+             A4 + L"t{a_1;i_1} * t{a_2;i_2} * t{a_3,a_4;i_3,i_4}",
+             A4 + L"g{i_5,i_6;a_5,a_6} * t{a_1,a_2,a_5;i_1,i_2,i_5} * "
+                  L"t{a_3,a_4,a_6;i_3,i_4,i_6}",
+             A4 + L"g{a_1,a_2;a_5,a_6} * t{a_5,a_6,a_3,a_4;i_1,i_2,i_3,i_4}",
+         }) {
+      const auto input = term(str);
+      INFO(toUtf8(str));
+      ExprPtr result_reference, result_direct;
+      REQUIRE_NOTHROW(result_reference = reference(input));
+      REQUIRE_NOTHROW(result_direct = direct(input));
+      REQUIRE(same(result_direct, result_reference));
+    }
+  }
+
+  SECTION("coupled-cluster amplitude equations") {
+    for (const bool lambda : {false, true}) {
+      const auto eqs = lambda ? CC{3}.λ() : CC{3}.t();
+      for (std::size_t rank = 1; rank != eqs.size(); ++rank) {
+        INFO((lambda ? "λ" : "t") << " equations, rank " << rank);
+        const auto result_direct = direct(eqs[rank]);
+        const auto result_reference = reference(eqs[rank]);
+        REQUIRE(result_direct->size() == result_reference->size());
+        REQUIRE(same(result_direct, result_reference));
+      }
+    }
+  }
+
+  SECTION("a product with a scalar variable") {
+    const auto input = ex<Sum>(
+        ExprPtrList{ex<Variable>(L"ω") *
+                    deserialize(L"Â{i_1,i_2;a_1,a_2} * f{a_1;a_3} * "
+                                L"t{a_3,a_2;i_1,i_2}",
+                                {.def_perm_symm = Symmetry::Antisymm})});
+    const auto reference =
+        ex<Variable>(L"ω") * direct(term(L"Â{i_1,i_2;a_1,a_2} * f{a_1;a_3} * "
+                                         L"t{a_3,a_2;i_1,i_2}"));
+    REQUIRE(same(direct(input), reference));
+  }
+
+  SECTION("unsupported input") {
+    using Catch::Matchers::ContainsSubstring;
+    // the antisymmetrizer pairs the external indices into columns, hence is
+    // needed if there are 2 or more
+    REQUIRE_THROWS_WITH(direct(term(L"g{a_1,a_2;i_1,i_2}")),
+                        ContainsSubstring("must include the antisymmetrizer"));
+    // an unpaired external index
+    REQUIRE_THROWS_WITH(
+        direct(term(L"Â{i_1,i_2;a_1} * f{i_3;i_1} * t{a_1;i_2,i_3}")),
+        ContainsSubstring("must be paired"));
+  }
 }
 
 TEST_CASE("symmetrizers permute labels", "[spin]") {
