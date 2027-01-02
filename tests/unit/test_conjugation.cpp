@@ -31,6 +31,7 @@
 #include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/tensor_network/v3.hpp>
+#include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
@@ -268,6 +269,15 @@ TEST_CASE("variable_conjugation_parity", "[conjugation]") {
     simplify(twice);
     REQUIRE(twice->is<Product>());
     REQUIRE(twice->as<Product>().scalar() == 2);
+  }
+
+  SECTION("a narrow label, and the diff of two parities") {
+    REQUIRE(Variable(std::string("r"), real) == Variable(L"r", real));
+    REQUIRE(Variable(std::string("r")) == Variable(L"r"));
+    REQUIRE_THAT(diff(Variable(L"z"), Variable(L"z", real)),
+                 Catch::Matchers::ContainsSubstring(
+                     "Conjugation parity differs: None vs. Even"));
+    REQUIRE(diff(Variable(L"z", real), Variable(L"z", real)).empty());
   }
 
   SECTION("a product takes the sign of its imaginary factors") {

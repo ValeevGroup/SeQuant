@@ -1884,6 +1884,61 @@ TEST_CASE("result_size_in_bytes_btas", "[eval_btas]") {
   REQUIRE(r->size_in_bytes() == 6 * sizeof(double));
 }
 
+// A variable of definite conjugation parity is never conjugated at a leaf:
+// its conjugate is the variable, at a sign the expression carries. Whatever
+// the parities of its variables, the symbolic conjugate of an expression must
+// evaluate to the conjugate of its value.
+TEST_CASE("eval_conjugate_of_variables_of_definite_parity_btas",
+          "[eval_btas]") {
+  using namespace sequant;
+  using C = std::complex<double>;
+
+  const auto r = ex<Variable>(L"r", ConjugationParity::Even);
+  const auto m = ex<Variable>(L"m", ConjugationParity::Odd);
+  const auto z = ex<Variable>(L"z");
+  // a real, an imaginary and a complex value
+  const C vr(1.5, 0), vm(0, -2), vz(3, -1);
+
+  auto value_of = [&](Variable const& v) {
+    // a leaf is asked for the variable itself; the conjugation of a complex
+    // one rides the node's transform
+    REQUIRE_FALSE(v.conjugated());
+    return v.label() == L"r" ? vr : v.label() == L"m" ? vm : vz;
+  };
+  auto yield = [&](auto const& n) -> ResultPtr {
+    if (n->is_variable())
+      return eval_result<ResultScalar<C>>(value_of(n->as_variable()));
+    // the sign of a conjugated imaginary variable arrives as a constant
+    if (n->is_constant())
+      return eval_result<ResultScalar<C>>(n->as_constant().template value<C>());
+    REQUIRE(n->is_power());
+    auto const& p = n->as_power();
+    REQUIRE_FALSE(p.conjugated());
+    REQUIRE(denominator(p.exponent()) == 1);
+    return eval_result<ResultScalar<C>>(
+        std::pow(value_of(p.base()->template as<Variable>()),
+                 static_cast<int>(numerator(p.exponent()))));
+  };
+  auto value = [&](ExprPtr const& e) {
+    auto node = eval_node(e);
+    REQUIRE(node->is_scalar());
+    auto res = evaluate(node, node->annot(), yield);
+    REQUIRE(res->template is<ResultScalar<C>>());
+    return res->template as<ResultScalar<C>>().value();
+  };
+
+  std::size_t n = 0;
+  for (auto const& e :
+       {r * z, m * z, r * m * z, m * m * z, ex<Power>(m, 3) * z,
+        ex<Power>(m, -2) * ex<Power>(r, 2) * z, r * z + m * z}) {
+    INFO("expression " << n++);
+    const C got = value(conjugate(e));
+    const C ref = std::conj(value(e));
+    CHECK(got.real() == Catch::Approx(ref.real()).margin(1e-12));
+    CHECK(got.imag() == Catch::Approx(ref.imag()).margin(1e-12));
+  }
+}
+
 TEST_CASE("eval_btas_annotation_tells_basis_instances_apart",
           "[eval_btas][basis]") {
   using namespace sequant;
