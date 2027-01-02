@@ -45,7 +45,7 @@ namespace detail {
 
 /// \return the process map of a zero destination laid out \p outer whose modes
 ///         are \p descriptor: that of \p zero_pmap if it gives one; else, with
-///         placement by key enabled (keyed_product_placement_enabled()), a
+///         placement by key in effect (keyed_placement_in_effect()), a
 ///         KeyedPmap of the destination's key modes if it has any; else null,
 ///         TiledArray's default map
 [[nodiscard]] inline std::shared_ptr<TA::Pmap const> zero_destination_pmap(
@@ -54,7 +54,7 @@ namespace detail {
     ZeroPmapFactory const& zero_pmap) {
   if (zero_pmap)
     if (auto pmap = zero_pmap(world, outer, descriptor)) return pmap;
-  if (!keyed_product_placement_enabled()) return nullptr;
+  if (!keyed_placement_in_effect()) return nullptr;
   return keyed_pmap_of(world, outer, descriptor_annot(descriptor));
 }
 
@@ -79,8 +79,8 @@ namespace detail {
 /// \param zero_pmap chooses the process map of the zero destinations, in memory
 ///        and on disk; the assembled value keeps it. Where it gives none (or
 ///        is empty, the default), a destination that has key modes is kept by
-///        key if placement by key is enabled
-///        (detail::keyed_product_placement_enabled()), and every other one is
+///        key if placement by key is in effect
+///        (detail::keyed_placement_in_effect()), and every other one is
 ///        on TiledArray's default map.
 /// \throw Exception if a space of \p doublet_bases has no tiling in
 ///        \p tr1_of_base or is not tiled in two congruent halves

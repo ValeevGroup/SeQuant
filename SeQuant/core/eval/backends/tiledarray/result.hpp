@@ -1029,15 +1029,66 @@ template <typename Source>
   return pmap;
 }
 
-/// \return whether products are placed by key (keyed_product_placement()): set
-///         the environment variable SEQUANT_TA_KEYED_PMAP to anything but "0"
-///         to enable; read once
+/// Which products are placed by key (keyed_product_decision()) and which values
+/// are kept by key (keyed_pmap_of())
+// TODO: keep one placement model in production: remove the ones that give no
+// speed-up and no reduction of communication traffic
+enum class KeyedPlacementMode {
+  /// none
+  none,
+  /// those the key labels installed name (set_key_labels()); none while no
+  /// labels are installed
+  key_labels,
+  /// with key labels installed as key_labels; while none are, by the modes the
+  /// inner modes of the operands and of the result depend on
+  proto_index_fallback
+};
+
+/// the mode set_keyed_placement_mode() installed (none by default)
+[[nodiscard]] inline KeyedPlacementMode& installed_keyed_placement_mode() {
+  static KeyedPlacementMode mode = KeyedPlacementMode::none;
+  return mode;
+}
+
+/// \brief Installs \p mode as the mode of the placement by key, for the whole
+///        process.
+///
+/// Install it before the first array of an evaluation is made, from one
+/// thread, and the same on every rank.
+/// \return the mode installed before
+inline KeyedPlacementMode set_keyed_placement_mode(KeyedPlacementMode mode) {
+  return std::exchange(installed_keyed_placement_mode(), mode);
+}
+
+/// Keeps \p mode installed as the mode of the placement by key
+/// (set_keyed_placement_mode()) while it lives, and the mode installed before
+/// it after. Scopes nest.
+class ScopedKeyedPlacementMode {
+ public:
+  explicit ScopedKeyedPlacementMode(KeyedPlacementMode mode)
+      : saved_(set_keyed_placement_mode(mode)) {}
+  ScopedKeyedPlacementMode(ScopedKeyedPlacementMode const&) = delete;
+  ScopedKeyedPlacementMode& operator=(ScopedKeyedPlacementMode const&) = delete;
+  ~ScopedKeyedPlacementMode() { set_keyed_placement_mode(saved_); }
+
+ private:
+  KeyedPlacementMode saved_;
+};
+
+/// \return whether the placement by key is enabled: a mode other than none is
+///         installed (set_keyed_placement_mode())
 [[nodiscard]] inline bool keyed_product_placement_enabled() {
-  static const bool enabled = [] {
-    const char* v = std::getenv("SEQUANT_TA_KEYED_PMAP");
-    return v != nullptr && std::string(v) != "0";
-  }();
-  return enabled;
+  return installed_keyed_placement_mode() != KeyedPlacementMode::none;
+}
+
+/// \return whether products are placed and values kept by key now: the
+///         placement is enabled (keyed_product_placement_enabled()) and, in the
+///         mode KeyedPlacementMode::key_labels, key labels are installed
+///         (set_key_labels())
+[[nodiscard]] inline bool keyed_placement_in_effect() {
+  auto const mode = installed_keyed_placement_mode();
+  return mode == KeyedPlacementMode::proto_index_fallback ||
+         (mode == KeyedPlacementMode::key_labels && installed_key_labels());
 }
 
 /// \return whether the outer label \p outer is a proto-index of the inner
@@ -1091,11 +1142,11 @@ template <typename Source>
 
 /// \return a KeyedPmap of the key modes that the annotation \p annot
 ///         (`outer,...[;inner,...]`) gives an array laid out \p tr, labeled
-///         with its outer labels; null if placement by key is disabled
-///         (keyed_product_placement_enabled()) or the array has no key modes
+///         with its outer labels; null if placement by key is not in effect
+///         (keyed_placement_in_effect()) or the array has no key modes
 [[nodiscard]] inline std::shared_ptr<KeyedPmap const> keyed_pmap_of(
     TA::World& world, TA::TiledRange const& tr, std::string const& annot) {
-  if (!keyed_product_placement_enabled()) return nullptr;
+  if (!keyed_placement_in_effect()) return nullptr;
   auto outer = outer_annot_labels(annot);
   auto const is_key = annot_key_modes(annot);
   if (std::find(is_key.begin(), is_key.end(), true) == is_key.end())
@@ -1108,14 +1159,15 @@ template <typename Source>
 /// \return a KeyedPmap for an array laid out \p tr whose mode `to[m]` is
 ///         (a block of) mode m of \p src, an array kept on a KeyedPmap: keyed
 ///         on the same modes, labeled and with the owners as \p src's map;
-///         null if \p src is not kept on one, placement by key is disabled, or
-///         \p src belongs to another World than the one a new array is made in
+///         null if \p src is not kept on one, placement by key is not in
+///         effect, or \p src belongs to another World than the one a new array
+///         is made in
 /// \param to empty: the identity
 template <typename ArrayT>
 [[nodiscard]] std::shared_ptr<KeyedPmap const> keyed_pmap_like(
     ArrayT const& src, TA::TiledRange const& tr,
     container::svector<std::size_t> const& to = {}) {
-  if (!keyed_product_placement_enabled() || !is_keyed(src) ||
+  if (!keyed_placement_in_effect() || !is_keyed(src) ||
       &src.world() != &TA::get_default_world())
     return nullptr;
   auto const& k = static_cast<KeyedPmap const&>(*src.pmap());
@@ -1170,8 +1222,8 @@ template <typename ArrayT>
 /// \param annot the annotation of \p arr's modes (`outer,...[;inner,...]`, the
 ///        inner labels followed by those of their proto-indices), which gives
 ///        the key modes
-/// \return \p arr itself if placement by key is disabled
-///         (keyed_product_placement_enabled()), \p arr has no key modes, or
+/// \return \p arr itself if placement by key is not in effect
+///         (keyed_placement_in_effect()), \p arr has no key modes, or
 ///         it is already on a KeyedPmap that owns every tile as one of its key
 ///         modes does; else a copy on such a map. Collective.
 template <typename ArrayT>
@@ -1233,8 +1285,8 @@ enum class KeyedProductCase {
 };
 
 /// How many products of two tensors this rank placed, by case
-/// (KeyedProductCase). Counted only where placement by key is in effect: with
-/// it enabled (keyed_product_placement_enabled()) and more than one rank.
+/// (KeyedProductCase). Counted only where placement by key is in effect
+/// (keyed_placement_in_effect()) and there is more than one rank.
 struct KeyedProductCounts {
   std::size_t no_key_modes = 0;
   std::size_t equal_key = 0;
@@ -1295,8 +1347,12 @@ struct KeyedProductDecision {
 };
 
 /// \brief The keyed placement of a binary product, from its annotations and
-///        from whether its operands are kept by key (no world, no
-///        environment; see keyed_product_placement()).
+///        from whether its operands are kept by key, under the mode and the
+///        key labels installed (no world; see keyed_product_placement()).
+///
+/// Where the placement by key is not in effect (keyed_placement_in_effect())
+/// nothing is requested. The rule of the mode
+/// KeyedPlacementMode::proto_index_fallback without key labels:
 ///
 /// The key modes of an array are its outer modes that its inner
 /// (proto-indexed) modes depend on: in a tensor of tensors `I(i,j,K;a<i,j>)`
@@ -1331,6 +1387,14 @@ struct KeyedProductDecision {
   auto const lo = outer_annot_labels(lannot);
   auto const ro = outer_annot_labels(rannot);
   auto const co = outer_annot_labels(cannot);
+  if (!keyed_placement_in_effect()) {
+    d.result_key.assign(co.size(), false);
+    d.any_key.assign(co.size(), false);
+    for (auto const& lbl : co)
+      d.fused.push_back(find_position(lo, lbl).has_value() &&
+                        find_position(ro, lbl).has_value());
+    return d;
+  }
   if (installed_key_labels()) {
     // the key labels among the outer modes of a value, in one order
     auto const key_labels_of = [](container::svector<std::string> const& outer,
@@ -1424,14 +1488,14 @@ struct KeyedProductDecision {
 /// \note counts the product (keyed_product_counts()) unless placement by key
 ///       is not in effect
 /// \return the maps to request (place_product_by_key()); both null if
-///         placement by key is disabled (keyed_product_placement_enabled()),
+///         placement by key is not in effect (keyed_placement_in_effect()),
 ///         there is one rank, or the decision places nothing
 [[nodiscard]] inline KeyedProductPlacement keyed_product_placement(
     TA::World& world, TA::TiledRange const& ltr, std::string const& lannot,
     TA::TiledRange const& rtr, std::string const& rannot,
     std::string const& cannot, bool left_keyed, bool right_keyed) {
   KeyedProductPlacement place;
-  if (!keyed_product_placement_enabled() || world.size() == 1) return place;
+  if (!keyed_placement_in_effect() || world.size() == 1) return place;
   auto const d =
       keyed_product_decision(lannot, rannot, cannot, left_keyed, right_keyed);
 #ifndef TILEDARRAY_HAS_EXPR_SLAB_PMAP
@@ -1490,7 +1554,7 @@ struct KeyedProductDecision {
                                                    std::string const& rannot,
                                                    std::string const& cannot) {
 #ifdef TILEDARRAY_HAS_EXPR_SLAB_PMAP
-  return keyed_product_placement_enabled() && installed_key_labels() &&
+  return keyed_placement_in_effect() && installed_key_labels() &&
          TA::get_default_world().size() > 1 &&
          keyed_product_decision(lannot, rannot, cannot, false, false)
              .slabs_by_key;
@@ -1508,7 +1572,7 @@ template <typename X, typename Y>
 [[nodiscard]] KeyedProductPlacement placement_of_operands(
     X const& x, std::string const& lannot, Y const& y,
     std::string const& rannot, std::string const& cannot) {
-  if (!keyed_product_placement_enabled()) return {};
+  if (!keyed_placement_in_effect()) return {};
   return keyed_product_placement(TA::get_default_world(), x.logical_trange(),
                                  lannot, y.logical_trange(), rannot, cannot,
                                  x.on_keyed_pmap(), y.on_keyed_pmap());
@@ -2169,7 +2233,7 @@ tile_block(TA::TiledRange const& tr, std::size_t mode, std::size_t t_lo,
 /// each tile is then read, or evaluated, where it is kept and stays there.
 /// Without it the new array gets the default map for its tiles, and a tile
 /// read on one rank is in general sent to another. With placement by key
-/// enabled (keyed_product_placement_enabled()) the block of a \p parent kept
+/// in effect (keyed_placement_in_effect()) the block of a \p parent kept
 /// on a KeyedPmap is kept on one as well, of its own modes, if that map gives
 /// every tile the key and the owner of its source tile (keyed_alias_pmap()).
 /// \return the map; null if the block cannot follow \p parent, whose map is
@@ -2192,7 +2256,7 @@ template <typename ArrayT>
     extents[m] = hi[m] - lo[m];
     lobound[m] = static_cast<TA::Range::index1_type>(lo[m]);
   }
-  if (keyed_product_placement_enabled() && is_keyed(parent)) {
+  if (keyed_placement_in_effect() && is_keyed(parent)) {
     auto const tr = logical_trange(parent.trange(), {}, lo, hi);
     auto const& tiles = tr.tiles_range();
     auto const& parent_tiles = parent.trange().tiles_range();
@@ -2352,7 +2416,7 @@ template <typename ArrayT>
 /// The reads release what the reads before them left behind
 /// (release_earlier_reads). Every tile of the result lives on the rank that
 /// holds its source tile in \p src (block_source_pmap). With placement by key
-/// enabled (keyed_product_placement_enabled()) the result of reading a \p src
+/// in effect (keyed_placement_in_effect()) the result of reading a \p src
 /// kept on a KeyedPmap is kept on one, of the doublet block's modes, if the
 /// keys agree (keyed_alias_pmap()): asked of the block as a whole, whose
 /// layout the rule for the coordinates of the tiles knows, not of its halves.
@@ -2387,7 +2451,7 @@ template <typename ArrayT, typename SourceT>
   map.source.assign(2 * n, 0);
   std::fill(map.source.begin() + n, map.source.end(), std::size_t{1});
   std::shared_ptr<TA::Pmap const> pmap;
-  if (keyed_product_placement_enabled() && is_keyed(src) &&
+  if (keyed_placement_in_effect() && is_keyed(src) &&
       &src.world() == &TA::get_default_world()) {
     auto const joined = doublet_trange(tr, mode, t);
     auto const& tiles = joined.tiles_range();
@@ -3700,10 +3764,10 @@ class ResultTensorTA final : public Result {
   ///         \p annot) laid out as the annotation \p target orders its outer
   ///         modes, keyed as the array it reads (detail::keyed_pmap_like());
   ///         null if that array is not kept by key or placement by key is
-  ///         disabled
+  ///         not in effect
   [[nodiscard]] std::shared_ptr<TA::Pmap const> keyed_pmap_in(
       std::string const& annot, std::string const& target) const {
-    if (!detail::keyed_product_placement_enabled() || !on_keyed_pmap())
+    if (!detail::keyed_placement_in_effect() || !on_keyed_pmap())
       return nullptr;
     auto const from = detail::outer_annot_labels(annot);
     auto const tr = logical_trange();
@@ -4727,10 +4791,10 @@ class ResultTensorOfTensorTA final : public Result {
   ///         \p annot) laid out as the annotation \p target orders its outer
   ///         modes, keyed as the array it reads (detail::keyed_pmap_like());
   ///         null if that array is not kept by key or placement by key is
-  ///         disabled
+  ///         not in effect
   [[nodiscard]] std::shared_ptr<TA::Pmap const> keyed_pmap_in(
       std::string const& annot, std::string const& target) const {
-    if (!detail::keyed_product_placement_enabled() || !on_keyed_pmap())
+    if (!detail::keyed_placement_in_effect() || !on_keyed_pmap())
       return nullptr;
     auto const from = detail::outer_annot_labels(annot);
     auto const tr = logical_trange();

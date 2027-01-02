@@ -34,9 +34,10 @@ using namespace sequant::tests::eval_ta;
 // key labels the application installs (detail::set_key_labels()), under which
 // the outer modes with these labels are the key modes of any value, a product
 // is computed by key where its operands and its result have the same ones, and
-// an operand is moved to its owners once. Every test passes on any number of
-// ranks, with placement by key enabled (set SEQUANT_TA_KEYED_PMAP=1 in the
-// environment: it is read once) or not.
+// an operand is moved to its owners once; and the mode of the placement the
+// application installs (detail::set_keyed_placement_mode()), under each of
+// which the cases that depend on it run. Every test passes on any number of
+// ranks.
 
 namespace {
 
@@ -210,9 +211,19 @@ std::uint64_t key_of(std::vector<std::uint64_t> const& c) {
 using FlatArray = TA::TSpArrayD;
 using FlatResult = sequant::ResultTensorTA<FlatArray>;
 
-/// whether placement by key is enabled (in this process: the environment
-/// variable is read once)
-bool switch_on() { return sequant::detail::keyed_product_placement_enabled(); }
+using Mode = sequant::detail::KeyedPlacementMode;
+using sequant::detail::ScopedKeyedPlacementMode;
+
+/// the modes of the placement by key, one after the other (a Catch2 generator)
+Mode any_mode() {
+  auto const mode =
+      GENERATE(Mode::none, Mode::key_labels, Mode::proto_index_fallback);
+  return mode;
+}
+
+/// whether values are kept and products placed by key under the mode and the
+/// key labels installed
+bool switch_on() { return sequant::detail::keyed_placement_in_effect(); }
 
 /// a nested array and its results
 using NestedArray = TA::DistArray<tot_tile_t<double>, TA::SparsePolicy>;
@@ -392,6 +403,7 @@ TEST_CASE("ta_keyed_is_proto_of", "[eval][ta][keyed_pmap]") {
 }
 
 TEST_CASE("ta_keyed_product_decision", "[eval][ta][keyed_pmap]") {
+  ScopedKeyedPlacementMode const mode(Mode::proto_index_fallback);
   using sequant::detail::keyed_product_decision;
   using Case = sequant::detail::KeyedProductCase;
 
@@ -576,8 +588,7 @@ TEST_CASE("ta_keyed_product_decision", "[eval][ta][keyed_pmap]") {
     auto const place = keyed_product_placement(
         world, ltr, "i_1,i_2;a_1i_1i_2,a_2i_1i_2", rtr, "i_1,i_2,x_1;a_2i_1i_2",
         "i_1,i_2,x_1;a_1i_1i_2", true, true);
-    if (!sequant::detail::keyed_product_placement_enabled() ||
-        world.size() == 1) {
+    if (world.size() == 1) {
       CHECK(place.result_pmap == nullptr);
       CHECK(place.slab_pmap == nullptr);
     } else {
@@ -947,6 +958,7 @@ TEST_CASE("ta_keyed_owner_table", "[eval][ta][keyed_pmap]") {
 }
 
 TEST_CASE("ta_keyed_block_reads", "[eval][ta][keyed_pmap]") {
+  ScopedKeyedPlacementMode const mode(any_mode());
   using sequant::eval_result;
   using sequant::ResultPtr;
   using sequant::detail::is_keyed;
@@ -1052,6 +1064,7 @@ TEST_CASE("ta_keyed_block_reads", "[eval][ta][keyed_pmap]") {
 }
 
 TEST_CASE("ta_keyed_zero_destinations", "[eval][ta][keyed_pmap]") {
+  ScopedKeyedPlacementMode const mode(any_mode());
   using sequant::Index;
   using sequant::ResultPtr;
   using sequant::detail::is_keyed;
@@ -1145,6 +1158,7 @@ TEST_CASE("ta_keyed_zero_destinations", "[eval][ta][keyed_pmap]") {
 }
 
 TEST_CASE("ta_keyed_views_and_sums", "[eval][ta][keyed_pmap]") {
+  ScopedKeyedPlacementMode const mode(any_mode());
   using sequant::eval_result;
   using sequant::ResultPtr;
   using sequant::detail::is_keyed;
@@ -1244,6 +1258,7 @@ TEST_CASE("ta_keyed_views_and_sums", "[eval][ta][keyed_pmap]") {
 }
 
 TEST_CASE("ta_keyed_copy", "[eval][ta][keyed_pmap]") {
+  ScopedKeyedPlacementMode const mode(any_mode());
   using sequant::detail::is_keyed;
   using sequant::detail::to_keyed_pmap;
   auto& world = TA::get_default_world();
@@ -1276,6 +1291,7 @@ TEST_CASE("ta_keyed_copy", "[eval][ta][keyed_pmap]") {
 }
 
 TEST_CASE("ta_keyed_products", "[eval][ta][keyed_pmap]") {
+  ScopedKeyedPlacementMode const mode(any_mode());
   // C(i,j,x;a<i,j>) = L(i,j;a<i,j>,b<i,j>) * R(i,j,x;b<i,j>)
   using sequant::DeNest;
   using sequant::eval_result;
@@ -1412,6 +1428,89 @@ TEST_CASE("ta_keyed_products", "[eval][ta][keyed_pmap]") {
   world.gop.fence();
 }
 
+TEST_CASE("ta_keyed_placement_mode", "[eval][ta][keyed_pmap]") {
+  using sequant::detail::installed_keyed_placement_mode;
+  using sequant::detail::keyed_placement_in_effect;
+  using sequant::detail::keyed_product_decision;
+  using sequant::detail::keyed_product_placement;
+  using sequant::detail::keyed_product_placement_enabled;
+  using sequant::detail::moves_operands_to_owners;
+  using sequant::detail::ScopedKeyLabels;
+  using Case = sequant::detail::KeyedProductCase;
+  auto& world = TA::get_default_world();
+  TA::TiledRange const ltr{t_i, t_j}, rtr{t_i, t_j, t_k};
+  std::string const l = "i_1,i_2;a_1i_1i_2,a_2i_1i_2",
+                    r = "i_1,i_2,x_1;a_2i_1i_2", c = "i_1,i_2,x_1;a_1i_1i_2";
+
+  SECTION("a scope installs a mode and restores the one before") {
+    CHECK(installed_keyed_placement_mode() == Mode::none);
+    CHECK_FALSE(keyed_product_placement_enabled());
+    {
+      ScopedKeyedPlacementMode const outer(Mode::key_labels);
+      CHECK(keyed_product_placement_enabled());
+      {
+        ScopedKeyedPlacementMode const inner(Mode::none);
+        CHECK_FALSE(keyed_product_placement_enabled());
+        ScopedKeyedPlacementMode const innermost(Mode::proto_index_fallback);
+        CHECK(installed_keyed_placement_mode() == Mode::proto_index_fallback);
+      }
+      CHECK(installed_keyed_placement_mode() == Mode::key_labels);
+    }
+    CHECK(installed_keyed_placement_mode() == Mode::none);
+  }
+
+  SECTION("nothing is requested with the mode none, nor without key labels") {
+    for (auto const& [m, labeled] :
+         {std::pair{Mode::none, false}, std::pair{Mode::none, true},
+          std::pair{Mode::key_labels, false}}) {
+      ScopedKeyedPlacementMode const scope(m);
+      std::optional<ScopedKeyLabels> labels;
+      if (labeled) labels.emplace(sequant::detail::KeyLabels{"i_1", "i_2"});
+      CHECK_FALSE(keyed_placement_in_effect());
+      auto const d = keyed_product_decision(l, r, c, true, true);
+      CHECK(d.kind == Case::NoKeyModes);
+      CHECK_FALSE(d.result_by_key);
+      CHECK_FALSE(d.slabs_by_key);
+      CHECK((d.result_key == bools{false, false, false}));
+      CHECK((d.any_key == bools{false, false, false}));
+      CHECK((d.fused == bools{true, true, false}));
+      (void)sequant::detail::keyed_product_counts(true);
+      auto const place =
+          keyed_product_placement(world, ltr, l, rtr, r, c, true, true);
+      CHECK(place.result_pmap == nullptr);
+      CHECK(place.slab_pmap == nullptr);
+      CHECK(sequant::detail::keyed_product_counts(true).no_key_modes == 0);
+      CHECK_FALSE(moves_operands_to_owners(l, r, c));
+      // no array is moved
+      CHECK(sequant::detail::keyed_pmap_of(world, rtr, r) == nullptr);
+      auto const N = make_nested(world, rtr, TA::Range{2}, nullptr);
+      CHECK(sequant::detail::to_keyed_pmap(N, r).id() == N.id());
+    }
+  }
+
+  SECTION("with key labels the modes that are not none decide alike") {
+    ScopedKeyLabels const labels({"i_1", "i_2"});
+    for (auto const m : {Mode::key_labels, Mode::proto_index_fallback}) {
+      ScopedKeyedPlacementMode const scope(m);
+      CHECK(keyed_placement_in_effect());
+      // whether or not the operands are kept by key
+      auto const d = keyed_product_decision(l, r, c, false, false);
+      CHECK(d.kind == Case::EqualKey);
+      CHECK(d.result_by_key);
+      CHECK(d.slabs_by_key);
+    }
+  }
+
+  SECTION("without key labels the fallback goes by the proto-indices") {
+    ScopedKeyedPlacementMode const scope(Mode::proto_index_fallback);
+    CHECK(keyed_placement_in_effect());
+    CHECK(keyed_product_decision(l, r, c, true, true).kind == Case::EqualKey);
+    CHECK(keyed_product_decision(l, r, c, true, false).kind ==
+          Case::EqualKeyOperandNotKeyed);
+  }
+  world.gop.fence();
+}
+
 namespace {
 
 using sequant::detail::ScopedKeyLabels;
@@ -1460,6 +1559,7 @@ std::string pmap_type(ArrayT const& arr) {
 }  // namespace
 
 TEST_CASE("ta_key_labels", "[eval][ta][keyed_pmap]") {
+  ScopedKeyedPlacementMode const mode(any_mode());
   using sequant::detail::annot_key_modes;
   using sequant::detail::installed_key_labels;
   using sequant::detail::installed_keyed_tile_coordinates;
@@ -1582,6 +1682,8 @@ TEST_CASE("ta_key_labels", "[eval][ta][keyed_pmap]") {
 }
 
 TEST_CASE("ta_key_label_product_decision", "[eval][ta][keyed_pmap]") {
+  ScopedKeyedPlacementMode const mode(
+      GENERATE(Mode::key_labels, Mode::proto_index_fallback));
   using sequant::detail::keyed_product_decision;
   using Case = sequant::detail::KeyedProductCase;
   ScopedKeyLabels const g({"i_1", "i_2"});
@@ -1648,6 +1750,7 @@ TEST_CASE("ta_key_label_product_decision", "[eval][ta][keyed_pmap]") {
 }
 
 TEST_CASE("ta_key_label_products", "[eval][ta][keyed_pmap]") {
+  ScopedKeyedPlacementMode const mode(any_mode());
   using sequant::DeNest;
   using sequant::eval_result;
   using sequant::ResultPtr;
