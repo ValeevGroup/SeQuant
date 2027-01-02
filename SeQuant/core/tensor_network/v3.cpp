@@ -363,13 +363,12 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
   std::vector<Permutation> automorphisms;
   const bool collect_automorphisms = ignore_named_index_labels;
   const unsigned int *bliss_labeling = canonicalize_graph(
-      graph, graph.antisymm_bundles.empty() && !collect_automorphisms
+      graph, !graph.has_signed_symmetry() && !collect_automorphisms
                  ? std::function<void(unsigned int, const unsigned int *)>{}
                  : [&](unsigned int n, const unsigned int *aut) {
                      if (collect_automorphisms)
                        automorphisms.emplace_back(aut, aut + n);
-                     if (!graph.antisymm_bundles.empty() &&
-                         !has_odd_automorphism &&
+                     if (graph.has_signed_symmetry() && !has_odd_automorphism &&
                          graph.automorphism_phase(aut, &named_indices) == -1)
                        has_odd_automorphism = true;
                    });
@@ -1441,6 +1440,11 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
         }
         graph.vertex_colors.emplace_back(color);
 
+        // the exchange of two empty bundles is no exchange, hence has no sign
+        if (bra && is_braket_symm && size != 0 &&
+            braket_swap_sign(tensor_bksymm).value_or(1) == -1)
+          graph.signed_exchange_bundles.push_back(nvertex);
+
         const auto braket_vertex = tensor_vertex + 1;
         edges.emplace_back(std::make_pair(braket_vertex, nvertex));
         ++nvertex;
@@ -1913,7 +1917,8 @@ int TensorNetworkV3::Graph::automorphism_phase(
   // aut fixes every tensor core, hence maps each antisymmetric bundle onto a
   // bundle of the same tensor (itself, or its partner if the tensor is
   // bra<->ket symmetric); the phase is the product of the parities of the
-  // induced maps between slot positions
+  // induced maps between slot positions, and of the sign of each exchange of
+  // the bra with the ket of a tensor antisymmetric under it
   static constexpr std::size_t npos = std::numeric_limits<std::size_t>::max();
   int phase = 1;
   container::svector<std::size_t, 4> perm;
@@ -1931,6 +1936,8 @@ int TensorNetworkV3::Graph::automorphism_phase(
     }
     phase *= permutation_parity(std::span(perm));
   }
+  for (const auto v : signed_exchange_bundles)
+    if (aut[v] != v) phase = -phase;
   return phase;
 }
 

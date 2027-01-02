@@ -189,12 +189,23 @@ class TensorNetworkV3 {
     /// for each vertex in antisymm_bundles, its bundle and its position in
     /// that bundle; `{npos, npos}` for the other vertices
     std::vector<std::pair<std::size_t, std::size_t>> antisymm_slots;
+    /// the bra bundle vertex of each tensor whose bra and ket bundles are
+    /// colored interchangeably and whose bra<->ket exchange costs a sign (see
+    /// CreateGraphOptions::fold_signed_braket)
+    std::vector<std::size_t> signed_exchange_bundles;
 
     Graph() = default;
 
+    /// @return whether an automorphism of this graph can have phase -1
+    bool has_signed_symmetry() const {
+      return !antisymm_bundles.empty() || !signed_exchange_bundles.empty();
+    }
+
     /// Computes the phase that an automorphism of this graph incurs: an
     /// automorphism maps the network onto itself, up to the signs of the
-    /// permutations it induces on the slots of antisymmetric bra/ket bundles.
+    /// permutations it induces on the slots of antisymmetric bra/ket bundles
+    /// and of the exchanges of the bra with the ket of a tensor that is
+    /// antisymmetric under it.
     /// A network with an automorphism of phase -1 is identically zero.
     /// @param aut an automorphism of this graph
     /// @param named_indices indices that @p aut must fix, in addition to the

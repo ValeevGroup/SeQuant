@@ -947,6 +947,38 @@ TEST_CASE("canonicalization_zero_by_symmetry", "[algorithms][canonicalize]") {
     REQUIRE(!nonzero->is_zero());
   }
 
+  SECTION("bra<->ket exchange that costs a sign") {
+    auto real_basis = scoped_real_basis();
+    // the exchange of the bra and the ket of g has phase -1 in itself, which
+    // the sign of u cancels, and that of w if it is antisymmetric restores
+    auto make = [](Symmetry w_symm) {
+      return ex<Tensor>(L"g", bra{L"p_1", L"p_2"}, ket{L"p_3", L"p_4"}, aux{},
+                        Symmetry::Antisymm, BraKetSymmetry::Antisymm) *
+             ex<Tensor>(L"u", bra{L"p_1", L"p_3"}, ket{}, Symmetry::Antisymm) *
+             ex<Tensor>(L"w", bra{L"p_2", L"p_4"}, ket{}, w_symm);
+    };
+    auto nonzero = make(Symmetry::Symm);
+    simplify(nonzero);
+    CHECK(!nonzero->is_zero());
+    auto zero = make(Symmetry::Antisymm);
+    simplify(zero);
+    CHECK(zero->is_zero());
+
+    // rank 1, with an antisymmetric partner: the signs cancel
+    auto d = ex<Tensor>(L"d", bra{L"p_1"}, ket{L"p_2"}, aux{},
+                        Symmetry::Nonsymm, BraKetSymmetry::Antisymm);
+    auto with_antisymm =
+        d->clone() * ex<Tensor>(L"v", bra{L"p_2", L"p_1"}, ket{L"p_3", L"p_4"},
+                                Symmetry::Antisymm);
+    simplify(with_antisymm);
+    CHECK(!with_antisymm->is_zero());
+    // and with a symmetric one, in a network without antisymmetric bundles
+    auto with_symm = d->clone() * ex<Tensor>(L"v", bra{L"p_1", L"p_2"}, ket{},
+                                             Symmetry::Symm);
+    simplify(with_symm);
+    CHECK(with_symm->is_zero());
+  }
+
   // only topological canonicalization looks for automorphisms
   SECTION("rapid canonicalization does not detect a zero") {
     auto expr = ex<Tensor>(L"t", bra{L"a_1", L"a_2"}, ket{L"i_1", L"i_2"},
