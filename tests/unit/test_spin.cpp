@@ -2576,7 +2576,9 @@ TEST_CASE("spintrace: the argument is left as it is", "[spin]") {
   REQUIRE(leaves_argument([](auto& e) { (void)open_shell_CC_spintrace(e); }));
 }
 
-TEST_CASE("closed_shell_CC_spintrace: V2 vs biorthogonalization", "[spin]") {
+// the reference is too slow for valgrind; other tests cover V2 there
+TEST_CASE("closed_shell_CC_spintrace: V2 vs biorthogonalization",
+          "[spin][valgrind_skip]") {
   using namespace sequant;
   using namespace sequant::mbpt;
 
