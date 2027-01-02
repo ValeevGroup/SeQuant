@@ -41,6 +41,7 @@
 #include <SeQuant/domain/mbpt/spin.hpp>
 
 #include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <tuple>
 
@@ -648,7 +649,7 @@ TEST_CASE("tensor_power_follows_base", "[conjugation]") {
     const auto plain = pow(t, 2);
     const auto marked = pow(ex<Tensor>(L"t⁺", bra{L"i_1"}, ket{L"a_1"}), 2);
     REQUIRE(*plain != *marked);
-    REQUIRE(plain->lexicographic_compare(*marked) != 0);
+    REQUIRE(std::is_neq(plain->lexicographic_compare(*marked)));
     const auto u = [] { return ex<Tensor>(L"u", bra{L"a_1"}, ket{L"i_1"}); };
     REQUIRE(*canonicalize(plain->clone() * u()) !=
             *canonicalize(marked->clone() * u()));
