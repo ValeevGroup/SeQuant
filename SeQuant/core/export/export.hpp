@@ -12,6 +12,7 @@
 #include <SeQuant/core/export/marked_name.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
+#include <SeQuant/core/io/serialization/serialization.hpp>
 #include <SeQuant/core/logger.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
@@ -511,7 +512,10 @@ void preprocess(ExprType expr, ExportContext &ctx, Node &node,
   // The exported name must name one object: a tensor written `t_adj` and a
   // `t⁺` that folds to `t_adj`, or a variable written `x_conj` and a
   // conjugated `x`, would share every name-keyed map below, and the generated
-  // code would read one object under two readings. A variable gets here only
+  // code would read one object under two readings. A real `x` and a complex
+  // `x` are the reverse: two variables to every map keyed on the variable,
+  // which the generated code would declare and load twice under the one name
+  // they have. A variable gets here only
   // once it has survived the pruning, which is exactly when a generator names
   // it: ITF prunes no variable and is covered throughout, while a generator
   // that wraps a conjugated scalar in `conj(...)` keeps one only where pruning
@@ -524,13 +528,21 @@ void preprocess(ExprType expr, ExportContext &ctx, Node &node,
       else
         return folded_names.variables;
     }();
-    const std::wstring decorated = expr.decorated_label();
+    // what the name is folded from: the marked label, and for a variable its
+    // conjugation parity too, which is part of its identity and not of its
+    // name
+    const std::wstring spelling = [&expr]() -> std::wstring {
+      if constexpr (std::is_same_v<ExprType, Tensor>)
+        return expr.decorated_label();
+      else
+        return io::serialization::to_string(expr);
+    }();
     const auto [it, inserted] =
-        registry.try_emplace(export_label(expr), decorated);
-    if (!inserted && it->second != decorated)
+        registry.try_emplace(export_label(expr), spelling);
+    if (!inserted && it->second != spelling)
       throw Exception("preprocess: the exported name \"" + toUtf8(it->first) +
                       "\" comes from both \"" + toUtf8(it->second) +
-                      "\" and \"" + toUtf8(decorated) +
+                      "\" and \"" + toUtf8(spelling) +
                       "\"; rename one of the two");
   }
 

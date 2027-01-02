@@ -1861,6 +1861,35 @@ TEST_CASE("a folded name must come from one variable", "[export]") {
         Exception);
   }
 
+  SECTION("one name from two conjugation parities is refused") {
+    // a real `x` and a complex `x` are two variables, which the generated
+    // code could only name alike
+    const auto x_real = ex<Variable>(L"x", ConjugationParity::Even);
+    const auto x_complex = ex<Variable>(L"x");
+    REQUIRE(*x_real != *x_complex);
+    REQUIRE(export_label(x_real->as<Variable>()) ==
+            export_label(x_complex->as<Variable>()));
+
+    ItfGenerator<ItfContext> gen;
+    REQUIRE_THROWS_WITH(
+        export_expression(
+            to_export_tree(
+                ResultExpr(R, product(ExprPtrList{x_real, x_complex, f, w}))),
+            gen, ctx),
+        Catch::Matchers::ContainsSubstring("\"x:E\""));
+  }
+
+  SECTION("a variable of definite parity is exported under its name") {
+    const auto x_real = ex<Variable>(L"x", ConjugationParity::Even);
+    ItfGenerator<ItfContext> gen;
+    REQUIRE_NOTHROW(export_expression(
+        to_export_tree(ResultExpr(R, product(ExprPtrList{x_real, f, w}))), gen,
+        ctx));
+    const std::string code = gen.get_generated_code();
+    CAPTURE(code);
+    REQUIRE_THAT(code, Catch::Matchers::ContainsSubstring("load x[]"));
+  }
+
   SECTION("a tensor and a variable of one folded name coexist") {
     // the two are different objects under one name: a scalar operand is never
     // the array a tensor of the same label names, so each keeps its own name

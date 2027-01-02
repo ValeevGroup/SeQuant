@@ -299,7 +299,9 @@ label.
 
 A conjugated ``Variable`` is spelled ``conj(x)`` by the generators that have a conjugation spelling for a scalar
 (text, Julia, Python-einsum). ITF has none, so there the same folding names it: a conjugated ``x`` is the object
-``x_conj[]`` wherever it appears -- declaration, load, value and drop alike.
+``x_conj[]`` wherever it appears -- declaration, load, value and drop alike. A variable's parity is no part of its
+exported name, so one export that meets a label under two parities refuses it, as it refuses a folded name that two
+objects would share.
 
 ``adjoint`` of an ``mbpt::Operator`` marks its label ``t⁺``, inverts its quantum-number action and regenerates its
 tensor form as ``sequant::adjoint(tensor form)``, which is where an anti-Hermitian operator's −1 comes from.
