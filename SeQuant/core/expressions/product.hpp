@@ -235,8 +235,9 @@ class Product : public Expr {
       }
     } else {  // factor is a product also  ... flatten recursively
       const auto &factor_product = factor->as<Product>();
-      scalar_ *= factor_product.scalar_;
       if (flatten_tag != Flatten::No) {  // flatten, once or recursively
+        // a factor that is kept whole keeps its scalar
+        scalar_ *= factor_product.scalar_;
         for (auto &&subfactor : factor_product)
           this->prepend(1, subfactor,
                         flatten_tag == Flatten::Once ? Flatten::No

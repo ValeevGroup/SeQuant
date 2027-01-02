@@ -223,6 +223,22 @@ struct TwinExpr2 : public MinimalExpr<TwinExpr2> {
   }
 };
 
+TEST_CASE("Product::prepend keeps the scalar of a nested product once",
+          "[elements]") {
+  using namespace sequant;
+  const auto nested = ex<Product>(3, ExprPtrList{ex<Variable>(L"x")});
+  for (const auto flatten : {Product::Flatten::No, Product::Flatten::Once,
+                             Product::Flatten::Recursively}) {
+    Product appended, prepended;
+    appended.append(2, nested, flatten);
+    prepended.prepend(2, nested, flatten);
+    const bool kept = flatten == Product::Flatten::No;
+    REQUIRE(appended.scalar() == (kept ? 2 : 6));
+    REQUIRE(prepended.scalar() == appended.scalar());
+    REQUIRE(prepended == appended);
+  }
+}
+
 TEST_CASE("expr", "[elements]") {
   using namespace sequant;
   SECTION("constructors") {
