@@ -1388,11 +1388,8 @@ FermionLines trace_fermion_lines(const Product& product,
     visited[e] = true;
     while (*idx != edges[e0].first) {
       e = next_edge(e, *idx);
-      if (visited[e])
-        throw Exception(caller +
-                        "an external index is in no external "
-                        "column in " +
-                        toUtf8(serialize(product)));
+      // the lines that end at external indices have all been traced
+      SEQUANT_ASSERT(!visited[e]);
       visited[e] = true;
       idx = &other_end(e, *idx);
     }
