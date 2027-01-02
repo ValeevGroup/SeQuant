@@ -1442,8 +1442,11 @@ ExprPtr closed_shell_CC_spintrace_v2(
                             : (ex<Constant>(1) * term).as_shared_ptr<Product>();
     if (has_tensor(product, reserved::symm_label()))
       throw Exception(caller + "a term with a symmetrizer is not supported");
-    const bool has_A =
-        antisymmetrizer(*product, "closed_shell_CC_spintrace") != nullptr;
+    const Tensor* A = antisymmetrizer(*product, "closed_shell_CC_spintrace");
+    const bool has_A = A != nullptr;
+    // the terms traced below are terms of the expansion of the antisymmetrizer
+    if (has_A)
+      enforce_label_permutations(*product, *A, [&] { return A_maps(*A); });
     // the antisymmetrizer is what pairs the external indices into columns
     if (!has_A && next > 1)
       throw Exception(caller + "a term with " + std::to_string(next) +

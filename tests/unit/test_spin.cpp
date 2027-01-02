@@ -2742,6 +2742,16 @@ TEST_CASE("symmetrizers permute labels", "[spin]") {
                           ContainsSubstring("not among its indices"));
       REQUIRE_THROWS_WITH(symmetrize_expr(input),
                           ContainsSubstring("not among its indices"));
+      for (const auto method :
+           {BiorthogonalizationMethod::V1, BiorthogonalizationMethod::V2})
+        REQUIRE_THROWS_WITH(
+            closed_shell_CC_spintrace(
+                deserialize<ExprPtr>(
+                    L"Â{i_1,i_2;a_1<i_1>,a_2<i_2>} f{a_1<i_1>;a_3<i_1,i_2>} "
+                    L"t{a_3<i_1,i_2>,a_2<i_2>;i_1,i_2}",
+                    {.def_perm_symm = Symmetry::Antisymm}),
+                {.method = method}),
+            ContainsSubstring("not among its indices"));
       // the protoindices are not indices of the antisymmetrizer; the
       // permutations of the symmetrizer that stands for it are checked too
       const auto input2 =

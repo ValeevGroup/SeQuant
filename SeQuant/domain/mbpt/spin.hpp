@@ -353,7 +353,10 @@ struct ClosedShellCCSpintraceOptions {
 /// V2 requires each external index to be paired (particle-conserving
 /// residuals), every tensor to have as many bra as ket indices, and, unless
 /// there are fewer than 2 external columns, every term to include the
-/// antisymmetrizer (which pairs the external indices into columns).
+/// antisymmetrizer (which pairs the external indices into columns). Like
+/// expand_A_op, it requires the permutations of the antisymmetrizer to be
+/// permutations of labels, i.e. to permute an index together with its
+/// protoindices.
 /// @warning the antisymmetrizer is assumed to be at the front of each tensor
 /// network, hence must use "complete" canonicalization to produce the input expression.
 /// @param expr input expression; products of sums are expanded first (see
