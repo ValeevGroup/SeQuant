@@ -8,6 +8,7 @@
 #include <SeQuant/core/expressions/result_expr.hpp>
 #include <SeQuant/core/expressions/sum.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
+#include <SeQuant/core/expressions/tensor_power.hpp>
 #include <SeQuant/core/expressions/variable.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/logger.hpp>
@@ -708,10 +709,28 @@ WrapInfo classify_wrapped(ExprPtr const& sm) {
   return info;
 }
 
-/// @return whether @p sm is scalar-valued c-number content: what the pair
-///         fold pairs (see fold_conjugate_pairs_impl)
+/// @return whether @p expr has an adjoint and a K-conjugate: a non-integer
+///         power of a tensor that either one turns into its negative has none
+///         (see TensorPower::adjoint())
+bool has_conjugate(ExprPtr const& expr) {
+  bool result = true;
+  auto check = [&result](ExprPtr const& e) {
+    if (!result || !e->is<TensorPower>()) return;
+    auto const& power = e->as<TensorPower>();
+    if (denominator(power.exponent()) == 1) return;
+    if (power.base()->clone()->adjoint() != 1 ||
+        power.base()->clone()->kconjugate() != 1)
+      result = false;
+  };
+  check(expr);
+  std::as_const(*expr).visit(check);
+  return result;
+}
+
+/// @return whether @p sm is scalar-valued c-number content that has a
+///         conjugate: what the pair fold pairs (see fold_conjugate_pairs_impl)
 bool is_closed_cnumber(ExprPtr const& sm) {
-  if (!sm->is_cnumber()) return false;
+  if (!sm->is_cnumber() || !has_conjugate(sm)) return false;
   auto const ext = get_unique_indices(sm);
   return ext.bra.empty() && ext.ket.empty() && ext.aux.empty();
 }
@@ -730,7 +749,7 @@ container::svector<ExprPtr> merge_wrapped_summands(
   container::svector<std::pair<std::size_t, std::size_t>> order;
   for (auto const& sm : in) {
     auto wi = classify_wrapped(sm);
-    if (wi.kind == 0 || !wi.inner->is_cnumber()) {
+    if (wi.kind == 0 || !wi.inner->is_cnumber() || !has_conjugate(wi.inner)) {
       out.push_back(sm->clone());
       continue;
     }
@@ -977,6 +996,7 @@ ResultExpr& non_canon_simplify(ResultExpr& expr) {
 
 bool is_hermitian_network(ExprPtr const& expr) {
   SEQUANT_ASSERT(expr && expr->is_cnumber());
+  if (!has_conjugate(expr)) return false;
   // cross-expression identity requires meaningful named (external) labels
   const auto named_labels_matter = scoped_canonicalize_options_with(
       CanonicalizeOptions::IgnoreNamedIndexLabel::No);

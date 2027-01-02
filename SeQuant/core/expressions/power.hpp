@@ -139,8 +139,8 @@ class Power : public Expr {
 
  private:
   ExprPtr base_;
-  exponent_type exponent_;
   bool conjugated_ = false;
+  exponent_type exponent_;
 
   /// @return the sign `s` in `conj(base^exponent) = s base^exponent` if the
   ///         base states one under @p exponent, see conjugate(); else nullopt
@@ -154,6 +154,10 @@ class Power : public Expr {
   bool static_equal(const Expr& that) const override;
 
   bool static_less_than(const Expr& that) const override;
+
+  /// orders by base, then by exponent, then unconjugated before conjugated
+  std::weak_ordering static_lexicographic_compare(
+      const Expr& that, const LexicographicCompareOptions& opts) const override;
 };
 }  // namespace sequant
 

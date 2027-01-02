@@ -2,6 +2,7 @@
 // Created by Eduard Valeyev on 2019-03-24.
 //
 
+#include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/container.hpp>
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
@@ -11,10 +12,12 @@
 #include <SeQuant/core/meta.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 
-#include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <type_traits>
+#include <typeinfo>
+#include <utility>
 #include <vector>
 
 #include <range/v3/algorithm/for_each.hpp>
@@ -31,7 +34,16 @@ using get_support = decltype(std::get<0>(std::declval<T>()));
 template <typename T>
 constexpr bool is_tuple_like_v = meta::is_detected_v<get_support, T>;
 
+/// orders indices (or bra/ket pairs of indices) by their spaces, then puts
+/// external indices before internal ones
 struct TensorBlockIndexComparer {
+  TensorBlockIndexComparer() = default;
+
+  /// @param externals the external indices (only those of the tensor being
+  /// canonicalized are needed)
+  explicit TensorBlockIndexComparer(container::set<Index> externals)
+      : externals_(std::move(externals)) {}
+
   template <typename T>
   bool operator()(const T& lhs, const T& rhs) const {
     return compare<T>(lhs, rhs) < 0;
@@ -69,13 +81,13 @@ struct TensorBlockIndexComparer {
         return res;
       }
 
-      // Then consider tags of equivalent pairs
-      res = compare_tags(lhs_first, rhs_first);
+      // Then consider externality of equivalent pairs
+      res = compare_externality(lhs_first, rhs_first);
       if (res != 0) {
         return res;
       }
 
-      res = compare_tags(lhs_second, rhs_second);
+      res = compare_externality(lhs_second, rhs_second);
       return res;
     } else {
       static_assert(std::is_same_v<std::decay_t<T>, Index>,
@@ -86,7 +98,7 @@ struct TensorBlockIndexComparer {
         return res;
       }
 
-      res = compare_tags(lhs, rhs);
+      res = compare_externality(lhs, rhs);
       return res;
     }
   }
@@ -118,38 +130,32 @@ struct TensorBlockIndexComparer {
     return 0;
   }
 
-  int compare_tags(const Index& lhs, const Index& rhs) const {
-    if (!lhs.tag().has_value() || !rhs.tag().has_value()) {
-      // We only compare tags if both indices have a tag
-      return 0;
-    }
+  /// external indices come before internal ones
+  int compare_externality(const Index& lhs, const Index& rhs) const {
+    if (externals_.empty()) return 0;
 
-    const int lhs_tag = lhs.tag().value<int>();
-    const int rhs_tag = rhs.tag().value<int>();
+    const bool lhs_is_ext = externals_.find(lhs) != externals_.end();
+    const bool rhs_is_ext = externals_.find(rhs) != externals_.end();
 
-    if (lhs_tag != rhs_tag) {
-      return lhs_tag < rhs_tag ? -1 : 1;
+    if (lhs_is_ext != rhs_is_ext) {
+      return lhs_is_ext ? -1 : 1;
     }
 
     return 0;
   }
+
+ private:
+  container::set<Index> externals_;
 };
 
-struct TensorIndexComparer {
+/// orders indices by Index::operator<, and bra/ket pairs of indices
+/// lexicographically
+struct IndexTieBreakLess {
   template <typename T>
   bool operator()(const T& lhs, const T& rhs) const {
-    TensorBlockIndexComparer block_comp;
-
-    int res = block_comp.compare<T>(lhs, rhs);
-
-    if (res != 0) {
-      return res < 0;
-    }
-
-    // Fall back to regular index compare to break the tie
     if constexpr (is_tuple_like_v<T>) {
       static_assert(std::tuple_size_v<T> == 2,
-                    "TensorIndexComparer can only deal with tuple-like objects "
+                    "IndexTieBreakLess can only deal with tuple-like objects "
                     "of size 2");
 
       const Index& lhs_first = std::get<0>(lhs);
@@ -165,6 +171,16 @@ struct TensorIndexComparer {
     } else {
       return lhs < rhs;
     }
+  }
+};
+
+/// orders by TensorBlockIndexComparer (without externality), then breaks ties
+/// by IndexTieBreakLess
+struct TensorIndexComparer {
+  template <typename T>
+  bool operator()(const T& lhs, const T& rhs) const {
+    const int res = TensorBlockIndexComparer{}.compare<T>(lhs, rhs);
+    return res != 0 ? res < 0 : IndexTieBreakLess{}(lhs, rhs);
   }
 };
 
@@ -188,14 +204,15 @@ NullTensorCanonicalizer::instance() {
 
 ExprPtr NullTensorCanonicalizer::apply(AbstractTensor&) const { return {}; }
 
-void DefaultTensorCanonicalizer::tag_indices(AbstractTensor& t) const {
-  // tag all indices as ext->true/ind->false
-  ranges::for_each(slots(t), [this](auto& idx) {
-    auto it = external_indices_.find(idx);
-    auto is_ext = it != external_indices_.end();
-    idx.tag().assign(
-        is_ext ? 0 : 1);  // ext -> 0, int -> 1, so ext will come before
-  });
+container::set<Index> DefaultTensorCanonicalizer::external_indices_of(
+    const AbstractTensor& t) const {
+  container::set<Index> result;
+  if (external_indices_.empty()) return result;
+  for (const Index& idx : slots(t)) {
+    if (external_indices_.find(idx) != external_indices_.end())
+      result.insert(idx);
+  }
+  return result;
 }
 
 namespace {
@@ -236,41 +253,39 @@ std::int8_t DefaultTensorCanonicalizer::canonicalize_braket(AbstractTensor& t,
   std::int8_t sign = 1;
 
   // bra<->ket exchange is a symmetry for Symm/Antisymm tensors, so pick a
-  // canonical orientation, a plain respelling. The choice is governed by the
-  // canonical "colors" of the bra and ket bundles -- i.e. their index spaces,
-  // not the index labels -- so the result is label-independent. Bundles with
-  // identical spaces (e.g. g{p,q;r,s}) compare equal and are left untouched.
+  // canonical orientation, a plain respelling. The choice is governed solely
+  // by the canonical "colors" of the bra and ket bundles -- i.e. their index
+  // spaces and slot variances, not the index labels -- so the result is
+  // label-independent. Bundles with identical slots (e.g. g{p,q;r,s}) compare
+  // equal and are left untouched; only differing-color bundles are reoriented
+  // (so e.g. a half-tensor X{;a;x} folds into X{a;;x}).
+  // a slot is identified by the space of its index and its variance
+  using slot_t = std::pair<Index, SlotVariance>;
   const TensorBlockIndexComparer cmp;
-  auto space_less = [&cmp](const Index& a, const Index& b) {
-    return cmp.compare_spaces(a, b) < 0;
+  auto slot_less = [&cmp](const slot_t& a, const slot_t& b) {
+    const int res = cmp.compare_spaces(a.first, b.first);
+    return res != 0 ? res < 0 : a.second < b.second;
   };
 
-  auto bra = mutable_bra_range(t);
-  auto ket = mutable_ket_range(t);
-
-  // Compare the bundles by their space sequences *sorted by color*, so the
-  // decision is independent of the within-bundle index order. Column/perm
+  // Compare the bundles by their slot sequences *sorted by color*, so the
+  // decision is independent of the within-bundle slot order. Column/perm
   // symmetry can permute the bra (and ket) order without changing the tensor,
   // and a comparison over the as-given order could otherwise pick different
   // orientations for equivalent inputs.
-  std::vector<Index> bra_spaces, ket_spaces;
-  for (auto&& idx : bra) bra_spaces.push_back(idx);
-  for (auto&& idx : ket) ket_spaces.push_back(idx);
+  const SlotVariances variances = t._slot_variances();
+  auto sorted_slots = [&slot_less](auto&& indices, SlotVarianceList vars) {
+    std::vector<slot_t> slots;
+    std::size_t i = 0;
+    for (auto&& idx : indices) slots.emplace_back(idx, vars[i++]);
+    ranges::sort(slots, slot_less);
+    return slots;
+  };
+  const auto bra_slots = sorted_slots(t._bra(), variances.bra);
+  const auto ket_slots = sorted_slots(t._ket(), variances.ket);
 
-  ranges::sort(bra_spaces, space_less);
-  ranges::sort(ket_spaces, space_less);
-
-  // canonical orientation: the bundle whose spaces are lexicographically
-  // larger goes to bra (three-way compare, so a full tie is detected without
-  // re-comparing in reverse)
-  const auto space_order = std::lexicographical_compare_three_way(
-      bra_spaces.begin(), bra_spaces.end(), ket_spaces.begin(),
-      ket_spaces.end(), [&cmp](const Index& a, const Index& b) {
-        return cmp.compare_spaces(a, b) <=> 0;
-      });
-  const bool swap = space_order < 0;
-
-  if (swap) {
+  // canonical orientation: the bundle whose slots are lexicographically
+  // larger goes to bra.
+  if (ranges::lexicographical_compare(bra_slots, ket_slots, slot_less)) {
     t._swap_bra_ket();
     // Symm: +1, Antisymm: -1
     sign = static_cast<std::int8_t>(sign * *braket_swap_sign(bks));
@@ -279,28 +294,45 @@ std::int8_t DefaultTensorCanonicalizer::canonicalize_braket(AbstractTensor& t,
 }
 
 ExprPtr DefaultTensorCanonicalizer::apply(AbstractTensor& t) const {
-  tag_indices(t);
-
   const auto braket_sign = canonicalize_braket(t);
 
   const auto ctx = get_default_context_snapshot();
-  auto result = this->apply(t, ctx.index_comparer(), ctx.index_pair_comparer());
+  const auto& idxcmp = ctx.index_comparer();
+  const auto& paircmp = ctx.index_pair_comparer();
 
-  reset_tags(t);
+  // indices are ordered by space, then external indices go first, then the
+  // context's comparers order the rest; the default comparers start with the
+  // space comparison, so only their tie-break is left to do
+  const bool default_idxcmp =
+      idxcmp.target_type() == typeid(TensorIndexComparer);
+  const bool default_paircmp =
+      paircmp.target_type() == typeid(TensorIndexComparer);
+  auto idx_fallback = [&](const auto& lhs, const auto& rhs) {
+    return default_idxcmp ? IndexTieBreakLess{}(lhs, rhs) : idxcmp(lhs, rhs);
+  };
+  auto pair_fallback = [&](const auto& lhs, const auto& rhs) {
+    return default_paircmp ? IndexTieBreakLess{}(lhs, rhs) : paircmp(lhs, rhs);
+  };
 
+  const TensorBlockIndexComparer block_cmp(external_indices_of(t));
+  auto block_order = [&block_cmp](const auto& lhs, const auto& rhs) {
+    return block_cmp.compare(lhs, rhs);
+  };
+  auto result =
+      this->apply(t, block_order, block_order, idx_fallback, pair_fallback);
   return multiply_phase(std::move(result), braket_sign);
 }
 
 ExprPtr TensorBlockCanonicalizer::apply(AbstractTensor& t) const {
-  tag_indices(t);
-
   const auto braket_sign = canonicalize_braket(t, fold_signed_braket_);
 
-  auto result = DefaultTensorCanonicalizer::apply(t, TensorBlockIndexComparer{},
-                                                  TensorBlockIndexComparer{});
-
-  reset_tags(t);
-
+  const TensorBlockIndexComparer block_cmp(external_indices_of(t));
+  auto block_order = [&block_cmp](const auto& lhs, const auto& rhs) {
+    return block_cmp.compare(lhs, rhs);
+  };
+  auto no_tie_break = [](const auto&, const auto&) { return false; };
+  auto result = DefaultTensorCanonicalizer::apply(t, block_order, block_order,
+                                                  no_tie_break, no_tie_break);
   return multiply_phase(std::move(result), braket_sign);
 }
 

@@ -9,6 +9,7 @@
 #include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/logger.hpp>
+#include <SeQuant/core/rational.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
@@ -229,7 +230,12 @@ class Result {
   ///         tiled range (for eval traces -- lets a reader spot a
   ///         sliced-vs-unsliced mode mismatch that a release build's elided
   ///         TA_ASSERT would otherwise let deadlock). Default empty for
-  ///         backends with no tiled range (e.g. DryRun).
+  ///         backends with no tiled range (e.g. DryRun). A distributed backend
+  ///         also appends where the data lives, per
+  ///         \c Logger::eval.placement while the eval trace is printed
+  ///         (\c Logger::eval.level > 0); at placement levels 2 and up that
+  ///         part is computed by a collective reduction, so the call must then
+  ///         be made on every rank.
   [[nodiscard]] virtual std::string trange_annot() const { return {}; }
 
   ///
@@ -271,6 +277,40 @@ class Result {
                                        DeNest DeNestFlag) const = 0;
 
   ///
+  /// \brief prod() with \p delta the value of a Kronecker delta of two
+  ///        indices that can refer to the same state. A delta of indices of
+  ///        disjoint spaces (sequant::disjoint()) is zero, and is given to
+  ///        prod() instead.
+  ///
+  /// The result is that of prod(), whatever the form of \p delta.
+  ///
+  /// For the supplier of \p delta: a backend may give the product to prod(),
+  /// so \p delta must be an operand that prod() takes, and its elements are
+  /// read in every build. The array is held by reference, and a backend may
+  /// keep what it read of it for as long as the array exists: its elements
+  /// must not be changed in place once it has been given.
+  ///
+  /// For a backend that overrides this: where \p delta is the matrix whose
+  /// element (i, j), in the element coordinates of its two modes (which may
+  /// cover different element ranges), is 1 if i == j and 0 otherwise, its
+  /// contraction with a tensor over one mode renames the mode and moves the
+  /// tensor's elements to the element range of the other mode of the delta:
+  /// those outside it are dropped, and the rest of the range is zero. That
+  /// needs no arithmetic. The override must find out whether \p delta has
+  /// that form: the same state need not have the same element coordinate in
+  /// two spaces (a subspace numbered from zero, a space that holds the
+  /// orbitals of one spin after those of the other), and the matrix is then
+  /// of another form, whose product is that of prod().
+  ///
+  /// @note The annotations are [this, delta, result].
+  ///
+  [[nodiscard]] virtual ResultPtr prod_with_kronecker(
+      Result const& delta, std::array<std::any, 3> const& annot,
+      DeNest DeNestFlag) const {
+    return prod(delta, annot, DeNestFlag);
+  }
+
+  ///
   /// \brief Permute this object according to the annotations in the argument.
   ///
   /// @note In std::array<std::any, 2> is expected to be [pre,post] where
@@ -284,10 +324,11 @@ class Result {
   /// \brief Applies a canonicalization transform to this result on
   /// retrieval: the returned result equals `phase * (conj? elementwise-conj)`
   /// of this, with slots relabeled per \p ann ({source annot, target annot};
-  /// equal annots = no transposition). The caller handles the trivial
-  /// transform (returns the ResultPtr unchanged, exactly as apply_phase
-  /// short-circuits phase==1). Not pure: only data-bearing results
-  /// implement it; the default throws.
+  /// equal annots = no transposition). The result may be a pending view of
+  /// this one (see is_buffer_alias()). The caller handles the trivial
+  /// transform (it keeps the ResultPtr it has, see apply_canon_transform in
+  /// eval.hpp). Not pure: only data-bearing results implement it; the default
+  /// throws.
   ///
   [[nodiscard]] virtual ResultPtr apply_transform(
       CanonTransform /*t*/, std::array<std::any, 2> const& /*ann*/) const {
@@ -310,6 +351,61 @@ class Result {
   ///
   [[nodiscard]] virtual ResultPtr imag_part() const {
     throw detail::unimplemented_method("imag_part");
+  }
+
+  ///
+  /// \brief Raise every element of this result to the power \p exponent.
+  ///
+  /// Used to evaluate the EvalOp::Power IR node. Returns a fresh result of the
+  /// same layout as this one (the node's canon indices are its operand's); this
+  /// result is not modified. An integer exponent is exact (repeated
+  /// multiplication, and the reciprocal for a negative exponent); any other
+  /// goes through \c std::pow on the element type with the exponent converted
+  /// to \c double (for complex elements, \c std::pow(std::complex, double)).
+  /// A zero element raised to a negative power yields `inf` per IEEE; it is
+  /// neither checked nor asserted. Not a pure virtual: only tensor-backed
+  /// results need it; the default throws.
+  ///
+  [[nodiscard]] virtual ResultPtr pow(rational const& /*exponent*/) const {
+    throw detail::unimplemented_method("pow");
+  }
+
+  ///
+  /// \brief Expand this result over the modes it lacks.
+  ///
+  /// Used to evaluate the EvalOp::Broadcast IR node. Returns a fresh result
+  /// over the modes of \p ann[1] that is constant along every mode absent
+  /// from \p ann[0] and equals this result along the others. \p ann is
+  /// [operand_annot, result_annot]; the result's modes are a superset of this
+  /// result's. \p new_mode_ranges holds one rank-1 result per mode of the
+  /// result that this result lacks (none if it lacks none), in the result's
+  /// mode order, built by BackendArrayOps::make_zeros (and restricted to the
+  /// current batch when a batch loop runs over that mode): the result's range
+  /// along that mode is that result's range. A mode this result carries keeps
+  /// this result's range. Not a pure virtual: only tensor-backed results need
+  /// it; the default throws. A ResultScalar forwards to broadcast_scalar() of
+  /// \p new_mode_ranges' first element.
+  ///
+  [[nodiscard]] virtual ResultPtr broadcast(
+      std::array<std::any, 2> const& /*ann*/,
+      container::svector<ResultPtr> const& /*new_mode_ranges*/) const {
+    throw detail::unimplemented_method("broadcast");
+  }
+
+  ///
+  /// \brief Expand the scalar \p scalar over every mode of \p ann[1].
+  ///
+  /// The broadcast() of a scalar operand (a ResultScalar), dispatched to the
+  /// backend's tensor type through the first of \p new_mode_ranges, which
+  /// hold one rank-1 result per mode of the result (see broadcast()). Returns
+  /// a fresh result every element of which is \p scalar's value; this result
+  /// is not modified. Not a pure virtual: only tensor-backed results need it;
+  /// the default throws.
+  ///
+  [[nodiscard]] virtual ResultPtr broadcast_scalar(
+      Result const& /*scalar*/, std::array<std::any, 2> const& /*ann*/,
+      container::svector<ResultPtr> const& /*new_mode_ranges*/) const {
+    throw detail::unimplemented_method("broadcast_scalar");
   }
 
   ///
@@ -358,6 +454,31 @@ class Result {
   ///
   /// \brief Add other Result object into this object.
   ///
+  /// \name keeping a value on disk
+  /// A backend that can keep a value on disk gives it a second, *on-disk*
+  /// form: a result that holds the same value without holding it in memory.
+  /// The on-disk form is for storage, not arithmetic: of the operations
+  /// above it need only support \c slice_mode, which reads a slice into
+  /// memory, and \c write_into_slice, which writes a block; the rest may
+  /// throw. \c size_in_bytes of an on-disk form is the size of the value,
+  /// wherever it is.
+  /// @{
+
+  /// \return this value in its on-disk form, or null if this kind of result
+  ///         cannot be kept on disk (the default). This result is unchanged;
+  ///         its memory is released when it is.
+  [[nodiscard]] virtual ResultPtr on_disk() const { return nullptr; }
+
+  /// \return whether this result is the on-disk form of a value.
+  [[nodiscard]] virtual bool is_on_disk() const noexcept { return false; }
+
+  /// \return the value of this on-disk result, whole, in memory. Only an
+  ///         on-disk form implements it; the default throws.
+  [[nodiscard]] virtual ResultPtr in_memory() const {
+    throw detail::unimplemented_method("in_memory");
+  }
+  /// @}
+
   virtual void add_inplace(Result const&) = 0;
 
   /// Diagnostic: the Frobenius norm of the held value (0 for scalars and
@@ -406,10 +527,12 @@ class Result {
   ///
   /// \return Cast the type-erased data to the type \tparam T, and return a ref.
   ///
+  /// A result that is a pending view of another result's storage (see
+  /// is_buffer_alias()) materializes its value here first, once.
   template <typename T>
   [[nodiscard]] T& get() {
+    ensure_value();
     SEQUANT_ASSERT(has_value());
-    ensure_materialized();
     return *std::any_cast<T>(&value_);
   }
 
@@ -417,28 +540,44 @@ class Result {
   /// \return Cast the type-erased data to the type \tparam T, and return a
   ///         const ref.
   ///
+  /// A result that is a pending view of another result's storage (see
+  /// is_buffer_alias()) materializes its value here first, once.
   template <typename T>
   [[nodiscard]] T const& get() const {
+    ensure_value();
     SEQUANT_ASSERT(has_value());
-    ensure_materialized();
     return *std::any_cast<const T>(&value_);
   }
 
-  /// @return whether this result's buffer is _owned by another_ result -- the
-  ///         value is an alias, produced by a transform (phase, conjugation,
-  ///         relabel) that was recorded instead of performed, whether or not
-  ///         anything is still pending (a transform composing to the identity
-  ///         leaves an alias with nothing to apply). Producing one allocates
-  ///         nothing, so a tracer must charge it 0 allocated bytes
-  ///         (size_in_bytes() still reports the value's logical size) and must
-  ///         not count its buffer twice in a working set.
-  [[nodiscard]] virtual bool is_buffer_alias() const { return false; }
+  /// \return true while this result stands for a transformation of another
+  ///         result's storage that has not been applied -- a batch slice, a
+  ///         mode permutation, a conjugation, a scaling by a constant -- and
+  ///         so shares that storage instead of holding its own: it costs no
+  ///         allocation, and a backend consumer that can take the
+  ///         transformation into its own expression does so instead of
+  ///         asking for the value. get<T>() applies it (once) on demand.
+  ///         Default: false (a value held).
+  [[nodiscard]] virtual bool is_buffer_alias() const noexcept { return false; }
 
-  /// @return the size of the object in bytes. For a lazy view (see
-  ///         is_buffer_alias()) this is the _logical_ size of the value it
-  ///         represents, which is the size of the buffer it shares -- not a
-  ///         buffer of its own.
+  /// @return the bytes of storage this result keeps alive that no other
+  ///         result accounts for: for a result that holds its own value, the
+  ///         value's size. Storage shared between results (see
+  ///         is_buffer_alias()) is meant to be reported by exactly one of
+  ///         them; a backend that cannot tell which may approximate this, so
+  ///         a sum over results is exact only where results never share
+  ///         storage. Within SeQuant it feeds diagnostics (the eval trace,
+  ///         the peak monitor, the residency counts), not evaluation.
   [[nodiscard]] virtual std::size_t size_in_bytes() const = 0;
+
+  /// @return the size of the object in bytes, measured even where
+  ///         size_in_bytes() is switched off for cost: a backend whose
+  ///         measurement is collective (TiledArray's) gates size_in_bytes()
+  ///         behind the eval trace, since the trace calls it on every op; the
+  ///         schedule document's run record calls this once per production
+  ///         instead. Default: size_in_bytes().
+  [[nodiscard]] virtual std::size_t measured_size_in_bytes() const {
+    return size_in_bytes();
+  }
 
   /// Diagnostic (analysis-only): force any deferred/asynchronous computation
   /// backing this result to complete. Default no-op (scalars are always ready);
@@ -453,27 +592,19 @@ class Result {
   explicit Result(T&& arg) noexcept
       : value_{std::make_any<std::decay_t<T>>(std::forward<T>(arg))} {}
 
+  /// a result without a value yet: a pending view (see is_buffer_alias()),
+  /// which stores its value through set_value() when first asked for it
+  Result() noexcept = default;
+
+  /// Stores \p value as this result's value. Logically const: a pending view
+  /// materializing itself does not change what the result stands for.
+  void set_value(std::any value) const noexcept { value_ = std::move(value); }
+
+  /// Called by get<T>() before the cast: a pending view materializes its value
+  /// here (set_value()). Default no-op.
+  virtual void ensure_value() const {}
+
   [[nodiscard]] virtual id_t type_id() const noexcept = 0;
-
-  /// @brief hook for lazily-transformed results: called by get<>() before
-  /// handing out the stored value, so a result that carries a pending
-  /// transform (see e.g. ResultTensorTA::is_view) materializes it here.
-  /// Default: no-op.
-  virtual void ensure_materialized() const {}
-
-  /// @return the stored value _without_ the materialization hook (for a
-  ///         backend's own lazy paths)
-  template <typename T>
-  [[nodiscard]] T const& raw() const {
-    SEQUANT_ASSERT(has_value());
-    return *std::any_cast<const T>(&value_);
-  }
-
-  /// replaces the stored value (used by ensure_materialized overrides)
-  template <typename T>
-  void reset_value(T&& arg) const {
-    value_ = std::make_any<std::decay_t<T>>(std::forward<T>(arg));
-  }
 
   template <typename T>
   [[nodiscard]] static id_t id_for_type() noexcept {
@@ -482,10 +613,10 @@ class Result {
   }
 
  private:
-  /// mutable so that a lazily transformed result can materialize itself on
-  /// first read through a const handle. _Not_ thread-safe: a Result is owned
-  /// by one evaluation (the serial evaluate() stack / cache); concurrent
-  /// get<>() on a pending view is not supported
+  /// mutable: a pending view fills it in from a const get<T>() (set_value()).
+  /// _Not_ thread-safe: a Result is owned by one evaluation (the serial
+  /// evaluate() stack / cache); concurrent get<>() on a pending view is not
+  /// supported
   mutable std::any value_;
 
   [[nodiscard]] static id_t next_id() noexcept;
@@ -539,6 +670,14 @@ class ResultScalar final : public Result {
   [[nodiscard]] ResultPtr permute(
       std::array<std::any, 2> const&) const override {
     throw detail::unimplemented_method("permute");
+  }
+
+  [[nodiscard]] ResultPtr broadcast(
+      std::array<std::any, 2> const& ann,
+      container::svector<ResultPtr> const& new_mode_ranges) const override {
+    SEQUANT_ASSERT(!new_mode_ranges.empty());
+    return new_mode_ranges.front()->broadcast_scalar(*this, ann,
+                                                     new_mode_ranges);
   }
 
   void add_inplace(Result const& other) override {

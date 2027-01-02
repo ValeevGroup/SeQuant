@@ -12,7 +12,11 @@
 #include <type_traits>
 #include <utility>
 
+#include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/op.hpp>
+
+#include <range/v3/range/conversion.hpp>
+#include <range/v3/view/filter.hpp>
 
 TEST_CASE("op", "[elements]") {
   using namespace sequant;
@@ -199,6 +203,52 @@ TEST_CASE("op", "[elements]") {
     CHECK(nopseq_empty == nopseq_empty_from_ops);
   }
 
+  SECTION("variance") {
+    constexpr auto C = SlotVariance::Covariant;
+    constexpr auto X = SlotVariance::Contravariant;
+    const Index i1(L"i_1");
+    REQUIRE(fcre(i1).variance() == SlotVariance::Unspecified);
+    REQUIRE(fcre(i1, C).variance() == C);
+    REQUIRE(bann(i1, X).variance() == X);
+
+    // the variance is part of the operator's identity
+    REQUIRE(fcre(i1, C) == fcre(i1, C));
+    REQUIRE(fcre(i1, C) != fcre(i1, X));
+    REQUIRE(fcre(i1, C) != fcre(i1));
+    REQUIRE(hash_value(fcre(i1, C)) == hash_value(fcre(i1, C)));
+    REQUIRE(hash_value(fcre(i1, C)) != hash_value(fcre(i1, X)));
+    REQUIRE(hash_value(fcre(i1, C)) != hash_value(fcre(i1)));
+    // and the last key of the order
+    REQUIRE(fcre(i1) < fcre(i1, C));
+    REQUIRE(fcre(i1, C) < fcre(i1, X));
+    REQUIRE(!(fcre(i1, X) < fcre(i1, C)));
+    REQUIRE(fcre(i1, X) < fcre(Index(L"i_2"), C));
+    REQUIRE(fcre(i1, X) < fann(i1, C));
+
+    // the adjoint keeps it
+    auto op = fcre(i1, X);
+    op.adjoint();
+    REQUIRE(op == fann(i1, X));
+  }
+
+  SECTION("hermiticity") {
+    // bra and ket are compared as multisets of indices, proto-indices
+    // included
+    const Index a1_i1(L"a_1", {L"i_1"});
+    const Index a1_i2(L"a_1", {L"i_2"});
+    const Index a2_i1(L"a_2", {L"i_1"});
+    REQUIRE(hermiticity(FNOperator(cre({L"i_1"}), ann({L"i_1"}))) ==
+            sequant::Hermiticity::Hermitian);
+    REQUIRE(hermiticity(FNOperator(cre({L"i_1"}), ann({L"i_2"}))) ==
+            sequant::Hermiticity::NonHermitian);
+    REQUIRE(hermiticity(FNOperator(cre({L"i_1", L"i_2"}), ann({L"i_1"}))) ==
+            sequant::Hermiticity::NonHermitian);
+    REQUIRE(hermiticity(FNOperator(cre({a1_i1, a2_i1}), ann({a2_i1, a1_i1}))) ==
+            sequant::Hermiticity::Hermitian);
+    REQUIRE(hermiticity(FNOperator(cre({a1_i1}), ann({a1_i2}))) ==
+            sequant::Hermiticity::NonHermitian);
+  }
+
   SECTION("adjoint") {
     auto o1 = adjoint(FOp(Index(L"i_1"), Action::Create));
     REQUIRE(o1.statistics == Statistics::FermiDirac);
@@ -279,17 +329,17 @@ TEST_CASE("op", "[elements]") {
       REQUIRE(!is_pure_qpannihilator(fann(L"i_1"), V));
       REQUIRE(is_pure_qpannihilator(fann(L"a_1"), V));
       REQUIRE(!is_pure_qpannihilator(fann(L"p_1"), V));
-      auto isr = get_default_context().index_basis_registry();
+      auto ibr = get_default_context().index_basis_registry();
       REQUIRE(!qpannihilator_space(fann(L"i_1"), V));
       REQUIRE(qpannihilator_space(fcre(L"i_1"), V) ==
-              isr->retrieve_space(L"i_1"));
+              ibr->retrieve_space(L"i_1"));
       REQUIRE(!qpannihilator_space(fcre(L"a_1"), V));
       REQUIRE(qpannihilator_space(fann(L"a_1"), V) ==
-              isr->retrieve_space(L"a_1"));
+              ibr->retrieve_space(L"a_1"));
       REQUIRE(qpannihilator_space(fcre(L"p_1"), V) ==
-              isr->retrieve_space(L"m_1"));
+              ibr->retrieve_space(L"m_1"));
       REQUIRE(qpannihilator_space(fann(L"p_1"), V) ==
-              isr->retrieve_space(L"e_1"));
+              ibr->retrieve_space(L"e_1"));
     }
     {
       constexpr const Vacuum V = Vacuum::Physical;
@@ -330,19 +380,19 @@ TEST_CASE("op", "[elements]") {
       // types, so a
       // space whose intersection with M or E is not registered (Z ∩ E here)
       // is classified rather than throwing
-      auto isr = std::make_shared<IndexBasisRegistry>();
-      isr->add(L"o", 0b00001)
+      auto ibr = std::make_shared<IndexBasisRegistry>();
+      ibr->add(L"o", 0b00001)
           .add(L"i", 0b00010)
           .add(L"u", 0b00100)
           .add(L"a", 0b01000)
           .add(L"g", 0b10000)
-          .add_union(L"O", {L"o", L"i"}, is_vacuum_occupied)
-          .add_union(L"M", {L"o", L"i", L"u"}, is_reference_occupied)
+          .add_union(L"O", {L"o", L"i"}, {.vacuum_occupied = true})
+          .add_union(L"M", {L"o", L"i", L"u"}, {.reference_occupied = true})
           .add_union(L"E", {L"u", L"a", L"g"})
           .add_union(L"Z", {L"i", L"u", L"a"})
-          .add_union(L"p", {L"M", L"E"}, is_complete);
+          .add_union(L"p", {L"M", L"E"}, {.complete = true});
       auto ctx = get_default_context();
-      ctx.set(isr);
+      ctx.set(ibr);
       ctx.set(Vacuum::MultiProduct);
       auto resetter = set_scoped_default_context(ctx);
       constexpr const Vacuum V = Vacuum::MultiProduct;
@@ -379,15 +429,15 @@ TEST_CASE("op", "[elements]") {
       REQUIRE(!pure_qpcre);
       REQUIRE(!pure_qpann);
 
-      REQUIRE(qpcreator_space(fcre(L"u_1"), V) == isr->retrieve_space(L"u"));
+      REQUIRE(qpcreator_space(fcre(L"u_1"), V) == ibr->retrieve_space(L"u"));
       REQUIRE(qpannihilator_space(fcre(L"u_1"), V) ==
-              isr->retrieve_space(L"u"));
-      REQUIRE(qpcreator_space(fcre(L"p_1"), V) == isr->retrieve_space(L"E"));
+              ibr->retrieve_space(L"u"));
+      REQUIRE(qpcreator_space(fcre(L"p_1"), V) == ibr->retrieve_space(L"E"));
       REQUIRE(qpannihilator_space(fcre(L"p_1"), V) ==
-              isr->retrieve_space(L"M"));
-      REQUIRE(qpcreator_space(fann(L"p_1"), V) == isr->retrieve_space(L"M"));
+              ibr->retrieve_space(L"M"));
+      REQUIRE(qpcreator_space(fann(L"p_1"), V) == ibr->retrieve_space(L"M"));
       REQUIRE(qpannihilator_space(fann(L"p_1"), V) ==
-              isr->retrieve_space(L"E"));
+              ibr->retrieve_space(L"E"));
     }
   }
 
@@ -615,41 +665,12 @@ TEST_CASE("op", "[elements]") {
           L"{a_1^{{i_1}{i_2}}}{a_2^{{i_1}{i_2}}}}}}");
     }
 
-    SECTION("ketsub naive typesetting") {
+    SECTION("tensor typesetting") {
       Context ctx = get_default_context();
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::KetSuper);
-      ctx.set(BraKetTypesetting::KetSub);
-      auto resetter = set_scoped_default_context(ctx);
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::KetSub);
-
-      REQUIRE(to_latex(nop1) == L"{\\tilde{a}_{{i_1}{i_2}}^{{a_1}{a_2}}}");
-      REQUIRE(
-          to_latex(nop2) ==
-          L"{\\tilde{a}_{{i_1}{i_2}}^{{a_1^{{i_1}{i_2}}}{a_2^{{i_1}{i_2}}}}}");
-      REQUIRE(to_latex(nop3) ==
-              L"{\\tilde{a}_{{i_1}{i_2}}^{\\textvisiblespace\\,{a_2}}}");
-      REQUIRE(to_latex(nop4) ==
-              L"{\\tilde{a}_{\\textvisiblespace\\,{i_2}}^{{a_1}{a_2}}}");
-      REQUIRE(to_latex(nop5) == L"{\\tilde{a}_{{i_1}}}");
-      REQUIRE(to_latex(nop6) == L"{\\tilde{a}^{{a_1}}}");
-      REQUIRE(
-          to_latex(nopseq1) ==
-          L"{{\\tilde{a}_{{i_1}{i_2}}^{{a_1}{a_2}}}{\\tilde{a}_{{i_1}{i_2}}^{"
-          L"{a_1^{{i_1}{i_2}}}{a_2^{{i_1}{i_2}}}}}}");
-    }
-
-    SECTION("brasub tensor typesetting") {
-      Context ctx = get_default_context();
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::BraSub);
       REQUIRE(get_default_context().braket_slot_typesetting() ==
               BraKetSlotTypesetting::Naive);
       ctx.set(BraKetSlotTypesetting::TensorPackage);
       auto resetter = set_scoped_default_context(ctx);
-      REQUIRE(get_default_context().braket_typesetting() ==
-              BraKetTypesetting::BraSub);
       REQUIRE(get_default_context().braket_slot_typesetting() ==
               BraKetSlotTypesetting::TensorPackage);
 
@@ -700,5 +721,37 @@ TEST_CASE("op", "[elements]") {
     REQUIRE(!ip.commutes_with(ip));
     REQUIRE(adjoint(FNOperator(nop1)).commutes_with(ip));
     REQUIRE(ip.commutes_with(adjoint(FNOperator(nop1))));
+
+    // two operators commute or not whichever is on the left
+    {
+      // quasiparticle creators only, and their adjoints
+      const auto excitation = FNOperator(cre({L"a_1"}), ann({L"i_1"}));
+      const auto deexcitation = FNOperator(cre({L"i_2"}), ann({L"a_2"}));
+      REQUIRE(!deexcitation.commutes_with(excitation));
+      REQUIRE(!excitation.commutes_with(deexcitation));
+
+      const auto number = ex<FNOperator>(cre({L"a_1"}), ann({L"a_2"}));
+      const auto creators = ex<FNOperator>(cre({L"a_3", L"a_4"}), ann());
+      REQUIRE(!number->commutes_with(*creators));
+      REQUIRE(!creators->commutes_with(*number));
+      // so canonicalization keeps their order; the Sum makes the Product
+      // sort its factors rather than canonicalize a tensor network
+      auto sum = ex<Tensor>(L"x", bra{L"a_5"}, ket{L"a_6"}) +
+                 ex<Tensor>(L"y", bra{L"a_5"}, ket{L"a_6"});
+      for (const bool number_first : {true, false}) {
+        const auto &left = number_first ? number : creators;
+        const auto &right = number_first ? creators : number;
+        ExprPtr product = left->clone() * right->clone() * sum->clone();
+        canonicalize(product);
+        auto nops = product->as<Product>().factors() |
+                    ranges::views::filter([](const ExprPtr &factor) {
+                      return factor->is<FNOperator>();
+                    }) |
+                    ranges::to_vector;
+        REQUIRE(nops.size() == 2);
+        REQUIRE(*nops[0] == *left);
+        REQUIRE(*nops[1] == *right);
+      }
+    }
   }
 }

@@ -23,6 +23,7 @@
 #include <SeQuant/core/expressions/result_expr.hpp>
 #include <SeQuant/core/expressions/sum.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
+#include <SeQuant/core/expressions/tensor_power.hpp>
 #include <SeQuant/core/expressions/variable.hpp>
 #include <SeQuant/core/hash.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
@@ -35,10 +36,13 @@
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
+#include <SeQuant/domain/mbpt/antisymmetrizer.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
 #include <SeQuant/domain/mbpt/spin.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <tuple>
 
 using namespace sequant;
 
@@ -486,6 +490,175 @@ TEST_CASE("power_conjugation_follows_base", "[conjugation]") {
   }
 }
 
+TEST_CASE("tensor_power_follows_base", "[conjugation]") {
+  // the element-wise power of a tensor takes its states, traits and derived
+  // symmetries from its base; what holds for the base at a sign holds for the
+  // power at that sign raised to the exponent
+  auto sr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
+  Context ctx = get_default_context();
+  ctx.set(sr);
+  ctx.set(AssertStrictBraKetSymmetry::No);
+  auto resetter = set_scoped_default_context(ctx);
+
+  const auto half = rational{1, 2};
+  const Index ri = idx(L"i_1", Field::Real), ra = idx(L"a_1", Field::Real);
+  // non-Hermitian: the adjoint is a state
+  const auto t = ex<Tensor>(L"t", bra{L"i_1"}, ket{L"a_1"});
+  // anti-Hermitian over the complex basis: d⁺ is −d, AntiConjugate
+  const auto d =
+      ex<Tensor>(L"d", bra{L"i_1"}, ket{L"a_1"},
+                 TensorSymmetries{.hermiticity = Hermiticity::AntiHermitian,
+                                  .column = ColumnSymmetry::Symm});
+  // anti-Hermitian over a real basis: n{a;i} is −n{i;a}, Antisymm
+  const auto n = [&](const Index& b, const Index& k) {
+    return ex<Tensor>(
+        L"n", bra{b}, ket{k},
+        TensorSymmetries{.hermiticity = Hermiticity::AntiHermitian,
+                         .column = ColumnSymmetry::Symm});
+  };
+  // odd parity over a real basis: m꙳ is −m, an imaginary array
+  const auto m =
+      ex<Tensor>(L"m", bra{ri}, ket{ra},
+                 TensorSymmetries{.conjugation_parity = ConjugationParity::Odd,
+                                  .column = ColumnSymmetry::Symm});
+
+  SECTION("the adjoint is the power of the adjoint") {
+    const auto t2 = pow(t, 2);
+    auto adj = t2->clone();
+    REQUIRE(adj->adjoint() == 1);
+    const auto& base = adj->as<TensorPower>().base()->as<Tensor>();
+    REQUIRE(base.adjointed());
+    REQUIRE(base.bra().at(0).label() == L"a_1");
+    REQUIRE(*adj != *t2);
+    REQUIRE(adj->hash_value() != t2->hash_value());
+    REQUIRE(adj->adjoint() == 1);
+    REQUIRE(*adj == *t2);
+    REQUIRE(*adjoint(adjoint(t2)) == *t2);
+    REQUIRE(*adjoint(t2) == *pow(adjoint(t), 2));
+  }
+
+  SECTION("the K-conjugate is the power of the K-conjugate") {
+    // over the complex basis a parity None keeps the state
+    const auto t = ex<Tensor>(
+        L"t", bra{L"i_1"}, ket{L"a_1"},
+        TensorSymmetries{.conjugation_parity = ConjugationParity::None});
+    const auto t2 = pow(t, 2);
+    auto conj = t2->clone();
+    REQUIRE(conj->kconjugate() == 1);
+    REQUIRE(conj->as<TensorPower>().base()->as<Tensor>().kconjugated());
+    REQUIRE(*conj == *pow(kconjugate(t), 2));
+    REQUIRE(conj->kconjugate() == 1);
+    REQUIRE(*conj == *t2);
+  }
+
+  SECTION("a sign the base consumes is raised to the exponent") {
+    auto even = pow(d, 2);
+    REQUIRE(even->adjoint() == 1);
+    auto odd = pow(d, 3);
+    REQUIRE(odd->adjoint() == -1);
+    // the mark is consumed, the slots are exchanged
+    const auto& base = odd->as<TensorPower>().base()->as<Tensor>();
+    REQUIRE_FALSE(base.adjointed());
+    REQUIRE(base.bra().at(0).label() == L"a_1");
+    auto inverse = pow(d, -1);
+    REQUIRE(inverse->adjoint() == -1);
+    // the free function carries the sign as a scalar factor
+    const auto minus = adjoint(pow(d, 3));
+    REQUIRE(minus->is<Product>());
+    REQUIRE(minus->as<Product>().scalar() == -1);
+
+    auto even_m = pow(m, 2);
+    REQUIRE(even_m->kconjugate() == 1);
+    auto odd_m = pow(m, 3);
+    REQUIRE(odd_m->kconjugate() == -1);
+    REQUIRE_FALSE(odd_m->as<TensorPower>().base()->as<Tensor>().kconjugated());
+  }
+
+  SECTION("a non-integer power of minus a tensor is refused") {
+    auto root = pow(d, half);
+    const auto before = root->clone();
+    REQUIRE_THROWS_AS(root->adjoint(), Exception);
+    REQUIRE(*root == *before);
+    REQUIRE_THROWS_AS(adjoint(root), Exception);
+    // a base that keeps the mark has a non-integer power to adjoint
+    auto t_root = pow(t, half);
+    REQUIRE(t_root->adjoint() == 1);
+    REQUIRE(t_root->as<TensorPower>().base()->as<Tensor>().adjointed());
+  }
+
+  SECTION("the traits and derived symmetries") {
+    const auto traits = [](const ExprPtr& power) {
+      const auto& tensor = power->as<AbstractTensor>();
+      return std::tuple{braket_symmetry(tensor), hermiticity(tensor)};
+    };
+    const auto nia = n(ri, ra);
+    REQUIRE(nia->as<Tensor>().braket_symmetry() == BraKetSymmetry::Antisymm);
+    REQUIRE(traits(pow(nia, 2)) ==
+            std::tuple{BraKetSymmetry::Symm, Hermiticity::Hermitian});
+    REQUIRE(traits(pow(nia, 3)) ==
+            std::tuple{BraKetSymmetry::Antisymm, Hermiticity::AntiHermitian});
+    REQUIRE(traits(pow(nia, half)) ==
+            std::tuple{BraKetSymmetry::Nonsymm, Hermiticity::NonHermitian});
+    REQUIRE(d->as<Tensor>().braket_symmetry() == BraKetSymmetry::AntiConjugate);
+    REQUIRE(traits(pow(d, 2)) ==
+            std::tuple{BraKetSymmetry::Conjugate, Hermiticity::Hermitian});
+    REQUIRE(traits(pow(d, 3)) == std::tuple{BraKetSymmetry::AntiConjugate,
+                                            Hermiticity::AntiHermitian});
+    REQUIRE(traits(pow(d, half)) ==
+            std::tuple{BraKetSymmetry::Nonsymm, Hermiticity::NonHermitian});
+    // a relation without a sign holds for every power
+    REQUIRE(traits(pow(t, half)) ==
+            std::tuple{BraKetSymmetry::Nonsymm, Hermiticity::NonHermitian});
+
+    const auto conjugation = [](const ExprPtr& power) {
+      const auto& tensor = power->as<AbstractTensor>();
+      return std::tuple{tensor._conjugation_parity(),
+                        tensor._conjugation_symmetry()};
+    };
+    REQUIRE(m->as<Tensor>().conjugation_symmetry() ==
+            ConjugationSymmetry::Antisymm);
+    REQUIRE(conjugation(pow(m, 2)) ==
+            std::tuple{ConjugationParity::Even, ConjugationSymmetry::Symm});
+    REQUIRE(conjugation(pow(m, 3)) ==
+            std::tuple{ConjugationParity::Odd, ConjugationSymmetry::Antisymm});
+    REQUIRE(conjugation(pow(m, half)) ==
+            std::tuple{ConjugationParity::None, ConjugationSymmetry::Nonsymm});
+    // a real array: an integer power is real, a root need not be
+    REQUIRE(conjugation(pow(n(ri, ra), 2)) ==
+            std::tuple{ConjugationParity::Even, ConjugationSymmetry::Symm});
+    REQUIRE(conjugation(pow(n(ri, ra), half)) ==
+            std::tuple{ConjugationParity::None, ConjugationSymmetry::Nonsymm});
+  }
+
+  SECTION("the bra-ket fold of a power carries the power of the sign") {
+    // n{a;i} is −n{i;a}, so its square is the square of n{i;a} and its cube
+    // minus the cube
+    auto squares = pow(n(ri, ra), 2) - pow(n(ra, ri), 2);
+    simplify(squares);
+    REQUIRE(squares->is_zero());
+    auto cubes = pow(n(ri, ra), 3) + pow(n(ra, ri), 3);
+    simplify(cubes);
+    REQUIRE(cubes->is_zero());
+    auto cubes_apart = pow(n(ri, ra), 3) - pow(n(ra, ri), 3);
+    simplify(cubes_apart);
+    REQUIRE_FALSE(cubes_apart->is_zero());
+  }
+
+  SECTION("a power of a marked base is ordered and coloured apart") {
+    const auto plain = pow(t, 2);
+    const auto marked = pow(ex<Tensor>(L"t⁺", bra{L"i_1"}, ket{L"a_1"}), 2);
+    REQUIRE(*plain != *marked);
+    REQUIRE(plain->lexicographic_compare(*marked) != 0);
+    const auto u = [] { return ex<Tensor>(L"u", bra{L"a_1"}, ket{L"i_1"}); };
+    REQUIRE(*canonicalize(plain->clone() * u()) !=
+            *canonicalize(marked->clone() * u()));
+    // the product of the two powers does not depend on the order it is
+    // written in
+    REQUIRE(*canonicalize(plain->clone() * marked->clone() * u() * u()) ==
+            *canonicalize(marked->clone() * plain->clone() * u() * u()));
+  }
+}
+
 TEST_CASE("scalar_result_keeps_parity", "[conjugation]") {
   using namespace sequant;
   // the scalar a result defines is the scalar its consumers name, so the
@@ -780,6 +953,135 @@ TEST_CASE("with_slots_carries_attributes", "[conjugation]") {
   REQUIRE(r.column_symmetry() == t.column_symmetry());
   REQUIRE(r.kconjugated());
   REQUIRE(r.bra()[0].label() == L"i_3");
+
+  SECTION("the variances of the slots") {
+    const auto up = SlotVariance::Contravariant;
+    const auto down = SlotVariance::Covariant;
+    const Tensor v(
+        L"v", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"}, aux{L"p_1"},
+        TensorSymmetries{
+            .variance = {.bra = {up, down}, .ket = down, .aux = up}});
+    // new slots stand for the present ones in place, as after a relabeling,
+    // here one that exchanges the two bra indices
+    const auto relabeled = v.with_slots(
+        bra<ixvec>{ixvec{Index{L"i_2"}, Index{L"i_1"}}}, v.ket(), v.aux());
+    REQUIRE(relabeled.slot_variances() == v.slot_variances());
+    // a bundle of one variance keeps it at any size, as with set_ket(); else
+    // the slots that remain keep theirs, as with set_bra()
+    const auto resized = v.with_slots(
+        bra<ixvec>{ixvec{Index{L"i_1"}}},
+        ket<ixvec>{ixvec{Index{L"a_1"}, Index{L"a_2"}, Index{L"a_3"}}},
+        v.aux());
+    REQUIRE(resized.slot_variances() ==
+            SlotVariances{.bra = {up}, .ket = {down, down, down}, .aux = {up}});
+    Tensor mutated = v;
+    mutated.set_bra({Index{L"i_1"}});
+    mutated.set_ket({Index{L"a_1"}, Index{L"a_2"}, Index{L"a_3"}});
+    REQUIRE(resized == mutated);
+    // indices that move between slots bring the variances of their slots if
+    // the caller says so
+    const auto moved = v.with_slots(
+        bra<ixvec>{ixvec{Index{L"i_2"}, Index{L"i_1"}}}, v.ket(), v.aux(),
+        v.slot_variances_of(ixvec{Index{L"i_2"}, Index{L"i_1"}}, v.ket(),
+                            v.aux()));
+    REQUIRE(moved.slot_variances() ==
+            SlotVariances{.bra = {down, up}, .ket = {down, down}, .aux = {up}});
+    // the states that exchange the bundles exchange the variances
+    Tensor adjoint = v;
+    REQUIRE(adjoint.adjoint() == 1);
+    const auto adjoint_moved =
+        adjoint.with_slots(adjoint.bra(), adjoint.ket(), adjoint.aux());
+    REQUIRE(adjoint_moved == adjoint);
+  }
+
+  SECTION("without_states undoes the states") {
+    const TensorSymmetries no_trait{.conjugation_parity =
+                                        ConjugationParity::None};
+    const Tensor bare(L"t", bra{L"a_1"}, ket{L"i_1"}, no_trait);
+    for (bool adjointed : {false, true}) {
+      for (bool kconjugated : {false, true}) {
+        CAPTURE(adjointed, kconjugated);
+        Tensor marked = bare;
+        if (adjointed) REQUIRE(marked.adjoint() == 1);
+        if (kconjugated) REQUIRE(marked.kconjugate() == 1);
+        REQUIRE(marked.adjointed() == adjointed);
+        REQUIRE(marked.kconjugated() == kconjugated);
+        // the bundles are exchanged back along with the adjointed state
+        REQUIRE(marked.without_states() == bare);
+      }
+    }
+    // over a real basis the adjoint is spelled as the K-conjugate in place
+    Tensor real(L"t", bra{idx(L"a_1", Field::Real)},
+                ket{idx(L"i_1", Field::Real)}, no_trait);
+    const Tensor real_bare = real;
+    REQUIRE(real.adjoint() == 1);
+    REQUIRE(real.kconjugated());
+    REQUIRE(real.without_states() == real_bare);
+  }
+}
+
+TEST_CASE("antisymmetrizer_keeps_the_tensor", "[conjugation]") {
+  // the antisymmetrizer permutes indices over the slots of its factors; what
+  // the factors are, their traits and core states, it leaves alone
+  auto sr = mbpt::make_min_sr_spaces(mbpt::SpinConvention::None);
+  Context ctx = get_default_context();
+  ctx.set(sr);
+  ctx.set(AssertStrictBraKetSymmetry::No);
+  auto resetter = set_scoped_default_context(ctx);
+
+  // checks every tensor of the expression and returns their number
+  const auto check = [](const ExprPtr& expr, const Tensor& original) {
+    std::size_t n = 0;
+    expr->visit(
+        [&](const ExprPtr& e) {
+          if (!e->is<Tensor>()) return;
+          const auto& t = e->as<Tensor>();
+          ++n;
+          REQUIRE(t.label() == original.label());
+          REQUIRE(t.adjointed() == original.adjointed());
+          REQUIRE(t.kconjugated() == original.kconjugated());
+          REQUIRE(t.hermiticity() == original.hermiticity());
+          REQUIRE(t.conjugation_parity() == original.conjugation_parity());
+        },
+        /*atoms_only=*/true);
+    return n;
+  };
+
+  // t⁺꙳, and an anti-Hermitian tensor of odd conjugation parity
+  for (const bool marked : {true, false}) {
+    CAPTURE(marked);
+    const TensorSymmetries traits =
+        marked ? TensorSymmetries{.conjugation_parity = ConjugationParity::None}
+               : TensorSymmetries{.hermiticity = Hermiticity::AntiHermitian,
+                                  .conjugation_parity = ConjugationParity::Odd};
+    const auto one_body = [&](std::wstring_view b, std::wstring_view k) {
+      Tensor t(L"t", bra{Index(b)}, ket{Index(k)}, traits);
+      REQUIRE(t.set_states(marked, marked) == 1);
+      REQUIRE(t.adjointed() == marked);
+      return t;
+    };
+    // the two distinct pairings of two one-body tensors
+    const Tensor t1 = one_body(L"i_3", L"i_1");
+    const Tensor t2 = one_body(L"i_4", L"i_2");
+    const auto permuted =
+        mbpt::antisymmetrize(ex<Tensor>(t1) * ex<Tensor>(t2)).result;
+    REQUIRE(permuted->is<Sum>());
+    REQUIRE(permuted->size() == 2);
+    REQUIRE(check(permuted, t1) == 4);
+
+    // max_similarity() swaps the bra of t{i_5,i_4;i_1,i_2} to pair i_1 with
+    // i_4 and i_2 with i_5, as they are in the lists it is given
+    auto antisymmetric = traits;
+    antisymmetric.perm = Symmetry::Antisymm;
+    Tensor two_body(L"t", bra{L"i_5", L"i_4"}, ket{L"i_1", L"i_2"},
+                    antisymmetric);
+    REQUIRE(two_body.set_states(marked, marked) == 1);
+    const auto swapped = mbpt::antisymm::max_similarity(
+        {Index(L"i_1"), Index(L"i_2")}, {Index(L"i_4"), Index(L"i_5")},
+        ex<Sum>(
+            ExprPtrList{ex<Product>(1, ExprPtrList{ex<Tensor>(two_body)})}));
+    REQUIRE(check(swapped, two_body) == 1);
+  }
 }
 
 TEST_CASE("fold_conjugate_pairs", "[conjugation]") {
@@ -919,6 +1221,24 @@ TEST_CASE("fold_conjugate_pairs", "[conjugation]") {
     simplify(folded);
     REQUIRE(folded->is<Constant>());
     REQUIRE(folded->as<Constant>().value() == 0);
+  }
+
+  SECTION("a summand without a conjugate is left unfolded") {
+    // (-d)^(1/2) is not a sign times d^(1/2)
+    auto root = ex<TensorPower>(
+        ex<Tensor>(L"d", bra{L"i_1"}, ket{L"a_1"},
+                   TensorSymmetries{.hermiticity = Hermiticity::AntiHermitian}),
+        rational{1, 2});
+    auto x = root * ex<Tensor>(L"x", bra{L"a_1"}, ket{L"i_1"});
+    auto sum = x->clone() + term->clone() + term_adj->clone();
+    ExprPtr folded;
+    REQUIRE_NOTHROW(folded = fold_conjugate_pairs(sum));
+    bool has_root = false;
+    folded->visit([&](ExprPtr const& node) {
+      has_root = has_root || node->is<TensorPower>();
+    });
+    REQUIRE(has_root);
+    REQUIRE(!is_hermitian_network(x));
   }
 
   SECTION("opt-in fold in simplify, complex field") {
@@ -2414,7 +2734,6 @@ TEST_CASE("slot_mutation_renormalizes_states", "[conjugation]") {
   SECTION("onto a real basis: the coset spelling, parity None keeps the star") {
     auto t = adjointed_t(ConjugationParity::None);
     REQUIRE(t.transform_indices(to_real));
-    t.reset_tags();  // transform_indices tags the replaced indices
     REQUIRE(t.base_field() == Field::Real);
     REQUIRE_FALSE(t.adjointed());
     REQUIRE(t.kconjugated());
@@ -2427,7 +2746,6 @@ TEST_CASE("slot_mutation_renormalizes_states", "[conjugation]") {
   SECTION("onto a real basis: the default parity consumes the star") {
     auto t = adjointed_t(ConjugationParity::Even);
     REQUIRE(t.transform_indices(to_real));
-    t.reset_tags();
     REQUIRE(t.base_field() == Field::Real);
     REQUIRE_FALSE(t.adjointed());
     REQUIRE_FALSE(t.kconjugated());
@@ -2455,7 +2773,6 @@ TEST_CASE("slot_mutation_renormalizes_states", "[conjugation]") {
     auto t = adjointed_t(ConjugationParity::None);
     const container::map<Index, Index> rename{{Index{L"i_1"}, Index{L"i_2"}}};
     REQUIRE(t.transform_indices(rename));
-    t.reset_tags();
     REQUIRE(t.base_field() == Field::Complex);
     REQUIRE(t.adjointed());
     REQUIRE_FALSE(t.kconjugated());
@@ -2500,7 +2817,6 @@ TEST_CASE("slot_mutation_renormalizes_states", "[conjugation]") {
         {Index{L"i_1"}, idx(L"i_1", Field::Real)},
         {Index{L"a_1"}, idx(L"a_1", Field::Real)}};
     REQUIRE(moved.transform_indices(g_to_real));
-    moved.reset_tags();
 
     const Tensor fresh(L"g", bra{idx(L"i_1", Field::Real)},
                        ket{idx(L"a_1", Field::Real)}, hermitian);

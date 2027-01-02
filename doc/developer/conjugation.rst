@@ -98,8 +98,8 @@ the slots' field.
 
 The parity is a property of the operator (``K O K⁻¹ = ±O``), so ``꙳`` normalizes against it in every basis. The
 elementwise ``ConjugationSymmetry`` is a different, derived observable (the parity read through the basis field; a
-bra/ket-less tensor is ``NonSymm`` in every field), consumed only by the tensor's hash and equality and by the vertex
-painter's colour. Which slot exchanges are symmetries is ``BraKetSymmetry``'s business, derived from the hermiticity,
+bra/ket-less tensor is ``NonSymm`` in every field), consumed only by the tensor's hash, equality and lexicographic order and by
+the vertex painter's colour. Which slot exchanges are symmetries is ``BraKetSymmetry``'s business, derived from the hermiticity,
 the parity and the field. The Kronecker delta is 0 or 1 in any basis, so its symmetries are derived as over a real basis,
 and the Hermitian one ``make_kronecker`` builds is ``Symm`` whatever the field of its indices. A bra/ket-less tensor
 (``w{;;x}``) has an empty exchange, so its adjoint is its conjugate: there the hermiticity reads "real", "imaginary",
@@ -158,6 +158,15 @@ A ``Power`` follows its base under an integer exponent, where ``conj(b^e)`` is `
 Any other power keeps its ``conjugated()`` flag: a ``Constant`` base, a base of parity ``None``, and any base under a
 non-integer exponent, where the conjugate depends on the branch (``conj(r^(1/2))`` is ``−r^(1/2)`` for a negative real
 ``r`` on the principal one).
+
+A ``TensorPower``, the element-wise power of a tensor, holds no state of its own: its adjoint and its K-conjugate are the
+powers of the adjoint and of the K-conjugate of its base, so the states stay on the base tensor, where hashing, equality,
+ordering and the graph colour read them. A sign the base consumes is raised to the exponent (``(d^3)⁺`` is ``−d^3`` and
+``(d^2)⁺`` is ``d^2`` for an anti-Hermitian ``d``), and a non-integer power of such a base has no adjoint that is a sign
+times a ``TensorPower``, so ``adjoint()`` refuses it. The traits and derived symmetries a power reports follow the same
+rule: a relation of the base that holds at −1 (``AntiHermitian``, ``Odd``, ``BraKetSymmetry::Antisymm`` and
+``AntiConjugate``, ``ConjugationSymmetry::Antisymm``) holds without the sign for an even power, as it is for an odd one,
+and not at all for a non-integer one.
 
 Vocabulary
 --------------

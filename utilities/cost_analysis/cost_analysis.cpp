@@ -12,6 +12,7 @@
 #include <CLI/CLI.hpp>
 #include <nlohmann/json.hpp>
 
+#include <SeQuant/core/container.hpp>
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/eval/cache_manager.hpp>
 #include <SeQuant/core/index_basis_registry.hpp>
@@ -125,14 +126,14 @@ std::shared_ptr<IndexBasisRegistry> make_registry(const std::string& conv) {
 // to every registered space, then override each named space's approximate
 // size from the config.
 void setup_context(const Config& cfg) {
-  auto isr = make_registry(cfg.convention);
+  auto ibr = make_registry(cfg.convention);
   // Register auxiliary factorization spaces (Κ for df, L for thc) so
   // pre-factorized DF/THC equations parse; validated to df|thc in load_config.
   for (const auto& a : cfg.aux) {
     if (a == "df")
-      add_df_spaces(isr);
+      add_df_spaces(ibr);
     else
-      add_thc_spaces(isr);
+      add_thc_spaces(ibr);
   }
 
   // Field is a single global choice for the computation, so apply it to every
@@ -143,14 +144,14 @@ void setup_context(const Config& cfg) {
   // keys first (iteration is const) then set by label.
   const Field field = cfg.real_field ? Field::Real : Field::Complex;
   std::vector<std::wstring> keys;
-  for (const auto& sp : *isr) keys.push_back(sp.base_key());
+  for (const auto& sp : *ibr) keys.push_back(sp.base_key());
   for (const auto& key : keys)
-    if (!key.empty()) isr->field(key, field);
+    if (!key.empty()) ibr->field(key, field);
 
   for (const auto& [label, size] : cfg.sizes) {
-    if (!isr->retrieve_space_ptr(toUtf16(label)))
+    if (!ibr->retrieve_space_ptr(toUtf16(label)))
       throw Exception("unknown index space: " + label);
-    isr->extent(toUtf16(label), size);
+    ibr->extent(toUtf16(label), size);
   }
 
   auto ctx = get_default_context_snapshot();
@@ -158,7 +159,7 @@ void setup_context(const Config& cfg) {
       CanonicalizationMethod::Complete);
   ctx.set(Vacuum::SingleProduct)
       .set(cfg.spinor ? SPBasis::Spinor : SPBasis::Spinfree)
-      .set(isr)
+      .set(ibr)
       .set(BraKetSlotTypesetting::Naive)
       .set(copts);
   set_default_context(ctx);
@@ -171,11 +172,20 @@ ResultExpr parse_equation(const std::string& text) {
 /// Cost Analysis
 
 ObjectiveFunction objective_of(const std::string& s) {
-  if (s == "dense_size") return ObjectiveFunction::DenseSize;
-  if (s == "dense_peak_size") return ObjectiveFunction::DensePeakSize;
-  if (s == "dense_flops") return ObjectiveFunction::DenseFLOPs;
-  throw Exception(
-      "unknown objective (want dense_size|dense_peak_size|dense_flops): " + s);
+  // JSON spelling -> objective; dense_peak_size is the old name of
+  // dense_space_time
+  static const container::map<std::string, ObjectiveFunction> objectives = {
+      {"dense_flops", ObjectiveFunction::DenseFLOPs},
+      {"dense_size", ObjectiveFunction::DenseSize},
+      {"dense_peak_size", ObjectiveFunction::DensePeakSize},
+      {"dense_space_time", ObjectiveFunction::DenseSpaceTime},
+      {"dense_time_space", ObjectiveFunction::DenseTimeSpace},
+  };
+  if (auto it = objectives.find(s); it != objectives.end()) return it->second;
+  std::string known;
+  for (const auto& [name, _] : objectives)
+    known += (known.empty() ? "" : "|") + name;
+  throw Exception("unknown objective (want " + known + "): " + s);
 }
 
 // Classify each index as Occupied / Virtual / other (aux) by matching its space

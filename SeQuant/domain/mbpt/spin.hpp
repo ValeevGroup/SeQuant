@@ -20,6 +20,7 @@
 
 #include <range/v3/algorithm/contains.hpp>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -109,6 +110,9 @@ std::wstring spinannotation_replacе(WS&& label, Spin s) {
 /// that instance in the spin-cased space, which carries that basis's own
 /// metadata (e.g. the extents of the α and β bases differ in a spin-polarized
 /// state); the entry is not derived from the index's own basis.
+/// Only the index itself is spin-cased: its protoindices are indices of their
+/// own and keep their spins, e.g. `make_spinbeta` takes `a_1<i↑_1,i_2>` to
+/// `a↓_1<i↑_1,i_2>`.
 /// @throw Exception if the index is in a named basis instance that the default
 ///        registry does not name in the spin-cased space
 /// @{
@@ -186,21 +190,51 @@ container::svector<container::map<Index, Index>> A_maps(const Tensor& A);
 /// @brief Expand a product containing the antisymmetrization (A) tensor
 /// @param product a Product that may or may not include the antisymmetrizer
 /// @return an ExprPtr containing sum of expanded terms if A is present
+/// @throw Exception if @p product has several antisymmetrizers
+/// @throw Exception if a term has indices with protoindices and a permutation
+/// does not map the indices of the antisymmetrizer onto themselves (an
+/// index takes the images of its protoindices), or the term has two indices of
+/// one label (see enforce_one_index_per_label())
 ExprPtr expand_A_op(const ProductPtr& product);
 
 /// @brief Write expression in terms of Symmetrizer (S operator)
 /// @param product
 /// @return expression pointer with Symmstrizer operator
+/// @throw Exception if @p product has several antisymmetrizers
+/// @throw Exception if a term has indices with protoindices and a permutation
+/// does not map the indices of the antisymmetrizer onto themselves (an
+/// index takes the images of its protoindices), or the term has two indices of
+/// one label (see enforce_one_index_per_label())
 ExprPtr symmetrize_expr(const ProductPtr& product);
 
-/// @brief Expand an expression containing the antisymmetrization (A) tensor
+/// @brief Writes the antisymmetrizer (A) of each term in terms of the
+/// symmetrizer (S)
+///
+/// A is expanded in part, over the permutations of the indices of one of its
+/// bundles; the symmetrizer stands for the rest. Products of sums are expanded
+/// first (see expand()), so that an antisymmetrizer anywhere in @p expr is
+/// found: the result has none.
 /// @param expr any ExprPtr
-/// @return an ExprPtr containing sum of expanded terms if A is present
+/// @return @p expr, expanded, with the antisymmetrizer of each term replaced
+/// @throw Exception if @p expr, expanded, is a sum with two terms whose
+/// antisymmetrizers differ (see expand_A_op(const ExprPtr&))
 ExprPtr symmetrize_expr(const ExprPtr& expr);
 
 /// @brief Expand an expression containing the antisymmetrization (A) tensor
+///
+/// The antisymmetrizer of a term holds the indices of the result, each in its
+/// slot, and the expansion drops it: the expanded terms can be told apart by
+/// the names of these indices only. The terms of a sum must therefore have
+/// the same antisymmetrizer, with the same indices in the same slots.
+/// Canonicalization is sure to keep it only if its indices are named (see
+/// CanonicalizeOptions::named_indices); otherwise they count as summed, and
+/// may be renamed and reordered term by term.
+/// Products of sums are expanded first (see expand()), so that an
+/// antisymmetrizer anywhere in @p expr is found: the result has none.
 /// @param expr any ExprPtr
 /// @return an ExprPtr containing sum of expanded terms if A is present
+/// @throw Exception if @p expr, expanded, is a sum with two terms whose
+/// antisymmetrizers differ
 ExprPtr expand_A_op(const ExprPtr& expr);
 
 /// @brief Generates a vector of replacement maps for particle permutation
@@ -212,6 +246,10 @@ container::svector<container::map<Index, Index>> P_maps(const Tensor& P);
 /// @brief Expand a product containing the particle permutation (P) tensor
 /// @param product a Product that may or may not contain P tensor
 /// @return an ExprPtr containing sum of expanded terms if P is present
+/// @throw Exception if a term has indices with protoindices and a permutation
+/// does not map the indices of the operator onto themselves (an
+/// index takes the images of its protoindices), or the term has two indices of
+/// one label (see enforce_one_index_per_label())
 ExprPtr expand_P_op(const ProductPtr& product);
 
 /// @brief Expand an expression containing the particle permutation (P) tensor
@@ -223,6 +261,10 @@ container::svector<container::map<Index, Index>> S_replacement_maps(
     const Tensor& S);
 
 /// @brief Expand S operator
+/// @throw Exception if a term has indices with protoindices and a permutation
+/// does not map the indices of the symmetrizer onto themselves (an
+/// index takes the images of its protoindices), or the term has two indices of
+/// one label (see enforce_one_index_per_label())
 ExprPtr S_maps(const ExprPtr& expr);
 
 // clang-format off
@@ -259,7 +301,7 @@ container::svector<ResultExpr> closed_shell_spintrace(
 
 // clang-format off
 /// biorthogonalization variants
-enum class BiorthogonalizationMethod {
+enum class BiorthogonalizationMethod : std::uint8_t {
   /// standard biorthogonalization method
   V1,
   /// improved Wang-Knizia biorthogonalization (DOI 10.48550/arXiv.1805.00565), with factored out the Non-Null-Space (NNS) projector (expressed as a linear combination of permutations)
@@ -297,7 +339,11 @@ struct ClosedShellCCSpintraceOptions {
 /// performed numerically.
 /// @warning the antisymmetrizer is assumed to be at the front of each tensor
 /// network, hence must use "complete" canonicalization to produce the input expression.
-/// @param expr input expression
+/// @param expr input expression; products of sums are expanded first (see
+///             expand())
+/// @throw Exception if @p expr, expanded, is a sum with two terms whose
+///        antisymmetrizers differ (see expand_A_op(const ExprPtr&)), or if a
+///        term has several
 /// @param options optional parameter controlling the algorithm selection and
 ///                other traits; the default is to use
 ///                the V2 method
@@ -318,6 +364,9 @@ ExprPtr closed_shell_CC_spintrace_v2(
         .method = BiorthogonalizationMethod::V2, .naive_spintrace = false});
 
 /// @brief Swap spin labels in a tensor
+/// @details flips the spin of every index of the tensor (aux indices
+/// included) and of each of their protoindices; an index or a protoindex
+/// without a spin is left as is
 Tensor swap_spin(const Tensor& t);
 
 /// @brief Swap spin labels in an expression
@@ -381,8 +430,12 @@ std::vector<ExprPtr> open_shell_spintrace(
 /// spin-up and spin-down columns.
 /// Expressions without a leading antisymmetrizer (e.g. a CC energy expression)
 /// collapse to a single expression which sums over all spin combinations
-/// @param expr the input expression
+/// @param expr the input expression; products of sums are expanded first (see
+/// expand())
 /// @return vector of spin-traced expressions for each spincase
+/// @throw Exception if @p expr, expanded, is a sum with two terms whose
+/// antisymmetrizers differ (see expand_A_op(const ExprPtr&)), or if a term has
+/// several
 /// @warning when an "antisymmetrizer" tensor A is present it is assumed to be at the
 /// front of each tensor network, hence must use "complete" canonicalization to produce
 /// the input expression.

@@ -10,6 +10,7 @@
 #include <SeQuant/core/density.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/complex.hpp>
+#include <SeQuant/core/expressions/tensor_power.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/serialization/v1/ast.hpp>
 #include <SeQuant/core/op.hpp>
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -45,6 +47,16 @@ std::tuple<std::size_t, std::size_t> get_pos(const AST &ast,
 
   return {std::distance(begin, range.begin()),
           std::distance(range.begin(), range.end())};
+}
+
+/// @return @p x as an int64 if it is an integer within the range of int64
+inline std::optional<std::int64_t> exact_int64(double x) {
+  // casting a value outside [-2^63, 2^63) (or NaN) to int64 is undefined
+  constexpr double bound = 9223372036854775808.0;  // 2^63
+  if (!(x >= -bound && x < bound)) return std::nullopt;
+  const auto i = static_cast<std::int64_t>(x);
+  if (static_cast<double>(i) != x) return std::nullopt;
+  return i;
 }
 
 /// @return the basis that @p label, with the optional explicit @p instance,
@@ -167,6 +179,52 @@ make_indices(const io::serialization::v1::ast::IndexGroups &groups,
   return {std::move(braIndices), std::move(ketIndices), std::move(auxiliaries)};
 }
 
+/// @return the variances of the slots that hold the indices of @p groups ,
+/// as the variance marks of the indices give them
+/// @throw SerializationError if an index is marked in a list of more slots
+/// than a tensor can record the variances of
+template <typename PositionCache, typename Iterator>
+SlotVariances make_variances(
+    const io::serialization::v1::ast::IndexGroups &groups,
+    const PositionCache &position_cache, const Iterator &begin) {
+  using io::serialization::v1::ast::Index;
+  const auto to_list = [&](const std::vector<Index> &indices) {
+    SlotVarianceList list;
+    for (std::size_t slot = 0; slot != indices.size(); ++slot) {
+      if (indices[slot].variance == Index::unmarked) continue;
+      if (indices.size() > SlotVarianceList::max_size) {
+        auto [offset, length] =
+            get_pos(indices[slot].label, position_cache, begin);
+        throw SerializationError(
+            offset, length,
+            "The variance of a slot can be given only if the tensor has at "
+            "most " +
+                std::to_string(SlotVarianceList::max_size) +
+                " bra, ket or aux slots");
+      }
+      list.set(slot, indices[slot].variance == Index::contravariant
+                         ? SlotVariance::Contravariant
+                         : SlotVariance::Covariant);
+    }
+    return list;
+  };
+  return {.bra = to_list(groups.reverse_bra_ket ? groups.ket : groups.bra),
+          .ket = to_list(groups.reverse_bra_ket ? groups.bra : groups.ket),
+          .aux = to_list(groups.auxiliaries)};
+}
+
+/// @return the creators or annihilators (as @p action says) that hold
+/// @p indices , in order, with @p variances
+template <Statistics S, typename Indices>
+container::svector<Op<S>> make_ops(Indices &&indices, Action action,
+                                   const SlotVarianceList &variances) {
+  container::svector<Op<S>> ops;
+  std::size_t slot = 0;
+  for (auto &index : indices)
+    ops.emplace_back(std::move(index), action, variances[slot++]);
+  return ops;
+}
+
 template <typename Iterator>
 Symmetry to_perm_symmetry(char c, std::size_t offset, const Iterator &,
                           Symmetry default_symmetry) {
@@ -282,19 +340,22 @@ template <typename PositionCache, typename Iterator>
 Constant to_constant(const io::serialization::v1::ast::Number &number,
                      const PositionCache &position_cache,
                      const Iterator &begin) {
-  if (!std::isfinite(number.numerator) || !std::isfinite(number.denominator) ||
-      number.denominator == 0) {
+  if (number.denominator == 0) {
     auto [offset, length] = get_pos(number, position_cache, begin);
-    throw SerializationError(offset, length,
-                             "a number must be finite with a nonzero "
-                             "denominator");
+    throw SerializationError(offset, length, "Division by zero");
   }
+  // the grammar's floating-point parser also reads "inf" and "nan"
+  if (!std::isfinite(number.numerator) || !std::isfinite(number.denominator) ||
+      !std::isfinite(number.numerator / number.denominator)) {
+    auto [offset, length] = get_pos(number, position_cache, begin);
+    throw SerializationError(offset, length, "Number is not finite");
+  }
+  const auto numerator = exact_int64(number.numerator);
+  const auto denominator = exact_int64(number.denominator);
   const ::sequant::rational magnitude =
-      (static_cast<std::int64_t>(number.numerator) == number.numerator &&
-       static_cast<std::int64_t>(number.denominator) == number.denominator)
+      numerator && denominator
           // Integer fraction
-          ? ::sequant::rational(static_cast<std::int64_t>(number.numerator),
-                                static_cast<std::int64_t>(number.denominator))
+          ? ::sequant::rational(*numerator, *denominator)
           // Construct from floating point value
           : ::sequant::rational(number.numerator / number.denominator);
 
@@ -442,23 +503,38 @@ struct Transformer {
       // exchanges creators and annihilators
       refuse_marks(tensor, adjointed, kconjugated);
       check_operator_spelling(tensor, auxiliaries, 'A');
+      const SlotVariances variances =
+          make_variances(tensor.indices, position_cache.get(), begin.get());
       Vacuum vac = fit == ranges::begin(FNOperator::labels())
                        ? Vacuum::Physical
                        : tilde_vacuum(Statistics::FermiDirac);
-      return ex<FNOperator>(cre(std::move(ketIndices)),
-                            ann(std::move(braIndices)), vac);
+      return ex<FNOperator>(
+          cre(make_ops<Statistics::FermiDirac>(std::move(ketIndices),
+                                               Action::Create, variances.ket)),
+          ann(make_ops<Statistics::FermiDirac>(
+              std::move(braIndices), Action::Annihilate, variances.bra)),
+          vac);
     }
     decltype(ranges::begin(BNOperator::labels())) bit;
     if ((bit = ranges::find(BNOperator::labels(), name)) !=
         ranges::end(BNOperator::labels())) {
       refuse_marks(tensor, adjointed, kconjugated);
       check_operator_spelling(tensor, auxiliaries, 'S');
+      const SlotVariances variances =
+          make_variances(tensor.indices, position_cache.get(), begin.get());
       Vacuum vac = bit == ranges::begin(BNOperator::labels())
                        ? Vacuum::Physical
                        : tilde_vacuum(Statistics::BoseEinstein);
-      return ex<BNOperator>(cre(std::move(ketIndices)),
-                            ann(std::move(braIndices)), vac);
+      return ex<BNOperator>(
+          cre(make_ops<Statistics::BoseEinstein>(
+              std::move(ketIndices), Action::Create, variances.ket)),
+          ann(make_ops<Statistics::BoseEinstein>(
+              std::move(braIndices), Action::Annihilate, variances.bra)),
+          vac);
     }
+
+    const SlotVariances variances =
+        make_variances(tensor.indices, position_cache.get(), begin.get());
 
     // whether the input spelled a symmetry out, as opposed to inheriting it
     // from the Context/DeserializationOptions defaults. Only a *spelled-out*
@@ -550,6 +626,7 @@ struct Transformer {
           },
           braket_symm);
     if (parity.has_value()) syms.conjugation_parity = *parity;
+    syms.variance = variances;
 
     ExprPtr t;
     try {
@@ -628,13 +705,17 @@ struct Transformer {
   }
 
   ExprPtr operator()(const io::serialization::v1::ast::Power &power) const {
-    // build base from Number or Variable
+    // build base from Number, Variable or Tensor
     ExprPtr base = boost::apply_visitor(*this, power.base);
-    // a conjugated odd-parity variable is minus the variable, not a base
-    if (!base->is<Constant>() && !base->is<Variable>())
+    // a mark that consumes a sign (the conjugate of an odd-parity variable,
+    // the adjoint of an anti-Hermitian tensor) denotes minus the variable or
+    // tensor, which is no base
+    if (!base->is<Constant>() && !base->is<Variable>() &&
+        !base->is<AbstractTensor>())
       throw_at(power,
-               "the base of a Power must be a number or a variable, which "
-               "the conjugate of an odd-parity variable, minus it, is not");
+               "the base of a Power must be a number, a variable or a "
+               "tensor, which minus one of them, as a mark that consumes a "
+               "sign denotes, is not");
 
     // exponent must be a real rational, reject otherwise
     if (power.exponent.imaginary) {
@@ -642,21 +723,36 @@ struct Transformer {
       throw SerializationError(offset, length,
                                "Power exponent must be a real number");
     }
-    if (static_cast<std::int64_t>(power.exponent.numerator) !=
-            power.exponent.numerator ||
-        static_cast<std::int64_t>(power.exponent.denominator) !=
-            power.exponent.denominator) {
+    const auto numerator = exact_int64(power.exponent.numerator);
+    const auto denominator = exact_int64(power.exponent.denominator);
+    if (!numerator || !denominator) {
       auto [offset, length] = get_pos(power, position_cache.get(), begin.get());
       throw SerializationError(
           offset, length,
           "Power exponent must be a rational number (integer numerator and "
           "denominator)");
     }
-    sequant::rational exponent(
-        static_cast<std::int64_t>(power.exponent.numerator),
-        static_cast<std::int64_t>(power.exponent.denominator));
+    if (*denominator == 0) {
+      auto [offset, length] = get_pos(power, position_cache.get(), begin.get());
+      throw SerializationError(offset, length,
+                               "Power exponent has a zero denominator");
+    }
+    sequant::rational exponent(*numerator, *denominator);
 
-    auto pw = ex<Power>(std::move(base), std::move(exponent));
+    if (power.conjugated && base->is<AbstractTensor>()) {
+      auto [offset, length] = get_pos(power, position_cache.get(), begin.get());
+      throw SerializationError(offset, length,
+                               "a conjugated tensor power is not supported; "
+                               "adjoint the base instead");
+    }
+
+    auto [offset, length] = get_pos(power, position_cache.get(), begin.get());
+    ExprPtr pw;
+    try {
+      pw = pow(std::move(base), std::move(exponent));
+    } catch (const Exception &e) {
+      throw SerializationError(offset, length, e.what());
+    }
     // the free function carries the sign at which a base can consume the
     // conjugation as a scalar factor
     return power.conjugated ? sequant::adjoint(pw) : pw;

@@ -8,6 +8,11 @@
 #include <SeQuant/core/expressions/expr.hpp>
 #include <SeQuant/core/expressions/product.hpp>
 
+#include <compare>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <type_traits>
 #include <utility>
 
 /// @file complex.hpp
@@ -133,6 +138,13 @@ class ProjectionExpr : public Expr {
   bool static_less_than(const Expr& that) const override {
     return *inner_ < *static_cast<const ProjectionExpr&>(that).inner_;
   }
+  /// orders by the wrapped expressions
+  std::weak_ordering static_lexicographic_compare(
+      const Expr& that,
+      const LexicographicCompareOptions& opts) const override {
+    return inner_->lexicographic_compare(
+        *static_cast<const ProjectionExpr&>(that).inner_, opts);
+  }
 };
 
 }  // namespace detail
@@ -142,6 +154,11 @@ class ProjectionExpr : public Expr {
 class RealPart : public detail::ProjectionExpr<RealPart> {
  public:
   using ProjectionExpr::ProjectionExpr;
+  static constexpr type_rank_type type_rank = expr_type_rank::real_part;
+  static constexpr std::string static_type_name(
+      std::type_identity<RealPart> = {}) {
+    return "sequant::RealPart";
+  }
   static constexpr const wchar_t* latex_name = L"\\Re";
   static constexpr std::size_t hash_salt = 0xC0FFEE01ull;
 };
@@ -150,6 +167,11 @@ class RealPart : public detail::ProjectionExpr<RealPart> {
 class ImagPart : public detail::ProjectionExpr<ImagPart> {
  public:
   using ProjectionExpr::ProjectionExpr;
+  static constexpr type_rank_type type_rank = expr_type_rank::imag_part;
+  static constexpr std::string static_type_name(
+      std::type_identity<ImagPart> = {}) {
+    return "sequant::ImagPart";
+  }
   static constexpr const wchar_t* latex_name = L"\\Im";
   static constexpr std::size_t hash_salt = 0xC0FFEE02ull;
 };

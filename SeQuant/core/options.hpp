@@ -8,6 +8,7 @@
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/utility/aggregate.hpp>
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,7 +16,7 @@
 namespace sequant {
 
 /// canonicalization methods
-enum class CanonicalizationMethod {
+enum class CanonicalizationMethod : std::uint8_t {
   /// Enables use of expression topology in the canonicalization, may be
   /// expensive.
   /// @note Canonicalization of tensor networks must take into account the
@@ -61,7 +62,11 @@ struct CanonicalizeOptions {
   CanonicalizationMethod method = CanonicalizationMethod::Complete;
   /// specifies named indices; by default all indices that appear only once are
   /// deduced to be named, but this may be misleading if e.g. single
-  /// summed-over dummy index appears in an expression
+  /// summed-over dummy index appears in an expression. A named index is not
+  /// summed over; since it depends on its protoindices, they must be named
+  /// too: its users reject a set that does not include them (see
+  /// enforce_protoindices_named()). Any other index that occurs only as a
+  /// protoindex is summed over.
   std::optional<container::set<Index>> named_indices = std::nullopt;
   /// whether the graph-based canonicalization ignores the labels of named
   /// indices, so that the structure of the result does not depend on them;

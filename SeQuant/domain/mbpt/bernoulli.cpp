@@ -3,6 +3,7 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/index_basis_registry.hpp>
+#include <SeQuant/core/index_projection.hpp>
 #include <SeQuant/core/math.hpp>
 #include <SeQuant/core/op.hpp>
 #include <SeQuant/core/rational.hpp>
@@ -81,7 +82,7 @@ const sequant::NormalOperator<sequant::Statistics::FermiDirac>* find_nop(
 bool is_N_term(const sequant::ExprPtr& term, std::size_t cutoff,
                std::size_t min_rank) {
   using namespace sequant;
-  auto isr = get_default_context().index_basis_registry();
+  auto ibr = get_default_context().index_basis_registry();
 
   const auto* nop = find_nop(term);
   if (!nop) return false;
@@ -93,12 +94,12 @@ bool is_N_term(const sequant::ExprPtr& term, std::size_t cutoff,
 
   auto all_unocc = [&](auto&& ops) {
     return ranges::all_of(ops, [&](const auto& o) {
-      return isr->is_pure_unoccupied(o.index().space());
+      return ibr->is_pure_unoccupied(o.index().space());
     });
   };
   auto all_occ = [&](auto&& ops) {
     return ranges::all_of(ops, [&](const auto& o) {
-      return isr->is_pure_occupied(o.index().space());
+      return ibr->is_pure_occupied(o.index().space());
     });
   };
 
@@ -228,8 +229,8 @@ namespace {
 /// Core of expand_to_blocks for input already in wick_reduce'd form; reducing
 /// again would be an identity. @p expr is not mutated.
 ExprPtr expand_to_blocks_reduced(const ExprPtr& expr) {
-  auto isr = get_default_context().index_basis_registry();
-  const auto& bases = isr->base_spaces();
+  auto ibr = get_default_context().index_basis_registry();
+  const auto& bases = ibr->base_spaces();
 
   auto is_base_space = [&](const IndexSpace& sp) {
     return ranges::any_of(bases, [&](const auto& b) { return b == sp; });
@@ -238,8 +239,8 @@ ExprPtr expand_to_blocks_reduced(const ExprPtr& expr) {
   // Split each general index over the hole and particle base spaces only; see
   // the @warning on hbar for the others. 2-way per index instead of 4-way,
   // which compounds across the nested commutators.
-  const auto& hole_t = isr->hole_space();
-  const auto& particle_t = isr->particle_space();
+  const auto& hole_t = ibr->hole_space();
+  const auto& particle_t = ibr->particle_space();
   auto physical = [&](const IndexSpace& b) {
     return hole_t.includes(b.type()) || particle_t.includes(b.type());
   };
@@ -276,10 +277,23 @@ ExprPtr expand_to_blocks_reduced(const ExprPtr& expr) {
     container::svector<std::size_t> idx(gens.size(), 0);
     for (;;) {
       container::map<Index, Index> repl;
-      for (std::size_t k = 0; k < gens.size(); ++k)
+      for (std::size_t k = 0; k < gens.size(); ++k) {
         // fresh ordinal: reusing gens[k]'s would collide with a definite index
         // of the same base space already in the term, e.g. from an amplitude
-        repl.emplace(gens[k], Index::make_tmp_index(choices[k][idx[k]]));
+        const Index block_idx = sequant::detail::tmp_projected_on(
+            *ibr, choices[k][idx[k]], gens[k]);
+        // the sum over the blocks resolves the identity only in an
+        // orthonormal basis that has a part in each
+        if (gens[k].basis().metric() != IndexBasisMetric::Unit ||
+            block_idx.basis().metric() != IndexBasisMetric::Unit ||
+            ibr->is_projection_on_own_basis(gens[k].basis(), block_idx.basis()))
+          throw Exception(
+              "bernoulli: index " + toUtf8(gens[k].full_label()) +
+              " cannot be split over the hole and particle spaces: its basis "
+              "is not orthonormal or has no registered part in the space " +
+              toUtf8(choices[k][idx[k]].base_key()));
+        repl.emplace(gens[k], block_idx);
+      }
       sum->append(transform_expr(term, repl));
       // increment mixed-radix counter over the assignments
       std::size_t k = 0;

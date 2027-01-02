@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "catch2_sequant.hpp"
+#include "csv_test_utils.hpp"
 
 #include <SeQuant/core/attr.hpp>
 #include <SeQuant/core/context.hpp>
@@ -19,6 +20,8 @@
 #include <SeQuant/core/eval/eval_node_compare.hpp>
 #include <SeQuant/core/tensor_network.hpp>
 #include <SeQuant/core/tensor_network/v3.hpp>
+#include <SeQuant/core/utility/expr.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/tensor.hpp>
 #include <SeQuant/external/bliss/graph.hh>
 
@@ -37,10 +40,10 @@ using namespace sequant::tests;
 TEST_CASE("canonicalization", "[algorithms]") {
   using namespace sequant;
 
-  auto isr = sequant::mbpt::make_legacy_spaces();
-  mbpt::add_pao_basis(isr, mbpt::Spin::any);
+  auto ibr = sequant::mbpt::make_legacy_spaces();
+  mbpt::add_pao_basis(ibr, mbpt::Spin::any);
   auto ctx = get_default_context();
-  ctx.set(isr);
+  ctx.set(ibr);
   auto ctx_resetter = set_scoped_default_context(ctx);
 
   SECTION("Tensors") {
@@ -705,7 +708,7 @@ TEST_CASE("context_tensor_canonicalizers", "[algorithms]") {
     return ex<Tensor>(L"Q", bra(b), ket(k), Symmetry::Antisymm);
   };
 
-  SECTION("Tensor::canonicalize uses the context's default canonicalizer") {
+  SECTION("tensor-default-canonicalizer") {
     {
       auto scoped = set_scoped_default_context(
           Context(get_default_context())
@@ -775,7 +778,7 @@ TEST_CASE("context_tensor_canonicalizers", "[algorithms]") {
     CHECK(*q == *Q({L"i_1", L"i_2"}, {L"a_1", L"a_2"}));
   }
 
-  SECTION("Product canonicalization follows the context's cardinal labels") {
+  SECTION("product-cardinal-labels") {
     auto canonical_labels = [] {
       auto product = ex<Tensor>(L"Z", bra{L"i_1"}, ket{L"a_1"}) *
                      ex<Tensor>(L"Y", bra{L"a_1"}, ket{L"i_1"});
@@ -804,9 +807,9 @@ TEST_CASE("context_tensor_canonicalizers", "[algorithms]") {
 TEST_CASE("canonicalization_zero_by_symmetry", "[algorithms][canonicalize]") {
   using namespace sequant;
 
-  auto isr = sequant::mbpt::make_legacy_spaces();
+  auto ibr = sequant::mbpt::make_legacy_spaces();
   auto ctx = get_default_context();
-  ctx.set(isr);
+  ctx.set(ibr);
   auto ctx_resetter = set_scoped_default_context(ctx);
 
   auto is_zero = [](const ExprPtr& expr) {
@@ -1088,6 +1091,274 @@ TEST_CASE("canonicalize_named_index_absent", "[algorithms]") {
   REQUIRE(canonicalized(with_absent) == expected);
 }
 
+// a label names one index of a term: indices of one label that differ by
+// their protoindices would become one index where the protoindices are
+// replaced by one index
+TEST_CASE("one_index_per_label", "[algorithms]") {
+  using namespace sequant;
+  const Index i1{L"i_1"}, i2{L"i_2"}, i5{L"i_5"};
+  const auto uocc = Index{L"a_1"}.space();
+  const Index a1(uocc, 1), a1_i1(uocc, 1, {i1}), a1_i5(uocc, 1, {i5}),
+      a2_i5(uocc, 2, {i5});
+
+  REQUIRE_NOTHROW(enforce_one_index_per_label(
+      container::svector<Index>{a1_i1, a1_i1, a2_i5, i1, i5}));
+  REQUIRE_NOTHROW(
+      enforce_one_index_per_label(container::svector<Index>{a1, a1, i1}));
+  // an unnamed basis instance is not part of the label, and the rule is
+  // about protoindices only
+  REQUIRE_NOTHROW(enforce_one_index_per_label(
+      container::svector<Index>{a1, a1.replace_basis_instance(2)}));
+
+  // a dummy that keeps its label while its protoindex is relabeled is not
+  // taken for another dummy: a_2<i_5> stays a_2 where i_5 becomes i_2
+  const auto x =
+      deserialize(L"f{a_2<i_5>;a_2<i_5>} g{a_1<i_1>;a_1<i_1>} t{i_5;i_1}");
+  const auto y =
+      deserialize(L"f{a_1<i_1>;a_1<i_1>} g{a_2<i_5>;a_2<i_5>} t{i_1;i_5}");
+  for (const auto method :
+       {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
+        CanonicalizationMethod::Lexicographic}) {
+    auto scope = scoped_canonicalize_options(
+        {.method = method, .named_indices = container::set<Index>{}});
+    auto cx = x->clone();
+    canonicalize(cx);
+    auto cy = y->clone();
+    canonicalize(cy);
+    CAPTURE(to_wstring(method), serialize(cx));
+    REQUIRE(cx == cy);
+    container::set<Index> slots;
+    for (const auto& factor : cx->as<Product>()) {
+      const auto& t = factor->as<Tensor>();
+      slots.insert(t.const_indices().begin(), t.const_indices().end());
+    }
+    REQUIRE(slots == container::set<Index>{i1, i2, Index(uocc, 1, {i1}),
+                                           Index(uocc, 2, {i2})});
+  }
+
+  // SEQUANT_ENFORCE aborts if asserts do
+  if (assert_behavior() == AssertBehavior::Abort) return;
+  using sequant::tests::csv::message_contains;
+  REQUIRE_THROWS_MATCHES(
+      enforce_one_index_per_label(container::svector<Index>{a1_i1, i1, a1_i5}),
+      Exception,
+      message_contains("a_1<i_1>") && message_contains("a_1<i_5>") &&
+          message_contains("have one label and different protoindices"));
+  // also an index without protoindices and one with
+  REQUIRE_THROWS_AS(
+      enforce_one_index_per_label(container::svector<Index>{a1, a1_i1}),
+      Exception);
+  // the label of an index without an ordinal
+  REQUIRE_THROWS_AS(enforce_one_index_per_label(container::svector<Index>{
+                        Index(uocc, {i1}), Index(uocc, {i5})}),
+                    Exception);
+  // an unnamed basis instance is not part of the label
+  REQUIRE_THROWS_AS(enforce_one_index_per_label(container::svector<Index>{
+                        a1_i1, a1_i5.replace_basis_instance(2)}),
+                    Exception);
+  // the indices of a tensor network are checked
+  for (const auto method :
+       {CanonicalizationMethod::Topological, CanonicalizationMethod::Complete,
+        CanonicalizationMethod::Lexicographic}) {
+    auto scope = scoped_canonicalize_options(
+        {.method = method, .named_indices = container::set<Index>{}});
+    auto e =
+        deserialize(L"f{a_1<i_5>;a_1<i_5>} g{a_1<i_1>;a_1<i_1>} t{i_5;i_1}");
+    REQUIRE_THROWS_MATCHES(
+        canonicalize(e), Exception,
+        message_contains("a_1<i_1>") && message_contains("a_1<i_5>") &&
+            message_contains("have one label and different protoindices"));
+    e = deserialize(L"C{a_1;a_1<i_1>} t{a_1<i_1>;i_1}");
+    REQUIRE_THROWS_AS(canonicalize(e), Exception);
+  }
+}
+
+// a named index is not summed over; it depends on its protoindices, so a set
+// of named indices is valid only if it names them too
+TEST_CASE("named_indices_name_protoindices", "[algorithms]") {
+  using namespace sequant;
+  const Index i5{L"i_5"};
+  const Index a1(Index{L"a_1"}.space(), 1, {i5});
+  const container::set<Index> valid{a1, i5}, invalid{a1};
+  REQUIRE_NOTHROW(enforce_protoindices_named(valid));
+  REQUIRE_NOTHROW(enforce_protoindices_named(container::set<Index>{i5}));
+  {
+    auto scope = scoped_canonicalize_options({.named_indices = valid});
+    auto e = deserialize(L"f{a_1<i_5>;i_5} g{i_7;i_7}");
+    canonicalize(e);
+    REQUIRE(e == deserialize(L"f{a_1<i_5>;i_5} g{i_1;i_1}"));
+  }
+  // the indices of a result are external together with their protoindices
+  REQUIRE_NOTHROW(extract_bases_orthonormal_for_covariance(deserialize<
+                                                           ResultExpr>(
+      L"R{a_1<i_1>;a_2<i_1>} = f{a_1<i_1>;a_3<i_1>} t{a_3<i_1>;a_2<i_1>}")));
+  if (assert_behavior() != AssertBehavior::Abort) {
+    using sequant::tests::csv::message_contains;
+    REQUIRE_THROWS_MATCHES(
+        enforce_protoindices_named(invalid), Exception,
+        message_contains("a_1<i_5>") && message_contains("which is not named"));
+    // the takers of a set of named (external) indices reject such a set
+    const CanonicalizeOptions opts{.named_indices = invalid};
+    REQUIRE_THROWS_AS(scoped_canonicalize_options(opts), Exception);
+    REQUIRE_THROWS_AS(Context({.canonicalization_options = opts}), Exception);
+    const auto e = deserialize(L"f{a_1<i_5>;i_5} g{i_7;i_7}");
+    REQUIRE_THROWS_AS(e->clone()->canonicalize(opts), Exception);
+    const TensorNetworkV3::NamedIndexSet invalid_named(invalid.begin(),
+                                                       invalid.end());
+    REQUIRE_THROWS_AS(
+        TensorNetworkV3(*e).canonicalize_slots({}, &invalid_named), Exception);
+    REQUIRE_THROWS_AS(
+        TensorNetworkV3(*e).create_graph({.named_indices = &invalid_named}),
+        Exception);
+    REQUIRE_THROWS_AS(DefaultTensorCanonicalizer(invalid), Exception);
+    REQUIRE_THROWS_AS(extract_bases_orthonormal_for_covariance(e, invalid),
+                      Exception);
+  }
+}
+
+// an index that occurs only as a protoindex is a dummy unless it is named; a
+// dummy one is relabeled like any other dummy, and no dummy takes the label
+// of a named one
+TEST_CASE("canonicalize_pure_protoindices", "[algorithms]") {
+  using namespace sequant;
+  const auto methods = {CanonicalizationMethod::Topological,
+                        CanonicalizationMethod::Complete,
+                        CanonicalizationMethod::Lexicographic};
+  auto canonicalized = [](const ExprPtr& input, CanonicalizationMethod method,
+                          const container::set<Index>& named) {
+    auto scope =
+        scoped_canonicalize_options({.method = method, .named_indices = named});
+    auto e = input->clone();
+    canonicalize(e);
+    auto again = e->clone();
+    canonicalize(again);
+    REQUIRE(again == e);
+    return e;
+  };
+  auto slot_indices = [](const ExprPtr& e) {
+    container::set<Index> result;
+    for (const auto& factor : e->as<Product>()) {
+      const auto& t = factor->as<Tensor>();
+      result.insert(t.const_indices().begin(), t.const_indices().end());
+    }
+    return result;
+  };
+  const Index i1{L"i_1"}, i2{L"i_2"}, i3{L"i_3"}, i5{L"i_5"}, i7{L"i_7"};
+  const auto uocc = Index{L"a_1"}.space();
+
+  SECTION("protoindex of a summed index") {
+    // i_1 is a protoindex of the named a_1<i_1> and a_2<i_1>; the summed
+    // a_3<i_2> has the only occurrences of i_2 (i_9 in the second form)
+    const auto x =
+        deserialize(L"f{a_1<i_1>;a_3<i_2>} t{a_3<i_2>;i_7} g{i_7;a_2<i_1>}");
+    const auto y =
+        deserialize(L"f{a_1<i_1>;a_5<i_9>} t{a_5<i_9>;i_4} g{i_4;a_2<i_1>}");
+    const Index a1(uocc, 1, {i1}), a2(uocc, 2, {i1});
+    for (const auto method : methods) {
+      {
+        const container::set<Index> named{a1, a2, i1};
+        const auto cx = canonicalized(x, method, named);
+        CAPTURE(to_wstring(method), serialize(cx));
+        REQUIRE(cx == canonicalized(y, method, named));
+        // the summed index does not take the label of a named one
+        REQUIRE(slot_indices(cx) ==
+                container::set<Index>{a1, a2, i2, Index(uocc, 3, {i3})});
+      }
+      // a named i_2 is not
+      const container::set<Index> named{a1, a2, i1, i2};
+      const auto cx = canonicalized(x, method, named);
+      CAPTURE(to_wstring(method), serialize(cx));
+      REQUIRE(cx != canonicalized(y, method, named));
+      REQUIRE(slot_indices(cx) ==
+              container::set<Index>{a1, a2, i3, Index(uocc, 3, {i2})});
+    }
+  }
+
+  SECTION("summed protoindex only") {
+    const auto x = deserialize(L"f{a_1<i_1>;a_2<i_1>} g{a_2<i_1>;a_1<i_1>}");
+    const auto y = deserialize(L"f{a_3<i_5>;a_4<i_5>} g{a_4<i_5>;a_3<i_5>}");
+    for (const auto method : methods) {
+      const auto cx = canonicalized(x, method, {});
+      CAPTURE(to_wstring(method), serialize(cx));
+      REQUIRE(cx == canonicalized(y, method, {}));
+      REQUIRE(slot_indices(cx) == container::set<Index>{Index(uocc, 1, {i1}),
+                                                        Index(uocc, 2, {i1})});
+      // so the two are one term of a sum
+      {
+        auto scope = scoped_canonicalize_options(
+            {.method = method, .named_indices = container::set<Index>{}});
+        ExprPtr sum = x->clone() + y->clone();
+        simplify(sum);
+        REQUIRE(sum == ex<Constant>(2) * cx);
+      }
+      const auto cy = canonicalized(y, method, {i5});
+      REQUIRE(slot_indices(cy) == container::set<Index>{Index(uocc, 1, {i5}),
+                                                        Index(uocc, 2, {i5})});
+    }
+  }
+
+  SECTION("several protoindices") {
+    // the two protoindices are told apart by g only
+    const auto x =
+        deserialize(L"f{a_1<i_2,i_9>;a_1<i_2,i_9>} g{a_2<i_9>;a_2<i_9>}");
+    const auto y =
+        deserialize(L"f{a_1<i_2,i_9>;a_1<i_2,i_9>} g{a_2<i_2>;a_2<i_2>}");
+    for (const auto method : {CanonicalizationMethod::Topological,
+                              CanonicalizationMethod::Complete}) {
+      const auto cx = canonicalized(x, method, {});
+      CAPTURE(to_wstring(method), serialize(cx));
+      REQUIRE(cx == canonicalized(y, method, {}));
+    }
+  }
+
+  SECTION("several summed protoindices") {
+    const auto x = deserialize(L"f{a_2<i_5>;a_2<i_5>} g{a_1<i_1>;a_1<i_1>}");
+    const auto y = deserialize(L"f{a_1<i_1>;a_1<i_1>} g{a_2<i_5>;a_2<i_5>}");
+    const auto z = deserialize(L"f{a_3<i_2>;a_3<i_2>} g{a_4<i_3>;a_4<i_3>}");
+    for (const auto method : methods) {
+      const auto cx = canonicalized(x, method, {});
+      CAPTURE(to_wstring(method), serialize(cx));
+      REQUIRE(slot_indices(cx) == container::set<Index>{Index(uocc, 1, {i1}),
+                                                        Index(uocc, 2, {i2})});
+      REQUIRE(cx == canonicalized(y, method, {}));
+      REQUIRE(cx == canonicalized(z, method, {}));
+    }
+  }
+
+  SECTION("protoindices of named indices") {
+    for (const auto method : methods) {
+      // also of one that is not an index of the network
+      const auto absent =
+          canonicalized(deserialize(L"f{a_3<i_9>;a_3<i_9>} g{i_7;i_7}"), method,
+                        {Index(uocc, 1, {i1}), i1});
+      CAPTURE(to_wstring(method), serialize(absent));
+      REQUIRE(slot_indices(absent) ==
+              container::set<Index>{Index(uocc, 2, {i3}), i2});
+    }
+  }
+
+  SECTION("basis instances") {
+    // a dummy does not take the label of a named protoindex, also if the two
+    // differ by basis instance
+    for (const auto& [proto, dummy] :
+         {std::pair{i1.replace_basis_instance(1), i7},
+          std::pair{i1, i7.replace_basis_instance(1)}}) {
+      const Index a1(uocc, 1, {proto}), a2(uocc, 2, {proto});
+      const ExprPtr x = ex<Tensor>(L"f", bra{a1}, ket{dummy}) *
+                        ex<Tensor>(L"g", bra{dummy}, ket{a2});
+      for (const auto method : methods) {
+        const auto cx = canonicalized(x, method, {a1, a2, proto});
+        CAPTURE(to_wstring(method), serialize(cx));
+        const auto slots = slot_indices(cx);
+        REQUIRE(slots.size() == 3);
+        REQUIRE(slots.contains(a1));
+        REQUIRE(slots.contains(a2));
+        for (const auto& idx : slots) REQUIRE(idx.label() != i1.label());
+      }
+    }
+  }
+}
+
 TEST_CASE("current_contexts_version", "[algorithms]") {
   using namespace sequant;
   const auto version = current_contexts_version();
@@ -1214,7 +1485,6 @@ TEST_CASE("canonicalize_canonical", "[algorithms]") {
     auto& t = e->as<Product>().factor(1)->as<Tensor>();
     t.transform_indices(
         container::map<Index, Index>{{Index{L"i_1"}, Index{L"i_5"}}});
-    t.reset_tags();
     REQUIRE(!e->is_canonical());
     canonicalize(e);
     REQUIRE(e->is_canonical());
@@ -1232,7 +1502,6 @@ TEST_CASE("canonicalize_canonical", "[algorithms]") {
     auto& t = (*product)->as<Product>().factor(0)->as<Tensor>();
     t.transform_indices(
         container::map<Index, Index>{{Index{L"i_1"}, Index{L"i_5"}}});
-    t.reset_tags();
     REQUIRE(!e->is_canonical());
     REQUIRE_NOTHROW(canonicalize(e));
     REQUIRE(e->is_canonical());
@@ -1472,4 +1741,140 @@ TEST_CASE("lexicographic rewrite with named non-edge (pure proto) indices",
       },
       /*atoms_only=*/true);
   CHECK(!duplicate);
+}
+
+TEST_CASE("tensor_power_canonicalization", "[algorithms]") {
+  using namespace sequant;
+  auto ibr = mbpt::make_legacy_spaces();
+  auto ctx = get_default_context();
+  ctx.set(ibr);
+  auto ctx_resetter = set_scoped_default_context(ctx);
+  // D is a real array (Symm), derivable only over a real basis
+  auto real_basis = tests::scoped_real_basis();
+  const TensorSymmetries dsym{.perm = Symmetry::Symm,
+                              .braket = BraKetSymmetry::Symm,
+                              .column = ColumnSymmetry::Symm};
+  auto D = ex<Tensor>(L"D", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"}, dsym);
+  auto Dp = ex<Tensor>(L"D", bra{L"i_2", L"i_1"}, ket{L"a_1", L"a_2"}, dsym);
+  auto M = ex<Tensor>(L"M", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"},
+                      TensorSymmetries{.perm = Symmetry::Antisymm});
+  auto Mp = ex<Tensor>(L"M", bra{L"i_2", L"i_1"}, ket{L"a_1", L"a_2"},
+                       TensorSymmetries{.perm = Symmetry::Antisymm});
+  auto named = CanonicalizeOptions::default_options();
+  named.named_indices = container::set<Index>{Index{L"i_1"}, Index{L"i_2"},
+                                              Index{L"a_1"}, Index{L"a_2"}};
+
+  // every product below has its externals in two slots of the same kind, so
+  // without named indices they are deduced as dummies and three covariant
+  // slots trip the strict bra-ket rule in TensorNetworkV3; canonicalize with
+  // the externals named, as a ResultExpr head would
+  auto canon = [&](ExprPtr e) {
+    e->canonicalize(named);
+    return e;
+  };
+  SECTION("Hadamard product with named externals canonicalizes") {
+    auto e1 = canon(M * pow(D, rational{-1}));
+    // i_1<->i_2 in both factors: M antisymm, D symm => e2 == -e1
+    auto e2 = canon(Mp * pow(Dp, rational{-1}));
+    REQUIRE(e1->is<Product>());
+    REQUIRE(e2->is<Product>());
+    // Product absorbs the phase into its scalar
+    CHECK(e2->as<Product>().scalar() == -e1->as<Product>().scalar());
+    CHECK(ranges::equal(e1->as<Product>().factors(),
+                        e2->as<Product>().factors(),
+                        [](auto const& x, auto const& y) { return *x == *y; }));
+  }
+  SECTION("power and base of the same label order uniquely") {
+    auto a = canon(pow(D, rational{-1}) * pow(D, rational{2}) * M);
+    auto b = canon(pow(D, rational{2}) * pow(D, rational{-1}) * M);
+    CHECK(*a == *b);
+    auto c = canon(D * pow(D, rational{-1}) * M);
+    auto d = canon(pow(D, rational{-1}) * D * M);
+    CHECK(*c == *d);
+    CHECK(
+        (D->as<AbstractTensor>() <
+         pow(D, rational{-1})->as<AbstractTensor>()) !=
+        (pow(D, rational{-1})->as<AbstractTensor>() < D->as<AbstractTensor>()));
+  }
+  SECTION("a power is not identified with its base by the network") {
+    auto e = canon(D * pow(D, rational{-1}));
+    REQUIRE(e->is<Product>());
+    CHECK(e->as<Product>().factors().size() == 2);
+    CHECK(canon(D * D)->hash_value() != e->hash_value());
+  }
+  SECTION("a lone power canonicalizes like a tensor") {
+    auto p = pow(Dp, rational{-1});
+    auto ref = pow(D, rational{-1});
+    CHECK(!p->canonicalize());
+    CHECK(!ref->canonicalize());
+    CHECK(*p == *ref);
+
+    auto s = pow(Dp, rational{-1}) - pow(D, rational{-1});
+    simplify(s);
+    CHECK(s->is_zero());
+
+    auto t = ex<Tensor>(L"t", bra{L"i_1", L"i_2"}, ket{L"a_1", L"a_2"},
+                        Symmetry::Antisymm);
+    auto tp = ex<Tensor>(L"t", bra{L"i_2", L"i_1"}, ket{L"a_1", L"a_2"},
+                         Symmetry::Antisymm);
+    auto canon_with_phase = [](ExprPtr e) {
+      auto bp = e->canonicalize();
+      return bp ? bp * e : e;
+    };
+    // even exponent: the phase squares to +1
+    auto even = canon_with_phase(pow(tp, rational{2}));
+    CHECK(*even == *canon_with_phase(pow(t, rational{2})));
+    // odd exponent: the phase survives
+    auto odd = canon_with_phase(pow(tp, rational{3}));
+    CHECK(*odd == *(ex<Constant>(-1) * canon_with_phase(pow(t, rational{3}))));
+
+    auto s2 = pow(tp, rational{3}) + pow(t, rational{3});
+    simplify(s2);
+    CHECK(s2->is_zero());
+  }
+  SECTION("lexicographic canonicalization tells a power from its base") {
+    // no cardinal labels, so that the order of the D factors is decided by
+    // the tensor comparison
+    auto lex_ctx = get_default_context();
+    lex_ctx.set_cardinal_tensor_labels({});
+    auto lex_ctx_resetter = set_scoped_default_context(lex_ctx);
+    auto opts = CanonicalizeOptions::default_options().copy_and_set(
+        CanonicalizationMethod::Lexicographic);
+    auto X =
+        pow(ex<Tensor>(L"D", bra{L"i_3"}, ket{L"a_3"}, dsym), rational{-1});
+    auto Y = ex<Tensor>(L"D", bra{L"i_4"}, ket{L"a_4"}, dsym);
+    auto Z = ex<Tensor>(L"t", bra{L"a_3", L"a_4"}, ket{L"i_3", L"i_4"});
+    auto canon_lex = [&](ExprPtr e) {
+      auto bp = e->canonicalize(opts);
+      return bp ? bp * e : e;
+    };
+    auto A = canon_lex(X->clone() * Y->clone() * Z->clone());
+    auto B = canon_lex(Y->clone() * X->clone() * Z->clone());
+    CHECK(*A == *B);
+    // rapid canonicalization of a Sum canonicalizes its summands
+    // lexicographically and merges them
+    auto diff = X->clone() * Y->clone() * Z->clone() -
+                Y->clone() * X->clone() * Z->clone();
+    diff->rapid_canonicalize();
+    REQUIRE(diff->is<Sum>());
+    CHECK(diff->as<Sum>().summands().empty());
+
+    // two powers of one base differ only in the exponent
+    auto Y2 =
+        pow(ex<Tensor>(L"D", bra{L"i_4"}, ket{L"a_4"}, dsym), rational{2});
+    auto A2 = canon_lex(X->clone() * Y2->clone() * Z->clone());
+    auto B2 = canon_lex(Y2->clone() * X->clone() * Z->clone());
+    CHECK(*A2 == *B2);
+    auto diff2 = X->clone() * Y2->clone() * Z->clone() -
+                 Y2->clone() * X->clone() * Z->clone();
+    diff2->rapid_canonicalize();
+    REQUIRE(diff2->is<Sum>());
+    CHECK(diff2->as<Sum>().summands().empty());
+  }
+  SECTION("relabelled duplicates merge in a sum") {
+    // == M D^-1 - M D^-1 == 0
+    auto s = M * pow(D, rational{-1}) + Mp * pow(Dp, rational{-1});
+    simplify(s);
+    CHECK(s->is_zero());
+  }
 }

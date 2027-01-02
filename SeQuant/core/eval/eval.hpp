@@ -9,25 +9,29 @@
 #include <SeQuant/core/eval/cell_registry.hpp>
 #include <SeQuant/core/eval/eval_node.hpp>
 #include <SeQuant/core/eval/lifetime_mask.hpp>
+#include <SeQuant/core/eval/op_counts.hpp>
 #include <SeQuant/core/eval/ordered_dump.hpp>
 #include <SeQuant/core/eval/result.hpp>
-#include <SeQuant/core/eval/schedule_dump.hpp>
 #include <SeQuant/core/eval/slicing_signature.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/io/serialization/serialization.hpp>
 #include <SeQuant/core/logger.hpp>
 #include <SeQuant/core/meta.hpp>
 #include <SeQuant/core/optimize/optimize.hpp>
+#include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
+#include <range/v3/algorithm/none_of.hpp>
 #include <range/v3/range/operations.hpp>
 
 #include <algorithm>
 #include <any>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
@@ -71,8 +75,9 @@ template <typename T, typename... Ts>
                     static_cast<bool>(a);
                     a->size_in_bytes();
                   }) {
-      // Smart-pointer-like operand: a null one counts as empty, so a caller
-      // can pass an unset ResultPtr without a guard of its own
+      // Smart-pointer-like operand: tolerate null so callers (e.g. a unary
+      // op's dispatcher, which leaves `right` unevaluated) can
+      // pass an empty ResultPtr without an external guard.
       return a ? a->size_in_bytes() : size_t{0};
     } else if constexpr (requires { a->size_in_bytes(); })
       return a->size_in_bytes();
@@ -93,6 +98,59 @@ template <typename N, bool F, typename... Ts>
                                  Ts const&... args) {
   if (!printing()) return Bytes{0};
   return Bytes{cache.size_in_bytes() + (size_t{0} + ... + bytes(args).value)};
+}
+
+/// The live working set of one op, in bytes: what a per-op trace event
+/// passes to \c CacheManager::note_working_set. It is
+///
+///   own_bytes + cache.outer_residency() + bytes of each buffer that is not
+///                                         already counted
+///
+/// where \p own_bytes is the evaluating cache's own residency, \c
+/// outer_residency() is everything else resident at that scope (the
+/// ancestors' entries and the externally held values, i.e. the ordered
+/// executor's cell registry -- at the outermost scope too), and the buffers
+/// are the op's result and operands. A buffer is skipped when it is null,
+/// when \c CacheManager::resident() finds it -- by pointer identity -- among
+/// the values the residency already counts (an operand read whole from a
+/// cache at any scope, or from the registry), or when it is the same object
+/// as an earlier buffer in the list (an in-place result, a value used as
+/// both operands). A sliced / permuted / phase-shifted read is a distinct
+/// buffer and is added.
+///
+/// Every sampling site goes through here so the three terms are assembled
+/// the same way everywhere. Like the cache-aware \c bytes(), it
+/// short-circuits to 0 -- walking no cache and no registry -- when no trace
+/// line will be printed.
+template <typename N, bool F>
+[[nodiscard]] inline size_t working_set_given(CacheManager<N, F> const& cache,
+                                              size_t own_bytes,
+                                              ResultPtr const& a,
+                                              ResultPtr const& b = {},
+                                              ResultPtr const& c = {}) {
+  if (!printing()) return 0;
+  std::array<ResultPtr const*, 3> const buffers{&a, &b, &c};
+  size_t total = own_bytes + cache.outer_residency();
+  for (std::size_t i = 0; i < buffers.size(); ++i) {
+    ResultPtr const& buf = *buffers[i];
+    if (!buf || cache.resident(buf)) continue;
+    bool repeated = false;
+    for (std::size_t j = 0; j < i; ++j)
+      repeated = repeated || *buffers[j] == buf;
+    if (!repeated) total += buf->size_in_bytes();
+  }
+  return total;
+}
+
+/// \c working_set_given() with the evaluating cache's own residency measured
+/// now.
+template <typename N, bool F>
+[[nodiscard]] inline size_t working_set(CacheManager<N, F> const& cache,
+                                        ResultPtr const& a,
+                                        ResultPtr const& b = {},
+                                        ResultPtr const& c = {}) {
+  if (!printing()) return 0;
+  return working_set_given(cache, cache.size_in_bytes(), a, b, c);
 }
 
 [[nodiscard]] inline auto to_string(Bytes bs) noexcept {
@@ -146,7 +204,7 @@ template <typename N, bool F, typename... Ts>
 [[nodiscard]] inline Bytes rss() noexcept { return Bytes{process_rss_bytes()}; }
 
 /// type of data or operation
-enum struct EvalMode {
+enum struct EvalMode : std::uint8_t {
   Constant,
   Variable,
   Power,
@@ -158,6 +216,8 @@ enum struct EvalMode {
   SumInplace,
   Symmetrize,
   Antisymmetrize,
+  ElementwisePower,
+  Broadcast,
   Unknown
 };
 
@@ -169,28 +229,32 @@ enum struct EvalMode {
            : node->is_tensor()   ? EvalMode::Tensor
                                  : EvalMode::Unknown;
   } else {
-    return node->is_product() ? EvalMode::Product
-           : node->is_sum()   ? EvalMode::Sum
-                              : EvalMode::Unknown;
+    return node->is_product()             ? EvalMode::Product
+           : node->is_sum()               ? EvalMode::Sum
+           : node->is_elementwise_power() ? EvalMode::ElementwisePower
+           : node->is_broadcast()         ? EvalMode::Broadcast
+                                          : EvalMode::Unknown;
   }
 }
 
 [[nodiscard]] constexpr auto to_string(EvalMode mode) noexcept {
-  return (mode == EvalMode::Constant)         ? "Constant"
-         : (mode == EvalMode::Variable)       ? "Variable"
-         : (mode == EvalMode::Power)          ? "Power"
-         : (mode == EvalMode::Tensor)         ? "Tensor"
-         : (mode == EvalMode::Permute)        ? "Permute"
-         : (mode == EvalMode::Product)        ? "Product"
-         : (mode == EvalMode::MultByPhase)    ? "MultByPhase"
-         : (mode == EvalMode::Sum)            ? "Sum"
-         : (mode == EvalMode::SumInplace)     ? "SumInplace"
-         : (mode == EvalMode::Symmetrize)     ? "Symmetrize"
-         : (mode == EvalMode::Antisymmetrize) ? "Antisymmetrize"
-                                              : "??";
+  return (mode == EvalMode::Constant)           ? "Constant"
+         : (mode == EvalMode::Variable)         ? "Variable"
+         : (mode == EvalMode::Power)            ? "Power"
+         : (mode == EvalMode::Tensor)           ? "Tensor"
+         : (mode == EvalMode::Permute)          ? "Permute"
+         : (mode == EvalMode::Product)          ? "Product"
+         : (mode == EvalMode::MultByPhase)      ? "MultByPhase"
+         : (mode == EvalMode::Sum)              ? "Sum"
+         : (mode == EvalMode::SumInplace)       ? "SumInplace"
+         : (mode == EvalMode::Symmetrize)       ? "Symmetrize"
+         : (mode == EvalMode::Antisymmetrize)   ? "Antisymmetrize"
+         : (mode == EvalMode::ElementwisePower) ? "ElementwisePower"
+         : (mode == EvalMode::Broadcast)        ? "Broadcast"
+                                                : "??";
 }
 
-enum struct CacheMode { Store, Access, Release };
+enum struct CacheMode : std::uint8_t { Store, Access, Release };
 
 [[nodiscard]] constexpr auto to_string(CacheMode mode) noexcept {
   return (mode == CacheMode::Store)    ? "Store"
@@ -198,7 +262,7 @@ enum struct CacheMode { Store, Access, Release };
                                        : "Release";
 }
 
-enum struct TermMode { Begin, End };
+enum struct TermMode : std::uint8_t { Begin, End };
 
 [[nodiscard]] constexpr auto to_string(TermMode mode) noexcept {
   return (mode == TermMode::Begin) ? "Begin" : "End";
@@ -233,15 +297,12 @@ enum struct TermMode { Begin, End };
 /// over all ops since the cache was last reset, of the per-op live working
 /// set
 ///
-///   bytes(cache) + bytes(result) + bytes of each operand not aliased
-///                                  to a cache entry
+///   bytes(cache) + outer residency + bytes of the result and of each
+///                                    operand not already counted
 ///
-/// (aliasing is decided at each call site by CacheManager::chain_holds --
-/// pointer identity against every alive entry on the scope chain -- so an
-/// operand read full from a cache at any scope is counted once via the cache
-/// residency, while a sliced/permuted/phase-shifted read is a distinct buffer
-/// and is added). bytes(cache) here is this cache's own residency; the
-/// ancestors' residency is added separately as CacheManager::chain_residency().
+/// assembled by log::working_set() (see there for what "already counted"
+/// means: an operand read full from a cache at any scope, or from the
+/// ordered executor's cell registry, is counted once via the residency).
 /// It is reported as a running max so it is
 /// monotonically non-decreasing within one evaluation — the peak memory the
 /// engine reaches — rather than the instantaneous per-op working set, which
@@ -336,22 +397,6 @@ auto cache(CacheStat const& stat, Args const&... args) {
 
 template <typename N, bool F, typename... Args>
 auto cache(N const& node, CacheManager<N, F>& cm, Args const&... args) {
-  // Structured runtime-schedule event, emitted to the cache's ScheduleSink when
-  // one is wired (independent of the trace level). Keyed by node->hash_value()
-  // -- the same identity the IR emitter (schedule_dump.hpp) writes -- so the
-  // schedule visualizer joins runtime lifetimes onto the IR DAG by hash. Mode:
-  // Store (first build), Access (reuse), Release (last use). Store-count > 1
-  // for a hash means the value was rebuilt (recompute).
-  if (auto* const sink = cm.schedule_sink(); sink && sink->os && !sink->fired) {
-    auto const cl = cm.life(node);
-    auto const ml = cm.max_life(node);
-    char const* const evm = (cl == 0)        ? "Release"
-                            : (cl + 1 == ml) ? "Store"
-                                             : "Access";
-    *sink->os << "SCHEDULE_RUN_EVENT {\"hash\":\"" << node->hash_value()
-              << "\",\"mode\":\"" << evm << "\",\"life\":" << cl
-              << ",\"max_life\":" << ml << "}\n";
-  }
   if (!printing()) return;  // skip the entry/total size walks and formatting
   using CacheMode::Access;
   using CacheMode::Release;
@@ -515,11 +560,11 @@ auto&& node0(std::ranges::range auto&& rng) {
   return ranges::front(std::forward<decltype(rng)>(rng));
 }
 
-enum struct CacheCheck { Checked, Unchecked };
+enum struct CacheCheck : std::uint8_t { Checked, Unchecked };
 
 }  // namespace detail
 
-enum struct Trace {
+enum struct Trace : std::uint8_t {
   On,
   Off,
   Default =
@@ -619,23 +664,64 @@ template <typename Node>
 // apply_canon_transform, try_custom_eval, note_fresh_build) rather than this
 // stack machine.
 
+namespace detail {
+/// \return the element range of the enclosing batch loop of \p bctx over
+///         \p ix, the mode a batch loop slices wherever a node carries it;
+///         nullopt if no enclosing loop is over \p ix
+[[nodiscard]] inline std::optional<std::pair<std::size_t, std::size_t>>
+batch_range_of(container::svector<BatchContextEntry> const& bctx,
+               Index const& ix) {
+  for (auto const& e : bctx)
+    if (e.axis == ix) return e.range;
+  return std::nullopt;
+}
+}  // namespace detail
+
 /// \brief The single-op compute kernel.
 ///
 /// \details The raw op applied to already-evaluated operand results, dispatched
 /// by \p node's op type, with the contraction annotation computed from \p node.
 /// Value-in, value-out: it takes the operands' \c Result buffers and returns
 /// the op's raw result, touching no cache and no value identity. It is exactly
-/// the innermost `left->adjoint/sum/prod(...)` compute that both the
-/// tree-walking
-/// \c evaluate_impl and the value/occurrence-driven ordered executor perform,
-/// so both reach the op through this one function. Not handled here (all
-/// caller-side): a leaf (a \c leaf_evaluator fetch, not an op), the
-/// shaped-product hook (the caller calls this only when the hook declines), \c
-/// apply_phase + store, the in-place-Sum fast path, and all tally / trace /
-/// timing / \c last_op_flops sentinel.
+/// the innermost `left->real_part/imag_part/pow/broadcast/sum/prod(...)`
+/// compute that both the tree-walking \c evaluate_impl and the
+/// value/occurrence-driven ordered executor perform, so both reach the op
+/// through this one function. Not handled here (all caller-side): a leaf (a
+/// \c leaf_evaluator fetch, not an op), the shaped-product hook (the caller
+/// calls this only when the hook declines), \c apply_phase + store, the
+/// in-place-Sum fast path, and all tally / trace / timing / \c last_op_flops
+/// sentinel.
+///
+/// \param aops the backend array-ops, which shape the modes an
+///        EvalOp::Broadcast node adds to its operand
+/// \param bctx the enclosing batch loops: a mode a Broadcast node adds is
+///        restricted to the current batch of the loop over it
+/// \throw Exception if \p node is an EvalOp::Broadcast node and \p aops is
+///        null
 template <meta::can_evaluate Node>
-[[nodiscard]] ResultPtr apply_one_op(Node const& node, ResultPtr const& left,
-                                     ResultPtr const& right) {
+[[nodiscard]] ResultPtr apply_one_op(
+    Node const& node, ResultPtr const& left, ResultPtr const& right,
+    BackendArrayOps const* aops,
+    container::svector<BatchContextEntry> const& bctx) {
+  if (node->op_type() == EvalOp::Broadcast) {
+    if (!aops)
+      throw Exception(
+          "evaluate: a Broadcast node needs BackendArrayOps "
+          "(CacheManager::set_array_ops) to shape its result");
+    // one rank-1 range per mode the operand lacks, in the node's mode order
+    auto const& operand_indices = node.left()->canon_indices();
+    container::svector<ResultPtr> new_mode_ranges;
+    for (Index const& ix : node->canon_indices()) {
+      if (std::ranges::find(operand_indices, ix) != operand_indices.end())
+        continue;
+      ResultPtr range = aops->make_zeros({ix});
+      if (auto const blk = detail::batch_range_of(bctx, ix))
+        range = range->slice_mode(0, blk->first, blk->second);
+      new_mode_ranges.push_back(std::move(range));
+    }
+    std::array<std::any, 2> const ann{node.left()->annot(), node->annot()};
+    return left->broadcast(ann, new_mode_ranges);
+  }
   if (node->op_type() == EvalOp::RealPart ||
       node->op_type() == EvalOp::ImagPart) {
     // Unary Re/Im over the left operand; the right child is the Constant{1}
@@ -643,13 +729,32 @@ template <meta::can_evaluate Node>
     return node->op_type() == EvalOp::RealPart ? left->real_part()
                                                : left->imag_part();
   }
+  // Unary as well: element-wise, in the operand's layout.
+  if (node->op_type() == EvalOp::Power) return left->pow(power_exponent(node));
   std::array<std::any, 3> const ann{node.left()->annot(), node.right()->annot(),
                                     node->annot()};
   if (node->op_type() == EvalOp::Sum) return left->sum(*right, ann);
   SEQUANT_ASSERT(node->op_type() == EvalOp::Product);
   bool const de_nest =
       node.left()->tot() && node.right()->tot() && !node->tot();
-  return left->prod(*right, ann, de_nest ? DeNest::True : DeNest::False);
+  auto const de_nest_flag = de_nest ? DeNest::True : DeNest::False;
+  // a leaf that is a Kronecker delta of two plain indices that can refer to
+  // the same state: the element coordinates of two disjoint spaces say
+  // nothing of that (orbitals of either spin are numbered alike)
+  auto const kronecker = [](auto const& child) {
+    if (!child.leaf() || !child->is_tensor()) return false;
+    auto const& t = child->as_tensor();
+    return t.label() == reserved::kronecker_label() &&
+           ranges::none_of(t.const_braketaux(), &Index::has_proto_indices) &&
+           !disjoint(t.bra()[0].space(), t.ket()[0].space());
+  };
+  // of two Kronecker deltas, the right one is the delta of the product
+  if (kronecker(node.right()))
+    return left->prod_with_kronecker(*right, ann, de_nest_flag);
+  if (kronecker(node.left()))
+    return right->prod_with_kronecker(*left, {ann[1], ann[0], ann[2]},
+                                      de_nest_flag);
+  return left->prod(*right, ann, de_nest_flag);
 }
 
 /// \brief A node's whole CanonTransform applied to \p res, with none of the
@@ -685,10 +790,10 @@ template <meta::can_evaluate Node>
 /// application converts either way. Shared by \c evaluate_impl (through its
 /// \c apply_phase lambda) and the ordered executor's \c
 /// detail::compute_cell, so both convert identically -- including the \c
-/// MultByPhase trace event, whose \c note_working_set call is what puts a
-/// materializing transform's transient second buffer on the peak monitor (a
-/// transform that only aliases its source allocates nothing and is charged
-/// nothing, see Result::is_buffer_alias()).
+/// MultByPhase trace event, whose \c note_working_set call is what puts the
+/// transient second buffer, if the backend allocates one (a pending view
+/// reports no bytes of its own, see Result::is_buffer_alias()), on the peak
+/// monitor.
 ///
 /// A trivial transform (the overwhelming majority) returns \p res untouched,
 /// with no event and no allocation.
@@ -698,6 +803,12 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
                                               CacheManager<N, FHC>& cache) {
   auto const tr = nd->canon_transform();
   if (tr.trivial()) return res;
+
+  // The cache total is taken before the view exists: an entry that is
+  // itself a view memoizes its bytes on its first measurement, and reports
+  // none while another view shares its parent.
+  [[maybe_unused]] size_t cache_bytes = 0;
+  if constexpr (detail::trace(EvalTrace)) cache_bytes = log::bytes(cache).value;
 
   ResultPtr post;
   auto const _ph0 = std::chrono::steady_clock::now();
@@ -709,22 +820,21 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
   eval::EvalImplTimeline::note_phase(_ph0);
 
   if constexpr (detail::trace(EvalTrace)) {
-    size_t hwmark = log::bytes(cache, post).value;
-    // An alias allocated nothing and shares the source's buffer: charge it
-    // 0 allocated bytes and count that one buffer once (mem_result stays the
-    // value's logical size). NB this covers a computed node's cache store
-    // path, a round trip where the node's transform is applied twice -- once
-    // into the canonical orientation to store, once back out -- and the
-    // second application composes to the identity: still an alias, still no
-    // copy.
-    bool const lazy = post->is_buffer_alias();
-    if (!cache.alive(nd) && !lazy) hwmark += log::bytes(res).value;
-    hwmark += cache.parent() ? cache.parent()->chain_residency() : 0;
+    // res is counted unless this cache holds the node's value (it is then
+    // part of cache_bytes) or it is otherwise resident. A transform that
+    // only aliases res allocates nothing: post then reports no bytes of its
+    // own, so the shared buffer is counted once and charged to nobody. That
+    // covers a computed node's cache store path too, a round trip where the
+    // node's transform is applied twice -- once into the canonical
+    // orientation to store, once back out -- and the second application
+    // composes to the identity: still an alias, still no copy.
+    size_t const hwmark = log::working_set_given(
+        cache, cache_bytes, post, cache.alive(nd) ? ResultPtr{} : res);
     auto stat = log::EvalStat{
         .mode = log::EvalMode::MultByPhase,
         .time = time,
         .mem_result = log::bytes(post),
-        .mem_alloc = lazy ? log::Bytes{0} : log::bytes(post),
+        .mem_alloc = log::bytes(post),
         .mem_hwmark = {cache.note_working_set(hwmark, nd->hash_value())}};
     log::eval(stat,
               std::format("[{}{}{}] {}", int(tr.phase), tr.conj ? "*" : "",
@@ -750,32 +860,75 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
 /// Value-in, value-out like \c apply_one_op itself: it touches no cache
 /// storage (\p cache is consulted only for the hook, the tally, the batch
 /// context and the trace's residency arithmetic), applies no canonicalization
-/// phase, and stores nothing. The in-place \c Sum fast path is not here --
+/// transform, and stores nothing. The in-place \c Sum fast path is not here --
 /// it is the caller's (it depends on the caller's own provenance gate) -- and
 /// neither is the build event (\c note_fresh_build), which fires after the
 /// caller has decided what to do with the result.
 ///
+/// \param broadcast_ctx the batch context a Broadcast node's added modes are
+///        sliced by (see apply_one_op); null for \p cache's
 /// \return the op's raw result, in the node's own oriented layout.
 template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
           bool FHC>
-[[nodiscard]] ResultPtr apply_one_op_traced(Node const& node,
-                                            ResultPtr const& left,
-                                            ResultPtr const& right,
-                                            CacheManager<N, FHC>& cache) {
+[[nodiscard]] ResultPtr apply_one_op_traced(
+    Node const& node, ResultPtr const& left, ResultPtr const& right,
+    CacheManager<N, FHC>& cache,
+    container::svector<BatchContextEntry> const* broadcast_ctx = nullptr) {
   // The contraction annotation triple the shaped-product hook receives. A
-  // unary (Re/Im) node never reaches the hook, and its right child is the
-  // Constant{1} sentinel, so the triple is only built for a binary op.
-  bool const unary = node->op_type() == EvalOp::RealPart ||
-                     node->op_type() == EvalOp::ImagPart;
+  // unary (Re/Im, Power, Broadcast) node never reaches the hook, and its right
+  // child is a Constant sentinel, so the triple is only built for a binary op.
   std::array<std::any, 3> const ann =
-      unary ? std::array<std::any, 3>{}
-            : std::array<std::any, 3>{node.left()->annot(),
-                                      node.right()->annot(), node->annot()};
+      is_unary(*node->op_type())
+          ? std::array<std::any, 3>{}
+          : std::array<std::any, 3>{node.left()->annot(), node.right()->annot(),
+                                    node->annot()};
   ResultPtr result;
   log::Duration time{};
+  // Record a build against node's identity (keyed by the exact cache
+  // identity: hash-bin + Bliss, so 64-bit hash collisions are not folded) in
+  // the (root) cache's recompute tally, if the op just costed itself: the
+  // DryRun backend stashes a product's or element-wise power's realized cost
+  // in last_op_flops. Deduped at the (value, slice) granularity using actual
+  // replay FLOPs: a value built over distinct slices is tiling (not
+  // recompute); the same value rebuilt at the same slice -- including a node
+  // invariant to an enclosing loop, rebuilt every block -- is recompute. The
+  // slice signature is the live batch context projected onto the modes node
+  // carries (find_leaf_carrying), so an invariant's projection is identical
+  // (empty for that loop) every block and its rebuilds fold. A no-op unless
+  // the dry-run replay enabled the tally on the root cache (the wet TA path
+  // leaves it disabled), so nothing is tallied off the costing path.
+  //
+  // The caller sets last_op_flops to the -1 sentinel before the op, so the
+  // tally fires only when the op actually computed fresh flops for this node:
+  // an op that costs nothing (a sum, a real or imaginary part,
+  // DryRunOps::prod's scalar*tensor early return, any op of the wet TA
+  // backend) leaves it unset, and a stale value from a previous op must not be
+  // attributed here (it would fold garbage into the identity-keyed tally).
+  auto const run_and_tally = [&]() {
+    eval::detail::last_op_flops() = -1.0;
+    time = detail::timed_eval_inplace([&]() {
+      result =
+          apply_one_op(node, left, right, cache.array_ops(),
+                       broadcast_ctx ? *broadcast_ctx : cache.batch_context());
+    });
+    if (eval::detail::last_op_flops() >= 0.0) {
+      std::string slice_sig;
+      for (auto const& entry : cache.batch_context()) {
+        Index const& ix = entry.axis;
+        auto const& blk = entry.range;
+        if (find_leaf_carrying(node, ix).has_value()) {
+          slice_sig += toUtf8(ix.full_label());
+          slice_sig += ':';
+          slice_sig += std::to_string(blk.first);
+          slice_sig += ';';
+        }
+      }
+      cache.tally_build(node, slice_sig, eval::detail::last_op_flops(),
+                        eval::detail::last_op_exec());
+    }
+  };
   if (node->op_type() != EvalOp::Product) {
-    time = detail::timed_eval_inplace(
-        [&]() { result = apply_one_op(node, left, right); });
+    run_and_tally();
   } else {
     // Consult the shaped-product hook (if set) before evaluating the
     // product. The hook receives the node (wrapped in a std::any as a
@@ -790,47 +943,7 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
         result = hook(std::any{std::cref(node)}, *left, *right, ann);
       });
     }
-    if (!result) {
-      // Sentinel so the recompute tally below fires only when a DryRun
-      // prod actually computed fresh flops for this node. DryRunOps::prod
-      // early-returns without setting last_op_flops for a scalar*tensor
-      // product (and it is never set at all by the wet TA backend); a
-      // stale value from a previous op must not be attributed here (it
-      // would fold garbage into the identity-keyed tally). prod sets
-      // last_op_flops >= 0 only on the real contraction path.
-      eval::detail::last_op_flops() = -1.0;
-      time = detail::timed_eval_inplace(
-          [&]() { result = apply_one_op(node, left, right); });
-      // Record this product build against node's identity (keyed by the
-      // exact cache identity: hash-bin + Bliss, so 64-bit hash collisions
-      // are not folded) in the (root) cache's recompute tally. Deduped at
-      // the (value, slice) granularity using actual replay FLOPs (DryRun
-      // prod just stashed this build's realized cost in last_op_flops): a
-      // value built over distinct slices is tiling (not recompute); the
-      // same value rebuilt at the same slice -- including a node
-      // invariant to an enclosing loop, rebuilt every block -- is
-      // recompute. The slice signature is the live batch context
-      // projected onto the modes node carries (find_leaf_carrying), so
-      // an invariant's projection is identical (empty for that loop)
-      // every block and its rebuilds fold. A no-op unless the dry-run
-      // replay enabled the tally on the root cache (the wet TA path
-      // leaves it disabled), so nothing is tallied off the costing path.
-      if (eval::detail::last_op_flops() >= 0.0) {
-        std::string slice_sig;
-        for (auto const& entry : cache.batch_context()) {
-          Index const& ix = entry.axis;
-          auto const& blk = entry.range;
-          if (find_leaf_carrying(node, ix).has_value()) {
-            slice_sig += toUtf8(ix.full_label());
-            slice_sig += ':';
-            slice_sig += std::to_string(blk.first);
-            slice_sig += ';';
-          }
-        }
-        cache.tally_build(node, slice_sig, eval::detail::last_op_flops(),
-                          eval::detail::last_op_exec());
-      }
-    }
+    if (!result) run_and_tally();
     // node-eval done: fence + accumulate the contraction's full cost.
     eval::EvalImplTimeline::note_prod(_tp0);
   }
@@ -838,16 +951,10 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
   SEQUANT_ASSERT(result);
 
   if constexpr (detail::trace(EvalTrace)) {
-    // Skip an operand's bytes only when it aliases a cache buffer that is
-    // already counted (locally in bytes(cache,...) or up-chain in
-    // chain_residency()). chain_holds() tests pointer identity against
-    // every alive entry on the scope chain: a cached child fetched full
-    // aliases and is skipped; an apply_phase / sliced / permuted child is
-    // a distinct buffer and is added.
-    size_t hwmark = log::bytes(cache, result).value;
-    if (!cache.chain_holds(left)) hwmark += log::bytes(left).value;
-    if (right && !cache.chain_holds(right)) hwmark += log::bytes(right).value;
-    hwmark += cache.parent() ? cache.parent()->chain_residency() : 0;
+    // A child fetched full aliases an already-counted buffer and is
+    // skipped; an apply_phase / sliced / permuted child is a distinct buffer
+    // and is added (see log::working_set).
+    size_t const hwmark = log::working_set(cache, result, left, right);
     log::eval(log::EvalStat{.mode = log::eval_mode(node),
                             .time = time,
                             .mem_result = log::bytes(result),
@@ -872,9 +979,9 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
 /// events it carries. \p left is consumed (moved from and mutated), so the
 /// caller must have established that it is an evaluation-local buffer nobody
 /// else will read -- that provenance gate stays at the call site, since the
-/// two callers answer it differently (\c evaluate_impl from the scope
-/// chain's \c chain_holds_shared, the ordered executor from the cell table's
-/// own remaining life via \c CellReadResolver::operand_drained).
+/// two callers answer it differently (\c evaluate_impl from the reference
+/// count of \p left, the ordered executor from the cell registry via
+/// \c CellReadResolver::operand_drained).
 ///
 /// \return the (mutated) accumulator, in the node's own oriented layout.
 template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
@@ -915,9 +1022,7 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
       // event above: a genuine fresh allocation for the (typically
       // much smaller, single-term) right addend, logged separately
       // from the SumInplace event below.
-      size_t hwmark = log::bytes(cache, right_aligned).value;
-      if (!cache.chain_holds(right)) hwmark += log::bytes(right).value;
-      hwmark += cache.parent() ? cache.parent()->chain_residency() : 0;
+      size_t const hwmark = log::working_set(cache, right_aligned, right);
       log::eval(log::EvalStat{.mode = log::EvalMode::Permute,
                               .time = perm_time,
                               .mem_result = log::bytes(right_aligned),
@@ -948,10 +1053,7 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
     // logged above as its own Permute event) -- and mem_left/
     // mem_right are left unset, matching the "SumInplace | --- |
     // 0B" row of the EvalStat doc table above.
-    size_t hwmark = log::bytes(cache, result).value;
-    if (!cache.chain_holds(right_aligned))
-      hwmark += log::bytes(right_aligned).value;
-    hwmark += cache.parent() ? cache.parent()->chain_residency() : 0;
+    size_t const hwmark = log::working_set(cache, result, right_aligned);
     log::eval(log::EvalStat{.mode = log::EvalMode::SumInplace,
                             .time = time,
                             .mem_result = log::bytes(result),
@@ -990,8 +1092,7 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
       [&]() { intercepted = custom_eval(node, cache); });
   if (!intercepted) return nullptr;
   if constexpr (detail::trace(EvalTrace)) {
-    size_t hwmark = log::bytes(cache, intercepted).value;
-    hwmark += cache.parent() ? cache.parent()->chain_residency() : 0;
+    size_t const hwmark = log::working_set(cache, intercepted);
     log::eval(log::EvalStat{.mode = log::eval_mode(node),
                             .time = time,
                             .mem_result = log::bytes(intercepted),
@@ -1014,22 +1115,34 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename N,
 /// evaluator itself on a leaf operand's first touch, before recording it as
 /// that leaf's cell -- so both account for it the same way.
 ///
-/// \return the array the leaf's stored spelling names, whole (never sliced:
-///         the declared slice of a read is applied by \c
-///         CellReadResolver::fetch). That is the canonical orientation; the
-///         caller converts it to the leaf's own with the node's transform.
+/// The leaf evaluator is given the node, whose \c expr() is the stored
+/// spelling of the leaf, and returns the array of that spelling. For a leaf
+/// whose \c expr() was respelled from the leaf as written -- its states
+/// decoded, the slots of its bundles put in canonical order -- that array is
+/// the canonical orientation a cell or a cache slot holds, and the leaf as
+/// written differs from it by the node's whole transform (its \c
+/// leaf_transform). A leaf whose \c expr() is as written (one that stands for
+/// an extracted subtree) is served in its own orientation instead; the node's
+/// transform, an involution, is applied here to convert it, so that the
+/// result is the canonical orientation for every leaf.
+///
+/// \return the leaf in the canonical orientation, whole (never sliced: the
+///         declared slice of a read is applied by \c
+///         CellReadResolver::fetch). The caller converts it to the leaf's own
+///         orientation with the node's transform.
 template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename F,
           typename N, bool FHC>
   requires meta::leaf_node_evaluator<Node, F>
 [[nodiscard]] ResultPtr fetch_leaf_traced(Node const& node,
                                           F const& leaf_evaluator,
                                           CacheManager<N, FHC>& cache) {
+  if constexpr (!meta::variance_aware_leaf_evaluator<F>)
+    sequant::detail::reject_slot_variances(*node);
   ResultPtr result;
   auto time =
       detail::timed_eval_inplace([&]() { result = leaf_evaluator(node); });
   if constexpr (detail::trace(EvalTrace)) {
-    size_t hwmark = log::bytes(cache, result).value;
-    hwmark += cache.parent() ? cache.parent()->chain_residency() : 0;
+    size_t const hwmark = log::working_set(cache, result);
     log::eval(log::EvalStat{.mode = log::eval_mode(node),
                             .time = time,
                             .mem_result = log::bytes(result),
@@ -1039,7 +1152,10 @@ template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename F,
               log::label(node, cache.batch_context()));
   }
   log::release_after_op();
-  return result;
+  // the array of expr() is already the canonical value, unless expr() is as
+  // written and the node has a transform all the same
+  if (node->leaf_transform() == node->canon_transform()) return result;
+  return apply_canon_transform<EvalTrace>(node, std::move(result), cache);
 }
 
 /// \brief The per-build event bookkeeping: the \c SEQUANT_UT_BUILD_METER
@@ -1061,51 +1177,6 @@ void note_fresh_build(Node const& node, CacheManager<N, FHC>& cache) {
                                eval::BuildMeter::enabled()
                                    ? log::label(node, cache.batch_context())
                                    : std::string{});
-  // Per-op build event: this is the single choke point every freshly
-  // computed node passes through -- leaves, custom-eval subtrees, and
-  // standard contractions -- so this counts every build (cached or not),
-  // giving the schedule visualizer full per-node recompute coverage (the
-  // cache Store/ Access/Release events above cover only cached nodes). Keyed
-  // by hash_value() to join onto the IR DAG. Emitted to the cache's
-  // ScheduleSink when one is wired (set_schedule_sink); no sink => no dump.
-  if (auto* const sink = cache.schedule_sink();
-      sink && sink->os && !sink->fired) {
-    std::ostream& os = *sink->os;
-    // ctx = the active batch loops (mode -> block offset) this build ran
-    // under. The visualizer counts distinct ctx projections onto the modes a
-    // node depends on: builds at a repeated projected slice are avoidable
-    // recompute (a value rebuilt where an enclosing loop it is invariant to
-    // advanced) vs the inherent per-block work batching requires.
-    // Leaves are accessed, not computed (leaf_evaluator just hands back a
-    // ref to a precomputed input), so tag them "Fetch" -- cheap, not
-    // recompute. Only internal nodes (contractions) are real "Build" work.
-    char const* const bmode = node.leaf() ? "Fetch" : "Build";
-    os << "SCHEDULE_RUN_EVENT {\"hash\":\"" << node->hash_value()
-       << "\",\"mode\":\"" << bmode << "\"";
-    // sig = the avoidable-recompute join key, matching the IR node record.
-    // Internal nodes only; leaves (Fetch) are not tallied. Lets the
-    // visualizer join this hash to the replay's per-node avoidable without
-    // reconstructing the signature in the renderer.
-    // Per-build flops (cm->flops) keyed to this node by hash above; the
-    // recompute rollup and the visualizer join on the topological hash, not
-    // a dummy-/slice-dependent signature.
-    if (!node.leaf()) os << ",\"flops\":" << eval::detail::last_op_flops();
-    os << ",\"ctx\":[";
-    bool first = true;
-    for (auto const& entry : cache.batch_context()) {
-      Index const& ix = entry.axis;
-      auto const& blk = entry.range;
-      // dep = does the node's subtree carry this loop mode (free or
-      // contracted below)? If not, the node is invariant to it and rebuilding
-      // per block of it is avoidable recompute. find_leaf_carrying works in
-      // the node's own label space, so no alpha-renaming reconciliation.
-      bool const dep = find_leaf_carrying(node, ix).has_value();
-      os << (first ? "" : ",") << "[\"" << toUtf8(ix.full_label()) << "\","
-         << blk.first << "," << (dep ? 1 : 0) << "]";
-      first = false;
-    }
-    os << "]}\n";
-  }
 }
 
 template <Trace EvalTrace = Trace::Default,
@@ -1171,7 +1242,7 @@ ResultPtr evaluate_impl(Node const& node,         //
   // marks a Checked node that exists in the cache map but has not been stored
   // yet, so its computed result must be cached (this replaces the recursive
   // wrapper's `evaluate<..., Unchecked>` re-entry).
-  enum class Stage { Enter, NeedLeft, NeedRight };
+  enum class Stage : std::uint8_t { Enter, NeedLeft, NeedRight, NeedLeftUnary };
   struct Frame {
     // Non-owning pointer into the tree being evaluated (which outlives this
     // call): a Node member would deep-copy the whole subtree into every frame
@@ -1189,9 +1260,9 @@ ResultPtr evaluate_impl(Node const& node,         //
   };
 
   // Finalize a freshly computed result: if this Checked node needs
-  // storing, cache it (phase-applied) and hand back the phase-applied cached
-  // pointer -- exactly the recursive Checked wrapper's store path. Otherwise
-  // pass the raw result through unchanged.
+  // storing, cache it in the canonical orientation and hand back the cached
+  // value in the node's own one -- exactly the recursive Checked wrapper's
+  // store path. Otherwise pass the raw result through unchanged.
   auto finish_phase_b = [&cache, &apply_phase](Frame const& f,
                                                ResultPtr rb) -> ResultPtr {
     note_fresh_build(f.nd(), cache);
@@ -1233,8 +1304,10 @@ ResultPtr evaluate_impl(Node const& node,         //
             // this scope's (and any intervening) batch slices baked in, so
             // slice it to the current block for the loops the fetch crossed.
             // A local hit (hops == 0) or the off path (empty batch_context)
-            // is a no-op, leaving apply_phase()'s own result.
-            finalize(slice_to_use(apply_phase(f.nd(), m.ptr), f.nd(), m.hops));
+            // is a no-op.
+            // The slice precedes the transform, which moves no mode, so that
+            // a transform that materializes does so for the block only.
+            finalize(apply_phase(f.nd(), slice_to_use(m.ptr, f.nd(), m.hops)));
             break;
           }
           f.store_after = cache.exists(f.nd());
@@ -1256,16 +1329,17 @@ ResultPtr evaluate_impl(Node const& node,         //
         if (f.nd().leaf()) {
           // The full leaf (traced and cached full), via the shared leaf
           // fetch (fetch_leaf_traced, above). A provider is asked for the
-          // array the leaf stores, which is already the canonical
-          // orientation the cache holds -- unlike a computed node, whose
-          // operands reach it in their own orientation -- so the leaf is
-          // stored as fetched and its transform converts once on the way
+          // array the leaf stores, and the fetch hands it over in the
+          // canonical orientation the cache holds -- unlike a computed node,
+          // whose operands reach it in their own orientation -- so the leaf
+          // is stored as fetched and its transform converts once on the way
           // out, exactly as the Enter-stage cache hit converts.
           ResultPtr result =
               fetch_leaf_traced<EvalTrace>(f.nd(), leaf_evaluator, cache);
           note_fresh_build(f.nd(), cache);
           // Store the full leaf under its canonical key (a block slice would
-          // corrupt the cache), then return it sliced to the current block: a
+          // corrupt the cache), then return it sliced to the current block and
+          // transformed, in this order for the reason given above: a
           // freshly built leaf's lifetime is top, so every enclosing carried
           // batch loop is unbaked and is sliced here (hops == batch_context
           // size). On the off path (empty batch_context) this is a no-op.
@@ -1275,15 +1349,30 @@ ResultPtr evaluate_impl(Node const& node,         //
               log::cache(f.nd(), cache,
                          log::label(f.nd(), cache.batch_context()));
           }
-          ResultPtr stored = apply_phase(f.nd(), std::move(result));
-          finalize(slice_to_use(stored, f.nd(), cache.batch_context().size()));
+          auto block = slice_to_use(std::move(result), f.nd(),
+                                    cache.batch_context().size());
+          finalize(apply_phase(f.nd(), std::move(block)));
           break;
         }
 
         // --- Internal node: request the left operand (always Checked). The
         //     stage must advance before the push (push may grow the deque). ---
-        f.stage = Stage::NeedLeft;
+        f.stage = is_unary(*f.nd()->op_type()) ? Stage::NeedLeftUnary
+                                               : Stage::NeedLeft;
         stk.push_back(Frame{.node_p = &f.nd().left(), .checked = true});
+        break;
+      }
+
+      case Stage::NeedLeftUnary: {
+        // Unary IR op (Re/Im, Power, Broadcast): only the left operand is
+        // evaluated; the right child is the Constant sentinel kept to
+        // preserve FullBinaryNode's invariant, and is intentionally never
+        // pushed (so f.right stays null).
+        f.left = std::move(ret);
+        SEQUANT_ASSERT(f.left);
+        ResultPtr result =
+            apply_one_op_traced<EvalTrace>(f.nd(), f.left, f.right, cache);
+        finalize(finish_phase_b(f, std::move(result)));
         break;
       }
 
@@ -1310,8 +1399,16 @@ ResultPtr evaluate_impl(Node const& node,         //
         //    unit tests) can hand out the same buffer to unrelated callers,
         //    so mutating it here would silently corrupt those other reads.
         //    Only an internal node's result is guaranteed freshly built by
-        //    this evaluation (prod()/sum()/permute() always allocate), so
-        //    only internal nodes are safe candidates.
+        //    this evaluation (prod()/sum() allocate, or hand back a pending
+        //    view that copies before it is written to), so only internal
+        //    nodes are safe candidates.
+        //  - f.left.use_count() == 1: nobody else holds f.left. An entry that
+        //    the read of f.left drained holds it no longer, but whoever read
+        //    it before may: an operand of a node up the stack that waits for
+        //    its sibling (the subtree this Sum is in), or a result that the
+        //    caller keeps from an earlier evaluation with this cache. A cache
+        //    entry that holds f.left is another reference to it, so this
+        //    condition implies the next one.
         //  - !cache.chain_holds_shared(f.left): even an internal node's result
         //    must not be a live, shared entry on the CacheManager's scope chain
         //    -- i.e. not referenced again elsewhere in this evaluation's
@@ -1332,13 +1429,13 @@ ResultPtr evaluate_impl(Node const& node,         //
         //    CacheManager::chain_holds_shared's own doc comment.
         //  - Explicit value cells: when a CellReadResolver is
         //    wired (the ordered executor's table-driven path), the same
-        //    provenance question is answered from the table's own life
+        //    provenance question is answered from the cell registry
         //    instead -- eval::CellReadResolver::operand_drained(hash) is
-        //    true iff the left operand's most recent table read spent its
-        //    source's last life (a private/transient value, never a table
-        //    read at all, is reported drained too: nothing else could be
-        //    sharing it, exactly as chain_holds_shared() reports "not held"
-        //    for the same case) -- see that method's own doc comment. The
+        //    true iff the left operand's most recent table read was the last
+        //    use of its source and took it over (a private/transient value,
+        //    never a table read at all, is reported drained too: nothing else
+        //    could be sharing it, exactly as chain_holds_shared() reports "not
+        //    held" for the same case) -- see that method's own doc comment. The
         //    forest path (no resolver wired) keeps chain_holds_shared.
         // A marked Sum whose left child is a leaf (the common case for the
         // innermost Sum of a chain, whose left is the chain seed), or whose
@@ -1350,7 +1447,8 @@ ResultPtr evaluate_impl(Node const& node,         //
         // evaluation-local buffer.
         bool const inplace_eligible =
             f.nd()->op_type() == EvalOp::Sum && f.nd()->accumulate_in_place() &&
-            !f.nd().left().leaf() && !cache.chain_holds_shared(f.left);
+            !f.nd().left().leaf() && f.left.use_count() == 1 &&
+            !cache.chain_holds_shared(f.left);
         if (inplace_eligible) {
           // The accumulate-in-place Sum (sum_in_place_traced, above),
           // shared with the ordered executor's own compute_cell.
@@ -1385,26 +1483,25 @@ ResultPtr evaluate(Node const& node, F const& leaf_evaluator,
   return evaluate_impl<EvalTrace, Cache>(node, leaf_evaluator, cache);
 }
 
+namespace detail {
+
+/// \brief The value of \p node in \p layout, with the Term and Permute trace
+///        events of a top-level evaluation; the body of \c sequant::evaluate
+///        with a layout, whose parameters it shares.
 ///
-/// \tparam EvalTrace If Trace::On, trace is written to the logger's stream.
-///                   Default is to follow Trace::Default, which is itself
-///                   equal to Trace::On or Trace::Off.
-/// \param node A node that can be evaluated using \p leaf_evaluator as the leaf
-///             evaluator.
-/// \param layout The layout of the final result. Only meaningful if the result
-///               has a layout (or supports permutation) eg. a tensor.
-/// \param leaf_evaluator The leaf evaluator that satisfies
-///           `meta::leaf_node_evaluator<Node, F>`.
-/// \param cache The cache for common sub-expression elimination.
-/// \return Evaluated result as ResultPtr.
-///
-template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename F,
-          typename N, bool FHC>
-  requires meta::leaf_node_evaluator<Node, F>  //
-ResultPtr evaluate(Node const& node,           //
-                   auto const& layout,         //
-                   F const& leaf_evaluator,    //
-                   CacheManager<N, FHC>& cache) {
+/// \param owned whether the value must be a buffer of its own. If not, it may
+///        be a pending view of a buffer that others hold (a cache entry, a
+///        leaf evaluator's array; see Result::is_buffer_alias()), for a caller
+///        that only reads it: the operation that consumes the value folds the
+///        view in.
+template <Trace EvalTrace, meta::can_evaluate Node, typename F, typename N,
+          bool FHC>
+  requires meta::leaf_node_evaluator<Node, F>
+[[nodiscard]] ResultPtr evaluate_in_layout(Node const& node,         //
+                                           auto const& layout,       //
+                                           F const& leaf_evaluator,  //
+                                           CacheManager<N, FHC>& cache,
+                                           bool owned) {
   // if the layout is not the default constructed value need to permute
   bool const perm = layout != decltype(layout){};
 
@@ -1419,15 +1516,14 @@ ResultPtr evaluate(Node const& node,           //
   } result;
 
   result.pre = evaluate_impl<EvalTrace>(node, leaf_evaluator, cache);
+  SEQUANT_ASSERT(result.pre);
 
   auto time = detail::timed_eval_inplace([&]() {
     result.post = perm ? result.pre->permute(
                              std::array<std::any, 2>{node->annot(), layout})
                        : result.pre;
-    // the engine passes lazy views around, but this entry point hands the
-    // caller a buffer of their own: a view onto a cache entry or a leaf
-    // evaluator's array is materialized here
-    if (result.post->is_buffer_alias()) result.post = result.post->clone();
+    if (owned && result.post->is_buffer_alias())
+      result.post = result.post->clone();
   });
 
   SEQUANT_ASSERT(result.post);
@@ -1435,14 +1531,12 @@ ResultPtr evaluate(Node const& node,           //
   // logging
   if constexpr (detail::trace(EvalTrace)) {
     if (perm) {
-      // result.pre aliases a cache buffer only when the inner evaluate returned
-      // it unchanged (node cached at some scope, no mult_by_phase fresh alloc);
-      // chain_holds() tests that by pointer identity across the scope chain. A
-      // permuted/phase-shifted pre is a distinct buffer and is added.
-      size_t hwmark = log::bytes(cache, result.post).value;
-      if (!cache.chain_holds(result.pre))
-        hwmark += log::bytes(result.pre).value;
-      hwmark += cache.parent() ? cache.parent()->chain_residency() : 0;
+      // result.pre aliases an already-counted buffer only when the inner
+      // evaluate returned it unchanged (node resident at some scope, its
+      // transform trivial). A permuted/transformed pre is a distinct
+      // result and is added, with the bytes the backend reports for it (none
+      // for a pending view that shares its parent's tiles).
+      size_t const hwmark = log::working_set(cache, result.post, result.pre);
       auto stat = log::EvalStat{
           .mode = log::EvalMode::Permute,
           .time = time,
@@ -1457,6 +1551,57 @@ ResultPtr evaluate(Node const& node,           //
   return result.post;
 }
 
+}  // namespace detail
+
+///
+/// \tparam EvalTrace If Trace::On, trace is written to the logger's stream.
+///                   Default is to follow Trace::Default, which is itself
+///                   equal to Trace::On or Trace::Off.
+/// \param node A node that can be evaluated using \p leaf_evaluator as the leaf
+///             evaluator.
+/// \param layout The layout of the final result. Only meaningful if the result
+///               has a layout (or supports permutation) eg. a tensor.
+/// \param leaf_evaluator The leaf evaluator that satisfies
+///           `meta::leaf_node_evaluator<Node, F>`.
+/// \param cache The cache for common sub-expression elimination.
+/// \return Evaluated result as ResultPtr. The engine passes lazy views around,
+///         but this entry point hands the caller a buffer of their own: a view
+///         onto a cache entry or a leaf evaluator's array is materialized.
+///
+template <Trace EvalTrace = Trace::Default, meta::can_evaluate Node, typename F,
+          typename N, bool FHC>
+  requires meta::leaf_node_evaluator<Node, F>  //
+ResultPtr evaluate(Node const& node,           //
+                   auto const& layout,         //
+                   F const& leaf_evaluator,    //
+                   CacheManager<N, FHC>& cache) {
+  return detail::evaluate_in_layout<EvalTrace>(node, layout, leaf_evaluator,
+                                               cache, /*owned=*/true);
+}
+
+namespace detail {
+
+/// Throws unless root \p n (the \p i -th of its forest) can be summed with
+/// the forest's \p first root: only results of one shape have a sum. Roots
+/// that are results in their own right (residuals of different ranks, a
+/// scalar next to a tensor) are not the summands of anything, and the
+/// backends would add them without complaint, or crash.
+template <meta::can_evaluate Node>
+void require_summable_roots(Node const& first, Node const& n, std::size_t i) {
+  bool const alike = n->is_scalar() == first->is_scalar() &&
+                     (n->is_scalar() || n->canon_indices().size() ==
+                                            first->canon_indices().size());
+  if (!alike)
+    throw Exception(
+        "evaluate: root " + std::to_string(i) + " (" + n->label() +
+        ") cannot be summed with root 0 (" + first->label() +
+        "): the roots of a summed forest must be results of one shape -- to "
+        "evaluate roots that are results in their own right use "
+        "sequant::evaluate_each");
+}
+
+}  // namespace detail
+
 ///
 /// \tparam EvalTrace If Trace::On, trace is written to the logger's stream.
 ///                   Default is to follow Trace::Default, which is itself
@@ -1464,7 +1609,10 @@ ResultPtr evaluate(Node const& node,           //
 /// \param nodes A range of node that can be evaluated using \p leaf_evaluator
 /// as the
 ///              leaf evaluator. The evaluation result of the elements of
-///              \p nodes will be summed up.
+///              \p nodes will be summed up: they must be results of one
+///              shape (all scalars, or tensors of one rank), else this
+///              throws; for roots that are results in their own right see
+///              \c sequant::evaluate_each (ordered_executor.hpp).
 ///
 /// \param layout The layout of the final result. Only meaningful if the result
 ///               has a layout (or supports permutation) eg. a tensor.
@@ -1484,33 +1632,36 @@ ResultPtr evaluate(Nodes const& nodes,  //
                    F const& leaf_evaluator, CacheManager<N, FHC>& cache) {
   ResultPtr result;
 
+  std::size_t i = 0;
   for (auto&& n : nodes) {
     if (!result) {
-      // the add_inplace below mutates the accumulator, so the first summand's
-      // value must be a private buffer: a leaf's belongs to the leaf
-      // evaluator (a memoized amplitude, integral, ...) and a cache entry to
-      // its other readers, so those are deep-copied; a freshly computed
-      // value held by nothing else is used as it is
       result = evaluate<EvalTrace>(n, layout, leaf_evaluator, cache);
-      if (n.leaf() || cache.chain_holds(result)) result = result->clone();
+      ++i;
       continue;
     }
 
-    ResultPtr pre = evaluate<EvalTrace>(n, layout, leaf_evaluator, cache);
+    detail::require_summable_roots(*std::ranges::begin(nodes), n, i++);
+    // an addend is only read, so a pending view of it is folded into the sum
+    ResultPtr const pre = detail::evaluate_in_layout<EvalTrace>(
+        n, layout, leaf_evaluator, cache, /*owned=*/false);
+    // the add_inplace below mutates the accumulator, so it must be a private
+    // buffer. The value of the first root may be held by others -- \p cache
+    // (an entry with uses left), the leaf evaluator (a memoized amplitude,
+    // integral, ...), the caller -- and is then deep-copied; a freshly
+    // computed value held by nothing else is used as it is
+    if (result.use_count() != 1) result = result->clone();
     auto time =
         detail::timed_eval_inplace([&]() { result->add_inplace(*pre); });
 
     // logging
     if constexpr (detail::trace(EvalTrace)) {
       // SumInplace allocates nothing: it writes into the accumulator. hwmark
-      // counts the cache plus both operands live at this moment; skip pre's
-      // bytes only when pre aliases a chain-resident cache buffer (fetched
-      // full). pre comes back from the permute-wrapping evaluate, so a
-      // permuted/phase-shifted read is a distinct buffer with its own pointer
-      // and is added; chain_holds() decides by pointer identity.
-      size_t hwmark = log::bytes(cache, result).value;
-      if (!cache.chain_holds(pre)) hwmark += log::bytes(pre).value;
-      hwmark += cache.parent() ? cache.parent()->chain_residency() : 0;
+      // counts the cache plus both operands live at this moment; pre's
+      // bytes are skipped only when pre aliases an already-counted buffer
+      // (fetched full). pre comes back from the permute-wrapping evaluate, so
+      // a permuted/phase-shifted read is a distinct buffer with its own
+      // pointer and is added.
+      size_t const hwmark = log::working_set(cache, result, pre);
       auto stat = log::EvalStat{
           .mode = log::EvalMode::SumInplace,
           .time = time,
@@ -1768,7 +1919,7 @@ ResultPtr evaluate_antisymm(Args&&... args) {
 /// them; the per-member partials are summed across batches. This is exact
 /// because `sum_K = sum_{batches} sum_{K in batch}`, and never materializes
 /// the whole batch-mode extent of any intermediate at once. Completed members
-/// are stored into \p cache (canonical-phase convention); the trigger's result
+/// are stored into \p cache (canonical orientation); the trigger's result
 /// is returned for evaluate() to cache as usual. Members nested inside other
 /// members evaluate in earlier passes and are then seeded (slice-free w.r.t.
 /// the outer batch mode) or re-derived sliced in the outer pass. Considering a
@@ -1825,7 +1976,7 @@ ResultPtr evaluate_antisymm(Args&&... args) {
 ///        inner-cell, ...) combination. No extra bookkeeping is needed to
 ///        achieve this -- it falls out of RAII scoping plus unchanged
 ///        threading of the factory through re-entry; see
-///        "nested scope guards compose multiplicatively" in test_eval_ta.cpp
+///        "batched-nested-scope-guards" in test_eval_ta_batched_external.cpp
 ///        for a structural proof (dense TensorD has no real screening to
 ///        relax, so it spies on guard construction/destruction instead).
 /// \param is_volatile predicate flagging a volatile leaf node (e.g. an
@@ -1934,14 +2085,16 @@ struct BatchedScratch {
 /// recorded rather than hidden by the prune) and registers every internal
 /// subnode that repeats AND has a consistent slicing signature -- the position
 /// of the containing member's batch mode in the subnode's canon_indices(), or
-/// its absence -- across all occurrences. Signature consistency is what makes
-/// a scratch hit exact across members: canonical equality maps the index at
-/// canonical position p to the index at position p, so equal signatures plus
-/// equal realized element ranges (guaranteed by the caller's grouping) imply
-/// identical slices. Inconsistently-sliced subnodes are not registered and so
-/// are evaluated per occurrence, unshared. Count inexactness arising from the
-/// pruned walk is benign: an undercount makes evaluate() recompute a drained
-/// entry, an overcount keeps an entry until the per-batch reset().
+/// its absence, and likewise of each axis of the loops enclosing \p real
+/// (whose values are already sliced along them) -- across all occurrences.
+/// Signature consistency is what makes a scratch hit exact across members:
+/// canonical equality maps the index at canonical position p to the index at
+/// position p, so equal signatures plus equal realized element ranges
+/// (guaranteed by the caller's grouping) imply identical slices.
+/// Inconsistently-sliced subnodes are not registered and so are evaluated per
+/// occurrence, unshared. Count inexactness arising from the pruned walk is
+/// benign: an undercount makes evaluate() recompute a drained entry, an
+/// overcount keeps an entry until the per-batch reset().
 ///
 /// Subnodes whose signature is consistently 'absent' (no leaf below carries
 /// the mode -- the mode is contracted at the member's root, so a subtree
@@ -1982,6 +2135,15 @@ template <typename TreeNode, bool FHC, typename Members>
         ext_axes.push_back(ix);
   }
 
+  // The axes of the loops enclosing this scratch: \p real's values are
+  // already sliced along them. Two canonically-equal occurrences that bind
+  // an enclosing axis to different positions (or one binds it and the other
+  // does not) hold different slices of one canonical value, so they are not
+  // shared.
+  container::svector<Index> encl_axes;
+  for (auto const& e : real.batch_context())
+    encl_axes.push_back(e.exact_axis ? *e.exact_axis : e.axis);
+
   struct Meta {
     std::size_t count = 0;
     std::optional<std::size_t> sig;
@@ -1990,6 +2152,9 @@ template <typename TreeNode, bool FHC, typename Members>
     // is a function of the (canonical) node alone, so it is identical across
     // all occurrences of a canonically-equal node.
     container::svector<std::optional<std::size_t>> ext_sig;
+    // Positions of each enclosing axis (in encl_axes order); unlike ext_sig it
+    // may differ across occurrences, which then makes the node inconsistent.
+    container::svector<std::optional<std::size_t>> encl_sig;
     bool consistent = true;
   };
   std::unordered_map<TreeNode const*, Meta, Hasher, Comp> meta;
@@ -2008,8 +2173,8 @@ template <typename TreeNode, bool FHC, typename Members>
   // child before the left one keeps the pop order the recursion's pre-order, so
   // which occurrence is the `first` one (and so every recorded signature and
   // count) is unchanged.
-  auto visit = [&meta, &ext_sig_of](TreeNode const& root,
-                                    Index const& mode) -> void {
+  auto visit = [&meta, &ext_sig_of, &encl_axes](TreeNode const& root,
+                                                Index const& mode) -> void {
     std::vector<TreeNode const*> stack{&root};
     while (!stack.empty()) {
       TreeNode const& n = *stack.back();
@@ -2017,12 +2182,14 @@ template <typename TreeNode, bool FHC, typename Members>
       if (n.leaf()) continue;
       auto const sig = index_position(n, mode);
       auto const esig = ext_sig_of(n);
+      auto const csig = slicing_signature(n, encl_axes);
       auto const [it, first] = meta.try_emplace(&n);
       auto& e = it->second;
       if (first) {
         e.sig = sig;
         e.ext_sig = esig;
-      } else if (e.sig != sig || e.ext_sig != esig) {
+        e.encl_sig = csig;
+      } else if (e.sig != sig || e.ext_sig != esig || e.encl_sig != csig) {
         e.consistent = false;
       }
       ++e.count;
@@ -2038,8 +2205,9 @@ template <typename TreeNode, bool FHC, typename Members>
       // occurrence is evaluated per occurrence, not served from the scratch at
       // n. The External signature is invariant across occurrences (a function
       // of the canonical node), so folding it into the match only tightens the
-      // guard.
-      if (!first && e.sig == sig && e.ext_sig == esig) continue;
+      // guard; the enclosing-axis signature is matched like the batch mode's.
+      if (!first && e.sig == sig && e.ext_sig == esig && e.encl_sig == csig)
+        continue;
       stack.push_back(&n.right());
       stack.push_back(&n.left());
     }
@@ -2156,9 +2324,18 @@ template <Trace EvalTrace = Trace::Default, typename F,
     // extent and re-batch it). The main value path does not use this: it re-
     // enters evaluate() with the raw leaf_evaluator and lets the Enter-stage
     // slice_to_use do the slicing.
-    auto sliced_leaf = [&](auto const& ln) -> ResultPtr {
+    auto slice_leaf = [&](auto const& ln) -> ResultPtr {
+      if constexpr (!meta::variance_aware_leaf_evaluator<F>)
+        sequant::detail::reject_slot_variances(*ln);
       return slice_to_use(leaf_evaluator(ln), ln, cache.batch_context().size());
     };
+    // declares what leaf_evaluator does
+    auto sliced_leaf = [&slice_leaf]() {
+      if constexpr (meta::variance_aware_leaf_evaluator<F>)
+        return variance_aware(slice_leaf);
+      else
+        return slice_leaf;
+    }();
     // Synthesized DAG-scope level for a forest-evaluator push: this firing
     // realizes exactly one loop over `cache`'s own enclosing context, so every
     // push site below shares the same depth (`cache.batch_context().size() +
@@ -2208,9 +2385,7 @@ template <Trace EvalTrace = Trace::Default, typename F,
       // re-picked? Mirrors slice_to_use exactly: an exact context axis slices
       // ix.
       auto already_sliced = [&](Index const& ix) {
-        for (auto const& e : ectx)
-          if (e.axis == ix) return true;
-        return false;
+        return detail::batch_range_of(ectx, ix).has_value();
       };
       for (Index const& ix : candidate_axes(n)) {
         if (already_sliced(ix)) continue;
@@ -2457,7 +2632,7 @@ template <Trace EvalTrace = Trace::Default, typename F,
                      "external batch mode is not free on the node's result");
       // Backend array-ops from the cache chain -- the same source the ordered
       // (DAG) executor reads, so forest and DAG build identical scatter
-      // destinations from the node's own (unsliced) index list.
+      // destinations from the node's own index list.
       BackendArrayOps const* const aops = cache.array_ops();
       SEQUANT_ASSERT(aops &&
                      "batched external-mode scatter requires backend array-ops "
@@ -2505,15 +2680,21 @@ template <Trace EvalTrace = Trace::Default, typename F,
         ctx.push_back({K, synth_level(K), {e_lo, e_hi}, K});
         bs.cache.set_batch_context(std::move(ctx));
         bs.cache.set_custom_evaluator(make_batched_custom_evaluator<EvalTrace>(
-            std::function<ResultPtr(node_t const&)>{leaf_evaluator},
+            sequant::detail::erase_leaf_evaluator<
+                std::function<ResultPtr(node_t const&)>>(leaf_evaluator),
             target_batch_size, accept, make_scope_guard, is_volatile,
             persistent_only, depth + 1, peak));
         ResultPtr part =
             evaluate_impl<EvalTrace>(node, leaf_evaluator, bs.cache);
-        // Pre-size the full-extent zero destination from the node's own
-        // (unsliced) index list on the first block; the backend realizes it
-        // (flat or nested) with no array in the DAG consulted.
-        if (!dest) dest = aops->make_zeros(node->canon_indices());
+        // Pre-size the zero destination from the node's own index list on the
+        // first block; the backend realizes it (flat or nested) with no array
+        // in the DAG consulted. Every part is sliced to the current batch of
+        // each enclosing loop the node carries, so the destination is too; K
+        // is not among them (pick_sliceable never re-picks an enclosing mode),
+        // so it stays at full extent for the scatter.
+        if (!dest)
+          dest = slice_to_use(aops->make_zeros(node->canon_indices()), node,
+                              cache.batch_context().size());
         dest->write_into_slice(*part, *dest_mode, e_lo, e_hi);
 
         if (peak) {
@@ -2618,30 +2799,6 @@ template <Trace EvalTrace = Trace::Default, typename F,
           log::log("BatchMember",
                    toUtf8(io::serialization::to_string(to_expr(*mk.first))));
     }
-    {
-      // Structured BatchGroup for the visualizer: the co-evaluation unit (its
-      // batch mode, block count, and member node hashes) so the DAG can draw a
-      // subgraph enclosing the siblings streamed together over K -- the runtime
-      // batching structure the IR forest cannot show. Gated by
-      // SEQUANT_SCHED_DUMP.
-      static bool const sched_dump =
-          eval::detail::dump_enabled("SEQUANT_SCHED_DUMP");
-      if (sched_dump) {
-        std::cerr << "SCHEDULE_RUN_GROUP {\"kind\":\""
-                  << (picked_kind == BatchModeType::External ? "external"
-                                                             : "contracted")
-                  << "\",\"mode\":\"" << toUtf8(K.full_label())
-                  << "\",\"blocks\":" << batches.size() << ",\"members\":[";
-        bool gfirst = true;
-        for (auto const& layer : layers)
-          for (auto const& mk : layer) {
-            std::cerr << (gfirst ? "" : ",") << '"' << (*mk.first)->hash_value()
-                      << '"';
-            gfirst = false;
-          }
-        std::cerr << "]}\n";
-      }
-    }
 
     // RAII scope for the batched partial contractions; a backend-supplied
     // factory may relax block-sparse screening here (scaled by the batch count)
@@ -2707,7 +2864,8 @@ template <Trace EvalTrace = Trace::Default, typename F,
           bs.cache.set_batch_context(std::move(ctx));
           bs.cache.set_custom_evaluator(
               make_batched_custom_evaluator<EvalTrace>(
-                  std::function<ResultPtr(node_t const&)>{leaf_evaluator},
+                  sequant::detail::erase_leaf_evaluator<
+                      std::function<ResultPtr(node_t const&)>>(leaf_evaluator),
                   target_batch_size, accept, make_scope_guard, is_volatile,
                   persistent_only, depth + 1, peak));
           ResultPtr part =
@@ -2734,8 +2892,8 @@ template <Trace EvalTrace = Trace::Default, typename F,
         }
       }
 
-      // Store the members into the real cache under the canonical-phase
-      // convention (mirroring evaluate()'s Checked store), eagerly per layer
+      // Store the members into the real cache in the canonical orientation
+      // (mirroring evaluate()'s Checked store), eagerly per layer
       // so later layers can seed them. The trigger is returned instead: its
       // Checked wrapper stores it (a direct store here would double-decay a
       // non-persistent trigger's life count).

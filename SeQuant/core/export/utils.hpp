@@ -12,6 +12,7 @@
 #include <SeQuant/core/expressions/product.hpp>
 #include <SeQuant/core/expressions/sum.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
+#include <SeQuant/core/expressions/tensor_power.hpp>
 #include <SeQuant/core/expressions/variable.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 
@@ -32,6 +33,13 @@ std::string basis_instance_tag(const Index &idx);
 /// @throw Exception if @p idx has a basis instance and @p space_tag ends in a
 /// digit or `_`, which would make the instance indistinguishable from the tag
 std::string block_tag(std::string space_tag, const Index &idx);
+
+/// @return the suffix of the name of @p tensor that tells it from the tensors
+/// of the same label and block whose slots have other variances: `_`
+/// followed by one letter per mode, in the order of its block tags, `u` for
+/// a contravariant slot, `d` for a covariant one and `n` for one of
+/// unspecified variance; empty if no slot of @p tensor has a variance
+std::string variance_tag(const Tensor &tensor);
 
 /// @return the dimension name of the mode @p idx: @p space_dim followed by
 /// `_` and basis_instance_tag(idx) if @p idx has a basis instance, since each
@@ -56,6 +64,14 @@ std::string format_power_exponent(const Power::exponent_type &exponent,
 ///         value is a non-integer or negative real
 std::string format_power_base(const ExprPtr &base, std::string base_str);
 
+/// @return a short human-readable description of @p tensor (label and index
+/// spaces) for use in diagnostics
+std::string describe(const Tensor &tensor);
+
+/// @return a short human-readable description of @p variable for use in
+/// diagnostics
+std::string describe(const Variable &variable);
+
 /// Formats a Power for export framework
 /// @param power the Power to format
 /// @param base_str the base of @p power already rendered to a string
@@ -70,12 +86,33 @@ std::string format_power(
     bool double_slash,
     const std::function<std::string(std::string)> &wrap_conj);
 
+/// Formats an element-wise tensor power for export framework
+/// @param power the TensorPower to format
+/// @param base_str the base of @p power already rendered to a string
+/// @param pow_op the element-wise exponentiation operator of the target
+///        language
+/// @param double_slash see format_power_exponent
+/// @return the formatted power
+std::string format_tensor_power(const TensorPower &power, std::string base_str,
+                                std::string_view pow_op, bool double_slash);
+
+/// @return the tensor that the operand of a broadcast carries: @p operand
+/// itself, the base of a TensorPower, or the one such factor of a Product
+/// with scalars; nullptr if @p operand is a scalar
+/// @throw Exception if @p operand has more than one non-scalar factor or a
+///        non-scalar that is neither a Tensor nor a TensorPower
+const Tensor *broadcast_operand_tensor(const Expr &operand);
+
+/// @return whether @p operand_tensor (as from broadcast_operand_tensor) has
+/// the mode @p idx; false if it is null
+bool broadcast_carries(const Tensor *operand_tensor, const Index &idx);
+
 /// Renders @p expr in infix notation: sums as `a + b`, products as their
 /// scalar prefactor (if not 1) and factors joined by @p product_separator
 /// @param expr the expression to render
 /// @param product_separator the separator between the factors of a Product
-/// @param represent renders a Tensor, Variable, Constant or Power; invoked
-///        with the expression cast to its concrete type
+/// @param represent renders a Tensor, Variable, Constant, Power or
+///        TensorPower; invoked with the expression cast to its concrete type
 /// @param who names the caller in the exception message
 /// @throw Exception if @p expr contains any other type of expression
 template <typename Represent>
@@ -89,6 +126,8 @@ std::string stringify_expr(const Expr &expr, std::string_view product_separator,
     return represent(expr.as<Constant>());
   } else if (expr.is<Power>()) {
     return represent(expr.as<Power>());
+  } else if (expr.is<TensorPower>()) {
+    return represent(expr.as<TensorPower>());
   } else if (expr.is<Product>()) {
     const Product &product = expr.as<Product>();
     std::string repr;

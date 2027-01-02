@@ -22,15 +22,27 @@ template <meta::eval_node Node>
 ExprPtr linearize_eval_node(Node const& node) {
   if (node.leaf()) return to_expr(node);
 
-  ExprPtr lres = linearize_eval_node(node.left());
-  ExprPtr rres = linearize_eval_node(node.right());
+  // an inlined equation below node is a terminal, as in to_expr
+  auto const child = [](Node const& c) {
+    return c->is_equation_boundary() ? c->expr() : linearize_eval_node(c);
+  };
+
+  // The right child of a unary node is a sentinel. Re and Im wrap what their
+  // operand linearizes to; a Power and a Broadcast round-trip through to_expr,
+  // which rebuilds their symbolic form.
+  if (node->op_type() == EvalOp::RealPart)
+    return ex<RealPart>(child(node.left()));
+  if (node->op_type() == EvalOp::ImagPart)
+    return ex<ImagPart>(child(node.left()));
+  if (is_unary(*node->op_type())) return to_expr(node);
+
+  ExprPtr lres = child(node.left());
+  ExprPtr rres = child(node.right());
 
   SEQUANT_ASSERT(lres);
   SEQUANT_ASSERT(rres);
 
   if (node->op_type() == EvalOp::Sum) return ex<Sum>(ExprPtrList{lres, rres});
-  if (node->op_type() == EvalOp::RealPart) return ex<RealPart>(lres);
-  if (node->op_type() == EvalOp::ImagPart) return ex<ImagPart>(lres);
   SEQUANT_ASSERT(node->op_type() == EvalOp::Product);
   return ex<Product>(
       Product{1, ExprPtrList{lres, rres}, Product::Flatten::Yes});
@@ -157,6 +169,16 @@ struct Memory {
                     : AsyCost::zero();
     };
 
+    // A unary node (see is_unary) has a Constant sentinel right child (zero
+    // cost), and its operand can be a scalar (Re, Im, a Broadcast). Its result
+    // is a fresh array, so the operand (left) and the result (node) are both
+    // live at peak.
+    if (!n.leaf() && is_unary(*n->op_type())) {
+      add_cost(n.left()->expr());
+      add_cost(n->expr());
+      return result;
+    }
+
     add_cost(n.left()->expr());
     add_cost(n.right()->expr());
     add_cost(n->expr());
@@ -174,9 +196,12 @@ struct Memory {
 struct FlopsWithSymm {
   [[nodiscard]] AsyCost operator()(meta::eval_node auto const& n) const {
     auto cost = Flops{}(n);
-    if (n.leaf() || !(n->is_tensor()            //
-                      && n.left()->is_tensor()  //
-                      && n.right()->is_tensor()))
+    // A unary node (see is_unary; right is a Constant sentinel) does no
+    // symmetry-driven reduction — return Flops's element-wise cost as-is.
+    if (n.leaf() || is_unary(*n->op_type()) ||
+        !(n->is_tensor()            //
+          && n.left()->is_tensor()  //
+          && n.right()->is_tensor()))
       return cost;
 
     // confirmed:

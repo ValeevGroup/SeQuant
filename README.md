@@ -52,6 +52,14 @@ endif()
 target_link_libraries(your_executable_or_library_target PUBLIC SeQuant::SeQuant)
 ```
 
+## Versioning
+
+SeQuant uses [calendar versioning](https://calver.org/): `YY.N` for a release, where `YY` is the two-digit year and `N`
+counts the releases within that year starting from 0, and `YY.N.P` for the `P`-th patch release of `YY.N`; e.g. `26.2`
+is the third release of 2026 and `26.2.1` its first patch release. Releases up to `2.2.0` used
+[semantic versioning](https://semver.org/); `26.2` is the first calendar-versioned release. See the
+[release guide](https://valeevgroup.github.io/SeQuant/maintainer/release.html) for details.
+
 ## Developers
 
 The [Valeev Research Group (VRG)](https://valeevgroup.github.io) in the Department of Chemistry at Virginia Tech kickstarted the initial design and development of SeQuant. The ongoing development of SeQuant is driven by major [contributions](https://github.com/ValeevGroup/SeQuant/graphs/contributors) from VRG and the [Köhn Group](https://www.itheoc.uni-stuttgart.de/research/koehn) in the Department of Theoretical Chemistry at University of Stuttgart. 
@@ -63,6 +71,8 @@ Machine-readable citation metadata is provided in the [`CITATION.cff`](CITATION.
 The core, domain agnostic features of SeQuant are described in:
 
 Bimal Gaudel, Robert G. Adam, Ajay Melekamburath, Conner Masteran, Nakul Teke, Azam Besharatnik, Andreas Köhn, Edward F. Valeev; SeQuant framework for symbolic and numerical tensor algebra. I. Core capabilities. J. Chem. Phys. 14 April 2026; 164 (14): 142502. https://doi.org/10.1063/5.0311913
+
+To cite the software itself use its Zenodo DOI: [10.5281/zenodo.7331021](https://doi.org/10.5281/zenodo.7331021) refers to all versions and resolves to the latest release; each release also has a DOI of its own, given in its [release notes](https://github.com/ValeevGroup/SeQuant/releases).
 
 ## Acknowledgement
 
