@@ -392,6 +392,9 @@ namespace detail {
 /// differ only by a permutation of the external indices (i.e. have same
 /// colored graph hash), and of each group keeps the terms with the largest
 /// coefficient.
+/// @warning unlike closed_shell_CC_spintrace_v2, is correct only if the
+///          indices of the antisymmetrizer are in the canonical order (that
+///          of a canonicalized expression)
 /// @sa closed_shell_CC_spintrace
 ExprPtr closed_shell_CC_spintrace_v2_via_biorthogonalization(
     ExprPtr const& expr,

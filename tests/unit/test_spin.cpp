@@ -2619,8 +2619,8 @@ TEST_CASE("closed_shell_CC_spintrace: V2 vs biorthogonalization", "[spin]") {
     const std::wstring A4 = L"Â{i_1,i_2,i_3,i_4;a_1,a_2,a_3,a_4} * ";
     // the 4-column terms include those in which terms related by a column
     // permutation combine into a coefficient that exceeds that of the core
-    // term, hence for which the choice of the terms with the largest
-    // coefficient would be wrong after the symmetrizer is factored out
+    // term: the reference can choose the terms with the largest coefficient
+    // only because it applies the symmetrizer first
     for (const auto& str : {
              std::wstring(L"f{a_1;i_1}"),
              std::wstring(L"f{a_1;a_2} * t{a_2;i_1}"),
@@ -2661,6 +2661,43 @@ TEST_CASE("closed_shell_CC_spintrace: V2 vs biorthogonalization", "[spin]") {
         REQUIRE(result_direct->size() == result_reference->size());
         REQUIRE(same(result_direct, result_reference));
       }
+    }
+  }
+
+  SECTION("the order of the indices of the antisymmetrizer") {
+    // the antisymmetrizer is an antisymmetric tensor contracted with the rest
+    // of the term: a permutation of its bra (or ket) indices scales the
+    // result by its parity, so the result is that of the canonicalized input.
+    // The reference is not used: it is correct for the canonical order only
+    auto minus = [](const ExprPtr& e) { return ex<Constant>(-1) * e; };
+    auto canonicalized = [](const ExprPtr& e) {
+      auto result = e->clone();
+      canonicalize(result);
+      return result;
+    };
+
+    const std::wstring core2 = L" * f{a_1;a_3} * t{a_3,a_2;i_1,i_2}";
+    const auto result2 = direct(term(L"Â{i_1,i_2;a_1,a_2}" + core2));
+    for (const auto& [A, even] :
+         {std::pair{std::wstring(L"Â{i_2,i_1;a_1,a_2}"), false},
+          std::pair{std::wstring(L"Â{i_1,i_2;a_2,a_1}"), false},
+          std::pair{std::wstring(L"Â{i_2,i_1;a_2,a_1}"), true}}) {
+      INFO(toUtf8(A));
+      const auto input = term(A + core2);
+      REQUIRE(same(direct(input), even ? result2 : minus(result2)));
+      REQUIRE(same(direct(input), direct(canonicalized(input))));
+    }
+
+    const std::wstring core3 = L" * f{a_1;a_4} * t{a_4,a_2,a_3;i_1,i_2,i_3}";
+    const auto result3 = direct(term(L"Â{i_1,i_2,i_3;a_1,a_2,a_3}" + core3));
+    for (const auto& [A, even] :
+         {std::pair{std::wstring(L"Â{i_2,i_3,i_1;a_1,a_2,a_3}"), true},
+          std::pair{std::wstring(L"Â{i_2,i_1,i_3;a_1,a_2,a_3}"), false},
+          std::pair{std::wstring(L"Â{i_2,i_1,i_3;a_2,a_1,a_3}"), true}}) {
+      INFO(toUtf8(A));
+      const auto input = term(A + core3);
+      REQUIRE(same(direct(input), even ? result3 : minus(result3)));
+      REQUIRE(same(direct(input), direct(canonicalized(input))));
     }
   }
 
