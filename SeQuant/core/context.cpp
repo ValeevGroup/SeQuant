@@ -116,17 +116,16 @@ std::shared_ptr<const IndexBasisRegistry> owned(
 }
 
 /// @return the registry that @p options carries, moved out of it and owned
-/// (see owned()); the deprecated fields are read where the current ones are
-/// empty
+/// (see owned()); the deprecated aliases are read where the current members
+/// are empty
 std::shared_ptr<const IndexBasisRegistry> take_registry(
     Context::Options& options) {
-  SEQUANT_PRAGMA_IGNORE_DEPRECATED_BEGIN
   auto& shared = options.index_basis_registry_shared_ptr
                      ? options.index_basis_registry_shared_ptr
-                     : options.index_space_registry_shared_ptr;
-  auto& object = options.index_basis_registry ? options.index_basis_registry
-                                              : options.index_space_registry;
-  SEQUANT_PRAGMA_IGNORE_DEPRECATED_END
+                     : options.index_space_registry_shared_ptr.value;
+  auto& object = options.index_basis_registry
+                     ? options.index_basis_registry
+                     : options.index_space_registry.value;
   if (shared) return owned(std::move(shared));
   if (object)
     return std::make_shared<const IndexBasisRegistry>(std::move(*object));
@@ -178,9 +177,10 @@ bool operator==(const Context& ctx1, const Context& ctx2) {
   return ctx1.vacuum() == ctx2.vacuum() &&
          ctx1.assert_strict_braket_symmetry() ==
              ctx2.assert_strict_braket_symmetry() &&
+         ctx1.assert_strict_slot_variance() ==
+             ctx2.assert_strict_slot_variance() &&
          ctx1.spbasis() == ctx2.spbasis() &&
          ctx1.first_dummy_index_ordinal() == ctx2.first_dummy_index_ordinal() &&
-         ctx1.braket_typesetting() == ctx2.braket_typesetting() &&
          ctx1.braket_slot_typesetting() == ctx2.braket_slot_typesetting() &&
          ctx1.deserialization_symmetry() == ctx2.deserialization_symmetry() &&
          ctx1.deserialization_hermiticity() ==
@@ -270,7 +270,10 @@ static const Context& cached_default_context(Statistics s) {
 }
 #endif
 
-Context get_default_context_snapshot(Statistics s) {
+/// @return the default Context for Statistics @p s, read without the lock that
+/// guards the process-wide contexts unless they changed since this thread's
+/// previous read; valid until this thread's next call
+static const Context& default_context_for_read(Statistics s) {
 #ifdef SEQUANT_CONTEXT_MANIPULATION_THREADSAFE
   // a scoped context is thread-local, hence needs no lock
   if (detail::implicit_context_overlay<container::map<Statistics, Context>>())
@@ -281,23 +284,35 @@ Context get_default_context_snapshot(Statistics s) {
 #endif
 }
 
+Context get_default_context_snapshot(Statistics s) {
+  return default_context_for_read(s);
+}
+
 std::shared_ptr<const IndexBasisRegistry> get_default_index_basis_registry(
     Statistics s) {
-#ifdef SEQUANT_CONTEXT_MANIPULATION_THREADSAFE
-  // a scoped context is thread-local, hence needs no lock
-  if (detail::implicit_context_overlay<container::map<Statistics, Context>>())
-    return get_default_context(s).index_basis_registry();
-  return cached_default_context(s).index_basis_registry();
-#else
-  return get_default_context(s).index_basis_registry();
-#endif
+  return default_context_for_read(s).index_basis_registry();
+}
+
+std::size_t get_default_first_dummy_index_ordinal(Statistics s) {
+  return default_context_for_read(s).first_dummy_index_ordinal();
 }
 
 IndexBasis default_registry_resolved(const IndexBasis& basis) {
   if (!basis.has_basis_instance()) return basis;
-  if (auto registry = get_default_index_basis_registry())
+  // read through the Context: a copy of its shared_ptr would have every
+  // thread write the one reference count
+  if (const auto& registry =
+          default_context_for_read(Statistics::Arbitrary).idx_basis_reg_)
     return registry->resolve(basis);
   return basis;
+}
+
+bool default_registry_is_projection_on_own_basis(const IndexBasis& b1,
+                                                 const IndexBasis& b2) {
+  if (b1.has_basis_instance() == b2.has_basis_instance()) return false;
+  const auto& registry =
+      default_context_for_read(Statistics::Arbitrary).idx_basis_reg_;
+  return registry && registry->is_projection_on_own_basis(b1, b2);
 }
 
 void set_default_context(Context ctx, Statistics s) {
@@ -395,9 +410,9 @@ Context::Context(Options options)
     : idx_basis_reg_(take_registry(options)),
       vacuum_(options.vacuum),
       assert_strict_braket_symmetry_(options.assert_strict_braket_symmetry),
+      assert_strict_slot_variance_(options.assert_strict_slot_variance),
       spbasis_(options.spbasis),
       first_dummy_index_ordinal_(options.first_dummy_index_ordinal),
-      braket_typesetting_(options.braket_typesetting),
       braket_slot_typesetting_(options.braket_slot_typesetting),
       deserialization_symmetry_(options.deserialization_symmetry),
       deserialization_hermiticity_(options.deserialization_hermiticity),
@@ -425,6 +440,10 @@ Context::Context(Options options)
     config->cardinal_labels = {reserved::antisymm_label(),
                                reserved::symm_label(),
                                reserved::transposition_label()};
+  if (options.canonicalization_options &&
+      options.canonicalization_options->named_indices)
+    enforce_protoindices_named(
+        *options.canonicalization_options->named_indices);
   config->options = std::move(options.canonicalization_options);
   canonicalization_config_ = std::move(config);
 }
@@ -488,6 +507,10 @@ bool Context::assert_strict_braket_symmetry() const {
   return assert_strict_braket_symmetry_;
 }
 
+bool Context::assert_strict_slot_variance() const {
+  return assert_strict_slot_variance_;
+}
+
 SPBasis Context::spbasis() const { return spbasis_; }
 
 std::size_t Context::first_dummy_index_ordinal() const {
@@ -495,10 +518,6 @@ std::size_t Context::first_dummy_index_ordinal() const {
 }
 std::optional<CanonicalizeOptions> Context::canonicalization_options() const {
   return canonicalization_config_->options;
-}
-
-BraKetTypesetting Context::braket_typesetting() const {
-  return braket_typesetting_;
 }
 
 BraKetSlotTypesetting Context::braket_slot_typesetting() const {
@@ -569,14 +588,14 @@ Context& Context::set(Vacuum vacuum) {
   return *this;
 }
 
-Context& Context::set(IndexBasisRegistry ISR) {
-  idx_basis_reg_ = std::make_shared<const IndexBasisRegistry>(std::move(ISR));
+Context& Context::set(IndexBasisRegistry IBR) {
+  idx_basis_reg_ = std::make_shared<const IndexBasisRegistry>(std::move(IBR));
   invalidate_version();
   return *this;
 }
 
-Context& Context::set(std::shared_ptr<const IndexBasisRegistry> ISR) {
-  idx_basis_reg_ = owned(std::move(ISR));
+Context& Context::set(std::shared_ptr<const IndexBasisRegistry> IBR) {
+  idx_basis_reg_ = owned(std::move(IBR));
   invalidate_version();
   return *this;
 }
@@ -585,6 +604,12 @@ Context& Context::set(
     AssertStrictBraKetSymmetry assert_strict_braket_symmetry) {
   assert_strict_braket_symmetry_ =
       assert_strict_braket_symmetry == AssertStrictBraKetSymmetry::Yes;
+  return *this;
+}
+
+Context& Context::set(AssertStrictSlotVariance assert_strict_slot_variance) {
+  assert_strict_slot_variance_ =
+      assert_strict_slot_variance == AssertStrictSlotVariance::Yes;
   return *this;
 }
 
@@ -601,13 +626,9 @@ Context& Context::set_first_dummy_index_ordinal(
 }
 
 Context& Context::set(CanonicalizeOptions copt) {
+  if (copt.named_indices) enforce_protoindices_named(*copt.named_indices);
   mutable_canonicalization_config().options = copt;
   invalidate_version();
-  return *this;
-}
-
-Context& Context::set(BraKetTypesetting bkt) {
-  braket_typesetting_ = bkt;
   return *this;
 }
 

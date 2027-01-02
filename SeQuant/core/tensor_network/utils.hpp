@@ -10,6 +10,7 @@
 #include <SeQuant/core/utility/macros.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -36,24 +37,21 @@ inline bool tensors_commute(const AbstractTensor &lhs,
   return !(color(lhs) == color(rhs) && !is_cnumber(lhs) && !is_cnumber(rhs));
 }
 
+/// Orders tensors by their blocks: by label, by core states (those of its base
+/// for a TensorPower) and bra, ket and aux ranks, then by the bases of their
+/// indices and the variances of their slots
 struct TensorBlockCompare {
   bool operator()(const AbstractTensor &lhs, const AbstractTensor &rhs) const {
     if (label(lhs) != label(rhs)) {
       return label(lhs) < label(rhs);
     }
 
-    if (bra_rank(lhs) != bra_rank(rhs)) {
-      return bra_rank(lhs) < bra_rank(rhs);
-    }
-    if (ket_rank(lhs) != ket_rank(rhs)) {
-      return ket_rank(lhs) < ket_rank(rhs);
-    }
-    if (aux_rank(lhs) != aux_rank(rhs)) {
-      return aux_rank(lhs) < aux_rank(rhs);
-    }
+    // `t` and `t⁺` are two arrays, hence two blocks, of one label
+    if (const auto cmp = detail::compare_states_and_ranks(lhs, rhs); cmp != 0)
+      return cmp < 0;
 
-    // Note: Accessing bra, ket and aux individually is a lot faster
-    // than accessing the combined index() object
+      // Note: Accessing bra, ket and aux individually is a lot faster
+      // than accessing the combined index() object
 #define SEQUANT_CHECK_IDX_GROUP(group)                                  \
   auto lhs_##group = lhs._##group();                                    \
   auto rhs_##group = rhs._##group();                                    \
@@ -71,8 +69,16 @@ struct TensorBlockCompare {
     SEQUANT_CHECK_IDX_GROUP(ket);
     SEQUANT_CHECK_IDX_GROUP(aux);
 
-    // Tensors are identical
-    return false;
+    // a block is made of slots, which have variances
+    if (const auto cmp = slot_variances(lhs) <=> slot_variances(rhs); cmp != 0)
+      return cmp < 0;
+
+    // the blocks are identical; tell apart tensors of different types, e.g.
+    // a TensorPower from its base, then decorations of one type, e.g. powers
+    // of one base with different exponents
+    if (expr_type_id_less(lhs, rhs)) return true;
+    if (expr_type_id_less(rhs, lhs)) return false;
+    return lhs._color_salt() < rhs._color_salt();
   }
 };
 
@@ -140,31 +146,33 @@ auto permute(const ArrayLike &vector, const Permutation &perm) {
   return pvector;
 }
 
+/// replaces indices of @p tensor
+/// @param self_consistent if true, the protoindices of an image are replaced
+/// too (see replace_proto_indices_of_images)
 template <typename ReplacementMap>
 void apply_index_replacements(AbstractTensor &tensor,
                               const ReplacementMap &replacements,
                               const bool self_consistent) {
-  if constexpr (assert_enabled()) {
-    // assert that tensors' indices are not tagged since going to tag indices
-    SEQUANT_ASSERT(ranges::none_of(
-        slots(tensor), [](const Index &idx) { return idx.tag().has_value(); }));
-  }
-
-  bool pass_mutated;
-  do {
-    pass_mutated = transform_indices(tensor, replacements);
-  } while (self_consistent && pass_mutated);  // transform till stops changing
-
-  reset_tags(tensor);
+  if (self_consistent)
+    transform_indices(tensor, replace_proto_indices_of_images(replacements));
+  else
+    transform_indices(tensor, replacements);
 }
 
+/// replaces indices of each tensor in @p tensors
+/// @param self_consistent if true, the protoindices of an image are replaced
+/// too (see replace_proto_indices_of_images)
 template <typename ArrayLike, typename ReplacementMap>
 void apply_index_replacements(ArrayLike &tensors,
                               const ReplacementMap &replacements,
                               const bool self_consistent) {
-  for (auto &tensor : tensors) {
-    apply_index_replacements(*tensor, replacements, self_consistent);
-  }
+  auto apply = [&tensors](const ReplacementMap &map) {
+    for (auto &tensor : tensors) transform_indices(*tensor, map);
+  };
+  if (self_consistent)
+    apply(replace_proto_indices_of_images(replacements));
+  else
+    apply(replacements);
 }
 
 /// sorts a sequence of integers in the lexicographic order (w.r.t. operator<)
@@ -197,7 +205,7 @@ int sort_then_replace_by_ordinals(IntegerSequence &iseq) {
 }
 
 /// type of order specifies by a less-than comparison operation
-enum class OrderType { StrictWeak, Weak };
+enum class OrderType : std::uint8_t { StrictWeak, Weak };
 
 // clang-format off
 /// @brief sorts a directly-addressable sequence via ordinals

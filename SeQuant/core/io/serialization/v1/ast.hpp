@@ -50,11 +50,21 @@ struct IndexDomain : boost::spirit::x3::position_tagged {
 };
 
 struct Index : boost::spirit::x3::position_tagged {
+  /// values of #variance
+  static constexpr char unmarked = '\0';
+  static constexpr char contravariant = 'x';
+  static constexpr char covariant = 'c';
+
+  /// the variance mark that precedes the index, if any
+  char variance = unmarked;
   IndexLabel label;
   boost::optional<IndexDomain> domain;
 
-  Index(IndexLabel label = {}, boost::optional<IndexDomain> domain = {})
-      : label(std::move(label)), domain(std::move(domain)) {}
+  Index(char variance = unmarked, IndexLabel label = {},
+        boost::optional<IndexDomain> domain = {})
+      : variance(variance),
+        label(std::move(label)),
+        domain(std::move(domain)) {}
 };
 
 struct Number : boost::spirit::x3::position_tagged {
@@ -71,11 +81,12 @@ struct Number : boost::spirit::x3::position_tagged {
 struct Variable : boost::spirit::x3::position_tagged {
   /// the name as written, a trailing conjugation mark included
   std::wstring name;
+  /// what follows the colon of an annotation, as written; empty if there is
+  /// none. A variable admits one letter, its conjugation parity.
+  std::wstring annotation;
 
-  /// @note not explicit, and the struct is not a fusion sequence: the
-  ///       variable rule's attribute is the bare name, which x3 assigns
-  ///       through this conversion
-  Variable(std::wstring name = {}) : name(std::move(name)) {}
+  Variable(std::wstring name = {}, std::wstring annotation = {})
+      : name(std::move(name)), annotation(std::move(annotation)) {}
 };
 
 struct IndexGroups : boost::spirit::x3::position_tagged {
@@ -120,12 +131,12 @@ struct Sum;
 struct RealImagPart;
 
 struct Power : boost::spirit::x3::position_tagged {
-  boost::variant<Number, Variable> base;
+  boost::variant<Number, Variable, Tensor> base;
   Number exponent;
   bool conjugated;
 
   Power() noexcept = default;
-  Power(boost::variant<Number, Variable> base, Number exponent,
+  Power(boost::variant<Number, Variable, Tensor> base, Number exponent,
         bool conjugated = false)
       : base(std::move(base)),
         exponent(std::move(exponent)),
@@ -194,10 +205,12 @@ BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::ProtoLabel,
                           label, instance);
 BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::IndexDomain,
                           protoLabels, instance);
-BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Index, label,
-                          domain);
+BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Index, variance,
+                          label, domain);
 BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Number,
                           numerator, denominator, imaginary);
+BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::Variable, name,
+                          annotation);
 BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::IndexGroups, bra,
                           ket, auxiliaries, reverse_bra_ket);
 BOOST_FUSION_ADAPT_STRUCT(sequant::io::serialization::v1::ast::SymmetrySpec,

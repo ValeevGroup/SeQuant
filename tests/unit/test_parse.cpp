@@ -8,6 +8,7 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/complex.hpp>
+#include <SeQuant/core/expressions/tensor_power.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/rational.hpp>
@@ -528,7 +529,7 @@ TEST_CASE("serialization", "[serialization]") {
 
       // conjugated Variable base must be parenthesized
       auto conj_var = ex<Variable>(L"x");
-      conj_var->as<Variable>().conjugate();
+      REQUIRE(conj_var->as<Variable>().conjugate() == 1);
       auto pw_conj_var = ex<Power>(conj_var, rational{2});
       const auto pw_conj_var_str = L"(x꙳)^(2)";
       REQUIRE(serialize(pw_conj_var) == pw_conj_var_str);
@@ -536,7 +537,7 @@ TEST_CASE("serialization", "[serialization]") {
 
       // conjugated power with conjugated Variable base: ((x꙳)^(2))^*
       auto pw_conj_var_conj = pw_conj_var->clone();
-      pw_conj_var_conj->as<Power>().conjugate();
+      REQUIRE(pw_conj_var_conj->as<Power>().conjugate() == 1);
       const auto pw_conj_var_conj_str = L"((x꙳)^(2))^*";
       REQUIRE(serialize(pw_conj_var_conj) == pw_conj_var_conj_str);
       REQUIRE(deserialize<ExprPtr>(pw_conj_var_conj_str) == pw_conj_var_conj);
@@ -652,6 +653,51 @@ TEST_CASE("serialization", "[serialization]") {
       REQUIRE(prod2.factor(0) == ex<Variable>(L"δ"));
       REQUIRE(prod2.factor(1) == ex<Variable>(L"γ"));
       REQUIRE(prod2.factor(2)->is<Tensor>());
+    }
+
+    SECTION("TensorPower") {
+      auto p = deserialize<ExprPtr>(L"D{i_1,i_2;a_1,a_2}^(-1)");
+      REQUIRE(p->is<TensorPower>());
+      CHECK(p->as<TensorPower>().exponent() == rational{-1});
+      CHECK(*p->as<TensorPower>().base() ==
+            *deserialize<ExprPtr>(L"D{i_1,i_2;a_1,a_2}"));
+      auto half = deserialize<ExprPtr>(L"D{i_1,i_2;a_1,a_2}^(1/2)");
+      CHECK(half->as<TensorPower>().exponent() == rational{1, 2});
+      // scalar powers are unchanged
+      CHECK(deserialize<ExprPtr>(L"x^(2)")->is<Power>());
+      CHECK(deserialize<ExprPtr>(L"2^(1/2)")->is<Power>());
+      // in a product, with a prefactor
+      auto prod = deserialize<ExprPtr>(
+          L"2 * D{i_1,i_2;a_1,a_2}^(-1) * t{a_1,a_2;i_1,i_2}");
+      REQUIRE(prod->is<Product>());
+      CHECK(prod->as<Product>().factors().size() == 2);
+      CHECK(*deserialize<ExprPtr>(serialize(prod)) == *prod);
+      CHECK(*deserialize<ExprPtr>(serialize(p)) == *p);
+      REQUIRE_THROWS_AS(deserialize<ExprPtr>(L"D{i_1,i_2;a_1,a_2}:A^(1/2)"),
+                        io::serialization::SerializationError);
+      REQUIRE_THROWS_AS(deserialize<ExprPtr>(L"0^(-1)"),
+                        io::serialization::SerializationError);
+      REQUIRE_THROWS_AS(deserialize<ExprPtr>(L"(D{i_1;a_1}^(2))^*"),
+                        io::serialization::SerializationError);
+      // malformed input surfaces as a SerializationError, too
+      for (std::wstring_view bad :
+           {L"D{i_1;a_1}^(1/0)", L"x^(1/0)", L"1/0", L"1/0 t{i_1;a_1}",
+            L"D{i_1;a_1}^(1e30)", L"D{i_1;a_1}^(1/1e30)", L"inf", L"1/nan",
+            L"1e200/1e-200", L"2 inf t{i_1;a_1}"}) {
+        CAPTURE(toUtf8(bad));
+        REQUIRE_THROWS_AS(deserialize<ExprPtr>(bad),
+                          io::serialization::SerializationError);
+      }
+      REQUIRE_THROWS_AS(deserialize<ExprPtr>(std::string_view("t{i_1;\xff}")),
+                        io::serialization::SerializationError);
+      REQUIRE_THROWS_AS(toUtf16(std::string_view("\xc3")), Exception);
+      // the offset of the error is a position in the wide string
+      try {
+        (void)deserialize<ExprPtr>(std::string_view("α{i_1;\xff}"));
+        FAIL("expected a SerializationError");
+      } catch (const io::serialization::SerializationError& e) {
+        REQUIRE(e.offset == std::wstring_view(L"α{i_1;").size());
+      }
     }
 
     SECTION("Sum") {
@@ -781,13 +827,11 @@ TEST_CASE("serialization", "[serialization]") {
 
     SECTION("Error handling") {
       SECTION("Exception type") {
-        std::vector<std::wstring> inputs = {L"t^",
-                                            L"a + + b"
-                                            L"1/t"
-                                            L"T{}"
+        std::vector<std::wstring> inputs = {L"t^", L"a + + b", L"1/t",
                                             L"T^{i1}{a1}"};
 
         for (const std::wstring& current : inputs) {
+          CAPTURE(toUtf8(current));
           REQUIRE_THROWS_AS(deserialize<ExprPtr>(current),
                             io::serialization::SerializationError);
         }
@@ -982,6 +1026,7 @@ TEST_CASE("serialization", "[serialization]") {
         {L"1/2 ã{i_1;i_2} * b̃{i_3;i_4}", L"1/2 ã{i_1;i_2} * b̃{i_3;i_4}"}};
 
     for (const auto& [current, serialized] : expressions) {
+      CAPTURE(toUtf8(current));
       ExprPtr expression = deserialize<ExprPtr>(current);
 
       REQUIRE(serialize(expression, {.annot_symm = true}) == serialized);
@@ -1010,6 +1055,7 @@ TEST_CASE("serialization", "[serialization]") {
       };
 
       for (const std::wstring& current : expressions) {
+        CAPTURE(toUtf8(current));
         ResultExpr result = deserialize<ResultExpr>(current);
 
         REQUIRE(serialize(result, {.annot_symm = true}) == current);

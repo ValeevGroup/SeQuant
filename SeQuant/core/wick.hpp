@@ -6,8 +6,11 @@
 #define SEQUANT_WICK_HPP
 
 #include <SeQuant/core/algorithm.hpp>
+#include <SeQuant/core/container.hpp>
+#include <SeQuant/core/context.hpp>
 #include <SeQuant/core/density.hpp>
 #include <SeQuant/core/expr.hpp>
+#include <SeQuant/core/index_projection.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/logger.hpp>
 #include <SeQuant/core/math.hpp>
@@ -36,6 +39,7 @@
 #include <range/v3/view/zip.hpp>
 
 #include <bitset>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -46,6 +50,16 @@
 
 namespace sequant {
 
+namespace detail {
+
+/// @return an object that scopes a default context in which the tensors
+/// labeled by @p labels are not canonicalized; it installs nothing, and is
+/// empty, if the current context already does that
+[[nodiscard]] ImplicitContextResetter<container::map<Statistics, Context>>
+disable_tensor_canonicalization(const container::svector<std::wstring> &labels);
+
+}  // namespace detail
+
 /// Applies Wick's theorem to a sequence of normal-ordered operators.
 ///
 /// Under a Vacuum::MultiProduct default context the operators, which need
@@ -55,6 +69,12 @@ namespace sequant {
 /// compute() applies the extended (generalized-normal-order) theorem, whose
 /// result is expressed in terms of the reference's densities γ, η and
 /// cumulants κ.
+///
+/// The normal operators of the other statistics in an expression input
+/// commute with those of @p S , so they are kept as they are, in their order.
+/// Use
+/// WickTheorem<Statistics::Arbitrary> to contract the operators of every
+/// statistics.
 ///
 /// @tparam S particle statistics
 template <Statistics S>
@@ -492,6 +512,19 @@ class WickTheorem {
   // set this is mutated by compute
   mutable ExprPtr expr_input_;
 
+  /// @return the variance that @p op is taken to have in its contraction
+  /// with @p partner (see detail::deduced_variance()). Under a MultiProduct
+  /// vacuum the contraction is a density, which is an identity outside the
+  /// active space only, so the operator keeps its own variance here and the
+  /// extended theorem applies the rule to the part that is an identity (see
+  /// detail::extended_wick()).
+  SlotVariance deduced_variance(const Op<S> &op, const Op<S> &partner,
+                                Vacuum vacuum) const {
+    if (vacuum == Vacuum::MultiProduct) return op.variance();
+    return detail::deduced_variance(op.variance(), partner.variance(),
+                                    op.index());
+  }
+
   mutable std::shared_ptr<NormalOperatorSequence<S>> input_;
   mutable ExprPtr prefactor_;
   bool full_contractions_ = true;
@@ -649,7 +682,7 @@ class WickTheorem {
     return input_->vacuum() != Vacuum::MultiProduct;
   }
 
-  enum class TopologicalPartitionType { NormalOperator, Index };
+  enum class TopologicalPartitionType : std::uint8_t { NormalOperator, Index };
 
   /// the number of partitions of the topologically equivalent NormalOperator's
   /// objects in the NormalOperatorSequence
@@ -688,7 +721,8 @@ class WickTheorem {
 
   /// @return the external indices: the named indices of the context's
   /// CanonicalizeOptions if it has them, else the indices of the input that
-  /// appear once in a nonproto slot or are pure protoindices
+  /// appear once in a nonproto slot or are pure protoindices, and the
+  /// protoindices of these
   /// @pre the context names indices or extract_indices() has been called
   container::set<Index> external_indices() const;
 
@@ -742,6 +776,12 @@ class WickTheorem {
       throw Exception(
           "WickTheorem<S>::init_input(): input vacuum "
           "must match the default context vacuum");
+    if constexpr (S == Statistics::BoseEinstein) {
+      if (!input_->empty() && input_->vacuum() != Vacuum::Physical)
+        throw Exception(
+            "WickTheorem<S>::init_input(): bosonic operators must be "
+            "normal-ordered relative to the physical vacuum");
+    }
 
     // need to be able to look up ordinals of ops in the input expression to
     // make index partitions usable
@@ -892,6 +932,16 @@ class WickTheorem {
           nop_adjacency_matrix(ntri(nopseq.size()), 0),
           nop_nconnections(nopseq.size(), 0) {
       init_topological_partitions();
+      // Cache map lookups outside recursion, preserving the map's treatment
+      // of equivalent operator keys rather than numbering occurrences anew.
+      op_input_ordinals.reserve(nopseq_size);
+      auto operators =
+          flattened_rangenest<NormalOperatorSequence<S>>(&this->nopseq);
+      for (const auto &op : operators) {
+        const auto it = wick.op_to_input_ordinal_.find(op);
+        SEQUANT_ASSERT(it != wick.op_to_input_ordinal_.end());
+        op_input_ordinals.push_back(it->second);
+      }
     }
 
     NontensorWickState(const NontensorWickState &) = delete;
@@ -901,8 +951,10 @@ class WickTheorem {
 
     const WickTheorem<S> &wick;        //!< the WickTheorem object using this
     NormalOperatorSequence<S> nopseq;  //!< current state of operator sequence
-    std::size_t nopseq_size;           //!< current size of nopseq
-    Context ctx;                       //!< current context
+    // Original input positions, erased and restored alongside the active ops.
+    container::svector<std::size_t> op_input_ordinals;
+    std::size_t nopseq_size;                 //!< current size of nopseq
+    Context ctx;                             //!< current context
     container::set<Index> external_indices;  //!< external indices of the input
     container::set<Index>
         noncovariant_indices;         //!< noncovariant indices of the input
@@ -1321,7 +1373,7 @@ class WickTheorem {
     using std::end;
 
     const auto &ctx = state.ctx;
-    const auto &isr = ctx.index_basis_registry();
+    const auto &ibr = ctx.index_basis_registry();
 
     static const container::svector<std::bitset<max_input_size>> unconstrained;
     const auto &target_connections =
@@ -1336,7 +1388,7 @@ class WickTheorem {
 
     // optimization: can't contract fully if first op is not a qp annihilator
     if (full_contractions_ &&
-        !is_qpannihilator(*op_left_iter, input_->vacuum(), isr))
+        !is_qpannihilator(*op_left_iter, input_->vacuum(), ibr))
       return;
 
     const auto op_left_iter_fence =
@@ -1344,16 +1396,20 @@ class WickTheorem {
     for (; op_left_iter != op_left_iter_fence;
          ++op_left_iter, ++left_op_offset) {
       auto &op_left_cursor = ranges::get_cursor(op_left_iter);
+      const auto op_left_ordinal = op_left_cursor.ordinal();
       const auto op_left_input_ordinal =
-          op_to_input_ordinal_.find(*op_left_iter)
-              ->second;  // ordinal of op_left in input_
+          state.op_input_ordinals[op_left_ordinal];
+      SEQUANT_ASSERT(op_left_input_ordinal ==
+                     op_to_input_ordinal_.find(*op_left_iter)->second);
 
       auto op_right_iter = ranges::next(op_left_iter);
       for (; op_right_iter != end(nopseq_view);) {
         auto &op_right_cursor = ranges::get_cursor(op_right_iter);
+        const auto op_right_ordinal = op_right_cursor.ordinal();
         const auto op_right_input_ordinal =
-            op_to_input_ordinal_.find(*op_right_iter)
-                ->second;  // ordinal of op_left in input_
+            state.op_input_ordinals[op_right_ordinal];
+        SEQUANT_ASSERT(op_right_input_ordinal ==
+                       op_to_input_ordinal_.find(*op_right_iter)->second);
 
         if (op_right_iter != op_left_iter &&
             op_left_cursor.range_iter() !=
@@ -1579,8 +1635,12 @@ class WickTheorem {
                 Product sp_copy = state.sp;
                 state.sp.append(
                     static_cast<int64_t>(nop_top_degen) * phase,
-                    contract(*op_left_iter, *op_right_iter, ctx.vacuum(),
-                             ctx.index_basis_registry()));
+                    contract(*op_left_iter, *op_right_iter,
+                             deduced_variance(*op_left_iter, *op_right_iter,
+                                              ctx.vacuum()),
+                             deduced_variance(*op_right_iter, *op_left_iter,
+                                              ctx.vacuum()),
+                             ctx.vacuum(), ctx.index_basis_registry()));
 
                 // update the stats
                 ++stats_.num_attempted_contractions;
@@ -1588,9 +1648,13 @@ class WickTheorem {
                 // remove from back to front
                 Op<S> right = *op_right_iter;
                 ranges::get_cursor(op_right_iter).erase();
+                state.op_input_ordinals.erase(state.op_input_ordinals.begin() +
+                                              op_right_ordinal);
                 --state.nopseq_size;
                 Op<S> left = *op_left_iter;
                 ranges::get_cursor(op_left_iter).erase();
+                state.op_input_ordinals.erase(state.op_input_ordinals.begin() +
+                                              op_left_ordinal);
                 --state.nopseq_size;
 
                 // std::wcout << "  nopseq after contraction = " <<
@@ -1705,8 +1769,14 @@ class WickTheorem {
                 state.sp = std::move(sp_copy);
                 // restore from front to back
                 ranges::get_cursor(op_left_iter).insert(std::move(left));
+                state.op_input_ordinals.insert(
+                    state.op_input_ordinals.begin() + op_left_ordinal,
+                    op_left_input_ordinal);
                 ++state.nopseq_size;
                 ranges::get_cursor(op_right_iter).insert(std::move(right));
+                state.op_input_ordinals.insert(
+                    state.op_input_ordinals.begin() + op_right_ordinal,
+                    op_right_input_ordinal);
                 ++state.nopseq_size;
                 state.disconnect(target_connections,
                                  ranges::get_cursor(op_left_iter),
@@ -1728,38 +1798,53 @@ class WickTheorem {
   static bool can_contract(
       const Op<S> &left, const Op<S> &right,
       Vacuum vacuum = get_default_context(S).vacuum(),
-      const std::shared_ptr<const IndexBasisRegistry> &isr =
+      const std::shared_ptr<const IndexBasisRegistry> &ibr =
           get_default_context(S).index_basis_registry()) {
     // for bosons can only do Wick's theorem for physical vacuum (or similar)
     if constexpr (statistics == Statistics::BoseEinstein)
       SEQUANT_ENFORCE(vacuum == Vacuum::Physical);
-    return sequant::can_contract(left, right, vacuum, isr);
+    return sequant::can_contract(left, right, vacuum, ibr);
   }
 
   /// the value of a single contraction between @p bra (the annihilator's
   /// index) and @p ket (the creator's index), both already projected onto
   /// the common quasiparticle space: their overlap, which is a Kronecker
-  /// delta if both are in one basis instance of unit metric, unless the
-  /// vacuum is a multiproduct; this is where a spin-free variant would
-  /// substitute its own tensors. An index without a basis instance may yet be
-  /// narrowed to one by a delta of the input, so its overlap is left to
-  /// reduce().
+  /// delta if both are in one basis instance and either its metric is unit or
+  /// one operator is covariant and the other contravariant, unless the vacuum
+  /// is a multiproduct; this is where a spin-free variant would substitute its
+  /// own tensors. An index without a basis instance may yet be narrowed to one
+  /// by a delta of the input, so its overlap is left to reduce().
+  /// @param bra_variance,ket_variance the variances of the annihilator and of
+  /// the creator, which become those of the bra and ket slots of the value
   static ExprPtr contraction_value(const Index &bra, const Index &ket,
+                                   SlotVariance bra_variance,
+                                   SlotVariance ket_variance,
                                    bool left_is_annihilator, Vacuum vacuum) {
     if (vacuum != Vacuum::MultiProduct)
       return bra.basis().has_basis_instance() &&
                      ket.basis().has_basis_instance()
-                 ? make_identity(bra, ket)
-                 : make_overlap(bra, ket);
-    return left_is_annihilator ? density::make_hole_rdm(bra, ket)
-                               : density::make_rdm(bra, ket);
+                 ? make_identity(bra, ket, bra_variance, ket_variance)
+                 : make_overlap(bra, ket, bra_variance, ket_variance);
+    return left_is_annihilator
+               ? density::make_hole_rdm(bra, ket, bra_variance, ket_variance)
+               : density::make_rdm(bra, ket, bra_variance, ket_variance);
   }
 
   static ExprPtr contract(const Op<S> &left, const Op<S> &right,
                           Vacuum vacuum = get_default_context(S).vacuum(),
-                          const std::shared_ptr<const IndexBasisRegistry> &isr =
+                          const std::shared_ptr<const IndexBasisRegistry> &ibr =
                               get_default_context(S).index_basis_registry()) {
-    SEQUANT_ASSERT(can_contract(left, right, vacuum, isr));
+    return contract(left, right, left.variance(), right.variance(), vacuum,
+                    ibr);
+  }
+
+  /// @param left_variance,right_variance the variances that @p left and
+  /// @p right are taken to have
+  static ExprPtr contract(
+      const Op<S> &left, const Op<S> &right, SlotVariance left_variance,
+      SlotVariance right_variance, Vacuum vacuum,
+      const std::shared_ptr<const IndexBasisRegistry> &ibr) {
+    SEQUANT_ASSERT(can_contract(left, right, vacuum, ibr));
     // contraction result depends on whether the left/right (L, R) spaces
     // are pure qp annihilator (hole, H) or qp creator (particle, P) subspaces
     // or not, i.e. on whether L ⊆ H and R ⊆ P. The either of the conditions
@@ -1767,40 +1852,37 @@ class WickTheorem {
     // intersection with the hole/particle spaces (l = L ∩ H, r = R ∩ P)
     // before adding the contraction result, i.e. overlap:
     // - both pure (L ⊆ H and R ⊆ P): result = s(L,R)
-    // - neither pure: result = δ(L,l) s(s,r) δ(R,r)
+    // - neither pure: result = δ(L,l) s(l,r) δ(R,r)
     // - only L ⊆ H: result = s(L,r) δ(R,r)
-    // - only R ⊆ P: result = δ(L,l) s(s,R)
+    // - only R ⊆ P: result = δ(L,l) s(l,R)
+    // where δ(L,l) is the overlap s(L,l) if the basis of L has no part in
+    // the subspace (see detail::projected_on())
     // N.B. This is a simplified version of the reality, since qp character
     // depends on the Op's action, so the H/P depend on whether left/right is
     // a creator/annihilator
-    const auto left_is_pure = is_pure_qpannihilator<S>(left, vacuum, isr);
-    const auto right_is_pure = is_pure_qpcreator<S>(right, vacuum, isr);
+    const auto left_is_pure = is_pure_qpannihilator<S>(left, vacuum, ibr);
+    const auto right_is_pure = is_pure_qpcreator<S>(right, vacuum, ibr);
 
     IndexSpace qpspace_common;
     if (!left_is_pure || !right_is_pure) {
-      const auto qpspace_left = qpannihilator_space<S>(left, vacuum, isr);
-      const auto qpspace_right = qpcreator_space<S>(right, vacuum, isr);
-      qpspace_common = isr->intersection(qpspace_left, qpspace_right);
+      const auto qpspace_left = qpannihilator_space<S>(left, vacuum, ibr);
+      const auto qpspace_right = qpcreator_space<S>(right, vacuum, ibr);
+      qpspace_common = ibr->intersection(qpspace_left, qpspace_right);
     }
 
     if constexpr (S == Statistics::FermiDirac) {
       if (vacuum == Vacuum::MultiProduct) {
         detail::assert_protoindexed_not_active(
-            *isr,
+            *ibr,
             left_is_pure && right_is_pure
-                ? isr->intersection(left.index().space(), right.index().space())
+                ? ibr->intersection(left.index().space(), right.index().space())
                 : qpspace_common,
             left.index(), right.index());
       }
     }
 
-    // the projection of an index onto the quasiparticle space is in the
-    // index's own basis instance: a subset of a basis is still that basis
     auto project = [&](const Index &idx) {
-      return Index::make_tmp_index(
-          isr->resolve(
-              IndexBasis(qpspace_common, idx.basis().basis_instance())),
-          idx.proto_indices(), idx.symmetric_proto_indices());
+      return detail::tmp_projected_on(*ibr, qpspace_common, idx);
     };
 
     std::optional<Index> left_qp_idx;
@@ -1818,20 +1900,33 @@ class WickTheorem {
     const auto &ket_idx = left_is_ann ? right.index() : left.index();
     const auto &bra_qp_idx_opt = left_is_ann ? left_qp_idx : right_qp_idx;
     const auto &ket_qp_idx_opt = left_is_ann ? right_qp_idx : left_qp_idx;
+    const SlotVariance bra_variance =
+        left_is_ann ? left_variance : right_variance;
+    const SlotVariance ket_variance =
+        left_is_ann ? right_variance : left_variance;
 
     if (bra_is_pure && ket_is_pure) {
-      return contraction_value(bra_idx, ket_idx, left_is_ann, vacuum);
+      return contraction_value(bra_idx, ket_idx, bra_variance, ket_variance,
+                               left_is_ann, vacuum);
     } else {
       auto result = std::make_shared<Product>();
       SEQUANT_ASSERT(bra_is_pure || bra_qp_idx_opt);
       SEQUANT_ASSERT(ket_is_pure || ket_qp_idx_opt);
-      result->append(1, contraction_value(bra_qp_idx_opt.value_or(bra_idx),
-                                          ket_qp_idx_opt.value_or(ket_idx),
-                                          left_is_ann, vacuum));
+      result->append(
+          1, contraction_value(bra_qp_idx_opt.value_or(bra_idx),
+                               ket_qp_idx_opt.value_or(ket_idx), bra_variance,
+                               ket_variance, left_is_ann, vacuum));
+      // a delta that binds an operator's index to its projection stands for
+      // the operator where the index is summed, and is summed with the value
+      // of the contraction over the projection
       if (!bra_is_pure)
-        result->append(1, make_kronecker(bra_idx, *bra_qp_idx_opt));
+        result->append(1, detail::projection_relation(
+                              *ibr, bra_idx, *bra_qp_idx_opt, bra_variance,
+                              opposite(bra_variance)));
       if (!ket_is_pure)
-        result->append(1, make_kronecker(*ket_qp_idx_opt, ket_idx));
+        result->append(1, detail::projection_relation(
+                              *ibr, *ket_qp_idx_opt, ket_idx,
+                              opposite(ket_variance), ket_variance));
       return result;
     }
   }
@@ -1846,6 +1941,191 @@ extern template class WickTheorem<Statistics::FermiDirac>;
 
 using BWickTheorem = WickTheorem<Statistics::BoseEinstein>;
 using FWickTheorem = WickTheorem<Statistics::FermiDirac>;
+
+/// Applies Wick's theorem to an expression whose normal operators can be of
+/// either statistics: the fermionic operators are contracted by
+/// WickTheorem<Statistics::FermiDirac>, then the bosonic ones by
+/// WickTheorem<Statistics::BoseEinstein>, each relative to the vacuum of the
+/// context for its statistics. An operator of one statistics commutes with
+/// the operators of the other, so each theorem keeps the operators of the
+/// other statistics as they are.
+template <>
+class WickTheorem<Statistics::Arbitrary> {
+ public:
+  using Stats = WickTheorem<Statistics::FermiDirac>::Stats;
+
+  /// @param expr_input input expression
+  /// @note see WickTheorem<S>::WickTheorem(const
+  /// std::shared_ptr<NormalOperatorSequence<S>>&) for which indices are
+  /// external
+  explicit WickTheorem(ExprPtr expr_input);
+
+  /// Controls whether next call to compute() will full contractions only or all
+  /// (including partial) contractions, of the operators of every statistics.
+  /// By default compute() generates full contractions only.
+  /// @param fc if false, will evaluate all contractions.
+  /// @return reference to @c *this , for daisy-chaining
+  WickTheorem &full_contractions(bool fc) {
+    fermi_options_.full_contractions = fc;
+    bose_options_.full_contractions = fc;
+    return *this;
+  }
+
+  /// Like full_contractions(bool), for the operators of statistics @p s only
+  /// @param fc if false, will evaluate all contractions.
+  /// @param s the statistics of the operators, Statistics::FermiDirac or
+  /// Statistics::BoseEinstein
+  /// @return reference to @c *this , for daisy-chaining
+  /// @throw Exception if @p s is Statistics::Arbitrary
+  WickTheorem &full_contractions(bool fc, Statistics s) {
+    options(s, "full_contractions").full_contractions = fc;
+    return *this;
+  }
+
+  /// Controls the use of topological equivalence, see
+  /// WickTheorem<S>::use_topology(). By default the use of topology is enabled.
+  /// @param ut if true, will utilize the topology to minimize work.
+  /// @return reference to @c *this , for daisy-chaining
+  WickTheorem &use_topology(bool ut) {
+    use_topology_ = ut;
+    return *this;
+  }
+
+  /// @name operator connectivity specifiers
+  ///
+  /// Ensures that the given pairs of normal operators of statistics @p s are
+  /// connected, see WickTheorem<S>::set_nop_connections(). Operators of
+  /// different statistics do not contract with each other, so they cannot be
+  /// required to connect.
+  /// @param op_index_pairs the list of pairs of op indices to be connected in
+  /// the result; the ordinals count the NormalOperator<s> objects of each term
+  /// of the (expanded) input, since canonicalization can reorder operators of
+  /// different statistics
+  /// @param s the statistics of the operators, Statistics::FermiDirac or
+  /// Statistics::BoseEinstein
+  /// @throw Exception if @p op_index_pairs contains duplicates or negative
+  /// ordinals, or @p s is Statistics::Arbitrary
+  ///@{
+
+  /// @tparam IndexPairContainer a sequence of std::pair<Integer,Integer>
+  template <typename IndexPairContainer>
+  WickTheorem &set_nop_connections(const IndexPairContainer &op_index_pairs,
+                                   Statistics s) {
+    options(s, "set_nop_connections").connect =
+        validated(op_index_pairs, "set_nop_connections");
+    return *this;
+  }
+
+  /// @tparam Integer an integral type
+  template <typename Integer = long>
+  WickTheorem &set_nop_connections(
+      std::initializer_list<std::pair<Integer, Integer>> op_index_pairs,
+      Statistics s) {
+    return this->set_nop_connections<decltype(op_index_pairs)>(op_index_pairs,
+                                                               s);
+  }
+  ///@}
+
+  /// @name avoided-connectivity specifiers
+  ///
+  /// Ensures that no contraction is ever made between the given pairs of
+  /// normal operators of statistics @p s, see
+  /// WickTheorem<S>::set_nop_avoided_connections().
+  /// @param op_index_pairs the list of pairs of op indices that must not be
+  /// directly contracted; the ordinals are those of set_nop_connections()
+  /// @param s the statistics of the operators, Statistics::FermiDirac or
+  /// Statistics::BoseEinstein
+  /// @throw Exception if @p op_index_pairs contains duplicates or negative
+  /// ordinals, or @p s is Statistics::Arbitrary
+  ///@{
+
+  /// @tparam IndexPairContainer a sequence of std::pair<Integer,Integer>
+  template <typename IndexPairContainer>
+  WickTheorem &set_nop_avoided_connections(
+      const IndexPairContainer &op_index_pairs, Statistics s) {
+    options(s, "set_nop_avoided_connections").avoid =
+        validated(op_index_pairs, "set_nop_avoided_connections");
+    return *this;
+  }
+
+  /// @tparam Integer an integral type
+  template <typename Integer = long>
+  WickTheorem &set_nop_avoided_connections(
+      std::initializer_list<std::pair<Integer, Integer>> op_index_pairs,
+      Statistics s) {
+    return this->set_nop_avoided_connections<decltype(op_index_pairs)>(
+        op_index_pairs, s);
+  }
+  ///@}
+
+  /// Computes and returns the result
+  /// @param count_only if true, will return the total number of terms, as a
+  /// Constant; the default is false.
+  /// @param skip_input_canonicalization whether to skip initial
+  /// canonicalization of the input expression; the default is false.
+  /// @return the result of applying Wick's theorem; either a Constant, a
+  /// Product, or a Sum
+  /// @warning this is not reentrant, but is optionally threaded internally
+  /// @throw Exception if a term of the (expanded) input has operators of both
+  /// statistics and @p count_only is true
+  /// @throw Exception whenever WickTheorem<S>::compute() does, for the
+  /// statistics of the operators of the input
+  ExprPtr compute(bool count_only = false,
+                  bool skip_input_canonicalization = false);
+
+  /// Statistics accessor
+  /// @return statistics of compute calls since creation
+  const Stats &stats() const { return stats_; }
+
+ private:
+  using nop_pairs_type =
+      container::svector<std::pair<std::size_t, std::size_t>>;
+
+  /// how the operators of one statistics are contracted
+  struct Options {
+    bool full_contractions = true;
+    /// the pairs given to set_nop_connections()
+    nop_pairs_type connect;
+    /// the pairs given to set_nop_avoided_connections()
+    nop_pairs_type avoid;
+  };
+
+  /// @param caller name of the public setter, used in exception messages
+  /// @return the options for the operators of statistics @p s
+  /// @throw Exception if @p s is Statistics::Arbitrary
+  Options &options(Statistics s, std::string_view caller);
+
+  /// @param caller name of the public setter, used in exception messages
+  /// @return @p op_index_pairs
+  /// @throw Exception if @p op_index_pairs contains duplicates or negative
+  /// ordinals
+  template <typename IndexPairContainer>
+  static nop_pairs_type validated(const IndexPairContainer &op_index_pairs,
+                                  std::string_view caller) {
+    nop_pairs_type result;
+    for (const auto &[first, second] : op_index_pairs) {
+      if (std::cmp_less(first, 0) || std::cmp_less(second, 0))
+        throw Exception("WickTheorem::" + std::string(caller) +
+                        ": nop index out of range");
+      result.emplace_back(first, second);
+    }
+    if (has_duplicates(result))
+      throw Exception("WickTheorem::" + std::string(caller) +
+                      "(arg): arg contains duplicates");
+    return result;
+  }
+
+  /// applies WickTheorem<S>, configured by @p opts, to @p input
+  template <Statistics S>
+  ExprPtr contract(ExprPtr input, const Options &opts, bool count_only,
+                   bool skip_input_canonicalization);
+
+  ExprPtr expr_input_;
+  bool use_topology_ = true;
+  Options fermi_options_;
+  Options bose_options_;
+  Stats stats_;
+};
 
 }  // namespace sequant
 

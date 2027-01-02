@@ -8,6 +8,7 @@
 #include <SeQuant/core/expressions/result_expr.hpp>
 #include <SeQuant/core/expressions/sum.hpp>
 #include <SeQuant/core/expressions/tensor.hpp>
+#include <SeQuant/core/expressions/tensor_power.hpp>
 #include <SeQuant/core/expressions/variable.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/logger.hpp>
@@ -425,29 +426,37 @@ struct RapidSimplifyVisitor {
 
   /// fuses the factors of @p product that are a Variable or a Power of one
   /// into one factor per Variable: the exponents are summed, a bare Variable
-  /// counting as 1, grouped by label and by the conjugation of the base
-  /// combined with that of the Power (as in Power::operator*=). A sum of 0
-  /// drops the factor, 1 gives the bare Variable, anything else a Power of
-  /// the Variable, with the conjugation on the Variable in either case, so
-  /// `(x^2)*` becomes `(x*)^2`. Fused factors keep the position of their
-  /// first occurrence.
+  /// counting as 1, grouped by label, by conjugation parity and by the
+  /// conjugation of the base combined with that of the Power (as in
+  /// Power::operator*=). A sum of 0 drops the factor, 1 gives the bare
+  /// Variable, anything else a Power of the Variable, with the conjugation on
+  /// the Variable in either case, so `(x^2)*` becomes `(x*)^2`. Fused factors
+  /// keep the position of their first occurrence. A conjugated Power of a
+  /// Variable of definite parity, which cannot hold the conjugation, is left
+  /// as it is.
   /// @param[in] product a Product
   /// @return the fused Product, or null if @p product is already in this form
   static ExprPtr fuse_variable_powers(const Product& product) {
     struct Key {
       std::wstring label;
+      ConjugationParity parity;
       bool conjugated;  // of the base combined with that of the Power
       bool operator==(const Key&) const = default;
     };
     auto key_of = [](const ExprPtr& factor) -> std::optional<Key> {
       if (factor->is<Variable>()) {
         const auto& v = factor->as<Variable>();
-        return Key{std::wstring(v.label()), v.conjugated()};
+        return Key{std::wstring(v.label()), v.conjugation_parity(),
+                   v.conjugated()};
       }
       if (factor->is<Power>() && factor->as<Power>().base()->is<Variable>()) {
         const auto& pw = factor->as<Power>();
         const auto& v = pw.base()->as<Variable>();
-        return Key{std::wstring(v.label()), v.conjugated() != pw.conjugated()};
+        if (pw.conjugated() &&
+            v.conjugation_parity() != ConjugationParity::None)
+          return std::nullopt;
+        return Key{std::wstring(v.label()), v.conjugation_parity(),
+                   v.conjugated() != pw.conjugated()};
       }
       return std::nullopt;
     };
@@ -475,8 +484,11 @@ struct RapidSimplifyVisitor {
     container::svector<ExprPtr> new_factors;
     for (const auto& [key, exponent] : exponents) {
       if (exponent == 0) continue;
-      auto variable = ex<Variable>(key.label);
-      if (key.conjugated) variable.as<Variable>().conjugate();
+      auto variable = ex<Variable>(key.label, key.parity);
+      if (key.conjugated) {
+        const auto sign = variable.as<Variable>().conjugate();
+        SEQUANT_ENFORCE(sign == 1, "a conjugated key is of parity None");
+      }
       if (exponent == 1)
         new_factors.push_back(std::move(variable));
       else
@@ -697,10 +709,28 @@ WrapInfo classify_wrapped(ExprPtr const& sm) {
   return info;
 }
 
-/// @return whether @p sm is scalar-valued c-number content: what the pair
-///         fold pairs (see fold_conjugate_pairs_impl)
+/// @return whether @p expr has an adjoint and a K-conjugate: a non-integer
+///         power of a tensor that either one turns into its negative has none
+///         (see TensorPower::adjoint())
+bool has_conjugate(ExprPtr const& expr) {
+  bool result = true;
+  auto check = [&result](ExprPtr const& e) {
+    if (!result || !e->is<TensorPower>()) return;
+    auto const& power = e->as<TensorPower>();
+    if (denominator(power.exponent()) == 1) return;
+    if (power.base()->clone()->adjoint() != 1 ||
+        power.base()->clone()->kconjugate() != 1)
+      result = false;
+  };
+  check(expr);
+  std::as_const(*expr).visit(check);
+  return result;
+}
+
+/// @return whether @p sm is scalar-valued c-number content that has a
+///         conjugate: what the pair fold pairs (see fold_conjugate_pairs_impl)
 bool is_closed_cnumber(ExprPtr const& sm) {
-  if (!sm->is_cnumber()) return false;
+  if (!sm->is_cnumber() || !has_conjugate(sm)) return false;
   auto const ext = get_unique_indices(sm);
   return ext.bra.empty() && ext.ket.empty() && ext.aux.empty();
 }
@@ -719,7 +749,7 @@ container::svector<ExprPtr> merge_wrapped_summands(
   container::svector<std::pair<std::size_t, std::size_t>> order;
   for (auto const& sm : in) {
     auto wi = classify_wrapped(sm);
-    if (wi.kind == 0 || !wi.inner->is_cnumber()) {
+    if (wi.kind == 0 || !wi.inner->is_cnumber() || !has_conjugate(wi.inner)) {
       out.push_back(sm->clone());
       continue;
     }
@@ -966,6 +996,7 @@ ResultExpr& non_canon_simplify(ResultExpr& expr) {
 
 bool is_hermitian_network(ExprPtr const& expr) {
   SEQUANT_ASSERT(expr && expr->is_cnumber());
+  if (!has_conjugate(expr)) return false;
   // cross-expression identity requires meaningful named (external) labels
   const auto named_labels_matter = scoped_canonicalize_options_with(
       CanonicalizeOptions::IgnoreNamedIndexLabel::No);

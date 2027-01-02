@@ -25,34 +25,36 @@ namespace sequant {
 /// 0 and negative ones included, is an ordinary instance distinct from null.
 ///
 /// A basis instance may carry the name it is registered under in an
-/// IndexBasisRegistry (see IndexBasisRegistry::add(label, basis)); a basis
+/// IndexBasisRegistry (see IndexBasisRegistry::add(label, space, instance,
+/// spec)); a basis
 /// obtained from the registry carries it, one built from a space and an
-/// instance does not. The name is part of the basis's identity, as a space's
-/// label is of the space's: equality, ordering and hashing see it, so a named
-/// basis and the unnamed basis of the same space and instance are two bases.
-/// The registry keeps an instance number and a name one-to-one within a
-/// space (see IndexBasisRegistry::resolve()), so an Index given an instance
-/// by number resolves it to the named basis; one given an IndexBasis takes it
-/// as given. Such an unnamed basis has no spelling of its own: an index in it
-/// prints with the bare instance number, which parses back to the named
-/// basis.
+/// instance does not. The identity of a basis is its space and instance: the
+/// name is notation, by which the basis is written (in index labels, when
+/// printed and serialized) and read (when parsed and looked up), so equality,
+/// ordering and hashing ignore it, and a named basis and the unnamed one of
+/// the same space and instance are one basis. The registry keeps an instance
+/// number and a name one-to-one within a space (see
+/// IndexBasisRegistry::resolve()), and an Index holds its basis as the default
+/// registry knows it, so it carries the name and the metadata however the basis
+/// was given to it. A named basis that the default registry does not know
+/// cannot be given to an Index (it throws).
 ///
 /// A basis has an extent (the number of functions in it), a metric (whether it
-/// is orthonormal) and a scalar field. Unlike the name, these describe the
+/// is orthonormal) and a scalar field. Like the name, these describe the
 /// basis but are not part of its identity, so equality, ordering and hashing
-/// ignore them. An unnamed basis, whether the space's own basis or an unnamed
-/// instance, is the space's own basis up to an orthonormal rotation (e.g. a
-/// localized basis): its extent is the dimension of the space, its metric is
-/// unit and its field is that of the space's own basis (IndexSpace::field()),
-/// and evaluation keys its axes by base_key(), which is the space's key for
-/// such an instance, and so sizes, tiles and slices it as the space. A basis
-/// that differs in any of these (a truncated or an overcomplete set, a
-/// non-orthonormal basis) must be registered under a name, which gives it a
-/// key and metadata of its own (see IndexBasisRegistry::add(label, basis)).
-/// That holds for each subspace of a basis instance: a subspace shares the
-/// instance of its space but not its metric (a non-orthonormal basis can have
-/// an orthonormal part), so an unregistered subspace instance is orthonormal
-/// even if the instance of its space is not.
+/// ignore them. An unnamed basis, whether the space's own basis or an
+/// instance that no registry entry describes, is the space's own basis up to
+/// an orthonormal rotation (e.g. a localized basis): its extent is the
+/// dimension of the space, its metric is unit and its field is that of the
+/// space's own basis (IndexSpace::field()), and evaluation keys its axes by
+/// base_key(), which is the space's key for an unnamed basis, and so sizes,
+/// tiles and slices it as the space. A basis that differs in any of these (a
+/// truncated or an overcomplete set, a non-orthonormal basis) must be
+/// registered under a name, which gives it a key and metadata of its own (see
+/// IndexBasisRegistry::add(label, space, instance, spec)).
+/// The part of a named basis in a subspace is the same instance of the
+/// subspace, and is a basis only if registered itself: the named one need not
+/// decompose into the subspaces (see IndexBasisRegistry::resolve()).
 /// A named basis registered without an extent or a field follows its space's
 /// (own_extent() and own_field() are null), and so sees the registry's
 /// setters for the space's label; one registered with them, even with the
@@ -68,32 +70,9 @@ class IndexBasis {
   /// the space's own basis (null instance)
   IndexBasis(IndexSpace space) noexcept : space_(std::move(space)) {}
 
-  /// the own basis of the IndexSpace constructed from @p type_label and
-  /// @p args, so that a braced IndexSpace initializer also initializes an
-  /// IndexBasis
-  template <basic_string_convertible S, typename... Args>
-    requires(sizeof...(Args) > 0 &&
-             std::constructible_from<IndexSpace, S, Args...>)
-  IndexBasis(S&& type_label, Args&&... args)
-      : space_(std::forward<S>(type_label), std::forward<Args>(args)...) {}
-
   explicit IndexBasis(IndexSpace space,
                       optional_instance basis_instance) noexcept
       : space_(std::move(space)), basis_instance_(basis_instance) {}
-
-  /// @param name the label @p basis_instance is registered under
-  /// @param extent the number of functions in the basis; null for the
-  ///        dimension of @p space
-  /// @param metric whether the basis is orthonormal
-  /// @param field the scalar field of the basis; null for that of the own
-  ///        basis of @p space
-  /// @pre @p name is empty or @p basis_instance is non-null; @p name is
-  ///      non-empty or every other argument is at its default (an unnamed
-  ///      basis is the space's own basis up to an orthonormal rotation)
-  IndexBasis(IndexSpace space, optional_instance basis_instance,
-             std::wstring name, std::optional<std::size_t> extent = {},
-             IndexBasisMetric metric = IndexBasisMetric::Unit,
-             std::optional<Field> field = {});
 
   const IndexSpace& space() const noexcept { return space_; }
 
@@ -155,28 +134,25 @@ class IndexBasis {
   /// @return `L";N"` for a non-null instance `N`, else an empty string
   std::wstring instance_suffix() const;
 
-  /// compares space, instance and name; the extent, metric and field are
+  /// compares space and instance; the name, extent, metric and field are
   /// ignored
   friend bool operator==(const IndexBasis& b1, const IndexBasis& b2) noexcept {
-    return b1.space_ == b2.space_ && b1.basis_instance_ == b2.basis_instance_ &&
-           b1.name_ == b2.name_;
+    return b1.space_ == b2.space_ && b1.basis_instance_ == b2.basis_instance_;
   }
 
-  /// orders by space, then by instance (null first), then by name (unnamed
-  /// first); the extent, metric and field are ignored
+  /// orders by space, then by instance (null first); the name, extent, metric
+  /// and field are ignored
   friend std::strong_ordering operator<=>(const IndexBasis& b1,
                                           const IndexBasis& b2) noexcept {
     if (auto c = b1.space_ <=> b2.space_; c != 0) return c;
-    if (auto c = b1.basis_instance_ <=> b2.basis_instance_; c != 0) return c;
-    return b1.name_ <=> b2.name_;
+    return b1.basis_instance_ <=> b2.basis_instance_;
   }
 
-  /// @return `hash_value(b.space())` if @p b has no instance; the extent,
-  /// metric and field are ignored
+  /// @return `hash_value(b.space())` if @p b has no instance; the name,
+  /// extent, metric and field are ignored
   friend std::size_t hash_value(const IndexBasis& b) {
     std::size_t result = hash_value(b.space_);
     if (b.basis_instance_) hash::combine(result, *b.basis_instance_);
-    if (b.has_name()) hash::combine(result, b.name_);
     return result;
   }
 
@@ -222,8 +198,21 @@ class IndexBasis {
   IndexBasisMetric metric_ = IndexBasisMetric::Unit;
   std::optional<Field> field_;
 
-  // the registry writes the metadata of its named entries in place
+  // the registry builds its named entries with their metadata, and writes
+  // the metadata in place
   friend class IndexBasisRegistry;
+  /// @param name the label @p basis_instance is registered under
+  /// @param extent the number of functions in the basis; null for the
+  ///        dimension of @p space
+  /// @param metric whether the basis is orthonormal
+  /// @param field the scalar field of the basis; null for that of the own
+  ///        basis of @p space
+  /// @pre @p name is empty or @p basis_instance is non-null; @p name is
+  ///      non-empty or every other argument is at its default (an unnamed
+  ///      basis is the space's own basis up to an orthonormal rotation)
+  IndexBasis(IndexSpace space, optional_instance basis_instance,
+             std::wstring name, std::optional<std::size_t> extent,
+             IndexBasisMetric metric, std::optional<Field> field);
   void extent(std::size_t n) noexcept { extent_ = n; }
   void metric(IndexBasisMetric m) noexcept { metric_ = m; }
   void field(Field f) noexcept { field_ = f; }
@@ -236,14 +225,23 @@ bool same_instance(const IndexBasis& b1, const IndexBasis& b2) noexcept;
 
 /// @return true if @p basis includes @p subbasis, i.e. its space includes the
 /// space of @p subbasis and it is either the space's own basis (which includes
-/// every instance of the space) or the same instance, under the same name, as
-/// @p subbasis
+/// every instance of the space) or the same instance as @p subbasis
 bool includes(const IndexBasis& basis, const IndexBasis& subbasis);
 
 /// @return true if @p b1 and @p b2 are different basis instances, i.e. both
-/// have one and the two differ in instance or name; an identity between
+/// have one and the two differ in it; an identity between
 /// functions of such bases is an overlap, not a Kronecker delta
 bool different_instances(const IndexBasis& b1, const IndexBasis& b2);
+
+/// @return a reference to the unique, program-lifetime copy of @p basis, which
+/// agrees with @p basis in every attribute (unlike IndexBasis::operator==,
+/// which ignores the extent, metric and field); the copy is created on first
+/// use and never destroyed, so the reference never dangles. Two calls return
+/// the same address iff their arguments agree in all attributes. Thread-safe.
+const IndexBasis& intern(const IndexBasis& basis);
+
+/// @return `intern(IndexBasis{})`
+const IndexBasis& null_basis();
 
 }  // namespace sequant
 

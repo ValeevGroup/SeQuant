@@ -5,6 +5,7 @@
 #include <SeQuant/core/context.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/latex/latex.hpp>
+#include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/string.hpp>
 
 #include <format>
@@ -13,7 +14,7 @@
 namespace sequant {
 
 std::size_t Index::min_tmp_index() noexcept {
-  return get_default_context().first_dummy_index_ordinal();
+  return get_default_first_dummy_index_ordinal();
 }
 
 void Index::reset_tmp_index() noexcept {
@@ -22,20 +23,19 @@ void Index::reset_tmp_index() noexcept {
 
 std::wstring Index::to_latex() const noexcept {
   std::wstring protos{};
-  const auto instance = basis_.unnamed_instance();
+  const auto instance = basis_->unnamed_instance();
   if (has_proto_indices() || instance) {
     protos += L"^{";
     for (auto&& pidx : proto_indices()) protos += pidx.to_latex();
-    if (instance) protos += basis_.instance_suffix();
+    if (instance) protos += basis_->instance_suffix();
     protos += L"}";
   }
   std::wstring sfx;
-  if (ordinal_)
-    sfx =
-        std::format(L"_{}", *ordinal_ < 10 ? std::to_wstring(*ordinal_)
-                                           : std::format(L"{{{}}}", *ordinal_));
-  return std::format(L"{{{}{}{}}}", io::latex::utf_to_string(basis_.base_key()),
-                     sfx, protos);
+  if (has_ordinal())
+    sfx = std::format(L"_{}", ordinal_ < 10 ? std::to_wstring(ordinal_)
+                                            : std::format(L"{{{}}}", ordinal_));
+  return std::format(L"{{{}{}{}}}",
+                     io::latex::utf_to_string(basis_->base_key()), sfx, protos);
 }
 
 std::string Index::ascii_label() const {
@@ -73,27 +73,39 @@ std::string Index::to_string() const { return toUtf8(this->label()); }
 
 std::shared_ptr<const IndexBasisRegistry>
 Index::obtain_default_index_registry() {
-  return get_default_context().index_basis_registry();
+  return get_default_index_basis_registry();
+}
+
+const IndexBasis& Index::normalized(const IndexBasis& basis) {
+  // the basis of a space, without an instance, has nothing to look up
+  if (!basis.has_basis_instance()) return intern(basis);
+  // the name and the metadata are the registry's to give, whatever @p basis
+  // carries
+  IndexBasis known = default_registry_resolved(
+      IndexBasis(basis.space(), basis.basis_instance()));
+  if (basis.has_name() && !known.has_name())
+    throw Exception("Index: the basis '" + toUtf8(basis.name()) +
+                    "' is not known to the index basis registry of the "
+                    "default Context");
+  return intern(known);
 }
 
 Index Index::replace_basis_instance(
     IndexBasis::optional_instance basis_instance) const {
   Index result(*this);
   result.basis_ =
-      default_registry_resolved(IndexBasis(space(), basis_instance));
-  result.label_.reset();
-  result.full_label_.reset();
+      &intern(default_registry_resolved(IndexBasis(space(), basis_instance)));
+  result.labels_.reset();
   return result;
 }
 
 void Index::rebase(IndexSpace space) {
   // a name and the metadata belong to the instance of the old space; in
   // another space the instance is whatever the default registry knows it as
-  if (space != basis_.space())
-    basis_ = default_registry_resolved(
-        IndexBasis(std::move(space), basis_.basis_instance()));
-  label_.reset();
-  full_label_.reset();
+  if (space != basis_->space())
+    basis_ = &intern(default_registry_resolved(
+        IndexBasis(std::move(space), basis_->basis_instance())));
+  labels_.reset();
 }
 
 }  // namespace sequant

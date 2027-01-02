@@ -4,6 +4,7 @@
 #include <SeQuant/core/complex.hpp>
 #include <SeQuant/core/expr.hpp>
 #include <SeQuant/core/expressions/complex.hpp>
+#include <SeQuant/core/expressions/tensor_power.hpp>
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/op.hpp>
 #include <SeQuant/core/utility/macros.hpp>
@@ -27,11 +28,35 @@ std::wstring serialize_indices(Range&& indices,
   });
 }
 
+/// @return the mark of @p variance , empty if it is unspecified
+std::wstring variance_mark(SlotVariance variance) {
+  switch (variance) {
+    case SlotVariance::Contravariant:
+      return L"\u02C4";
+    case SlotVariance::Covariant:
+      return L"\u02C5";
+    case SlotVariance::Unspecified:
+      break;
+  }
+  return {};
+}
+
+/// like serialize_indices(), with each index preceded by the mark of the
+/// variance of its slot, if specified
+template <typename Range>
+std::wstring serialize_slots(Range&& indices, SlotVarianceList variances,
+                             const SerializationOptions& options) {
+  std::size_t slot = 0;
+  return join_strings<std::wstring>(indices, L",", [&](const Index& idx) {
+    return variance_mark(variances[slot++]) + v1::to_string(idx, options);
+  });
+}
+
 template <typename Range>
 std::wstring serialize_ops(const Range& ops,
                            const SerializationOptions& options) {
   return join_strings<std::wstring>(ops, L",", [&](const auto& op) {
-    return v1::to_string(op.index(), options);
+    return variance_mark(op.variance()) + v1::to_string(op.index(), options);
   });
 }
 
@@ -185,10 +210,32 @@ std::wstring to_string(const Constant& constant,
   return detail::serialize_scalar(constant.value(), options);
 }
 
-std::wstring to_string(const Variable& variable, const SerializationOptions&) {
-  // the state is spelled as a mark trailing the label, the form the
-  // deserializer grammar accepts, so the round-trip is lossless
-  return variable.decorated_label();
+std::wstring to_string(const Variable& variable,
+                       const SerializationOptions& options) {
+  // the state is spelled as a mark trailing the label and the parity as an
+  // annotation letter, the forms the deserializer grammar accepts, so the
+  // round-trip is lossless; the default parity is what the parser back-fills
+  // and is not spelled
+  const auto label = variable.label();
+  // the parser would take the tail of such a label for the annotation and
+  // hand back another variable
+  if (label.size() >= 2 && label[label.size() - 2] == L':' &&
+      label.back() >= L'A' && label.back() <= L'Z')
+    throw Exception(
+        "io::serialization::v1: a variable label that ends in an annotation "
+        "(a colon and a capital letter) has no spelling");
+  auto serialized = variable.decorated_label();
+  if (options.annot_symm &&
+      variable.conjugation_parity() != Variable::Defaults::conjugation_parity) {
+    serialized += L":" + serialize_symm(variable.conjugation_parity(), options);
+  }
+  return serialized;
+}
+
+static std::wstring serialize_exponent(const rational& exponent,
+                                       const SerializationOptions& options) {
+  return L"^(" + serialize_scalar(Constant::scalar_type{exponent}, options) +
+         L")";
 }
 
 std::wstring to_string(const Power& power,
@@ -202,11 +249,15 @@ std::wstring to_string(const Power& power,
   if (parenthesize_base) core += L"(";
   core += v1::to_string(*base, options);
   if (parenthesize_base) core += L")";
-  core += L"^(";
-  core += serialize_scalar(Constant::scalar_type{power.exponent()}, options);
-  core += L")";
+  core += serialize_exponent(power.exponent(), options);
   if (power.conjugated()) return L"(" + std::move(core) + L")^*";
   return core;
+}
+
+std::wstring to_string(const TensorPower& power,
+                       const SerializationOptions& options) {
+  return v1::to_string(*power.base(), options) +
+         serialize_exponent(power.exponent(), options);
 }
 
 /// Spells `Re[...]` / `Im[...]` with a real scalar of the wrapped expression
@@ -344,6 +395,8 @@ std::wstring to_string(const Expr& expr, const SerializationOptions& options) {
     return detail::to_string(expr.as<Variable>(), options);
   else if (expr.is<Power>())
     return detail::to_string(expr.as<Power>(), options);
+  else if (expr.is<TensorPower>())
+    return detail::to_string(expr.as<TensorPower>(), options);
   else if (expr.is<RealPart>())
     return detail::to_string(expr.as<RealPart>(), options);
   else if (expr.is<ImagPart>())
@@ -389,16 +442,20 @@ std::wstring to_string(const Index& index, const SerializationOptions&) {
 
 std::wstring to_string(AbstractTensor const& tensor,
                        const SerializationOptions& options) {
+  const SlotVariances variances = tensor._slot_variances();
   std::wstring serialized(tensor._label());
-  serialized += L"{" + detail::serialize_indices(tensor._bra(), options);
+  serialized +=
+      L"{" + detail::serialize_slots(tensor._bra(), variances.bra, options);
   if (tensor._ket_rank() > 0) {
-    serialized += L";" + detail::serialize_indices(tensor._ket(), options);
+    serialized +=
+        L";" + detail::serialize_slots(tensor._ket(), variances.ket, options);
   }
   if (tensor._aux_rank() > 0) {
     if (tensor._ket_rank() == 0) {
       serialized += L";";
     }
-    serialized += L";" + detail::serialize_indices(tensor._aux(), options);
+    serialized +=
+        L";" + detail::serialize_slots(tensor._aux(), variances.aux, options);
   }
   serialized += L"}";
 

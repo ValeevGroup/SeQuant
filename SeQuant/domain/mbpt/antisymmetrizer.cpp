@@ -3,12 +3,43 @@
 //
 
 #include <SeQuant/core/algorithm.hpp>
+#include <SeQuant/core/attr.hpp>
+#include <SeQuant/core/container.hpp>
 #include <SeQuant/core/density.hpp>
+#include <SeQuant/core/slotted_index.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/domain/mbpt/antisymmetrizer.hpp>
 
 namespace sequant::mbpt {
+
+namespace {
+
+/// @return the normal operator that creates @p creators and annihilates
+/// @p annihilators , each of whose operators has the variance of the slot
+/// among @p slots that its index comes from
+ExprPtr make_nop(const container::svector<IndexSlot>& slots,
+                 const std::vector<Index>& creators,
+                 const std::vector<Index>& annihilators) {
+  if (slots.empty()) return ex<FNOperator>(cre(creators), ann(annihilators));
+  // a normal operator holds its annihilators in the bra and its creators in
+  // the ket
+  const SlotVariances variances =
+      variances_of_indices(slots, annihilators, creators, std::vector<Index>{});
+  auto make_ops = [](const std::vector<Index>& indices, Action action,
+                     const SlotVarianceList& variances) {
+    container::svector<FOp> ops;
+    std::size_t slot = 0;
+    for (const Index& index : indices)
+      ops.emplace_back(index, action, variances[slot++]);
+    return ops;
+  };
+  return ex<FNOperator>(
+      cre(make_ops(creators, Action::Create, variances.ket)),
+      ann(make_ops(annihilators, Action::Annihilate, variances.bra)));
+}
+
+}  // namespace
 
 antisymm_element::antisymm_element(ExprPtr ex_) {
   current_product = ex_;
@@ -46,6 +77,15 @@ antisymm_element::antisymm_element(ExprPtr ex_) {
           "NormalOperator with FermiDirac statistics");
     }
   }
+
+  // the slots of the tensors and normal operators of the product that have
+  // variances
+  container::svector<IndexSlot> slots_with_variances;
+  for (const ExprPtr& factor : *ex_)
+    if (factor->is<AbstractTensor>() &&
+        slot_variances(factor->as<AbstractTensor>()).specified())
+      for (const IndexSlot slot : slots(factor->as<AbstractTensor>()))
+        slots_with_variances.push_back(slot);
 
   unique_bras_list = gen_antisymm_unique(sorted_bra_indices);
   unique_kets_list = gen_antisymm_unique(sorted_ket_indices);
@@ -87,7 +127,6 @@ antisymm_element::antisymm_element(ExprPtr ex_) {
         }  // constant already captured in the first loop.
         else if (it->get()->is<Tensor>()) {
           auto old_tensor = it->get()->as<Tensor>();
-          auto label = old_tensor.label();
           std::vector<Index> new_bras;
           std::vector<Index> new_kets;
           for (auto k = 0; k < old_tensor.rank(); k++) {  // index level
@@ -95,11 +134,20 @@ antisymm_element::antisymm_element(ExprPtr ex_) {
             new_kets.push_back(unique_kets_list[j].second[index_label_pos]);
             index_label_pos++;
           }
-          auto new_tensor = ex<Tensor>(
-              label, bra(std::move(new_bras)), ket(std::move(new_kets)),
-              TensorSymmetries{.perm = old_tensor.symmetry(),
-                               .braket = old_tensor.braket_symmetry(),
-                               .column = old_tensor.column_symmetry()});
+          // the antisymmetrizer permutes the indices over the bra and ket
+          // slots of the product; each brings the variance of its slot
+          SlotVariances variances =
+              slots_with_variances.empty()
+                  ? SlotVariances{}
+                  : variances_of_indices(slots_with_variances, new_bras,
+                                         new_kets, std::vector<Index>{});
+          variances.aux = old_tensor.slot_variances().aux;
+          // a factor is the same tensor over the permuted indices: a rebuild
+          // from its label and symmetries would take an adjoint for the
+          // tensor it is the adjoint of
+          auto new_tensor = ex<Tensor>(old_tensor.with_slots(
+              bra(std::move(new_bras)), ket(std::move(new_kets)),
+              old_tensor.aux(), variances));
           new_product = new_tensor * new_product;
           new_product->canonicalize(canon_opts);
         }
@@ -113,7 +161,7 @@ antisymm_element::antisymm_element(ExprPtr ex_) {
             new_crea.push_back(unique_kets_list[j].second[index_label_pos]);
             index_label_pos++;
           }
-          auto new_Nop = ex<FNOperator>(cre(new_crea), ann(new_anni));
+          auto new_Nop = make_nop(slots_with_variances, new_crea, new_anni);
           new_product = new_product * new_Nop;
           // std::wcout << "product:  " << to_latex(new_product) << std::endl;
           new_product->canonicalize(canon_opts);
@@ -314,15 +362,20 @@ ExprPtr max_similarity(const std::vector<Index>& original_upper,
           }
         }
         if (new_pairs > og_pairs) {
-          factor =
-              ex<Constant>(-1) *
-              ex<Tensor>(factor->as<Tensor>().label(),
-                         bra(std::move(current_lower)),
-                         ket(std::move(current_upper)),
-                         TensorSymmetries{
-                             .perm = Symmetry::Nonsymm,
-                             .braket = factor->as<Tensor>().braket_symmetry(),
-                             .column = ColumnSymmetry::Symm});
+          const Tensor& tensor = factor->as<Tensor>();
+          TensorSymmetries syms = tensor.symmetries();
+          syms.perm = Symmetry::Nonsymm;
+          syms.column = ColumnSymmetry::Symm;
+          syms.variance = tensor.slot_variances_of(current_lower, current_upper,
+                                                   tensor.aux());
+          Tensor swapped(tensor.label(), bra(std::move(current_lower)),
+                         ket(std::move(current_upper)), tensor.aux(), syms);
+          // the slots are those of the factor and the traits are its own, so
+          // its core states normalize as they did there, at no sign
+          const auto sign =
+              swapped.set_states(tensor.adjointed(), tensor.kconjugated());
+          SEQUANT_ENFORCE(sign == 1, "the states of a factor have no sign");
+          factor = ex<Constant>(-1) * ex<Tensor>(std::move(swapped));
         }
       } else if (factor->is<FNOperator>()) {
         std::vector<Index> current_upper;
@@ -359,9 +412,12 @@ ExprPtr max_similarity(const std::vector<Index>& original_upper,
           }
         }
         if (new_pairs > og_pairs) {
-          factor =
-              ex<Constant>(-1) * ex<FNOperator>(cre(std::move(current_upper)),
-                                                ann(std::move(current_lower)));
+          container::svector<IndexSlot> slots_with_variances;
+          if (slot_variances(factor->as<FNOperator>()).specified())
+            for (const IndexSlot slot : slots(factor->as<FNOperator>()))
+              slots_with_variances.push_back(slot);
+          factor = ex<Constant>(-1) *
+                   make_nop(slots_with_variances, current_upper, current_lower);
         }
       }
     }
@@ -399,7 +455,8 @@ ExprPtr spin_sum(std::vector<Index> original_upper,
           }
           factor = density::make_density(density::spinfree_rdm_label(),
                                          bra(factor->as<Tensor>().bra()),
-                                         ket(factor->as<Tensor>().ket()));
+                                         ket(factor->as<Tensor>().ket()),
+                                         factor->as<Tensor>().slot_variances());
         } else if (factor->is<FNOperator>()) {
           // prefactor = ex<Constant>(-0.5) *
           // ex<Constant>(factor->as<Tensor>().rank()) * prefactor;

@@ -8,16 +8,19 @@
 
 #include <SeQuant/core/index.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
+#include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
 #include <SeQuant/domain/mbpt/space_qns.hpp>
 
 #include <iostream>
+#include <limits>
 
 TEST_CASE("index", "[elements][index]") {
   using namespace sequant;
 
   SECTION("constructors") {
-    auto isr = get_default_context().index_basis_registry();
+    auto ibr = get_default_context().index_basis_registry();
 
     // default
     REQUIRE_NOTHROW(Index{});
@@ -48,29 +51,38 @@ TEST_CASE("index", "[elements][index]") {
     REQUIRE_THROWS(
         Index(std::wstring(L"i_") + std::to_wstring(Index::min_tmp_index())));
 
+    // the ordinal reserved internally to encode "no ordinal" is rejected
+    if constexpr (sequant::assert_behavior() !=
+                  sequant::AssertBehavior::Abort) {
+      constexpr auto max_ordinal =
+          std::numeric_limits<Index::ordinal_type>::max();
+      REQUIRE_THROWS_AS(Index(L"i_" + std::to_wstring(max_ordinal)),
+                        sequant::Exception);
+    }
+
     Index i1(L"i_1");
     REQUIRE(i1.label() == L"i_1");
-    REQUIRE(i1.space() == isr->retrieve_space(L"i"));
+    REQUIRE(i1.space() == ibr->retrieve_space(L"i"));
     REQUIRE(i1.ordinal() == 1);
     REQUIRE(static_cast<bool>(i1) == true);
 
     Index i1_alt("i1");
     REQUIRE(i1 == i1_alt);
 
-    Index i2(isr->retrieve_space(L'i'), 2);  // N.B. using retrieve_space(char)
+    Index i2(ibr->retrieve_space(L'i'), 2);  // N.B. using retrieve_space(char)
     REQUIRE(i2.label() == L"i_2");
-    REQUIRE(i2.space() == isr->retrieve_space(L"i_1"));
+    REQUIRE(i2.space() == ibr->retrieve_space(L"i_1"));
     REQUIRE(i2.ordinal() == 2);
 
-    Index i2_alt(isr->retrieve_space("i1"), 2);
+    Index i2_alt(ibr->retrieve_space("i1"), 2);
     REQUIRE(i2 == i2_alt);
 
     SECTION("with proto-indices") {
-      REQUIRE_NOTHROW(Index(isr->retrieve_space(L"i"), 3, {i1, i2}));
-      Index i3(isr->retrieve_space(L"i"), 3, {i1, i2});
+      REQUIRE_NOTHROW(Index(ibr->retrieve_space(L"i"), 3, {i1, i2}));
+      Index i3(ibr->retrieve_space(L"i"), 3, {i1, i2});
       REQUIRE(i3.label() == L"i_3");
       REQUIRE(i3.to_string() == "i_3");
-      REQUIRE(i3.space() == isr->retrieve_space(L"i_3"));
+      REQUIRE(i3.space() == ibr->retrieve_space(L"i_3"));
       REQUIRE(i3.has_proto_indices());
       REQUIRE(i3.proto_indices().size() == 2);
       REQUIRE(i3.proto_indices()[0] == i1);
@@ -81,7 +93,7 @@ TEST_CASE("index", "[elements][index]") {
       Index i4(L"i_4", {L"i_1", L"i_2"});
       REQUIRE(i4.label() == L"i_4");
       REQUIRE(i4.to_string() == "i_4");
-      REQUIRE(i4.space() == isr->retrieve_space(L"i_4"));
+      REQUIRE(i4.space() == ibr->retrieve_space(L"i_4"));
       REQUIRE(i4.has_proto_indices());
       REQUIRE(i4.proto_indices().size() == 2);
       REQUIRE(i4.proto_indices()[0] == i1);
@@ -92,7 +104,7 @@ TEST_CASE("index", "[elements][index]") {
       REQUIRE_NOTHROW(Index(L"i_5", {i2, i1}, false));
       Index i5(L"i_5", {i2, i1}, false);
       REQUIRE(i5.label() == L"i_5");
-      REQUIRE(i5.space() == isr->retrieve_space(L"i_5"));
+      REQUIRE(i5.space() == ibr->retrieve_space(L"i_5"));
       REQUIRE(i5.has_proto_indices());
       REQUIRE(i5.proto_indices().size() == 2);
       REQUIRE(i5.proto_indices()[0] == i2);
@@ -107,7 +119,7 @@ TEST_CASE("index", "[elements][index]") {
       REQUIRE_NOTHROW(Index(L"i_6", {i1, i5}, false));
       Index i6(L"i_6", {i1, i5}, false);
       REQUIRE(i6.label() == L"i_6");
-      REQUIRE(i6.space() == isr->retrieve_space(L"i_6"));
+      REQUIRE(i6.space() == ibr->retrieve_space(L"i_6"));
       REQUIRE(i6.has_proto_indices());
       REQUIRE(i6.proto_indices().size() == 2);
       REQUIRE(i6.proto_indices()[0] == i1);
@@ -118,7 +130,7 @@ TEST_CASE("index", "[elements][index]") {
       REQUIRE_NOTHROW(Index(L"i_7", {i2, i1}));
       Index i7(L"i_7", {i2, i1});
       REQUIRE(i7.label() == L"i_7");
-      REQUIRE(i7.space() == isr->retrieve_space(L"i_7"));
+      REQUIRE(i7.space() == ibr->retrieve_space(L"i_7"));
       REQUIRE(i7.has_proto_indices());
       REQUIRE(i7.proto_indices().size() == 2);
       REQUIRE(i7.proto_indices()[0] == i1);  // !!
@@ -128,18 +140,16 @@ TEST_CASE("index", "[elements][index]") {
       // move-ctor should leave null in its wake
       REQUIRE(i7.nonnull());
       auto i7_copy = i7;
-      i7_copy.tag();  // make tag nonnull also
       REQUIRE(i7_copy.nonnull() == true);
       REQUIRE_NOTHROW(Index(std::move(i7_copy)));
       REQUIRE(i7_copy.nonnull() == false);
       i7_copy = i7;
-      i7_copy.tag();  // make tag nonnull also
       REQUIRE(i7_copy.nonnull() == true);
       REQUIRE_NOTHROW(Index{} = std::move(i7_copy));
       REQUIRE(i7_copy.nonnull() == false);
 
       if (sequant::assert_behavior() == sequant::AssertBehavior::Throw) {
-        REQUIRE_THROWS_AS(Index(isr->retrieve_space(L"i"), 4, {i1, i1}),
+        REQUIRE_THROWS_AS(Index(ibr->retrieve_space(L"i"), 4, {i1, i1}),
                           sequant::Exception);
         REQUIRE_THROWS_AS(Index(L"i_5", {L"i_1", L"i_1"}), sequant::Exception);
         REQUIRE_THROWS_AS(Index(L"i_5", {L"i_1", L""}), sequant::Exception);
@@ -149,11 +159,11 @@ TEST_CASE("index", "[elements][index]") {
     SECTION("from bytestring") {
       Index i1("i_1");
       REQUIRE(i1.label() == L"i_1");
-      REQUIRE(i1.space() == isr->retrieve_space("i"));
+      REQUIRE(i1.space() == ibr->retrieve_space("i"));
 
       Index i2('i');
       REQUIRE(i2.label() == L"i");
-      REQUIRE(i2.space() == isr->retrieve_space("i"));
+      REQUIRE(i2.space() == ibr->retrieve_space("i"));
       REQUIRE(!i2.ordinal());
 
       // to make things interesting use F12 registry with greek letters
@@ -260,23 +270,6 @@ TEST_CASE("index", "[elements][index]") {
     REQUIRE(i1 < a1);
     REQUIRE(!(a1 < i1));
 
-    // tags override rest, but ignored if defined for one and not the other
-    i2.tag().assign(1);
-    REQUIRE(i1 < i2);
-    REQUIRE(i1 <=> i2 == SO::less);
-    i1.tag().assign(2);
-    REQUIRE(!(i1 < i2));
-    REQUIRE(i2 < i1);
-    REQUIRE(i2 <=> i1 == SO::less);
-    a1.tag().assign(1);
-    REQUIRE(!(i1 < a1));
-    REQUIRE(a1 < i1);
-    REQUIRE(i2 < a1);
-    REQUIRE(i2 <=> a1 == SO::less);
-    a1.tag().reset().assign(0);
-    REQUIRE(a1 < i2);
-    REQUIRE(a1 <=> i2 == SO::less);
-
     // qns override rest
     IndexSpace p_upspace(L"p", 0b11, 0b01);
     IndexSpace p_downspace(L"p", 0b11, 0b10);
@@ -298,11 +291,6 @@ TEST_CASE("index", "[elements][index]") {
     REQUIRE(!(p2B < p1B));
     REQUIRE(!(p1A < p1A));
     REQUIRE(!(p1B < p1B));
-    p2A.tag().assign(1);
-    REQUIRE(p1A < p2A);
-    p1A.tag().assign(2);
-    REQUIRE(p2A < p1A);
-    REQUIRE(p2A <=> p1A == SO::less);
     Index i1_p1Ap2A(L"i_1", {p1A, p2A});
     Index i1_p1Bp2A(L"i_1", {p1B, p2A});
     REQUIRE(i1_p1Ap2A < i1_p1Bp2A);
@@ -390,11 +378,11 @@ TEST_CASE("index", "[elements][index]") {
     auto ctx = get_default_context();
     ctx.set(sequant::mbpt::make_F12_sr_spaces());
     auto context_resetter = set_scoped_default_context(ctx);
-    auto isr = get_default_context().index_basis_registry();
-    Index alpha(L"α", isr->retrieve_space(L"α"));
-    Index alpha1(L"α_1", isr->retrieve_space(L"α"));
-    Index alpha_up(L"α↑", isr->retrieve_space(L"α"));
-    Index alpha1_up(L"α↑_1", isr->retrieve_space(L"α"));
+    auto ibr = get_default_context().index_basis_registry();
+    Index alpha(L"α", ibr->retrieve_space(L"α"));
+    Index alpha1(L"α_1", ibr->retrieve_space(L"α"));
+    Index alpha_up(L"α↑", ibr->retrieve_space(L"α"));
+    Index alpha1_up(L"α↑_1", ibr->retrieve_space(L"α"));
     REQUIRE_NOTHROW(alpha.make_label_plus_suffix(L'↑'));
     REQUIRE(alpha.make_label_plus_suffix(L'↑') == L"α↑");
     REQUIRE_NOTHROW(alpha.make_label_minus_substring(L'↑'));
@@ -442,8 +430,8 @@ TEST_CASE("index", "[elements][index]") {
       // named bases of the particle space, with diacritics in their labels
       const IndexSpace uocc = registry.retrieve_space(
           registry.particle_space(/* nulltype_ok = */ false), mbpt::Spin::any);
-      registry.add(L"μ̃", IndexBasis{uocc, 1});
-      if (!registry.contains(L"f̌")) registry.add(L"f̌", IndexBasis{uocc, 2});
+      registry.add(L"μ̃", uocc, 1);
+      if (!registry.contains(L"f̌")) registry.add(L"f̌", uocc, 2);
     }
     const auto ctx_resetter = set_scoped_default_context(
         get_default_context_snapshot().set(std::move(registry)));

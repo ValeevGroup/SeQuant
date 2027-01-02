@@ -83,7 +83,7 @@ inline std::size_t moved_legs(ExprPtr const& before, ExprPtr const& after) {
   std::size_t n = 0;
   for (std::size_t k = 0; k != a.size(); ++k)
     for (std::size_t s = 0; s != a[k]->_num_slots(); ++s)
-      if (!(a[k]->_slots()[s] == b[k]->_slots()[s])) ++n;
+      if (!(a[k]->_slots()[s].index() == b[k]->_slots()[s].index())) ++n;
   return n;
 }
 
@@ -168,6 +168,7 @@ inline void check_cell(ExprPtr const& eq, std::set<std::size_t> const& ordinals,
 
 }  // namespace sequant::tests::csv_rules
 
+#ifndef SEQUANT_SKIP_LONG_TESTS
 TEST_CASE("csv-a-metric-between-two-amplitude-bases-stands",
           "[mbpt][csv][valgrind_skip]") {
   using namespace sequant;
@@ -198,6 +199,7 @@ TEST_CASE("csv-a-metric-between-two-amplitude-bases-stands",
     CHECK(changed > 0);
   }
 }
+#endif  // !defined(SEQUANT_SKIP_LONG_TESTS)
 
 TEST_CASE("csv-shape-predicates", "[mbpt][csv]") {
   using namespace sequant;
@@ -345,59 +347,65 @@ TEST_CASE("csv-pno-projection-fixtures", "[mbpt][csv]") {
                              .basis = ProjectionBasis::Amplitude};
   };
 
-  // {input, options, expected; `#` = the minted legs' instance suffix}
-  const std::wstring moved_foreign =
-      S2 +
-      L"g{i_3,i_4;a_100<i_3,i_4#>,a_101<i_3,i_4#>}"
-      L" * s{a_100<i_3,i_4#>;a_3<i_1,i_2>} * s{a_101<i_3,i_4#>;a_4<i_1,i_2>}" +
-      tt_ss;
-  const std::vector<std::tuple<char const*, std::wstring, std::wstring>> rows{
-      {"foreign pair", foreign, moved_foreign},
-      {"the external stays, the contracted leg moves", linear,
-       L"-2 " + S2 +
-           L"g{i_3,a_1<i_1,i_2>;a_100<i_1,i_3#>,i_1}"
-           L" * s{a_100<i_1,i_3#>;a_3<i_2,i_3>}"
-           L" * t{a_3<i_2,i_3>,a_4<i_2,i_3>;i_2,i_3}"
-           L" * s{a_2<i_1,i_2>;a_4<i_2,i_3>}"},
-      {"rank-1 partners move onto the rank-2 own pair", rank1,
-       S2 + L"g{i_3,i_4;a_100<i_3,i_4#>,a_101<i_3,i_4#>}"
-            L" * s{a_100<i_3,i_4#>;a_3<i_1>} * s{a_101<i_3,i_4#>;a_4<i_2>}"
-            L" * t{a_3<i_1>;i_1} * t{a_4<i_2>;i_2}"
-            L" * t{a_5<i_3,i_4>,a_6<i_3,i_4>;i_3,i_4}"
-            L" * s{a_1<i_1,i_2>;a_5<i_3,i_4>} * s{a_2<i_1,i_2>;a_6<i_3,i_4>}"},
-  };
-  for (auto const& [what, in, expected] : rows) {
-    CAPTURE(what);
-    const ExprPtr input = deserialize(in);
-    for (auto const& [opts, suffix] :
-         {std::pair{own_pair(All), std::wstring(L";1")},
-          std::pair{amplitude(All), std::wstring()}}) {
-      const auto out = project(input, opts);
-      CHECK(terse(out) ==
-            std::regex_replace(expected, std::wregex(L"#"), suffix));
-      CHECK(overlaps(out) == overlaps(input) + moved_legs(input, out));
-      // idempotent; on the own pair, `Amplitude` keeps the Integral stamp
-      CHECK(mbpt::project_integral_domains(out, opts).get() == out.get());
-      CHECK(mbpt::project_integral_domains(out, amplitude(All)).get() ==
-            out.get());
+  SECTION("table") {
+    // {input, options, expected; `#` = the minted legs' instance suffix}
+    const std::wstring moved_foreign =
+        S2 +
+        L"g{i_3,i_4;a_100<i_3,i_4#>,a_101<i_3,i_4#>}"
+        L" * s{a_100<i_3,i_4#>;a_3<i_1,i_2>} * "
+        L"s{a_101<i_3,i_4#>;a_4<i_1,i_2>}" +
+        tt_ss;
+    const std::vector<std::tuple<char const*, std::wstring, std::wstring>> rows{
+        {"foreign pair", foreign, moved_foreign},
+        {"the external stays, the contracted leg moves", linear,
+         L"-2 " + S2 +
+             L"g{i_3,a_1<i_1,i_2>;a_100<i_1,i_3#>,i_1}"
+             L" * s{a_100<i_1,i_3#>;a_3<i_2,i_3>}"
+             L" * t{a_3<i_2,i_3>,a_4<i_2,i_3>;i_2,i_3}"
+             L" * s{a_2<i_1,i_2>;a_4<i_2,i_3>}"},
+        {"rank-1 partners move onto the rank-2 own pair", rank1,
+         S2 +
+             L"g{i_3,i_4;a_100<i_3,i_4#>,a_101<i_3,i_4#>}"
+             L" * s{a_100<i_3,i_4#>;a_3<i_1>} * s{a_101<i_3,i_4#>;a_4<i_2>}"
+             L" * t{a_3<i_1>;i_1} * t{a_4<i_2>;i_2}"
+             L" * t{a_5<i_3,i_4>,a_6<i_3,i_4>;i_3,i_4}"
+             L" * s{a_1<i_1,i_2>;a_5<i_3,i_4>} * s{a_2<i_1,i_2>;a_6<i_3,i_4>}"},
+    };
+    for (auto const& [what, in, expected] : rows) {
+      CAPTURE(what);
+      const ExprPtr input = deserialize(in);
+      for (auto const& [opts, suffix] :
+           {std::pair{own_pair(All), std::wstring(L";1")},
+            std::pair{amplitude(All), std::wstring()}}) {
+        const auto out = project(input, opts);
+        CHECK(terse(out) ==
+              std::regex_replace(expected, std::wregex(L"#"), suffix));
+        CHECK(overlaps(out) == overlaps(input) + moved_legs(input, out));
+        // idempotent; on the own pair, `Amplitude` keeps the Integral stamp
+        CHECK(mbpt::project_integral_domains(out, opts).get() == out.get());
+        CHECK(mbpt::project_integral_domains(out, amplitude(All)).get() ==
+              out.get());
+      }
     }
   }
 
-  // the cell decides: order and class
-  for (auto const& [in, cell] : {std::pair{foreign, ExchangeNonlinear},
-                                 std::pair{linear, ExchangeLinear},
-                                 std::pair{rank1, ExchangeNonlinear}}) {
-    const ExprPtr input = deserialize(in);
-    for (auto scope :
-         {ExchangeLinear, ExchangeNonlinear, CoulombLinear, CoulombNonlinear}) {
-      CAPTURE(toUtf8(in), static_cast<int>(scope));
-      CHECK((project(input, own_pair(scope)).get() != input.get()) ==
-            (scope == cell));
+  SECTION("cell-decides") {
+    // the order and class of the cell decide
+    for (auto const& [in, cell] : {std::pair{foreign, ExchangeNonlinear},
+                                   std::pair{linear, ExchangeLinear},
+                                   std::pair{rank1, ExchangeNonlinear}}) {
+      const ExprPtr input = deserialize(in);
+      for (auto scope : {ExchangeLinear, ExchangeNonlinear, CoulombLinear,
+                         CoulombNonlinear}) {
+        CAPTURE(toUtf8(in), static_cast<int>(scope));
+        CHECK((project(input, own_pair(scope)).get() != input.get()) ==
+              (scope == cell));
+      }
     }
   }
 
   // a leg already on the own pair stays; only the other one moves
-  {
+  SECTION("half-moved") {
     const ExprPtr input = deserialize(half);
     const auto out = project(input, amplitude(All));
     CHECK(terse(out) == L"-4 " + S2 +
@@ -410,23 +418,27 @@ TEST_CASE("csv-pno-projection-fixtures", "[mbpt][csv]") {
   }
 
   // no option reaches the energy, a singles residual or a (vv|vv) ladder
-  for (std::wstring const& text : {energy, singles, ladder}) {
-    CAPTURE(toUtf8(text));
-    const ExprPtr input = deserialize(text);
-    for (auto const& opts : {own_pair(All), amplitude(All),
-                             ProjectionOptions{.terms = All,
-                             .domain = ProjectionDomain::PartnerPair,
-                             .cell_instance = class_map(1, 2)}})
-      CHECK(project(input, opts).get() == input.get());
+  SECTION("unreachable") {
+    for (std::wstring const& text : {energy, singles, ladder}) {
+      CAPTURE(toUtf8(text));
+      const ExprPtr input = deserialize(text);
+      for (auto const& opts : {own_pair(All), amplitude(All),
+                               ProjectionOptions{.terms = All,
+                               .domain = ProjectionDomain::PartnerPair,
+                               .cell_instance = class_map(1, 2)}})
+        CHECK(project(input, opts).get() == input.get());
+    }
   }
 
   // overlap reduction is contraction-time only, so simplify keeps them
-  ExprPtr simplified = project(deserialize(foreign), own_pair(All));
-  simplify(simplified);
-  CHECK(standing_metrics(simplified) == 2);
+  SECTION("simplify-keeps-overlaps") {
+    ExprPtr simplified = project(deserialize(foreign), own_pair(All));
+    simplify(simplified);
+    CHECK(standing_metrics(simplified) == 2);
+  }
 
   // a Sum nested in a Product is rewritten in place; the legs are shared
-  {
+  SECTION("nested-sum") {
     const ExprPtr input = ex<Product>(
         1,
         ExprPtrList{deserialize(S2.substr(0, S2.size() - 3)),
@@ -447,7 +459,7 @@ TEST_CASE("csv-pno-projection-fixtures", "[mbpt][csv]") {
 
   // a leg shared by two integrals of one term moves once per integral, each
   // to its own fresh index; the overlaps chain through the leg
-  {
+  SECTION("shared-leg") {
     const std::wstring shared = S2 +
                                 L"g{i_3,a_4<i_1,i_2>;a_3<i_1,i_2>,i_4} * "
                                 L"g{i_5,i_6;a_4<i_1,i_2>,a_5<i_1,i_2>}"
@@ -467,17 +479,103 @@ TEST_CASE("csv-pno-projection-fixtures", "[mbpt][csv]") {
           out.get());
   }
 
-  // malformed input throws: density fitting already ran
-  const IndexSpace aux =
-      get_default_context().index_basis_registry()->retrieve_space(L"Κ");
-  REQUIRE_THROWS_MATCHES(
-      project(mbpt::density_fit(deserialize(foreign), aux, L"g", L"g"),
-              own_pair(All)),
-      sequant::Exception, message_contains("BEFORE density fitting"));
-  // `Integral` without a cell -> instance map
-  REQUIRE_THROWS_MATCHES(project(deserialize(foreign), {.terms = All}),
-                         sequant::Exception,
-                         message_contains("needs a cell_instance"));
+  SECTION("malformed-throws") {
+    // malformed input throws: density fitting already ran
+    const IndexSpace aux =
+        get_default_context().index_basis_registry()->retrieve_space(L"Κ");
+    REQUIRE_THROWS_MATCHES(
+        project(mbpt::density_fit(deserialize(foreign), aux, L"g", L"g"),
+                own_pair(All)),
+        sequant::Exception, message_contains("BEFORE density fitting"));
+    // `Integral` without a cell -> instance map
+    REQUIRE_THROWS_MATCHES(project(deserialize(foreign), {.terms = All}),
+                           sequant::Exception,
+                           message_contains("needs a cell_instance"));
+  }
+}
+
+TEST_CASE("csv-pno-projection-onto-a-general-metric-basis", "[mbpt][csv]") {
+  using namespace sequant;
+  using namespace sequant::tests::csv;
+  using namespace sequant::tests::csv_rules;
+
+  // an integral holds matrix elements: a leg that moves to a basis with a
+  // general metric is in a covariant slot, summed with a contravariant slot
+  // of the overlap that moves it
+  constexpr IndexBasis::instance_type general = 7;
+  auto ibr = csv_cc_registry();
+  ibr->add(L"ã", L"a", general, {.metric = IndexBasisMetric::General});
+  auto core = set_scoped_default_context(csv_cc_context(ibr));
+  auto mbpt_ctx = mbpt::set_scoped_default_mbpt_context(
+      mbpt::Context({.csv = mbpt::CSV::Yes,
+                     .op_registry_ptr = mbpt::make_minimal_registry()}));
+
+  const ProjectionOptions onto_general{
+      .terms = ProjectionTerms::All,
+      .cell_instance = [](ProjectionTerms) { return general; }};
+  const std::wstring S2 = L"Ŝ{i_1,i_2;a_1<i_1,i_2>,a_2<i_1,i_2>} * ";
+
+  // @return the numbers of slots of the integrals and of the overlaps of
+  // @p out that hold an index of the basis with a general metric, having
+  // checked the variance of every slot; @p unmoved is the variance of the
+  // slots that hold the other indices
+  auto check = [](ExprPtr const& out, SlotVariance unmoved) {
+    // the type of the slot of an integral that holds a moved leg
+    container::map<Index, SlotType> integral_slot;
+    for (auto const* g : tensors_labelled(out, L"g"))
+      for (const IndexSlot slot : g->_slots())
+        if (slot.index().basis().metric() == IndexBasisMetric::General) {
+          CHECK(slot.variance() == SlotVariance::Covariant);
+          CHECK(integral_slot.emplace(slot.index(), slot.type()).second);
+        } else if (!mbpt::is_occupied(slot.index()))
+          CHECK(slot.variance() == unmoved);
+    std::size_t n_overlap = 0;
+    for (auto const* s : tensors_labelled(out, reserved::overlap_label())) {
+      bool moves_a_leg = false;
+      for (const IndexSlot slot : s->_slots())
+        moves_a_leg |= integral_slot.contains(slot.index());
+      if (!moves_a_leg) continue;
+      for (const IndexSlot slot : s->_slots())
+        if (integral_slot.contains(slot.index())) {
+          // summed with the slot of the integral: the other of bra and ket,
+          // and the other variance
+          CHECK(slot.type() != integral_slot.at(slot.index()));
+          CHECK(slot.variance() == SlotVariance::Contravariant);
+          ++n_overlap;
+        } else
+          CHECK(slot.variance() == unmoved);
+    }
+    return std::pair{integral_slot.size(), n_overlap};
+  };
+
+  // ket legs: (oo|vv) on the foreign pair {i_1,i_2}
+  const std::wstring tt_ss =
+      L" * t{a_3<i_1,i_2>,a_4<i_1,i_2>;i_1,i_2}"
+      L" * t{a_5<i_3,i_4>,a_6<i_3,i_4>;i_3,i_4}"
+      L" * s{a_1<i_1,i_2>;a_5<i_3,i_4>} * s{a_2<i_1,i_2>;a_6<i_3,i_4>}";
+  CHECK(check(project(deserialize(S2 + L"g{i_3,i_4;a_3<i_1,i_2>,a_4<i_1,i_2>}" +
+                                  tt_ss),
+                      onto_general),
+              SlotVariance::Unspecified) ==
+        std::pair<std::size_t, std::size_t>{2, 2});
+
+  // a slot that had a variance: the overlap takes it for the slot of x
+  CHECK(
+      check(project(deserialize(S2 + L"g{i_3,i_4;˄a_3<i_1,i_2>,˄a_4<i_1,i_2>}" +
+                                tt_ss),
+                    onto_general),
+            SlotVariance::Contravariant) ==
+      std::pair<std::size_t, std::size_t>{2, 2});
+
+  // a bra leg and a ket leg: (ov|ov)
+  CHECK(check(project(deserialize(L"-2 " + S2 +
+                                  L"g{i_3,a_5<i_1,i_3>;a_3<i_2,i_3>,i_1}"
+                                  L" * t{a_3<i_2,i_3>,a_4<i_2,i_3>;i_2,i_3}"
+                                  L" * t{a_5<i_1,i_3>,a_1<i_1,i_3>;i_1,i_3}"
+                                  L" * s{a_2<i_1,i_2>;a_4<i_2,i_3>}"),
+                      onto_general),
+              SlotVariance::Unspecified) ==
+        std::pair<std::size_t, std::size_t>{2, 2});
 }
 
 TEST_CASE("csv-pno-projection-ccsd", "[mbpt][csv][valgrind_skip]") {
@@ -629,6 +727,7 @@ TEST_CASE("csv-pno-amplitude-basis-follows-the-partner",
   CHECK(n > 0);
 }
 
+#ifndef SEQUANT_SKIP_LONG_TESTS
 TEST_CASE("csv-pno-order-counts-every-amplitude-family",
           "[mbpt][csv][valgrind_skip]") {
   using namespace sequant;
@@ -652,7 +751,9 @@ TEST_CASE("csv-pno-order-counts-every-amplitude-family",
   }
   CHECK(probed > 0);
 }
+#endif  // !defined(SEQUANT_SKIP_LONG_TESTS)
 
+#ifndef SEQUANT_SKIP_LONG_TESTS
 TEST_CASE("csv-pno-projection-lambda-canonicalizes",
           "[mbpt][csv][valgrind_skip]") {
   using namespace sequant;
@@ -686,6 +787,7 @@ TEST_CASE("csv-pno-projection-lambda-canonicalizes",
     }
   }
 }
+#endif  // !defined(SEQUANT_SKIP_LONG_TESTS)
 
 TEST_CASE("csv-pno-projection-nested-sum-then-sibling", "[mbpt][csv]") {
   using namespace sequant;

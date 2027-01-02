@@ -127,13 +127,14 @@ V1
    IndexGroup      | '{' IndexList? ( ';' IndexList? ( ';' IndexList? )? )? '}'     | Meaning is {<bra>;<ket>;<aux>}
                    | '^{' IndexList? '}_{' IndexList '}'                            | Meaning is ^{<ket>}_{<bra>} (no aux)
                    | '_{' IndexList? '}^{' IndexList '}'                            | Meaning is _{<bra>}^{<ket>} (no aux)
-   IndexList       Index ( ',' Index )?
+   IndexList       SlotIndex ( ',' SlotIndex )?
+   SlotIndex       [˄^˅_]? Index                                                    The mark gives the variance of the slot: ˄ (or ^) contravariant, ˅ (or _) covariant; none if unspecified
    Index           BaseKey '_'? Integer IndexDomain?
    IndexDomain     '<' (ProtoLabel (',' ProtoLabel)*)? (';' Integer)? '>'           ';Integer' (signed, 32-bit) names a non-default index basis instance; absent when BaseKey is itself the label of a registered basis instance
    ProtoLabel      BaseKey '_'? Integer ( '<' ';' Integer '>' )?                    May carry only a domainless instance (no nested protos); same rule for a named basis
    BaseKey                                                                          Letters, ⁺, ⁻, combining diacritics, arrows (e.g. ↑, ↓) and primes; the base key of a registered IndexSpace or the label of a registered basis instance (IndexBasis::base_key())
    SymmetrySpec    ':' ( [ASN] ( '-' [SCNHA] ( '-' [SN] ( '-' [EON] )? )? )? )      :<Symmetry>-<BraKetSymmetry or Hermiticity>-<ColumnSymmetry>-<ConjugationParity>
-   Variable        Name
+   Variable        Name ( ':' [EON] )?                                              :<ConjugationParity>
    Name                                                                              Single word (may include Unicode chars)
    ==============  ===============================================================  ===========================================
 
@@ -151,7 +152,12 @@ over the indices' basis; ``[SN]`` is its :class:`ColumnSymmetry <sequant::Column
 has no Conjugate case); and the optional ``[EON]`` is its :class:`ConjugationParity <sequant::ConjugationParity>` (``E`` = Even,
 ``O`` = Odd, ``N`` = None), which the serializer writes only where the parser would not back-fill it. A tensor's trailing ``:A-C-S`` in
 the example below therefore reads "antisymmetric, conjugate bra-ket symmetric, symmetric column"; a serializer writes the trait it holds,
-so a Hermitian tensor comes back as ``:A-H-S``.
+so a Hermitian tensor comes back as ``:A-H-S``. A :class:`Variable <sequant::Variable>` has the parity alone, written as the one
+letter: ``z:E`` is a real scalar, ``z:O`` an imaginary one, and a variable without an annotation is complex (``N``), which is how
+the serializer writes it. A conjugation mark is reduced against the letter as it is read: ``r꙳:E`` is ``r``, and ``m꙳:O`` is ``-m``.
+The result of a ``Result`` keeps the letter of its variable. As after a tensor's annotation, a ``-`` directly after the letter
+continues the annotation where a capital letter follows, and a variable's may not be continued: write a difference as
+``z:E - X``, with spaces.
 
 ``RealImagPart`` spells the :class:`RealPart <sequant::RealPart>` and :class:`ImagPart <sequant::ImagPart>` expression nodes, which
 :func:`simplify() <sequant::simplify>` emits when it folds a pair of complex-conjugate summands (``A + A*`` becomes ``2 Re[A]``,
@@ -160,6 +166,14 @@ keeps the spelling apart from a tensor or a variable named ``Re``/``Im``: neithe
 tensor, ``Re`` alone is a variable, and only ``Re[`` opens a real part. Deserialization goes through the same eager composition rules
 as the :func:`real_part() <sequant::real_part>` / :func:`imaginary_part() <sequant::imaginary_part>` builders, so ``Re[Re[x]]`` yields
 ``Re[x]``, ``Im[Re[x]]`` yields ``0``, and a real scalar prefactor hoists out of the brackets (``Re[1/2 x]`` yields ``1/2 Re[x]``).
+
+The :enum:`variance <sequant::SlotVariance>` of a slot is written as a mark before the index in it: ``t{˄a_1;˅i_1}`` has a contravariant
+bra slot and a covariant ket slot, and ``B{˄a_1,a_2;i_1}`` specifies the variance of its first bra slot only. The marks are ``˄`` (U+02C4)
+and ``˅`` (U+02C5); ``^`` and ``_`` are read as the same. The indices of a normal operator are marked the
+same way.
+
+A power is written ``base^(exponent)``, e.g. ``D{i_1,i_2;a_1,a_2}^(-1)``; besides a number or a variable, the base may also be a tensor, which yields a
+:class:`sequant::TensorPower`.
 
 :func:`sequant::io::serialization::from_string<ExprPtr>` will start at rule :code:`Expression`, whereas
 :func:`sequant::io::serialization::from_string<ResultExpr>` will start at :code:`Result`.

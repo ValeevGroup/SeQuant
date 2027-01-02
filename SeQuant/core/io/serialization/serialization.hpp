@@ -8,6 +8,7 @@
 #include <SeQuant/core/utility/aggregate.hpp>
 #include <SeQuant/core/utility/exception.hpp>
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -32,7 +33,7 @@ struct SerializationError : Exception {
 ///
 /// @note Everything but Latest is considered to be deprecated by default
 ///       and support for it may be removed in future versions.
-enum class SerializationSyntax {
+enum class SerializationSyntax : std::uint8_t {
   V1,
 
   Latest = V1
@@ -57,7 +58,9 @@ struct DeserializationOptions {
 
 struct SerializationOptions {
   SEQUANT_DESIGNATED_INIT_ONLY;
-  /// Whether to explicitly annotate tensor symmetries
+  /// Whether to explicitly annotate tensor symmetries and the conjugation
+  /// parity of variables; without it those are not written, and are read back
+  /// as the defaults
   bool annot_symm = true;
   /// The syntax version of the produced output
   SerializationSyntax syntax = SerializationSyntax::Latest;

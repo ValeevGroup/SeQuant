@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "catch2_sequant.hpp"
 
@@ -11,6 +12,7 @@
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/options.hpp>
 #include <SeQuant/core/utility/exception.hpp>
+#include <SeQuant/core/utility/expr.hpp>
 #include <SeQuant/core/utility/indices.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 #include <SeQuant/domain/mbpt/convention.hpp>
@@ -52,14 +54,14 @@ auto scoped_min_sr_context(CanonicalizeOptions canonicalization_options =
 
 // μ̃ = {a, INT32_MAX} registered by name: the PAO basis of ibr-spec.md §3.3
 auto scoped_pao_context() {
-  auto isr = mbpt::make_min_sr_spaces();
-  const IndexSpace uocc = isr->retrieve_space(L"a");
+  auto ibr = mbpt::make_min_sr_spaces();
+  const IndexSpace uocc = ibr->retrieve_space(L"a");
   constexpr IndexBasis::instance_type P =
       std::numeric_limits<IndexBasis::instance_type>::max();
-  isr->add(L"μ̃", IndexBasis{uocc, P},
-           120ul);  // before the Context adopts the registry (#665)
+  ibr->add(L"μ̃", uocc, P,
+           {.extent = 120});  // before the Context adopts the registry (#665)
   return set_scoped_default_context(
-      Context({.index_basis_registry_shared_ptr = std::move(isr),
+      Context({.index_basis_registry_shared_ptr = std::move(ibr),
                .vacuum = Vacuum::SingleProduct}));
 }
 
@@ -69,9 +71,9 @@ auto scoped_pao_context() {
 // y = a_7<;1> a CSV::No-granted leg, i_1<;5> an occupied leg under a grant
 TEST_CASE("index-basis", "[elements][index][basis]") {
   auto ctx = scoped_min_sr_context();
-  const auto& isr = get_default_context().index_basis_registry();
-  const IndexSpace occ = isr->retrieve_space(L"i");
-  const IndexSpace uocc = isr->retrieve_space(L"a");
+  const auto& ibr = get_default_context().index_basis_registry();
+  const IndexSpace occ = ibr->retrieve_space(L"i");
+  const IndexSpace uocc = ibr->retrieve_space(L"a");
   const Index i1(occ, 1), i2(occ, 2), i3(occ, 3), i4(occ, 4);
   const Index a1(uocc, 1, {i1, i2}), a2(uocc, 2, {i1, i2}),
       a1_34(uocc, 1, {i3, i4});
@@ -132,14 +134,16 @@ TEST_CASE("index-basis", "[elements][index][basis]") {
   // metadata: an unnamed basis is the space's own basis up to an orthonormal
   // rotation, so its extent, metric and field are the space's; a named one
   // carries its own unless registered without, which identity ignores. The
-  // name is part of the identity, so a named basis is not the unnamed basis
-  // of its space and instance (same_instance() relates the two)
+  // name is not part of the identity either: a basis is its space and
+  // instance, whatever it is called
+  auto custom_ibr = mbpt::make_min_sr_spaces();
+  custom_ibr->add(L"ã", uocc, 1,
+                  {.extent = 77,
+                   .metric = IndexBasisMetric::General,
+                   .field = Field::Real});
+  const IndexBasis custom = custom_ibr->retrieve(L"ã");
   const std::vector<std::pair<IndexBasis, bool>> bases = {
-      {IndexBasis{uocc}, false},
-      {IndexBasis{uocc, 1}, false},
-      {IndexBasis{uocc, 1, L"ã"}, false},
-      {IndexBasis{uocc, 1, L"ã", 77, IndexBasisMetric::General, Field::Real},
-       true}};
+      {IndexBasis{uocc}, false}, {IndexBasis{uocc, 1}, false}, {custom, true}};
   for (const auto& [b, is_custom] : bases) {
     CHECK(b.extent() == (is_custom ? 77 : uocc.dimension()));
     CHECK(b.metric() ==
@@ -148,29 +152,23 @@ TEST_CASE("index-basis", "[elements][index][basis]") {
     CHECK(b.space().dimension() == uocc.dimension());
     CHECK(b.space().field() == uocc.field());
     if (b.has_basis_instance()) {
-      const IndexBasis same_identity{uocc, 1, b.name()};
-      CHECK(b == same_identity);
-      CHECK(hash_value(b) == hash_value(same_identity));
-      CHECK(std::is_eq(b <=> same_identity));
       CHECK(same_instance(b, IndexBasis{uocc, 1}));
-      CHECK((b == IndexBasis{uocc, 1}) == !b.has_name());
-      CHECK((hash_value(b) == hash_value(IndexBasis{uocc, 1})) ==
-            !b.has_name());
-      CHECK(std::is_eq(b <=> IndexBasis{uocc, 1}) == !b.has_name());
-      CHECK(IndexBasis{uocc, 1} <= b);  // unnamed first
+      CHECK(b == IndexBasis{uocc, 1});
+      CHECK(hash_value(b) == hash_value(IndexBasis{uocc, 1}));
+      CHECK(std::is_eq(b <=> IndexBasis{uocc, 1}));
     }
   }
-  // the name tells two bases apart: an identity between their functions is
-  // an overlap, and neither includes the other
-  CHECK(different_instances(IndexBasis{uocc, 1}, IndexBasis{uocc, 1, L"ã"}));
+  // the name does not tell two bases apart
+  CHECK_FALSE(different_instances(IndexBasis{uocc, 1}, custom));
+  CHECK(different_instances(IndexBasis{uocc, 2}, custom));
   CHECK_FALSE(different_instances(IndexBasis{uocc, 1}, IndexBasis{uocc, 1}));
-  CHECK_FALSE(different_instances(IndexBasis{uocc, 1, L"ã"},
-                                  IndexBasis{uocc, 1, L"ã"}));
-  CHECK_FALSE(different_instances(IndexBasis{uocc}, IndexBasis{uocc, 1, L"ã"}));
-  CHECK(includes(IndexBasis{uocc}, IndexBasis{uocc, 1, L"ã"}));
-  CHECK(includes(IndexBasis{uocc, 1, L"ã"}, IndexBasis{uocc, 1, L"ã"}));
-  CHECK_FALSE(includes(IndexBasis{uocc, 1, L"ã"}, IndexBasis{uocc, 1}));
-  CHECK_FALSE(includes(IndexBasis{uocc, 1}, IndexBasis{uocc, 1, L"ã"}));
+  CHECK_FALSE(different_instances(custom, custom));
+  CHECK_FALSE(different_instances(IndexBasis{uocc}, custom));
+  CHECK(includes(IndexBasis{uocc}, custom));
+  CHECK(includes(custom, custom));
+  CHECK(includes(custom, IndexBasis{uocc, 1}));
+  CHECK(includes(IndexBasis{uocc, 1}, custom));
+  CHECK_FALSE(includes(IndexBasis{uocc, 2}, custom));
 
   // colour: sees the instance, of the index and of its proto indices, but not
   // which occupieds the proto indices are
@@ -189,7 +187,7 @@ TEST_CASE("index-basis", "[elements][index][basis]") {
       CHECK(idx == x);
     CHECK(Index(x, {i2}) == I(Index(uocc, 1, {i2}), 1));
     CHECK(Index(x, container::vector<Index>{i2}) == I(Index(uocc, 1, {i2}), 1));
-    const IndexSpace uocc_alpha = isr->retrieve_space(L"a↑");
+    const IndexSpace uocc_alpha = ibr->retrieve_space(L"a↑");
     const Index x_alpha = x.replace_space(uocc_alpha);
     CHECK(x_alpha.space() == uocc_alpha);
     CHECK(x_alpha.basis().basis_instance() == 1);
@@ -318,9 +316,9 @@ TEST_CASE("index-basis-canonicalization", "[algorithms][canonicalize][basis]") {
     auto ctx = scoped_min_sr_context(
         CanonicalizeOptions::default_options().copy_and_set(
             CanonicalizationMethod::Complete));
-    const auto& isr = get_default_context().index_basis_registry();
-    const IndexSpace occ = isr->retrieve_space(L"i");
-    const IndexSpace uocc = isr->retrieve_space(L"a");
+    const auto& ibr = get_default_context().index_basis_registry();
+    const IndexSpace occ = ibr->retrieve_space(L"i");
+    const IndexSpace uocc = ibr->retrieve_space(L"a");
     const Index i1(occ, 1), i2(occ, 2);
     const Index a1 = Index(uocc, 1, {i1}).replace_basis_instance(1);
 
@@ -345,9 +343,9 @@ TEST_CASE("index-basis-canonicalization", "[algorithms][canonicalize][basis]") {
 
   SECTION("no dummy takes a named index's label in another basis") {
     auto ctx = scoped_min_sr_context();
-    const auto& isr = get_default_context().index_basis_registry();
-    const IndexSpace occ = isr->retrieve_space(L"i");
-    const IndexSpace uocc = isr->retrieve_space(L"a");
+    const auto& ibr = get_default_context().index_basis_registry();
+    const IndexSpace occ = ibr->retrieve_space(L"i");
+    const IndexSpace uocc = ibr->retrieve_space(L"a");
     const Index i1(occ, 1), i2(occ, 2);
     // the tʼ R1 term of CC{2}.tʼ(1,1) (t granted 1, t¹ granted 10) with its
     // symmetrizer stripped: i_1 and a_1<i_1;10> are named
@@ -383,9 +381,9 @@ TEST_CASE("index-basis-canonicalization", "[algorithms][canonicalize][basis]") {
 
 TEST_CASE("index-basis-annotation-and-hash", "[EvalExpr][basis]") {
   auto ctx = scoped_min_sr_context();
-  const auto& isr = get_default_context().index_basis_registry();
-  const IndexSpace occ = isr->retrieve_space(L"i");
-  const IndexSpace uocc = isr->retrieve_space(L"a");
+  const auto& ibr = get_default_context().index_basis_registry();
+  const IndexSpace occ = ibr->retrieve_space(L"i");
+  const IndexSpace uocc = ibr->retrieve_space(L"a");
   const Index i1(occ, 1), i2(occ, 2);
   const Index a1(uocc, 1, {i1, i2}), a2(uocc, 2, {i1, i2});
   const Index y = Index(uocc, 7).replace_basis_instance(1);
@@ -417,21 +415,20 @@ TEST_CASE("index-basis-annotation-and-hash", "[EvalExpr][basis]") {
   REQUIRE_NOTHROW(binarize(bare1));
   CHECK(binarize(bare0)->hash_value() != binarize(bare1)->hash_value());
 
-  // a named basis and the bare-number spelling of its instance are two
-  // indices (the name is part of the identity), annotated and sized by
-  // different keys; a product may mix them, as an outer product
+  // a named basis and the bare-number spelling of its instance are one
+  // basis, and an index holds it as the registry knows it: both spellings
+  // give one index, annotated and sized by one key
   {
     auto pao_ctx = scoped_pao_context();
     const IndexBasis pao =
         get_default_context().index_basis_registry()->retrieve(L"μ̃");
     const Index named(pao, 1), bare(IndexBasis{uocc, *pao.basis_instance()}, 1);
-    REQUIRE(named != bare);
-    REQUIRE(named.basis().base_key() != bare.basis().base_key());
+    REQUIRE(named == bare);
+    REQUIRE(named.basis().base_key() == bare.basis().base_key());
+    REQUIRE(bare.basis().extent() == pao.extent());
     const auto t = ex<Tensor>(L"t", bra{named}, ket{i1});
-    REQUIRE_NOTHROW(binarize(t * ex<Tensor>(L"s", bra{i2}, ket{bare})));
     const auto mixed = binarize(t * ex<Tensor>(L"s", bra{i2}, ket{bare}));
-    CHECK(mixed->indices_annot().find("μ̃") != std::string::npos);
-    CHECK(mixed->indices_annot().find("a_1#") != std::string::npos);
+    CHECK(mixed->indices_annot().find("a_1#") == std::string::npos);
     CHECK_NOTHROW(binarize(t * ex<Tensor>(L"s", bra{i2}, ket{named})));
     CHECK_NOTHROW(binarize(t * ex<Tensor>(L"s", bra{i2}, ket{Index(uocc, 1)})));
   }
@@ -503,20 +500,20 @@ TEST_CASE("index-basis-serialization", "[serialization][basis]") {
   }
 
   SECTION("a named basis instance round-trips by its label") {
-    auto isr = mbpt::make_min_sr_spaces();
-    mbpt::add_df_spaces(isr);
-    const IndexSpace a = isr->retrieve_space(L"a"),
-                     i = isr->retrieve_space(L"i");
+    auto ibr = mbpt::make_min_sr_spaces();
+    mbpt::add_df_spaces(ibr);
+    const IndexSpace a = ibr->retrieve_space(L"a"),
+                     i = ibr->retrieve_space(L"i");
     constexpr IndexBasis::instance_type P =
         std::numeric_limits<IndexBasis::instance_type>::max();
-    isr->add(L"μ̃", IndexBasis{a, P}, 120ul);
+    ibr->add(L"μ̃", a, P, {.extent = 120});
     // a named occupied basis (localized occupieds), so a proto can be named
     // too; written with the combining tilde U+0303 the v1 BaseKey alphabet
     // admits
-    isr->add(L"ĩ", IndexBasis{i, 1});
+    ibr->add(L"ĩ", i, 1);
     // a copy shares the registry until set() moves the populated one in
     auto named = get_default_context_snapshot();
-    named.set(std::move(isr));
+    named.set(std::move(ibr));
     // fixtures and tmp indices carry ordinals >= 100
     named.set_first_dummy_index_ordinal(1000000);
     auto named_ctx = set_scoped_default_context(std::move(named));
@@ -585,10 +582,10 @@ TEST_CASE("index-basis-serialization", "[serialization][basis]") {
 // the new space
 TEST_CASE("index-move-into-space-resets-label", "[elements][index]") {
   auto ctx = scoped_min_sr_context();
-  const auto& isr = get_default_context().index_basis_registry();
-  const IndexSpace occ = isr->retrieve_space(L"i"),
-                   uocc = isr->retrieve_space(L"a"),
-                   uocc_alpha = isr->retrieve_space(L"a↑");
+  const auto& ibr = get_default_context().index_basis_registry();
+  const IndexSpace occ = ibr->retrieve_space(L"i"),
+                   uocc = ibr->retrieve_space(L"a"),
+                   uocc_alpha = ibr->retrieve_space(L"a↑");
   Index a3(uocc, 3);
   (void)a3.label();
   (void)a3.full_label();
@@ -606,23 +603,101 @@ TEST_CASE("index-move-into-space-resets-label", "[elements][index]") {
   CHECK(moved_pno.full_label() == L"a↑_4<i_1>");
 }
 
+TEST_CASE("index-basis-part-in-subspace", "[elements][index][basis]") {
+  // the part of a named basis in a subspace is the same instance there, and
+  // is a basis only if registered
+  auto ibr = mbpt::make_mr_spaces();
+  const IndexSpace A = ibr->retrieve_space(L"A"), u = ibr->retrieve_space(L"u"),
+                   a = ibr->retrieve_space(L"a"), i = ibr->retrieve_space(L"i");
+  ibr->add(L"Ã", A, 1, {.metric = IndexBasisMetric::General});
+  ibr->add(L"ã", a, 1);
+  auto ctx = set_scoped_default_context(
+      Context({.index_basis_registry_shared_ptr = std::move(ibr),
+               .vacuum = Vacuum::MultiProduct}));
+  const auto& registry = *get_default_context().index_basis_registry();
+
+  // a registered part is the entry
+  CHECK(registry.resolve(IndexBasis{a, 1}).name() == L"ã");
+  CHECK(registry.resolve(IndexBasis{a, 1}).metric() == IndexBasisMetric::Unit);
+  CHECK(Index(L"Ã_1").replace_space(a).basis().name() == L"ã");
+  // an unregistered one is not a basis, however an index is given it
+  CHECK_THROWS_AS(registry.resolve(IndexBasis{u, 1}), Exception);
+  CHECK(registry.is_unregistered_part(IndexBasis{u, 1}));
+  CHECK_FALSE(registry.is_unregistered_part(IndexBasis{a, 1}));
+  CHECK_FALSE(registry.is_unregistered_part(IndexBasis{A, 1}));
+  CHECK_FALSE(registry.is_unregistered_part(IndexBasis{u, 2}));
+  CHECK_FALSE(registry.is_unregistered_part(IndexBasis{u}));
+  CHECK_THROWS_AS(Index(IndexBasis{u, 1}, 1), Exception);
+  CHECK_THROWS_AS(Index(L"u_1").replace_basis_instance(1), Exception);
+  CHECK_THROWS_AS(Index(L"Ã_1").replace_space(u), Exception);
+  // a space that the named one does not include has no part of it, nor has
+  // an instance that is not named
+  CHECK_FALSE(registry.resolve(IndexBasis{i, 1}).has_name());
+  CHECK_FALSE(registry.resolve(IndexBasis{u, 2}).has_name());
+  // nor has the null space, which every space includes
+  CHECK_FALSE(registry.resolve(IndexBasis{IndexSpace::null, 1}).space());
+}
+
+TEST_CASE("index-basis-resolve-follows-registry", "[elements][index][basis]") {
+  // resolve() sees every change of the registry made between its calls
+  auto ibr = mbpt::make_mr_spaces();
+  const IndexSpace A = ibr->retrieve_space(L"A"), u = ibr->retrieve_space(L"u"),
+                   a = ibr->retrieve_space(L"a");
+  CHECK_FALSE(ibr->resolve(IndexBasis{a, 1}).has_name());
+  ibr->add(L"Ã", A, 1, {.metric = IndexBasisMetric::General});
+  CHECK(ibr->resolve(IndexBasis{A, 1}).name() == L"Ã");
+  CHECK_THROWS_AS(ibr->resolve(IndexBasis{a, 1}), Exception);
+  ibr->add(L"ã", a, 1);
+  ibr->add(L"ũ", u, 2);
+  CHECK(ibr->resolve(IndexBasis{a, 1}).name() == L"ã");
+  CHECK(ibr->resolve(IndexBasis{u, 2}).name() == L"ũ");
+  CHECK_THROWS_AS(ibr->resolve(IndexBasis{u, 1}), Exception);
+  const IndexBasisRegistry copy = *ibr;
+  ibr->remove(L"ã");
+  CHECK_THROWS_AS(ibr->resolve(IndexBasis{a, 1}), Exception);
+  ibr->remove(L"Ã");
+  CHECK_FALSE(ibr->resolve(IndexBasis{a, 1}).has_name());
+  CHECK(ibr->resolve(IndexBasis{u, 2}).name() == L"ũ");
+  // a copy has the entries it was made with
+  CHECK(copy.resolve(IndexBasis{a, 1}).name() == L"ã");
+  CHECK(copy.resolve(IndexBasis{A, 1}).name() == L"Ã");
+  // a table that names one instance of a space twice is not a registry
+  auto table = copy.bases();
+  table.emplace(L"ǎ", IndexBasis{a, 1});
+  CHECK_THROWS_AS(IndexBasisRegistry(table), Exception);
+  table.erase(L"ǎ");
+  table.emplace(L"ǎ", IndexBasis{a, 3});
+  CHECK(IndexBasisRegistry(table).resolve(IndexBasis{a, 3}).name() == L"ǎ");
+  // as has a registry that the entries were assigned or moved to
+  IndexBasisRegistry assigned = *ibr;
+  CHECK_FALSE(assigned.resolve(IndexBasis{a, 1}).has_name());
+  assigned = copy;
+  CHECK(assigned.resolve(IndexBasis{a, 1}).name() == L"ã");
+  IndexBasisRegistry moved = std::move(assigned);
+  CHECK(moved.resolve(IndexBasis{a, 1}).name() == L"ã");
+  assigned = std::move(moved);
+  CHECK(assigned.resolve(IndexBasis{A, 1}).name() == L"Ã");
+  assigned.clear();
+  CHECK_FALSE(assigned.resolve(IndexBasis{A, 1}).has_name());
+}
+
 TEST_CASE("index-basis-named", "[elements][index][basis]") {
   auto ctx = scoped_pao_context();
-  const auto& isr = get_default_context().index_basis_registry();
-  const IndexSpace uocc = isr->retrieve_space(L"a");
-  const IndexBasis pao = isr->retrieve(L"μ̃");
+  const auto& ibr = get_default_context().index_basis_registry();
+  const IndexSpace uocc = ibr->retrieve_space(L"a");
+  const IndexBasis pao = ibr->retrieve(L"μ̃");
   const IndexBasis::instance_type P = *pao.basis_instance();
 
-  // the registry's entry carries its name, which is part of the identity:
-  // the bare {space, instance} pair is an unnamed basis of its own, which
-  // the registry resolves to the entry
+  // the registry's entry carries its name, which is not part of the
+  // identity: the bare {space, instance} pair is the same basis, which the
+  // registry resolves to the entry
   CHECK(pao.name() == L"μ̃");
   CHECK_FALSE(IndexBasis(uocc, P).has_name());
-  CHECK(IndexBasis(uocc, P) != pao);
-  CHECK(hash_value(IndexBasis(uocc, P)) != hash_value(pao));
+  CHECK(IndexBasis(uocc, P) == pao);
+  CHECK(hash_value(IndexBasis(uocc, P)) == hash_value(pao));
   CHECK(same_instance(IndexBasis(uocc, P), pao));
-  CHECK(isr->resolve(IndexBasis(uocc, P)) == pao);
-  CHECK(isr->resolve(IndexBasis(uocc, P)).name() == L"μ̃");
+  CHECK(ibr->resolve(IndexBasis(uocc, P)) == pao);
+  CHECK(ibr->resolve(IndexBasis(uocc, P)).name() == L"μ̃");
 
   // labels: the name, no instance suffix anywhere
   const Index m3(pao, 3);
@@ -646,22 +721,20 @@ TEST_CASE("index-basis-named", "[elements][index][basis]") {
   CHECK(Index(L"a_2").basis().base_key() == L"a");
   CHECK_FALSE(Index(uocc, 2).basis().unnamed_instance());
 
-  // the name is part of the identity. A bare instance number given to an
-  // index is resolved through the default registry, so the copy carries the
-  // name; a basis built from the number is taken as given
+  // an index holds its basis as the default registry knows it, so it
+  // carries the name and the metadata whether it was given the instance
+  // number or a basis built from it
   CHECK(m3 == Index(uocc, 3).replace_basis_instance(P));
   CHECK(Index(uocc, 3).replace_basis_instance(P).full_label() == L"μ̃_3");
   CHECK(Index(uocc, 3).replace_basis_instance(P).basis().extent() == 120);
-  CHECK(Index(IndexBasis{uocc, P}, 3).full_label() ==
-        L"a_3<;" + std::to_wstring(P) + L">");
-  // ... and has no spelling of its own: its text deserializes to the named
-  // index
+  CHECK(Index(IndexBasis{uocc, P}, 3).full_label() == L"μ̃_3");
+  CHECK(Index(IndexBasis{uocc, P}, 3).basis().extent() == 120);
   {
     const Index i1(L"i_1");
     const ExprPtr bare =
         ex<Tensor>(L"t", bra{Index(IndexBasis{uocc, P}, 3)}, ket{i1});
     const ExprPtr named = ex<Tensor>(L"t", bra{m3}, ket{i1});
-    CHECK_FALSE(bare == named);
+    CHECK(bare == named);
     CHECK(deserialize<ExprPtr>(serialize(bare)) == named);
   }
   // moved into another space the instance stays and is resolved there: P
@@ -670,10 +743,10 @@ TEST_CASE("index-basis-named", "[elements][index][basis]") {
   CHECK(Index(m3, uocc).full_label() == L"μ̃_3");
   CHECK(Index(m3, uocc).basis() == pao);
   CHECK(Index(m3, uocc).basis().extent() == 120);
-  CHECK(Index(m3, isr->retrieve_space(L"p")).full_label() ==
+  CHECK(Index(m3, ibr->retrieve_space(L"p")).full_label() ==
         L"p_3<;" + std::to_wstring(P) + L">");
-  CHECK(Index(m3, isr->retrieve_space(L"p")).basis().extent() ==
-        isr->retrieve_space(L"p").dimension());
+  CHECK(Index(m3, ibr->retrieve_space(L"p")).basis().extent() ==
+        ibr->retrieve_space(L"p").dimension());
   // the instance dropped: the space's own basis, sized as the space
   CHECK(m3.replace_basis_instance(std::nullopt) == Index(uocc, 3));
   CHECK(m3.replace_basis_instance(std::nullopt).basis().extent() ==
@@ -705,15 +778,16 @@ TEST_CASE("index-basis-named", "[elements][index][basis]") {
     CHECK(memo.replace_basis_instance(1).full_label() == L"a_3<;1>");
   }
 
-  // the name travels with the basis, whatever registry is current when the
-  // index is printed (the nested scope is a thread-local overlay, #655)
+  // an index keeps its basis, whatever registry is current when it is
+  // printed (the nested scope is a thread-local overlay, #655), but a new
+  // index takes a named basis from the current registry only
   {
     auto plain = set_scoped_default_context(
         Context({.index_basis_registry_shared_ptr = mbpt::make_min_sr_spaces(),
                  .vacuum = Vacuum::SingleProduct}));
     CHECK(Index(m3).label() == L"μ̃_3");
-    CHECK(Index(pao, 3).full_label() == L"μ̃_3");
-    CHECK(Index(pao, 3).basis().base_key() == L"μ̃");
+    CHECK_THROWS_WITH(Index(pao, 3),
+                      Catch::Matchers::ContainsSubstring("is not known"));
   }
 }
 
@@ -721,10 +795,10 @@ TEST_CASE("index-basis-named", "[elements][index][basis]") {
 // after the context switched to a registry without the name still prints it
 TEST_CASE("index-basis-named-at-minting", "[elements][index][basis]") {
   auto ctx = scoped_pao_context();
-  const auto& isr = get_default_context().index_basis_registry();
-  const IndexSpace occ = isr->retrieve_space(L"i"),
-                   uocc = isr->retrieve_space(L"a");
-  const IndexBasis pao = isr->retrieve(L"μ̃");
+  const auto& ibr = get_default_context().index_basis_registry();
+  const IndexSpace occ = ibr->retrieve_space(L"i"),
+                   uocc = ibr->retrieve_space(L"a");
+  const IndexBasis pao = ibr->retrieve(L"μ̃");
   const Index i1(occ, 1), i2(occ, 2);
 
   // minted, never labelled here
@@ -770,10 +844,10 @@ TEST_CASE("index-basis-named-at-minting", "[elements][index][basis]") {
 // what OpMaker mints, μ̃ the PAO basis
 TEST_CASE("index-basis-copy-while-labelling", "[elements][index][basis]") {
   auto ctx = scoped_pao_context();
-  const auto& isr = get_default_context().index_basis_registry();
-  const IndexSpace occ = isr->retrieve_space(L"i"),
-                   uocc = isr->retrieve_space(L"a");
-  const IndexBasis pao = isr->retrieve(L"μ̃");
+  const auto& ibr = get_default_context().index_basis_registry();
+  const IndexSpace occ = ibr->retrieve_space(L"i"),
+                   uocc = ibr->retrieve_space(L"a");
+  const IndexBasis pao = ibr->retrieve(L"μ̃");
   const Index i1(occ, 1), i2(occ, 2);
   IndexFactory factory;
   const std::vector<Index> minted = {
@@ -827,10 +901,10 @@ concept csv_transform_callable = requires(ExprPtr e, Basis b, Args... args) {
   mbpt::csv_transform(e, b, args...);
 };
 
-// a space, or a braced initializer of one, is its own basis; a label alone is
-// not
+// a space is its own basis; a label alone is not, and neither is a label with
+// an instance, which would read as a space
 static_assert(std::is_convertible_v<IndexSpace, IndexBasis>);
-static_assert(std::is_constructible_v<IndexBasis, const wchar_t*, int>);
+static_assert(!std::is_constructible_v<IndexBasis, const wchar_t*, int>);
 static_assert(!std::is_convertible_v<const wchar_t*, IndexBasis>);
 static_assert(!std::is_convertible_v<std::wstring, IndexBasis>);
 
@@ -852,19 +926,18 @@ static_assert(csv_transform_callable<IndexSpace, const wchar_t*,
 }  // namespace
 
 TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
-  auto isr = mbpt::make_min_sr_spaces();
-  const IndexSpace occ = isr->retrieve_space(L"i"),
-                   uocc = isr->retrieve_space(L"a");
+  auto ibr = mbpt::make_min_sr_spaces();
+  const IndexSpace occ = ibr->retrieve_space(L"i"),
+                   uocc = ibr->retrieve_space(L"a");
   constexpr IndexBasis::instance_type P =
       std::numeric_limits<IndexBasis::instance_type>::max();
-  isr->add(L"μ̃", IndexBasis{uocc, P}, 120ul,
-           IndexBasisMetric::General);  // before the Context adopts the
-                                        // registry (#665)
+  // before the Context adopts the registry (#665)
+  ibr->add(L"μ̃", uocc, P, {.extent = 120, .metric = IndexBasisMetric::General});
   // an orthonormal unoccupied basis other than the canonical one, e.g.
   // localized virtuals
-  isr->add(L"ã", IndexBasis{uocc, 2});
+  ibr->add(L"ã", uocc, 2);
   auto ctx = set_scoped_default_context(
-      Context({.index_basis_registry_shared_ptr = std::move(isr),
+      Context({.index_basis_registry_shared_ptr = std::move(ibr),
                .vacuum = Vacuum::SingleProduct}));
   const auto& registry = *get_default_context().index_basis_registry();
   const Index i1(occ, 1), i2(occ, 2);
@@ -887,6 +960,64 @@ TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
       CHECK(idx.basis().extent() == 120);
       CHECK(idx.full_label().find(L'<') == std::wstring::npos);
     }
+    // the slots of f over the PAO basis are covariant unless told otherwise,
+    // and each is summed with a slot of a coefficient tensor of the opposite
+    // variance; the slots that hold the CSVs have none, as those of f had
+    auto check_variances = [](const ExprPtr& expr, SlotVariance of_basis) {
+      const auto& factors = expr->as<Product>().factors();
+      REQUIRE(factors.size() == 3);
+      for (const IndexSlot slot : factors[0]->as<Tensor>().slots())
+        CHECK(slot.variance() == of_basis);
+      for (std::size_t c = 1; c != 3; ++c)
+        for (const IndexSlot slot : factors[c]->as<Tensor>().slots())
+          CHECK(slot.variance() == (slot.index().has_proto_indices()
+                                        ? SlotVariance::Unspecified
+                                        : opposite(of_basis)));
+    };
+    check_variances(out, SlotVariance::Covariant);
+    check_variances(mbpt::csv_transform(f, registry.retrieve(L"μ̃"), L"C",
+                                        {L"f"}, SlotVariance::Contravariant),
+                    SlotVariance::Contravariant);
+    // an orthonormal target needs no variances
+    check_variances(mbpt::csv_transform(f, uocc), SlotVariance::Unspecified);
+    // a coefficient tensor holds the CSV where f held it, bra or ket, and
+    // the index it is summed with in the other slot
+    {
+      const auto& factors = out->as<Product>().factors();
+      const Tensor& f_out = factors[0]->as<Tensor>();
+      const Tensor& c_bra = factors[1]->as<Tensor>();
+      const Tensor& c_ket = factors[2]->as<Tensor>();
+      CHECK(c_bra.bra().at(0) == f.as<Tensor>().bra().at(0));
+      CHECK(c_bra.ket().at(0) == f_out.bra().at(0));
+      CHECK(c_ket.ket().at(0) == f.as<Tensor>().ket().at(0));
+      CHECK(c_ket.bra().at(0) == f_out.ket().at(0));
+    }
+    // a slot of f that had a variance: the coefficient tensor takes it for
+    // the slot that holds the CSV
+    {
+      auto f_marked = f->clone();
+      f_marked->as<Tensor>().set_slot_variance(SlotType::Bra, 0,
+                                               SlotVariance::Contravariant);
+      const ExprPtr marked =
+          mbpt::csv_transform(f_marked, registry.retrieve(L"μ̃"));
+      const auto& factors = marked->as<Product>().factors();
+      REQUIRE(factors.size() == 3);
+      for (const IndexSlot slot : factors[0]->as<Tensor>().slots())
+        CHECK(slot.variance() == SlotVariance::Covariant);
+      const Tensor& c_bra = factors[1]->as<Tensor>();
+      CHECK(c_bra.slot_variances().bra[0] == SlotVariance::Contravariant);
+      CHECK(c_bra.slot_variances().ket[0] == SlotVariance::Contravariant);
+    }
+    // a slot that holds an index of the PAO basis already is covariant too
+    {
+      const Index pao = Index::make_tmp_index(registry.retrieve(L"μ̃"));
+      const ExprPtr mixed = mbpt::csv_transform(
+          ex<Tensor>(L"f", bra{x}, ket{pao}), registry.retrieve(L"μ̃"));
+      const auto& factors = mixed->as<Product>().factors();
+      REQUIRE(factors.size() == 2);
+      for (const IndexSlot slot : factors[0]->as<Tensor>().slots())
+        CHECK(slot.variance() == SlotVariance::Covariant);
+    }
     // a hand-built basis equal to the entry is resolved to the entry too
     Index::reset_tmp_index();
     const ExprPtr out2 = mbpt::csv_transform(f, IndexBasis{uocc, P});
@@ -906,6 +1037,11 @@ TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
           target);
       REQUIRE(s->is<Product>());
       CHECK(s->as<Product>().factors().size() == 3);
+      // it is the overlap of the elements of the basis
+      const Tensor& overlap = s->as<Product>().factor(0)->as<Tensor>();
+      CHECK(overlap.label() == reserved::overlap_label());
+      for (const IndexSlot slot : overlap.slots())
+        CHECK(slot.variance() == SlotVariance::Covariant);
     }
   }
   SECTION("PAO target: the overlap stays") {
@@ -915,7 +1051,7 @@ TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
     REQUIRE(s->is<Product>());
     CHECK(s->as<Product>().factors().size() == 3);
   }
-  SECTION("named orthonormal target: the overlap's dummy is in that basis") {
+  SECTION("named-target-dummy") {
     const ExprPtr s = mbpt::csv_transform(
         make_overlap(x, Index(uocc, 3, {i1}).replace_basis_instance(0)),
         registry.retrieve(L"ã"));
@@ -956,5 +1092,152 @@ TEST_CASE("csv-transform-named-basis", "[mbpt][csv][basis]") {
   }
   SECTION("an unnamed instance basis as target throws") {
     CHECK_THROWS_AS(mbpt::csv_transform(f, IndexBasis{uocc, 5}), Exception);
+  }
+}
+
+TEST_CASE("bases-orthonormal-for-covariance", "[basis][utilities]") {
+  auto ibr = mbpt::make_min_sr_spaces();
+  ibr->add(L"ã", L"a", 1, {.metric = IndexBasisMetric::General});
+  auto ctx = set_scoped_default_context(
+      Context({.index_basis_registry_shared_ptr = std::move(ibr),
+               .vacuum = Vacuum::SingleProduct}));
+  const IndexBasis generic_a = Index(L"a_1").basis(),
+                   generic_i = Index(L"i_1").basis(),
+                   general_a = Index(L"ã_1").basis();
+  REQUIRE(general_a.metric() == IndexBasisMetric::General);
+  using Bases = container::set<IndexBasis>;
+  auto bases = [](std::wstring_view expr) {
+    return extract_bases_orthonormal_for_covariance(deserialize<ExprPtr>(expr));
+  };
+
+  // nothing is summed over
+  CHECK(bases(L"t{a_1;i_1}").empty());
+  CHECK(bases(L"f{a_1;a_2} + g{a_1;a_2}").empty());
+  // a sum over a covariant and a contravariant slot does not depend on the
+  // basis
+  CHECK(bases(L"f{i_1;˅ã_1} t{˄ã_1;i_2}").empty());
+  // a sum over slots without variances does
+  CHECK(bases(L"f{i_1;a_1} t{a_1;i_2}") == Bases{generic_a});
+  // ... also where the registry says that the basis is not orthonormal, i.e.
+  // where the sum is wrong as written
+  CHECK(bases(L"f{i_1;ã_1} t{ã_1;i_2}") == Bases{general_a});
+  // ... and so does one over two slots of one variance
+  CHECK(bases(L"f{i_1;˅ã_1} t{˅ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"f{i_1;˅ã_1} t{˄ã_1;˄ã_1}") == Bases{general_a});
+  // ... and so does one over a slot with a variance and a slot without
+  CHECK(bases(L"f{i_1;a_1} t{˄a_1;i_2}") == Bases{generic_a});
+  // a trace of one tensor
+  CHECK(bases(L"f{i_1;i_1}") == Bases{generic_i});
+  CHECK(bases(L"2 f{i_1;i_2} γ{i_2;i_1}") == Bases{generic_i});
+  // every term is searched, and so are the summands of a factor
+  CHECK(bases(L"f{i_1;˅ã_1} t{˄ã_1;i_2} + f{i_1;a_1} t{a_1;i_2}") ==
+        Bases{generic_a});
+  CHECK(bases(L"f{i_1;a_1} (t{a_1;i_2} + g{i_3;i_2} t{a_1;i_3})") ==
+        Bases{generic_a, generic_i});
+  // an index in a slot of an (anti)symmetrizer is not summed over with it
+  CHECK(bases(L"Â{i_1;a_1} f{a_1;˅ã_1} t{˄ã_1;i_1}").empty());
+  // the summands of a factor may differ in the variance of an open slot
+  CHECK(bases(L"(g{i_1;˅ã_1} + f{i_1;ã_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"(f{i_1;ã_1} + g{i_1;˅ã_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  // an external index in more than one slot is not summed over
+  CHECK(extract_bases_orthonormal_for_covariance(
+            deserialize<ExprPtr>(L"f{i_1;a_1} t{a_1;i_1}"), {Index(L"i_1")}) ==
+        Bases{generic_a});
+  CHECK(extract_bases_orthonormal_for_covariance(deserialize<ResultExpr>(
+            L"R{i_1} = f{i_1;a_1} t{a_1;i_1}")) == Bases{generic_a});
+  CHECK(extract_bases_orthonormal_for_covariance(ExprPtr{}).empty());
+  // a product within a product
+  CHECK(bases(L"f{i_1;a_1} (t{a_1;i_2} (g{i_2;i_3} t{˄ã_1;˅ã_1}))") ==
+        Bases{generic_a, generic_i});
+  // an auxiliary slot counts
+  CHECK(bases(L"B{i_1;a_1;i_3} B{a_2;i_2;i_3}") == Bases{generic_i});
+
+  // over a complex basis the slots of opposite variances must be a bra and a
+  // ket ...
+  REQUIRE(general_a.field() == Field::Complex);
+  CHECK(bases(L"f{˅ã_1;i_1} t{˄ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"f{i_1;˅ã_1} t{i_2;˄ã_1}") == Bases{general_a});
+  CHECK(bases(L"f{˅ã_1;i_1} t{i_2;˄ã_1}").empty());
+  // ... unless one is an aux slot, which does not tell whether it is
+  // conjugated and is only held to the variances
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} B{a_2;i_2;˄ã_1}").empty());
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} t{˄ã_1;i_2}").empty());
+  CHECK(bases(L"B{i_1;a_1;˅ã_1} t{˅ã_1;i_2}") == Bases{general_a});
+  // ... in every summand of a factor
+  CHECK(bases(L"(g{i_1;˅ã_1} + f{i_1;˅ã_1}) t{˄ã_1;i_2}").empty());
+  CHECK(bases(L"(g{i_1;˅ã_1} + f{˅ã_1;i_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  CHECK(bases(L"(f{˅ã_1;i_1} + g{i_1;˅ã_1}) t{˄ã_1;i_2}") == Bases{general_a});
+  // ... but over a real basis any two will do
+  {
+    auto real_ibr = mbpt::make_min_sr_spaces();
+    real_ibr->add(L"ã", L"a", 1,
+                  {.metric = IndexBasisMetric::General, .field = Field::Real});
+    auto real_ctx = set_scoped_default_context(
+        Context({.index_basis_registry_shared_ptr = std::move(real_ibr),
+                 .vacuum = Vacuum::SingleProduct}));
+    const IndexBasis real_a = Index(L"ã_1").basis();
+    REQUIRE(real_a.field() == Field::Real);
+    CHECK(bases(L"f{˅ã_1;i_1} t{˄ã_1;i_2}").empty());
+    CHECK(bases(L"f{i_1;˅ã_1} t{i_2;˄ã_1}").empty());
+    CHECK(bases(L"B{i_1;a_1;˅ã_1} B{a_2;i_2;˄ã_1}").empty());
+    CHECK(bases(L"(g{i_1;˅ã_1} + f{˅ã_1;i_1}) t{˄ã_1;i_2}").empty());
+    CHECK(bases(L"f{i_1;˅ã_1} t{˅ã_1;i_2}") == Bases{real_a});
+    CHECK(bases(L"f{i_1;ã_1} t{ã_1;i_2}") == Bases{real_a});
+  }
+}
+
+TEST_CASE("index-basis-intern", "[elements][basis]") {
+  // more distinct bases than a thread caches in front of the intern table, so
+  // that cycling through them both hits and misses that cache
+  std::vector<IndexBasis> bases;
+  for (unsigned k = 0; k != 12; ++k) {
+    const IndexSpace space(L"x" + std::to_wstring(k), TypeAttr(1u << k));
+    bases.emplace_back(space);
+    bases.emplace_back(space, 1);
+  }
+  std::vector<const IndexBasis*> interned;
+  for (const auto& basis : bases) interned.push_back(&intern(basis));
+
+  SECTION("one address per basis") {
+    std::set<const IndexBasis*> distinct(interned.begin(), interned.end());
+    CHECK(distinct.size() == bases.size());
+    for (int pass = 0; pass != 3; ++pass)
+      for (std::size_t k = 0; k != bases.size(); ++k) {
+        const IndexBasis copy = bases[k];
+        CHECK(&intern(copy) == interned[k]);
+        CHECK(&intern(*interned[k]) == interned[k]);
+      }
+  }
+
+  SECTION("bases that differ only in metadata are interned apart") {
+    // the same named basis, registered with two extents
+    auto registered = [](std::size_t extent) {
+      auto ibr = mbpt::make_min_sr_spaces();
+      ibr->add(L"Y", ibr->retrieve_space(L"a"), 7, {.extent = extent});
+      return ibr->retrieve(L"Y");
+    };
+    const IndexBasis b10 = registered(10), b20 = registered(20);
+    REQUIRE(b10 == b20);  // the extent is not part of a basis's identity
+    const IndexBasis* p10 = &intern(b10);
+    const IndexBasis* p20 = &intern(b20);
+    CHECK(p10 != p20);
+    CHECK(p10->own_extent() == 10);
+    CHECK(p20->own_extent() == 20);
+    CHECK(&intern(b10) == p10);
+    CHECK(&intern(b20) == p20);
+  }
+
+  SECTION("threads agree") {
+    std::atomic<std::size_t> mismatches = 0;
+    std::vector<std::thread> threads;
+    for (std::size_t t = 0; t != 4; ++t)
+      threads.emplace_back([&, t] {
+        for (std::size_t n = 0; n != 50 * bases.size(); ++n) {
+          const std::size_t k = (n * (t + 1)) % bases.size();
+          if (&intern(bases[k]) != interned[k]) ++mismatches;
+        }
+      });
+    for (auto& thread : threads) thread.join();
+    CHECK(mismatches == 0);
   }
 }

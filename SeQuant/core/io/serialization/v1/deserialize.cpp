@@ -19,6 +19,8 @@
 #include <boost/spirit/home/x3/support/utility/error_reporting.hpp>
 #include <boost/variant.hpp>
 
+#include <utf8/core.h>
+
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -102,16 +104,25 @@ auto name_def         = x3::lexeme[
 
 // an imaginary literal is a rational with an `i` abutting it: `2i`, `1/2i`,
 // `-3i`. The `i` must follow with no space in between and must neither open a
-// longer name, carry a state mark of its own nor open a tensor's index groups,
-// so a bare `i` is still a Variable, `2 i` is still a product of a number and
-// a variable, `2i_1` is still `2` times the variable `i_1`, `2i꙳` is still
-// `2` times `i꙳`, and `2i{a_1;i_1}` is still `2` times the tensor `i`
-auto imaginary_mark   = x3::no_skip[x3::lit(L"i") >> !(word_components | mark | x3::unicode::char_(L'{') | x3::unicode::char_(L'^'))];
+// longer name, carry a state mark or an annotation of its own nor open a
+// tensor's index groups, so a bare `i` is still a Variable, `2 i` is still a
+// product of a number and a variable, `2i_1` is still `2` times the variable
+// `i_1`, `2i꙳` is still `2` times `i꙳`, `2i:E` is still `2` times `i:E`, and
+// `2i{a_1;i_1}` is still `2` times the tensor `i`
+auto imaginary_mark   = x3::no_skip[x3::lit(L"i") >> !(word_components | mark | x3::unicode::char_(L'{') | x3::unicode::char_(L'^') | x3::unicode::char_(L':'))];
 
 auto number_def       = x3::double_ >> -('/' >> x3::double_)
                         >> (imaginary_mark >> x3::attr(true) | x3::attr(false));
 
-auto variable_def     = x3::lexeme[name];
+// a variable's one trait, its conjugation parity, is spelled as the one
+// letter of an annotation: `z:E`, `z:O`, `z:N`. All that could continue the
+// letter is taken with it -- name characters (`z:EN`) and, as in a tensor's
+// annotation, a dash before a capital (`z:E-N`) -- so that the conversion
+// reports a malformed annotation instead of the text being read as a product
+// or a difference
+auto variable_def     = x3::lexeme[
+                            name >> -(':' >> x3::raw[x3::upper >> *(word_components | (x3::unicode::char_(L'-') >> x3::upper))])
+                        ];
 
 // letters, ⁺/⁻, combining diacritics (e.g. μ̃, f̌), arrows (e.g. ↑/↓) and
 // primes (e.g. α')
@@ -133,8 +144,14 @@ auto proto_label_def   = index_label >> -('<' >> x3::lit(';') >> inst >> '>');
 
 // a domain is <protos>, <protos;N> or <;N>; the empty domain <> is rejected
 // in to_index
+// an index in a slot may be preceded by the variance of the slot: ˄ (or ^)
+// for a contravariant slot, ˅ (or _) for a covariant one
+auto variance_mark    =   (x3::omit[x3::unicode::char_(to_char_type(0x02C4)) | x3::unicode::char_(to_char_type('^'))] >> x3::attr(ast::Index::contravariant))
+                        | (x3::omit[x3::unicode::char_(to_char_type(0x02C5)) | x3::unicode::char_(to_char_type('_'))] >> x3::attr(ast::Index::covariant))
+                        | x3::attr(ast::Index::unmarked);
+
 auto index_def        = x3::lexeme[
-                            index_label >> -x3::skip['<' >> -(proto_label % ',') >> -(';' >> inst) >> '>']
+                            variance_mark >> index_label >> -x3::skip['<' >> -(proto_label % ',') >> -(';' >> inst) >> '>']
                         ];
 
 const std::vector<ast::Index> noIndices;
@@ -152,7 +169,7 @@ auto tensor_def       = x3::lexeme[
 
 // TODO(power): per comments on PR #513, promote `^` to a binary operator (with higher precedence than *) and then reject unsupported cases while traversing the AST.
 // Two forms are accepted: b^(e) and (b^(e))^*
-auto power_core       = (('(' >> (number | variable) >> ')') | number | variable)
+auto power_core       = (('(' >> (number | tensor | variable) >> ')') | number | tensor | variable)
                         >> x3::lit(L"^") >> '(' >> number >> ')';
 auto power_def        = (power_core >> x3::attr(false))
                         | ('(' >> power_core >> ')' >> x3::lit(L"^*") >> x3::attr(true));
@@ -338,15 +355,29 @@ SEQUANT_DESERIALIZATION_SPECIALIZATION(ResultExpr, parse::resultExpr,
 SEQUANT_DESERIALIZATION_SPECIALIZATION(ExprPtr, parse::expr, ast::Sum,
                                        transform::ast_to_expr)
 
+namespace {
+/// @return @p input converted to a wide string
+/// @throw SerializationError if @p input is not valid UTF-8
+std::wstring utf8_input(std::string_view input) {
+  if (auto it = utf8::find_invalid(input.begin(), input.end());
+      it != input.end()) {
+    // offsets are positions in the wide string that is parsed
+    const auto offset = toUtf16(input.substr(0, it - input.begin())).size();
+    throw SerializationError(offset, 1, "Input is not valid UTF-8");
+  }
+  return toUtf16(input);
+}
+}  // namespace
+
 template <>
 ResultExpr from_string<ResultExpr>(std::string_view input,
                                    const DeserializationOptions &options) {
-  return v1::from_string<ResultExpr>(toUtf16(input), options);
+  return v1::from_string<ResultExpr>(utf8_input(input), options);
 }
 template <>
 ExprPtr from_string<ExprPtr>(std::string_view input,
                              const DeserializationOptions &options) {
-  return v1::from_string<ExprPtr>(toUtf16(input), options);
+  return v1::from_string<ExprPtr>(utf8_input(input), options);
 }
 
 }  // namespace sequant::io::serialization::v1

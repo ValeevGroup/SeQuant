@@ -15,7 +15,7 @@
 #include <SeQuant/core/io/latex/latex.hpp>
 #include <SeQuant/core/io/shorthands.hpp>
 #include <SeQuant/core/logger.hpp>
-#include <SeQuant/core/tag.hpp>
+#include <SeQuant/core/reserved.hpp>
 #include <SeQuant/core/tensor_canonicalizer.hpp>
 #include <SeQuant/core/tensor_network/utils.hpp>
 #include <SeQuant/core/tensor_network/v3.hpp>
@@ -289,22 +289,18 @@ std::optional<std::size_t> TensorNetworkV3::Graph::vertex_to_tensor_idx(
 
 namespace {
 
-/// @return @p is_anonymous, false also for an Index that differs from a named
-/// one only by basis instance: a fresh index must not take a named label
-template <typename IsAnonymous>
+/// @return whether an Index can be a fresh anonymous one: false for an Index
+/// that has the space and the ordinal of a named one (see Index::LabelCompare),
+/// whatever its basis (instance or name) and its protoindices, so that a
+/// fresh index never takes a named label (see enforce_one_index_per_label())
 auto fresh_anonymous_index_validator(
-    const tensor_network::NamedIndexSet &named_indices,
-    IsAnonymous is_anonymous) {
-  const bool named_has_instances = ranges::any_of(
-      named_indices,
-      [](const Index &named) { return named.basis().has_basis_instance(); });
-  return [&named_indices, named_has_instances, is_anonymous](const Index &idx) {
-    if (!is_anonymous(idx)) return false;
-    if (!named_has_instances && !idx.basis().has_basis_instance()) return true;
-    return ranges::none_of(named_indices, [&idx](const Index &named) {
-      return named.space() == idx.space() && named.ordinal() == idx.ordinal() &&
-             named.proto_indices() == idx.proto_indices();
-    });
+    const tensor_network::NamedIndexSet &named_indices) {
+  return [&named_indices](const Index &idx) {
+    // named_indices is ordered by space, then by ordinal
+    // (Index::FullLabelCompare)
+    const auto it =
+        std::ranges::lower_bound(named_indices, idx, Index::LabelCompare{});
+    return it == named_indices.end() || Index::LabelCompare{}(idx, *it);
   };
 }
 
@@ -334,8 +330,7 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
   };
 
   // index factory to generate anonymous indices
-  IndexFactory idxfac(
-      fresh_anonymous_index_validator(named_indices, is_anonymous_index), 1);
+  IndexFactory idxfac(fresh_anonymous_index_validator(named_indices), 1);
 
   // make the graph
   Graph graph = create_graph(
@@ -368,13 +363,12 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
   std::vector<Permutation> automorphisms;
   const bool collect_automorphisms = ignore_named_index_labels;
   const unsigned int *bliss_labeling = canonicalize_graph(
-      graph, graph.antisymm_bundles.empty() && !collect_automorphisms
+      graph, !graph.has_signed_symmetry() && !collect_automorphisms
                  ? std::function<void(unsigned int, const unsigned int *)>{}
                  : [&](unsigned int n, const unsigned int *aut) {
                      if (collect_automorphisms)
                        automorphisms.emplace_back(aut, aut + n);
-                     if (!graph.antisymm_bundles.empty() &&
-                         !has_odd_automorphism &&
+                     if (graph.has_signed_symmetry() && !has_odd_automorphism &&
                          graph.automorphism_phase(aut, &named_indices) == -1)
                        has_odd_automorphism = true;
                    });
@@ -534,8 +528,12 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
   }
 
   container::map<Index, Index> idxrepl;
+  // Index::transform replaces an index that is not in the map by the image
+  // of what the replacement of its protoindices makes of it, so an index with
+  // protoindices is in the map even if it keeps its label
   auto idxrepl_emplace = [&idxrepl](auto &&from, auto &&to) {
-    if (from != to) idxrepl.emplace(std::move(from), std::move(to));
+    if (from != to || from.has_proto_indices())
+      idxrepl.emplace(std::move(from), std::move(to));
   };
 
   // Sort edges so that their order corresponds to the order of indices in the
@@ -561,6 +559,20 @@ ExprPtr TensorNetworkV3::canonicalize_graph(const NamedIndexSet &named_indices,
 
     idxrepl_emplace(idx, idxfac.make(idx));
   }
+
+  // a dummy that occurs only as a protoindex is not an edge; these are
+  // relabeled after the edges, also in the order of the canonical graph
+  container::svector<std::pair<unsigned int, const Index *>>
+      dummy_proto_indices;
+  for (const auto &[i, idx] : ranges::views::enumerate(pure_proto_indices_)) {
+    if (!is_anonymous_index(idx)) continue;
+    dummy_proto_indices.emplace_back(
+        canonize_perm[index_idx_to_vertex[edges_.size() + i]], &idx);
+  }
+  std::ranges::sort(dummy_proto_indices, {},
+                    &std::pair<unsigned int, const Index *>::first);
+  for (const auto &[rank, idx] : dummy_proto_indices)
+    idxrepl_emplace(*idx, idxfac.make(*idx));
 
   if (Logger::instance().canonicalize) {
     for (const auto &idxpair : idxrepl) {
@@ -763,6 +775,7 @@ ExprPtr TensorNetworkV3::canonicalize(
   using NamedIndexSet = tensor_network::NamedIndexSet;
   std::shared_ptr<NamedIndexSet> named_indices_sptr;
   if (options.named_indices) {
+    enforce_protoindices_named(*options.named_indices);
     named_indices_sptr = std::make_shared<NamedIndexSet>(
         options.named_indices->begin(), options.named_indices->end());
   }
@@ -817,13 +830,10 @@ ExprPtr TensorNetworkV3::canonicalize(
       sequant::wprintf(oss.str());
     }
 
-    // helpers to filter named ("external" in traditional use case) / anonymous
+    // tells named ("external" in traditional use case) from anonymous
     // ("internal" in traditional use case)
     auto is_named_index = [&](const Index &idx) {
       return named_indices.find(idx) != named_indices.end();
-    };
-    auto is_anonymous_index = [&](const Index &idx) {
-      return named_indices.find(idx) == named_indices.end();
     };
 
     // Sort edges based on the order of the tensors they connect
@@ -844,8 +854,7 @@ ExprPtr TensorNetworkV3::canonicalize(
 
     // index factory to generate anonymous indices
     // -> start reindexing anonymous indices from 1
-    IndexFactory idxfac(
-        fresh_anonymous_index_validator(named_indices, is_anonymous_index), 1);
+    IndexFactory idxfac(fresh_anonymous_index_validator(named_indices), 1);
 
     container::map<Index, Index> idxrepl;
 
@@ -857,7 +866,24 @@ ExprPtr TensorNetworkV3::canonicalize(
       const Index &index = edge.idx();
       if (is_named_index(index)) continue;
       Index replacement = idxfac.make(index);
-      if (index != replacement) idxrepl.emplace(index, std::move(replacement));
+      // an index with protoindices is in the map even if it keeps its label
+      // (see canonicalize_graph)
+      if (index != replacement || index.has_proto_indices())
+        idxrepl.emplace(index, std::move(replacement));
+    }
+
+    // a dummy that occurs only as a protoindex is not an edge; these are
+    // relabeled after the edges, in the order in which the edges refer to them
+    NamedIndexSet relabeled_proto_indices;
+    for (const auto &edge : edges_) {
+      for (const Index &proto : edge.idx().proto_indices()) {
+        if (is_named_index(proto) || !pure_proto_indices_.contains(proto) ||
+            !relabeled_proto_indices.emplace(proto).second)
+          continue;
+        Index replacement = idxfac.make(proto);
+        if (proto != replacement)
+          idxrepl.emplace(proto, std::move(replacement));
+      }
     }
 
     // Done computing canonical index replacement list
@@ -923,6 +949,8 @@ TensorNetworkV3::canonicalize_slots(CanonicalizeSlotsOptions options) {
       const auto &[idxptr2, slottype2] = idxptr_slottype_2;
       return idxptr1->basis() < idxptr2->basis();
     };
+
+  if (named_indices_ptr) enforce_protoindices_named(*named_indices_ptr);
 
   TensorNetworkV3::SlotCanonicalizationMetadata metadata;
 
@@ -1199,6 +1227,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
     const CreateGraphOptions &options) const {
   if (!have_edges_) const_cast<TensorNetworkV3 *>(this)->init_edges();
 
+  if (options.named_indices) enforce_protoindices_named(*options.named_indices);
+
   // initialize named_indices by default to all external indices
   const NamedIndexSet &named_indices = options.named_indices == nullptr
                                            ? this->ext_indices()
@@ -1331,6 +1361,9 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
         braket_foldable(tensor) &&
         (options.fold_signed_braket ||
          braket_swap_sign(tensor_bksymm).value_or(1) == 1);
+    // the identity of a slot includes its variance, which hence is part of the
+    // color of the slot's vertex
+    const SlotVariances slot_variances = tensor._slot_variances();
 
     // vertices for braket bundles:
     // - antisymmetric/symmetric tensors only need 1 bundle for {bra,ket}
@@ -1407,6 +1440,11 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
         }
         graph.vertex_colors.emplace_back(color);
 
+        // the exchange of two empty bundles is no exchange, hence has no sign
+        if (bra && is_braket_symm && size != 0 &&
+            braket_swap_sign(tensor_bksymm).value_or(1) == -1)
+          graph.signed_exchange_bundles.push_back(nvertex);
+
         const auto braket_vertex = tensor_vertex + 1;
         edges.emplace_back(std::make_pair(braket_vertex, nvertex));
         ++nvertex;
@@ -1427,6 +1465,7 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
           is_bra ? VertexType::TensorBra : VertexType::TensorKet;
       const auto nslots = is_bra ? bra_rank(tensor) : ket_rank(tensor);
       auto slots = is_bra ? tensor._bra() : tensor._ket();
+      const SlotVarianceList variances = slot_variances[slot_type];
       for (std::size_t i = 0; i < nslots; ++i) {
         // N.B. currently AbstractTensor only supports "left"-aligned bra/ket
         // slot sets (i.e. bra[0] is paired with ket[0], etc.), gaps between
@@ -1462,9 +1501,10 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
         // see color_id definition for handling of bra, ket, and column
         // bundle symmetries. if symmetric wrt bra<->ket swap use same color
         // for bra and ket bundles, else use distinct colors
-        graph.vertex_colors.emplace_back((is_bra || is_braket_symm)
-                                             ? colorizer(BraGroup{color_id})
-                                             : colorizer(KetGroup{color_id}));
+        graph.vertex_colors.emplace_back(
+            (is_bra || is_braket_symm)
+                ? colorizer(BraGroup{color_id, variances[i]})
+                : colorizer(KetGroup{color_id, variances[i]}));
 
         // connect to bra bundle vertex, regardless of symmetry
         {
@@ -1505,7 +1545,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
       if (options.make_texlabels)
         make_texlabel(std::wstring(L"aux") + L"\\_" + std::to_wstring(i + 1));
       graph.vertex_types.emplace_back(VertexType::TensorAux);
-      graph.vertex_colors.emplace_back(colorizer(AuxGroup{i}));
+      graph.vertex_colors.emplace_back(
+          colorizer(AuxGroup{i, slot_variances.aux[i]}));
       edges.emplace_back(std::make_pair(tensor_vertex, nvertex));
       ++nvertex;
     }
@@ -1520,6 +1561,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
 
   const bool strict_braket_symmetry =
       get_default_context().assert_strict_braket_symmetry();
+  const bool strict_slot_variance =
+      get_default_context().assert_strict_slot_variance();
   for (std::size_t i = 0; i < edges_.size(); ++i) {
     const Edge &current_edge = edges_[i];
 
@@ -1588,8 +1631,8 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
     {
       if (strict_braket_symmetry) {
         // dummy (anonymous) edges to
-        // - involve at most 2 bra and/or ket indices (if BraKetSymmetry::Symm)
-        // or 1 bra and 1 ket index
+        // - involve at most 2 bra and/or ket indices (if BraKetSymmetry::Symm
+        // or the basis of the index is real) or 1 bra and 1 ket index
         // - can involve any number of aux indices
         if (current_edge.vertex_count() > 1) {
           // ignore if named index
@@ -1629,19 +1672,81 @@ TensorNetworkV3::Graph TensorNetworkV3::create_graph(
               }
             }
 
-            // an orientation-free incident tensor permits any bra/ket mix of
-            // up to 2 slots; rigid orientations allow at most 1 bra and 1 ket
-            if (orientation_free ? (nbra + nket > 2) : (nbra > 1 || nket > 1)) {
+            // a bra slot transforms as the complex conjugate of a ket slot,
+            // so there is no distinction between them if the basis of the
+            // index is real or an incident tensor is orientation-free: any
+            // bra/ket mix of up to 2 slots is permitted. Else at most 1 bra
+            // and 1 ket can be contracted
+            const bool real = current_edge.idx().basis().field() == Field::Real;
+            if (orientation_free || real ? (nbra + nket > 2)
+                                         : (nbra > 1 || nket > 1)) {
               throw Exception(
                   "TensorNetworkV3: index " +
                   toUtf8(current_edge.idx().full_label()) +
-                  " is contracted between two bra slots (or two ket slots) "
-                  "of tensors without bra-ket symmetry; a contraction pairs a "
-                  "bra slot with a ket slot");
+                  (nbra + nket > 2
+                       ? " is contracted between more than two bra and ket "
+                         "slots"
+                       : " of a complex basis is contracted between two bra "
+                         "slots (or two ket slots) of tensors without bra-ket "
+                         "symmetry; a contraction pairs a bra slot with a ket "
+                         "slot"));
             }
           }
         }
       }
+    }
+
+    // strict slot variance checks: in a basis with a general metric the
+    // components of a tensor along the basis functions differ from its
+    // projections onto them
+    if (strict_slot_variance &&
+        current_edge.idx().basis().metric() == IndexBasisMetric::General) {
+      std::size_t ncovariant = 0;
+      std::size_t ncontravariant = 0;
+      // whether the index is in a slot of an (anti)symmetrizer, which permutes
+      // the labels of external indices rather than being summed with them
+      bool permuted = false;
+      for (std::size_t v = 0; v < current_edge.vertex_count(); ++v) {
+        const Vertex &vertex = current_edge.vertex(v);
+        const AbstractTensor &tensor = *tensors_[vertex.getTerminalIndex()];
+        const auto label = tensor._label();
+        if (reserved::is_symmetrizer_label(label)) {
+          permuted = true;
+          continue;
+        }
+        const SlotVariances variances = tensor._slot_variances();
+        const SlotVariance variance =
+            variances[vertex.getOrigin()][vertex.getIndexSlot()];
+        if (variance == SlotVariance::Unspecified)
+          throw Exception(
+              "TensorNetworkV3: index " +
+              toUtf8(current_edge.idx().full_label()) +
+              " of a basis with a general metric is in a slot without a "
+              "variance");
+        // with two slots of one variance the identity is the overlap or its
+        // inverse, whose components are not those of a Kronecker delta
+        if (label == reserved::kronecker_label() && tensor._bra_rank() == 1 &&
+            tensor._ket_rank() == 1 && variances.bra[0] == variances.ket[0])
+          throw Exception(
+              "TensorNetworkV3: the Kronecker delta of index " +
+              toUtf8(current_edge.idx().full_label()) +
+              " of a basis with a general metric has two " +
+              (variance == SlotVariance::Covariant ? "covariant"
+                                                   : "contravariant") +
+              " slots; one must be covariant and the other contravariant");
+        ++(variance == SlotVariance::Covariant ? ncovariant : ncontravariant);
+      }
+      // a sum over an index does not depend on the basis only if it pairs
+      // components with projections
+      if (current_edge.vertex_count() == 2 && !permuted &&
+          !named_indices.contains(current_edge.idx()) &&
+          (ncovariant != 1 || ncontravariant != 1))
+        throw Exception(
+            "TensorNetworkV3: index " +
+            toUtf8(current_edge.idx().full_label()) +
+            " of a basis with a general metric is summed over two " +
+            (ncovariant == 2 ? "covariant" : "contravariant") +
+            " slots; a sum pairs a covariant slot with a contravariant slot");
     }
 
     // Connect index to the tensor(s) it is connected to
@@ -1812,7 +1917,8 @@ int TensorNetworkV3::Graph::automorphism_phase(
   // aut fixes every tensor core, hence maps each antisymmetric bundle onto a
   // bundle of the same tensor (itself, or its partner if the tensor is
   // bra<->ket symmetric); the phase is the product of the parities of the
-  // induced maps between slot positions
+  // induced maps between slot positions, and of the sign of each exchange of
+  // the bra with the ket of a tensor antisymmetric under it
   static constexpr std::size_t npos = std::numeric_limits<std::size_t>::max();
   int phase = 1;
   container::svector<std::size_t, 4> perm;
@@ -1830,6 +1936,8 @@ int TensorNetworkV3::Graph::automorphism_phase(
     }
     phase *= permutation_parity(std::span(perm));
   }
+  for (const auto v : signed_exchange_bundles)
+    if (aut[v] != v) phase = -phase;
   return phase;
 }
 
@@ -1901,6 +2009,8 @@ void TensorNetworkV3::init_edges() {
                  Vertex(Origin::Aux, tensor_idx, index_idx, Symmetry::Nonsymm));
     }
   }
+
+  enforce_one_index_per_label(edges_ | ranges::views::transform(&Edge::idx));
 
   // extract external indices and all protoindices (since some external indices
   // may be pure protoindices)

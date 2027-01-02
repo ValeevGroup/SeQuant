@@ -11,6 +11,7 @@
 
 #include <range/v3/view/filter.hpp>
 
+#include <cstdint>
 #include <string>
 #include <type_traits>
 
@@ -27,7 +28,12 @@ namespace sequant {
 /// commutative and noncommutative Product, respectively)
 class Product : public Expr {
  public:
-  enum class Flatten { Once, Recursively, Yes = Recursively, No };
+  enum class Flatten : std::uint8_t {
+    Once,
+    Recursively,
+    Yes = Recursively,
+    No
+  };
 
   using scalar_type = Constant::scalar_type;
   using factors_type = container::svector<ExprPtr, 2>;
@@ -229,8 +235,9 @@ class Product : public Expr {
       }
     } else {  // factor is a product also  ... flatten recursively
       const auto &factor_product = factor->as<Product>();
-      scalar_ *= factor_product.scalar_;
       if (flatten_tag != Flatten::No) {  // flatten, once or recursively
+        // a factor that is kept whole keeps its scalar
+        scalar_ *= factor_product.scalar_;
         for (auto &&subfactor : factor_product)
           this->prepend(1, subfactor,
                         flatten_tag == Flatten::Once ? Flatten::No
@@ -357,8 +364,8 @@ class Product : public Expr {
               CanonicalizationMethod::Rapid)) override;
 
  private:
-  scalar_type scalar_ = {1, 0};
   factors_type factors_{};
+  scalar_type scalar_ = {1, 0};
 
   /// @return true if commutativity is decidable statically
   /// @sa CProduct::static_commutativity() and NCProduct::static_commutativity()
@@ -374,6 +381,11 @@ class Product : public Expr {
   ExprPtr canonicalize_impl(CanonicalizeOptions);
 
   bool static_equal(const Expr &that) const override;
+
+  /// orders by factors (lexicographically), then by scalar (by real part, then
+  /// by imaginary part)
+  std::weak_ordering static_lexicographic_compare(
+      const Expr &that, const LexicographicCompareOptions &opts) const override;
 };  // class Product
 
 class CProduct : public Product {

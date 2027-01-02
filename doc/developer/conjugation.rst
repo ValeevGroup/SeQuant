@@ -30,7 +30,8 @@ basis and for every slot structure (rectangular and half tensors, aux slots, bra
 
 ``K`` is complex conjugation in the coordinate representation, the operation ``ConjugationParity`` is defined against;
 it is not time reversal (``Θ = U_T K``, the Kramers work). The states form the Klein four-group ``{1, ⁺, ꙳, ⁺꙳}`` and
-live on ``Tensor`` only: operator-valued tensors (``NormalOperator``) have an adjoint and are K-invariant.
+live on ``Tensor`` only among the tensors: operator-valued ones (``NormalOperator``) have an adjoint and are K-invariant.
+A ``Variable`` has the ``꙳`` state alone, see `Variables`_.
 
 Normalization by the traits
 -------------------------------
@@ -97,8 +98,8 @@ the slots' field.
 
 The parity is a property of the operator (``K O K⁻¹ = ±O``), so ``꙳`` normalizes against it in every basis. The
 elementwise ``ConjugationSymmetry`` is a different, derived observable (the parity read through the basis field; a
-bra/ket-less tensor is ``NonSymm`` in every field), consumed only by the tensor's hash and equality and by the vertex
-painter's colour. Which slot exchanges are symmetries is ``BraKetSymmetry``'s business, derived from the hermiticity,
+bra/ket-less tensor is ``NonSymm`` in every field), consumed only by the tensor's hash, equality and lexicographic order and by
+the vertex painter's colour. Which slot exchanges are symmetries is ``BraKetSymmetry``'s business, derived from the hermiticity,
 the parity and the field. The Kronecker delta is 0 or 1 in any basis, so its symmetries are derived as over a real basis,
 and the Hermitian one ``make_kronecker`` builds is ``Symm`` whatever the field of its indices. A bra/ket-less tensor
 (``w{;;x}``) has an empty exchange, so its adjoint is its conjugate: there the hermiticity reads "real", "imaginary",
@@ -133,6 +134,40 @@ to ``±t{q;p}``, so the mark is consumed at that sign and the bundles are exchan
 ``kconjugate(h{p_1;p_2})`` of a Hermitian, parity-``None`` ``h`` is ``h{p_2;p_1}`` and ``kconjugate(d{p_1;p_2})`` of
 an anti-Hermitian ``d`` is ``−d{p_2;p_1}`` — the same atoms ``conjugate`` produces, so one value has one spelling.
 
+Variables
+-------------
+
+A ``Variable`` is a tensor with no slots: it has the one state, ``꙳`` (``conjugated()``), and the one trait, a
+``ConjugationParity``, and ``Variable::conjugate()`` normalizes the state by the rule of the tensors
+(``normalize_core_states()``), returning the sign it consumed. With no slot to exchange the adjoint is the conjugate,
+and where a slotless ``Tensor`` lets its hermiticity say what that is, ahead of its parity, a ``Variable`` has the parity
+alone: an ``Even`` variable is real (``z꙳`` is ``z``), an ``Odd`` one imaginary (``z꙳`` is ``−z``), and one of parity
+``None`` is complex, its conjugate a scalar of its own. The parity is part of the variable's identity, in equality, hash
+and ordering, though not of its printed or exported name, so a label is to be declared with one parity throughout. The
+default is ``None``, unlike a tensor's ``Even``: nothing about a named scalar says that it is real, and a real or
+imaginary one is declared as such where it is built.
+
+A ``꙳`` reaches a variable by several doors, which differ in what they do with the −1 of an ``Odd`` one, since no
+``Variable`` holds a sign: ``Variable::conjugate()``, ``adjoint()`` and ``kconjugate()`` return it to the caller; the
+free ``conjugate`` / ``adjoint`` / ``kconjugate`` turn it into a scalar factor, ``Product{−1, z}``; a constructor and
+``set_label()`` given a name that ends in ``꙳`` refuse it. All of them reduce the ``꙳`` of an ``Even`` variable to the
+variable and keep that of a ``None`` one.
+
+A ``Power`` follows its base under an integer exponent, where ``conj(b^e)`` is ``conj(b)^e`` on every branch: a
+``Variable`` base of definite parity consumes the conjugation, an ``Even`` base at +1 and an ``Odd`` one at ``(−1)^e``.
+Any other power keeps its ``conjugated()`` flag: a ``Constant`` base, a base of parity ``None``, and any base under a
+non-integer exponent, where the conjugate depends on the branch (``conj(r^(1/2))`` is ``−r^(1/2)`` for a negative real
+``r`` on the principal one).
+
+A ``TensorPower``, the element-wise power of a tensor, holds no state of its own: its adjoint and its K-conjugate are the
+powers of the adjoint and of the K-conjugate of its base, so the states stay on the base tensor, where hashing, equality,
+ordering and the graph colour read them. A sign the base consumes is raised to the exponent (``(d^3)⁺`` is ``−d^3`` and
+``(d^2)⁺`` is ``d^2`` for an anti-Hermitian ``d``), and a non-integer power of such a base has no adjoint that is a sign
+times a ``TensorPower``, so ``adjoint()`` refuses it. The traits and derived symmetries a power reports follow the same
+rule: a relation of the base that holds at −1 (``AntiHermitian``, ``Odd``, ``BraKetSymmetry::Antisymm`` and
+``AntiConjugate``, ``ConjugationSymmetry::Antisymm``) holds without the sign for an even power, as it is for an odd one,
+and not at all for a non-integer one.
+
 Vocabulary
 --------------
 
@@ -146,7 +181,8 @@ Vocabulary
      - on operator-valued content
    * - ``adjoint(e)``
      - exchanges bra and ket, toggles ``⁺``, normalizes (coset rule over a real basis)
-     - the complex conjugate; ``Variable``/``Power`` keep one ``conjugated()`` flag
+     - the complex conjugate; a ``Variable`` normalizes its ``conjugated()`` state against its parity, and a ``Power``
+       its ``conjugated()`` flag through its base
      - the adjoint; a ``Product`` reverses its factors
    * - ``conjugate(e)``
      - the conjugate of the value: ``adjoint``, one implementation
@@ -211,8 +247,12 @@ label with the states. The star is ``꙳``, U+A673 (``sequant::conjugate_label``
      - 
 
 
-The deserializer splits the marks off a tensor or variable name and applies them through ``set_states()``, so a mark
-whose normalization carries −1 becomes ``Product{−1, ·}``; a repeated mark, a ``⁺`` on a variable name and any mark on
+A ``Variable``'s parity is spelled as a tensor's is, by the annotation letter alone (``z:E``, ``z:O``); its default,
+``None``, is not written.
+
+The deserializer splits the marks off a tensor or variable name and applies them through ``set_states()`` or, for a
+variable, the free ``adjoint()``, so a mark whose normalization carries −1 becomes ``Product{−1, ·}``, as does a
+conjugated ``Power`` whose base consumes the conjugation at −1; a repeated mark, a ``⁺`` on a variable name and any mark on
 an operator name are ``SerializationError``\ s, and ``^*``/``^T`` are not grammar on tensor and variable names (``^*``
 is the ``Power`` spelling). An ``mbpt::Operator`` carries the ``⁺`` in its own label, whose LaTeX prints the bare
 label with a dagger, braced so that a rank superscript attaches to the group (``{{\hat{t}^{\dagger}}^{1}}``, or
@@ -268,7 +308,9 @@ label.
 
 A conjugated ``Variable`` is spelled ``conj(x)`` by the generators that have a conjugation spelling for a scalar
 (text, Julia, Python-einsum). ITF has none, so there the same folding names it: a conjugated ``x`` is the object
-``x_conj[]`` wherever it appears -- declaration, load, value and drop alike.
+``x_conj[]`` wherever it appears -- declaration, load, value and drop alike. A variable's parity is no part of its
+exported name, so one export that meets a label under two parities refuses it, as it refuses a folded name that two
+objects would share.
 
 ``adjoint`` of an ``mbpt::Operator`` marks its label ``t⁺``, inverts its quantum-number action and regenerates its
 tensor form as ``sequant::adjoint(tensor form)``, which is where an anti-Hermitian operator's −1 comes from.
@@ -290,6 +332,8 @@ What a user meets
 - ``t꙳`` on a default-parity tensor is ``t``; declare ``ConjugationParity::None`` to keep it. A marked tensor is an
   array of its own to the exporters, named ``t_adj`` / ``t_conj``; at evaluation its states decode into the retrieval
   transform as described above.
+- ``z꙳`` on a default-parity variable is kept, the reverse of a tensor's default; declare ``ConjugationParity::Even``
+  or ``Odd`` on a real or an imaginary scalar to have its conjugate reduced to ``z`` or ``−z``.
 - ``simplify()`` folds a conjugate pair of scalar-valued summands into ``2 Re[...]`` / ``2i Im[...]`` only when the
   context's ``CanonicalizeOptions::fold_conjugate_pairs`` is ``Yes``; by default the pair is left standing, since spin
   tracing and export accept no ``Re``/``Im`` node.

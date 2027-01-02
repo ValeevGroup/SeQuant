@@ -90,8 +90,13 @@ ExprPtr wick_commutator(const ExprPtr& A, const ExprPtr& B);
 /// the sum over the hole/particle base spaces it spans, so that every residual
 /// index is definite and the N/R classifier can act on it. The registry's other
 /// base spaces are dropped (see the @warning on hbar). Idempotent on
-/// block-resolved input.
+/// block-resolved input. An index keeps its basis instance and protoindices
+/// in each base space.
 /// @pre the registry specifies both a hole and a particle space
+/// @throw Exception if the basis of a general index is not orthonormal, or is
+///        a named basis instance with no registered part in a base space (an
+///        AO index): the sum over the base spaces then does not resolve the
+///        identity
 ExprPtr expand_to_blocks(const ExprPtr& expr);
 
 /// Block-resolved @f$N@f$ part (@f$O_N@f$ of 10.1063/1.5030344): the terms

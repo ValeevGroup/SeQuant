@@ -28,9 +28,29 @@ const Power::exponent_type& Power::exponent() const { return exponent_; }
 
 bool Power::conjugated() const { return conjugated_; }
 
-void Power::conjugate() {
+std::optional<std::int8_t> Power::conjugation_sign(
+    const exponent_type& exponent) const {
+  // conj(z^n) is conj(z)^n on every branch for an integer n only
+  if (!base_->is<Variable>() || denominator(exponent) != 1) return std::nullopt;
+  const auto base_sign =
+      kconjugation_sign(base_->as<Variable>().conjugation_parity());
+  if (!base_sign) return std::nullopt;
+  // conj(z) = s z, so conj(z)^n = s^n z^n
+  return (*base_sign == 1 || numerator(exponent) % 2 == 0) ? std::int8_t{1}
+                                                           : std::int8_t{-1};
+}
+
+std::int8_t Power::conjugate() {
   conjugated_ = !conjugated_;
+  std::int8_t sign = 1;
+  if (conjugated_) {
+    if (const auto s = conjugation_sign(exponent_)) {
+      conjugated_ = false;
+      sign = *s;
+    }
+  }
   reset_hash_value();
+  return sign;
 }
 
 bool Power::is_zero() const {
@@ -120,24 +140,36 @@ bool Power::is_scalar() const { return true; }
 
 ExprPtr Power::clone() const {
   auto cloned = ex<Power>(base_, exponent_);
-  if (conjugated_) cloned->as<Power>().conjugate();
+  cloned->as<Power>().conjugated_ = conjugated_;
   cloned->as<Power>().copy_canonical_mark(*this);
   return cloned;
 }
 
-std::int8_t Power::adjoint() {
-  conjugate();
-  return 1;
-}
+std::int8_t Power::adjoint() { return conjugate(); }
 
-std::int8_t Power::kconjugate() { return adjoint(); }
+std::int8_t Power::kconjugate() { return conjugate(); }
 
 Power& Power::operator*=(const Expr& that) {
   // b^e1 *= b^e2  ->  b^(e1+e2)
   if (that.is<Power>()) {
     const auto& other = that.as<Power>();
     if (conjugated_ == other.conjugated_ && *base_ == *other.base_) {
-      exponent_ += other.exponent_;
+      // nothing changes until the product is known to be a Power: a refused
+      // product leaves this as it was, also where that is this
+      const exponent_type exponent = exponent_ + other.exponent_;
+      bool conjugated = conjugated_;
+      if (conjugated) {
+        // under the summed exponent the base may consume the conjugation
+        if (const auto s = conjugation_sign(exponent)) {
+          if (*s != 1)
+            throw Exception(
+                "Power::operator*=(that): the product is minus a Power; "
+                "multiply the expressions instead");
+          conjugated = false;
+        }
+      }
+      exponent_ = exponent;
+      conjugated_ = conjugated;
       reset_hash_value();
       return *this;
     }
@@ -149,6 +181,7 @@ Power& Power::operator*=(const Expr& that) {
     const auto& base_var = base_->as<Variable>();
     const auto& that_var = that.as<Variable>();
     if (base_var.label() == that_var.label() &&
+        base_var.conjugation_parity() == that_var.conjugation_parity() &&
         (base_var.conjugated() ^ conjugated_) == that_var.conjugated()) {
       exponent_ += rational{1};
       reset_hash_value();
@@ -192,5 +225,16 @@ bool Power::static_less_than(const Expr& that) const {
   if (*base_ != *other.base_) return *base_ < *other.base_;
   if (exponent_ != other.exponent_) return exponent_ < other.exponent_;
   return conjugated_ < other.conjugated_;
+}
+
+std::weak_ordering Power::static_lexicographic_compare(
+    const Expr& that, const LexicographicCompareOptions& opts) const {
+  const auto& other = static_cast<const Power&>(that);
+  if (auto cmp = base_->lexicographic_compare(*other.base_, opts); cmp != 0)
+    return cmp;
+  if (auto cmp = std::compare_weak_order_fallback(exponent_, other.exponent_);
+      cmp != 0)
+    return cmp;
+  return conjugated_ <=> other.conjugated_;
 }
 }  // namespace sequant

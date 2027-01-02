@@ -1,5 +1,7 @@
 #include <SeQuant/core/export/reordering_context.hpp>
 
+#include <SeQuant/core/attr.hpp>
+#include <SeQuant/core/container.hpp>
 #include <SeQuant/core/export/marked_name.hpp>
 #include <SeQuant/core/utility/macros.hpp>
 
@@ -225,13 +227,18 @@ bool ReorderingContext::rewrite(Tensor &tensor) const {
     std::stable_sort(aux_begin, indices.end(), comparator);
   }
 
-  // the rebuild carries the label alone: it holds every index in an aux slot,
-  // so it states none of the traits the core states are normalized against and
-  // could not carry a state anyway. The fold above already moved any mark into
-  // the label, which is why the rebuild loses nothing.
+  // besides the variance each index brings with it, the rebuild carries the
+  // label alone: it holds every index in an aux slot, so it states none of the
+  // traits the core states are normalized against and could not carry a state
+  // anyway. The fold above already moved any mark into the label, which is why
+  // the rebuild loses nothing.
+  const container::svector<Index> none;
+  const SlotVariances variances = tensor.slot_variances_of(none, none, indices);
   Tensor reordered(tensor.label(), bra(), ket(), aux(std::move(indices)),
-                   Symmetry::Nonsymm, BraKetSymmetry::Nonsymm,
-                   ColumnSymmetry::Nonsymm);
+                   TensorSymmetries{.perm = Symmetry::Nonsymm,
+                                    .braket = BraKetSymmetry::Nonsymm,
+                                    .column = ColumnSymmetry::Nonsymm,
+                                    .variance = variances});
   tensor = std::move(reordered);
 
   return true;
